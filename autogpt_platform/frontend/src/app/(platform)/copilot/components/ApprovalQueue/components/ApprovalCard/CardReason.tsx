@@ -10,7 +10,7 @@ export function CardReason({ reason, details }: Props) {
   return (
     <div className="-mt-1 flex flex-col gap-1">
       {[reason, ...details].map((line, index) => (
-        <CardLine key={index}>{line}</CardLine>
+        <CardLine key={`${index}-${line}`}>{line}</CardLine>
       ))}
     </div>
   );

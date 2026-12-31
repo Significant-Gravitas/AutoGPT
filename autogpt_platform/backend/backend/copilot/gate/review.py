@@ -200,10 +200,13 @@ def review_payload(
     shown = _clip_all(redacted, _MAX_ARG_CHARS)
     clipped = [key for key in shown if shown[key] is not redacted[key]]
     words = _judges_words(judgement, reason)
+    judge = _judge_of(judgement)
     said = summary.words if summary else None
     folded = names_of_code(args, subject) if said else []
     offered = (
-        _rules_offered(tool_name, subject, spend, reason_kind) if offer_rules else []
+        _rules_offered(tool_name, subject, spend, reason_kind, judge)
+        if offer_rules and not _is_for_one_call(judgement, subject)
+        else []
     )
     return GateReviewPayload(
         tool=tool_name,
@@ -222,11 +225,12 @@ def review_payload(
         reason=words.reason,
         reason_kind=reason_kind,
         decided_by=judgement.decided_by if judgement else None,
-        judge=_judge_of(judgement),
+        judge=judge,
         reason_code=judgement.code if judgement else "",
         check_note=words.note,
         details=[
             *(words.unchecked if folded else words.lines()),
+            *_acts_on(subject, words.reason),
             *([CUT_SHORT] if clipped and judgement and judgement.tuned else []),
         ],
         plain_words=said,
@@ -246,6 +250,27 @@ def review_payload(
         workflow=workflow,
         preview=subject.preview if subject is not None else None,
     ).model_dump()
+
+
+def _is_for_one_call(
+    judgement: Judgement | None, subject: "GateSubject | None"
+) -> bool:
+    """A rule from this card would end a count, or let a browser do anything on every
+    site."""
+    if subject is not None and subject.asks_each_time:
+        return True
+    if judgement is None or judgement.tuned is None:
+        return False
+    told = subject.told if subject is not None else None
+    in_browser = told is not None and told.kind == "browser"
+    return in_browser or judgement.code in ("ran_often", "used_often")
+
+
+def _acts_on(subject: "GateSubject | None", reason: str) -> list[str]:
+    """What there is to tell of the thing, but for what the reason says already."""
+    lines = subject.told.on_card if subject is not None and subject.told else ()
+    said = reason.casefold()
+    return [line for line in lines if line.removesuffix(".").casefold() not in said]
 
 
 def _judge_of(judgement: Judgement | None) -> Literal["own", "tuned"] | None:
@@ -287,6 +312,12 @@ def subject_key(review: PendingHumanReviewModel) -> str | None:
     subject = payload.get("subject")
     key = subject.get("key") if isinstance(subject, dict) else None
     return key if isinstance(key, str) else None
+
+
+def reason_code(review: PendingHumanReviewModel) -> str:
+    """Why the judge asked, where one did."""
+    payload = review.payload if isinstance(review.payload, dict) else {}
+    return str(payload.get("reason_code") or "")
 
 
 def approve_covers_chat(review: PendingHumanReviewModel) -> bool:
@@ -475,16 +506,16 @@ def _rules_offered(
     subject: "GateSubject | None",
     spend: dict[str, int] | None,
     reason_kind: ReasonKind,
+    judge: Literal["own", "tuned"] | None,
 ) -> list[Literal["allow", "judge"]]:
     # A money card or a held read rules on nothing: neither consults a rule.
     if spend is not None or reason_kind == "content":
         return []
     if (subject.effect if subject else effect_for(tool_name)) not in PARKABLE:
         return []
-    # The gate ignores a judge rule on a schedule.
-    return (
-        ["allow"] if subject is not None and subject.schedules else ["allow", "judge"]
-    )
+    # The gate ignores a judge rule on a schedule, and the tuned judge decides without one.
+    no_judge = judge == "tuned" or (subject is not None and subject.schedules)
+    return ["allow"] if no_judge else ["allow", "judge"]
 
 
 def _payload_subject(
@@ -499,10 +530,10 @@ def _payload_subject(
             effect=effect_for(tool_name).value,
             irreversible=is_irreversible(tool_name, args),
         )
-    # ``block:<id>`` or ``workflow:<graph id>``.
-    kind, _, ident = subject.key.partition(":")
+    # ``block:<id>`` or ``workflow:<graph id>``. A tool's own name has no kind in it.
+    kind, colon, ident = subject.key.partition(":")
     return Subject(
-        kind=kind or "tool",
+        kind=kind if kind and colon else "tool",
         key=subject.key,
         name=subject.name,
         effect=subject.effect.value,

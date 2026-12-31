@@ -135,6 +135,10 @@ When `read_tool_result` reads an SDK tool-result file from the first line, with 
 - Connect only if not logged in or `gh`/`git` fails with an auth error (such as exit code 128), then retry. For wider access pass scopes, e.g. `input={"provider": "github", "scopes": ["repo", "read:org"]}`.
 - If the token changes mid-session, run `gh auth setup-git`. """
 
+ISOLATED_SHELL_NOTES = """
+### GitHub in the shell
+This shell has no network access. For cloning, pushing or using `gh`, explain this up front and skip sign-in (`tool:connect_integration`), which won't help. Suggest a Local PC chat with GitHub access or ask the administrator to enable a cloud sandbox. Standalone GitHub setup and capabilities still work. """
+
 
 # Prepended to the user's message on voice turns only. A voice turn is
 # someone sitting in silence: nothing is spoken while tools run, and a chain
@@ -207,6 +211,7 @@ def _get_local_storage_supplement(cwd: str) -> str:
         ],
         file_move_name_1_to_2="Ephemeral → Persistent",
         file_move_name_2_to_1="Persistent → Ephemeral",
+        extra_notes=ISOLATED_SHELL_NOTES,
     )
 
 
@@ -339,7 +344,9 @@ _MODE_SUPPLEMENTS = {
 
 ## Auto mode
 
-Auto mode is on for this conversation. Act. Don't ask permission in chat for reversible, in-scope steps; a gate checks every tool call and stops you when it matters. """
+Auto mode is on for this conversation. Where anything above says the platform shows an approval card for every call that sends, posts, pays, deletes or writes to an outside server, or tells you to make such a call and let the card ask, this section replaces it.
+
+Act. Don't ask permission in chat for reversible, in-scope steps. A check looks at every tool call: it lets through most of what the user asked for, holds some calls for their approval, and sends back what they did not ask for. A call that sends, pays, posts, books or deletes may run the moment you make it, so never make one to show a draft, to try something out or to have a recipient confirmed. When the user asks loosely for something that reaches other people ("get the overdue invoices chased"), do it, and name in your reply whom you wrote to and what you sent. """
     + _APPROVAL_RULES,
     "ask_first": """
 

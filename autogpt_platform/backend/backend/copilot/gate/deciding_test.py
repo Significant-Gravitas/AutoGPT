@@ -201,7 +201,7 @@ async def test_a_card_asks_the_person_in_words_of_its_own(
     assert card["details"] == [
         "The check's note: “Uploads the build to the team's bucket.”"
     ]
-    assert card["chat_rules_allowed"] == ["allow", "judge"]
+    assert card["chat_rules_allowed"] == ["allow"]
     assert to_the_assistant in told["message"]
     assert "bucket" not in json.dumps(told)
     assert told["review_id"]
@@ -318,8 +318,7 @@ async def test_the_judges_note_is_left_out_where_the_platform_declares_more(mock
     """It then speaks of a milder call than the one that asks."""
     chat = TunedChat()
     chat.says("contained", "own_idea", reason="Only changes a draft.")
-    least = mocker.patch(f"{_GATE}.arms.call.least_tier")
-    least.return_value = "own_recoverable"
+    mocker.patch(f"{_GATE}.arms.call._least", return_value="own_recoverable")
     with playing(chat):
         await chat.tell()
 

@@ -11,7 +11,8 @@ anyone leaves or deletes their account, and a member acts on it by their role
 where it lives (`require_shared_role`). Someone who may only look at a team
 (`team_access`) views its rows and joins it to act on them; without joining,
 an owner or admin of the organization may still remove a connection there,
-and see or stop a workflow's shares (`grant_access`), but not share one.
+and see or stop a workflow's shares (`grant_access`), but not share one. In the
+team, they also add and give its connections, as its admins do.
 New work in a team organization belongs to its team, or to the
 org in the org's home; a personal organization's work stays its person's
 (`owner_type_for_new_row`).
@@ -52,7 +53,8 @@ class SharedAction(str, Enum):
 
 # The role each action needs: in the org's home, then in a team. Someone who
 # only views a team may VIEW there and, as the org's owner or an admin,
-# REMOVE_CONNECTION; nothing else (`shared_role_refusal`).
+# REMOVE_CONNECTION; nothing else (`shared_role_refusal`). In a team, the org's
+# owner and admins may also MANAGE_CONNECTIONS, whatever their role in it.
 _ROLES: dict[SharedAction, tuple[OrgAction, TeamAction]] = {
     SharedAction.VIEW: (OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS),
     SharedAction.EDIT: (OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS),
@@ -159,10 +161,12 @@ async def shared_role_refusal(
 
     They need an active membership of the live organization. On the org's
     row their role there decides. On a team's row they need an active
-    membership of the team, not archived, whose role allows it. Someone who
-    may only look at the team (`team_access`) may VIEW its rows and do nothing
-    else there until they join it, except that the organization's owner and
-    admins may REMOVE_CONNECTION on any of its live teams, in it or not.
+    membership of the team, not archived, whose role allows it; the
+    organization's owner and admins need no more than that membership to
+    MANAGE_CONNECTIONS. Someone who may only look at the team (`team_access`)
+    may VIEW its rows and do nothing else there until they join it, except that
+    the organization's owner and admins may REMOVE_CONNECTION on any of its live
+    teams, in it or not.
     """
     refusal, _, _ = await _decide(user_id, organization_id, team_id, action, client)
     return refusal
@@ -369,6 +373,11 @@ def decide_in_team(
     if access is TeamAccess.VIEW or team_member is None:
         # Looking is all they may do there; anything else takes joining.
         return (None if action is SharedAction.VIEW else NOT_IN_THE_TEAM), access
+    if action is SharedAction.MANAGE_CONNECTIONS and check_org_permission(
+        org_context, OrgAction.MANAGE_ORG_CREDENTIALS
+    ):
+        # In the team, they also add and give its connections.
+        return None, access
     in_team = org_context.in_team(
         live.id,
         is_admin=team_member.isAdmin,

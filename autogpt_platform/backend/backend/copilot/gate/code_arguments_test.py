@@ -80,6 +80,7 @@ async def test_the_code_of_an_outside_tool_is_explained_too():
     assert card["plain_words"] == WORDS.model_dump()
     # All of the tool's arguments are in one of the card's, which keeps its place.
     assert card["folded"] == {"fields": [], "lines": []}
+    assert card["details"] == [_NOTE, "Nobody has checked what this tool does."]
     [(_, shown)] = chat.shown
     assert "The tool “run_query on db.example”." in shown
     assert "DROP TABLE orders" in shown and '"database": "shop"' in shown
@@ -289,7 +290,7 @@ async def test_what_the_sql_block_runs_is_explained_however_it_reads(query):
     )
 
     assert card["plain_words"] == WORDS.model_dump()
-    assert card["folded"] == {"fields": ["query"], "lines": []}
+    assert card["folded"] == {"fields": ["query"], "lines": [_NOTE]}
     [(_, shown)] = chat.shown
     assert query in shown and "The tool “SQL Query”." in shown
 

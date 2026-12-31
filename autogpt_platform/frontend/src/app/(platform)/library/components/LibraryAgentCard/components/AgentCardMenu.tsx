@@ -3,7 +3,7 @@
 import {
   getGetV2ListLibraryAgentsQueryKey,
   useDeleteV2DeleteLibraryAgent,
-  usePostV2ForkLibraryAgent,
+  postV2ForkLibraryAgent,
 } from "@/app/api/__generated__/endpoints/library/library";
 import {
   usePostV2BulkMoveAgents,
@@ -35,6 +35,7 @@ import { ShareAgentDialog } from "../../ShareAgentDialog/ShareAgentDialog";
 import { canShareWithATeam } from "../../ShareAgentDialog/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { getBuilderHref } from "@/services/org-team/builder";
+import { CompanyWideDuplicateItem, DuplicateItem } from "./DuplicateMenuItems";
 
 interface AgentCardMenuProps {
   agent: LibraryAgent;
@@ -63,9 +64,6 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
   const { mutateAsync: deleteAgent } = useDeleteV2DeleteLibraryAgent({
     request: tenantRequest,
   });
-  const { mutateAsync: forkAgent } = usePostV2ForkLibraryAgent({
-    request: tenantRequest,
-  });
   const { mutateAsync: bulkMoveAgents } = usePostV2BulkMoveAgents({
     mutation: {
       onSuccess: () => {
@@ -80,13 +78,14 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
     request: tenantRequest,
   });
 
-  async function handleDuplicateAgent() {
+  // `request` names the place the copy goes to.
+  async function handleDuplicateAgent(request: RequestInit) {
     if (!agent.id) return;
 
     setIsDuplicatingAgent(true);
 
     try {
-      const result = await forkAgent({ libraryAgentId: agent.id });
+      const result = await postV2ForkLibraryAgent(agent.id, request);
 
       if (result.status === 200) {
         await queryClient.refetchQueries({
@@ -206,15 +205,18 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
               <DropdownMenuSeparator />
             </>
           )}
-          <DropdownMenuItem
-            onClick={(e) => {
-              e.stopPropagation();
-              handleDuplicateAgent();
-            }}
-            disabled={isDuplicatingAgent}
-          >
-            Duplicate workflow
-          </DropdownMenuItem>
+          {agent.team_id ? (
+            <DuplicateItem
+              isDisabled={isDuplicatingAgent}
+              onDuplicate={() => handleDuplicateAgent(tenantRequest)}
+            />
+          ) : (
+            <CompanyWideDuplicateItem
+              organizationId={agent.organization_id ?? null}
+              isDisabled={isDuplicatingAgent}
+              onDuplicate={handleDuplicateAgent}
+            />
+          )}
           {showOrgSettings && canShare && (
             <>
               <DropdownMenuSeparator />

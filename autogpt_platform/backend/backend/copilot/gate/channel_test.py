@@ -49,7 +49,6 @@ def test_a_card_the_check_opens_says_in_a_channel_what_it_says_in_the_app():
     assert [option.choice for option in shown.options] == [
         "approve",
         "approve_chat",
-        "judge",
         "reject",
     ]
 

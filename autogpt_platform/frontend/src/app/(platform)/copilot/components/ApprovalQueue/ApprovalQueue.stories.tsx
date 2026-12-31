@@ -5,8 +5,10 @@ import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pen
 import type { MessagePart } from "../ChatMessagesContainer/helpers";
 import type { HeldOutcome } from "../ChatMessagesContainer/heldCallRows";
 import { ChainRowView } from "../ToolChain/ChainRowView";
-import { applyHeldOutcome } from "../ToolChain/heldRow";
-import { toChainRow } from "../ToolChain/helpers";
+import {
+  applyHeldOutcome,
+  toChainRow,
+} from "../ToolChain/__tests__/withTeamLabels";
 import { AttentionRow } from "../../../home/components/NeedsYou/components/AttentionRow";
 import { ApprovalQueue } from "./ApprovalQueue";
 import { toApprovalItem } from "./helpers";
@@ -508,6 +510,7 @@ export const RealUncheckedCommand = realStory("Unchecked Command");
 export const RealExplainedCodeStep = realStory("Explained Code Step");
 export const RealExplainedOutsideTool = realStory("Explained Outside Tool");
 export const RealCommandWithoutWords = realStory("Command Without Words");
+export const RealBrowserForm = realStory("Browser Form");
 export const RealGmailNewsletter = realStory("Gmail Newsletter");
 // A step of a workflow Otto started, parked on its own review: its card in the chat.
 export const RealWorkflowStep = realStory("Workflow Step");

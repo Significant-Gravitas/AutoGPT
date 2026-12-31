@@ -6,7 +6,7 @@ themselves, so everyone who manages them finds it, also somebody who does so onl
 and it is gone for all of them once one has seen to it.
 """
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Literal
 
 import prisma.models
@@ -14,17 +14,17 @@ from pydantic import BaseModel
 
 from backend.api.features.experts.experts_db import to_model
 from backend.api.features.experts.models import Expert
-from backend.api.features.experts.scheduling import (
-    effective_weekly_budget,
-    has_open_weekly_budget_pause,
+from backend.api.features.experts.routine_responsibility import (
+    STILL_ON,
+    Managers,
+    WhyNobody,
+    why_nobody,
 )
 from backend.api.features.experts.spend_approval import approval_needed_by_team
-from backend.data.expert_access import all_team_experts_where, manages_team_experts
-from backend.data.expert_spend import get_weekly_spend
+from backend.api.features.experts.team_expert_pause import pause_of
+from backend.data.expert_access import all_team_experts_where
 from backend.data.tenancy import get_user_team_ids
 
-# Why a routine that is on doesn't run, as far as it takes somebody to take it over.
-WhyNobody = Literal["nobody_responsible", "not_a_manager"]
 SOMEONE = "Someone"
 
 
@@ -53,7 +53,7 @@ async def list_team_expert_needs(
 ) -> list[TeamExpertNeed]:
     """What the experts of the organization's teams that *user_id* manages the experts
     of need, whichever team they are looking at."""
-    managers = _Managers(organization_id)
+    managers = Managers(organization_id)
     team_ids = [
         team_id
         for team_id in await get_user_team_ids(user_id, organization_id)
@@ -68,7 +68,7 @@ async def list_team_expert_needs(
         },
         include={
             "Routines": {
-                "where": {"NOT": [{"enabledAt": None}], "firedAt": None},
+                "where": STILL_ON,
                 "order_by": [{"createdAt": "asc"}, {"id": "asc"}],
             }
         },
@@ -91,22 +91,15 @@ async def _spending(
         "team_id": str(row.teamId),
         "expert": to_model(row),
     }
-    if row.schedulesPausedAt is not None:
-        since = row.schedulesPausedAt
-        if not await has_open_weekly_budget_pause(row.id):
-            who, from_outside = await _paused_by(row.id)
-            return TeamExpertNeed(
-                action="resume",
-                since=since,
-                paused_by=who,
-                from_outside=from_outside,
-                **place,
-            )
+    if pause := await pause_of(row):
+        by_hand = pause.why == "by_hand"
         return TeamExpertNeed(
             action="resume",
-            since=since,
-            spent=await get_weekly_spend(row.id),
-            limit=effective_weekly_budget(row),
+            since=row.schedulesPausedAt,
+            spent=pause.used,
+            limit=pause.weekly_budget,
+            paused_by=(pause.paused_by_name or SOMEONE) if by_hand else None,
+            from_outside=pause.from_outside_the_team,
             **place,
         )
     past = await approval_needed_by_team(row)
@@ -116,41 +109,9 @@ async def _spending(
     return TeamExpertNeed(action="approve_more", spent=spent, limit=threshold, **place)
 
 
-async def _paused_by(expert_id: str) -> tuple[str, bool]:
-    """The name of whoever began the pause it is in, and whether they did from outside
-    the team."""
-    # Written just before the audit row, in one transaction. `schedulesPausedAt` can be
-    # later than both: their times are when that began.
-    open_pause = await prisma.models.ExpertPauseEvent.prisma().find_first(
-        where={"expertId": expert_id, "clearedAt": None}, order={"createdAt": "desc"}
-    )
-    if open_pause is None:
-        return SOMEONE, False
-    pause = await prisma.models.AuditLog.prisma().find_first(
-        where={
-            "entityType": "Expert",
-            "entityId": expert_id,
-            "action": "TEAM_EXPERT_PAUSED",
-            "createdAt": {"gte": open_pause.createdAt},
-        },
-        order={"createdAt": "desc"},
-    )
-    if pause is None:
-        return SOMEONE, False
-    person = await prisma.models.User.prisma().find_unique(
-        where={"id": pause.actorUserId}
-    )
-    details = pause.afterJson if isinstance(pause.afterJson, dict) else {}
-    name = person.name if person else None
-    return name or SOMEONE, bool(details.get("fromOutsideTheTeam"))
-
-
 async def _nobodys_routines(
-    row: prisma.models.Expert, organization_id: str, managers: "_Managers"
+    row: prisma.models.Expert, organization_id: str, managers: Managers
 ) -> list[TeamExpertNeed]:
-    """Without those that run a single time and whose time has passed: nobody can
-    switch one on again before it has a new time."""
-    now = datetime.now(UTC)
     return [
         TeamExpertNeed(
             action="take_over",
@@ -159,28 +120,8 @@ async def _nobodys_routines(
             expert=to_model(row),
             routine_id=routine.id,
             routine_title=routine.title,
-            why="not_a_manager" if routine.responsibleUserId else "nobody_responsible",
+            why=why,
         )
         for routine in row.Routines or []
-        if (routine.runAt is None or routine.runAt > now)
-        and (
-            routine.responsibleUserId is None
-            or not await managers.has(routine.responsibleUserId, str(row.teamId))
-        )
+        if (why := await why_nobody(routine, str(row.teamId), managers))
     ]
-
-
-class _Managers:
-    """Who manages the experts of the organization's teams, each asked once."""
-
-    def __init__(self, organization_id: str) -> None:
-        self._organization_id = organization_id
-        self._known: dict[tuple[str, str], bool] = {}
-
-    async def has(self, user_id: str, team_id: str) -> bool:
-        key = (user_id, team_id)
-        if key not in self._known:
-            self._known[key] = await manages_team_experts(
-                user_id, self._organization_id, team_id
-            )
-        return self._known[key]

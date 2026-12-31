@@ -5,13 +5,12 @@ import {
 } from "../../ChatMessagesContainer/helpers";
 import {
   buildChainSegments,
-  getChainHeading,
   isLiftedSetupRow,
   isToolCallPending,
   markSupersededSubSessionRows,
-  toChainRow,
   type ChainRow,
 } from "../helpers";
+import { getChainHeading, toChainRow } from "./withTeamLabels";
 
 function toolCallPart(
   state:

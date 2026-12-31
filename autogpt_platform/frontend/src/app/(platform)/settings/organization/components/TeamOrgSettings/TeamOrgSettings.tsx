@@ -10,7 +10,6 @@ import {
 } from "@/components/molecules/TabsLine/TabsLine";
 
 import { DangerZoneSection } from "../DangerZoneSection/DangerZoneSection";
-import { InvitationsSection } from "../InvitationsSection/InvitationsSection";
 import { MembersComputersSection } from "../MembersComputersSection/MembersComputersSection";
 import { MembersSection } from "../MembersSection/MembersSection";
 import { OrgProfileSection } from "../OrgProfileSection/OrgProfileSection";
@@ -37,9 +36,7 @@ export function TeamOrgSettings({
   onOrgChanged,
   onMembersChanged,
 }: Props) {
-  const { activeTab, canSeeInvitations, handleTabChange } = useTeamOrgSettings({
-    isAdmin,
-  });
+  const { activeTab, hasSpendTab, handleTabChange } = useTeamOrgSettings();
 
   return (
     <TabsLine value={activeTab} onValueChange={handleTabChange}>
@@ -47,11 +44,10 @@ export function TeamOrgSettings({
         <TabsLineList className="w-max min-w-full">
           <TabsLineTrigger value="profile">General</TabsLineTrigger>
           <TabsLineTrigger value="members">Members</TabsLineTrigger>
-          {canSeeInvitations ? (
-            <TabsLineTrigger value="invitations">Invitations</TabsLineTrigger>
-          ) : null}
           <TabsLineTrigger value="teams">Teams</TabsLineTrigger>
-          <TabsLineTrigger value="billing">Spend</TabsLineTrigger>
+          {hasSpendTab ? (
+            <TabsLineTrigger value="billing">Spend</TabsLineTrigger>
+          ) : null}
         </TabsLineList>
       </div>
 
@@ -81,24 +77,13 @@ export function TeamOrgSettings({
 
       <TabsLineContent value="members">
         <MembersSection
-          orgId={org.id}
+          org={org}
           members={members}
           currentMember={currentMember}
           isAdmin={isAdmin}
           isOwner={isOwner}
-          onChanged={onMembersChanged}
         />
       </TabsLineContent>
-
-      {canSeeInvitations ? (
-        <TabsLineContent value="invitations">
-          <InvitationsSection
-            orgId={org.id}
-            isAdmin={isAdmin}
-            isOwner={isOwner}
-          />
-        </TabsLineContent>
-      ) : null}
 
       <TabsLineContent value="teams">
         <TeamsSection
@@ -108,9 +93,11 @@ export function TeamOrgSettings({
         />
       </TabsLineContent>
 
-      <TabsLineContent value="billing">
-        <TeamSpendSection orgId={org.id} />
-      </TabsLineContent>
+      {hasSpendTab ? (
+        <TabsLineContent value="billing">
+          <TeamSpendSection orgId={org.id} />
+        </TabsLineContent>
+      ) : null}
     </TabsLine>
   );
 }
