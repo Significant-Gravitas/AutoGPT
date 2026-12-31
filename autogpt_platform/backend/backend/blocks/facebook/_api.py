@@ -13,7 +13,7 @@ from typing import Any, Generic, TypeVar
 from aiohttp import ClientError, ClientTimeout
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
-from backend.sdk import Requests
+from backend.sdk import OAuth2Credentials, Requests
 from backend.util.request import (
     Response,
     ResponseTooLargeError,
@@ -31,7 +31,8 @@ from ._errors import (
 # Meta retires each version about two years after its release. v27.0 was the newest
 # in December 2026, so move on by mid-2028:
 # https://developers.facebook.com/docs/graph-api/changelog/versions
-GRAPH_URL = "https://graph.facebook.com/v27.0"
+GRAPH_VERSION = "v27.0"
+GRAPH_URL = f"https://graph.facebook.com/{GRAPH_VERSION}"
 TIMEOUT = ClientTimeout(total=30)
 READ_ATTEMPTS = 3
 PAGE_SIZE = 100
@@ -146,14 +147,23 @@ async def connected_pages(token: SecretStr) -> list[ConnectedPage]:
     )
 
 
-async def open_page(token: SecretStr, wanted: str) -> PageClient:
+async def open_page(credentials: OAuth2Credentials, wanted: str) -> PageClient:
     """The Page with that name or ID, or the only one when none is named. Never a
-    guess: a message from the wrong Page can't be taken back."""
-    pages = await connected_pages(token)
+    guess: a message from the wrong Page can't be taken back.
+
+    Meta has one system user for a business and app, so signing in again changes which
+    Pages the tokens of earlier sign-ins reach. A connection acts only as the Pages it
+    was made with, which its username lists."""
+    shared = (credentials.username or "").split(",")
+    pages = [
+        page
+        for page in await connected_pages(credentials.access_token)
+        if page.id in shared
+    ]
     if not pages:
         raise FacebookError(
-            "This connection no longer covers any Facebook Page. Connect Facebook "
-            "again and select your Page.",
+            "This connection no longer covers the Facebook Page it was made for. "
+            "Connect Facebook again and select your Page.",
             401,
         )
     name = wanted.strip().casefold()

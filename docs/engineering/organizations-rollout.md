@@ -77,7 +77,8 @@ It works before or after the buyer signs up, and they never hold an organization
   organization all ask the same function (`customer_setup_destination.place_of`).
 - **Any other organization they own is never touched:** one with a plan, ended
   or canceled ones included, or one that someone else created and handed over.
-  The form refuses and points to **Team plans**, unless it names a new one.
+  The form refuses and points to that organization's record, unless it names a
+  new one.
 
 What isn't applied yet waits in `OrgCustomerSetup`, one row per address, listed
 on the page with what it waits for. An admin can change or cancel it; canceling
@@ -86,7 +87,7 @@ the account since, and turns off the team organizations they own that got it
 through the account and have no plan (one switched on by itself stays on), so nobody can create or use an organization that has no plan. Applying or canceling deletes the row, so a setup applies once and no
 address is kept after it. The applying code locks the account, then the row
 (`backend/data/org_customer_setup.py`), then the organization's plan, which
-**Team plans** locks too: a plan set by hand meanwhile stays, and the setup waits.
+setting a plan by hand locks too: one set meanwhile stays, and the setup waits.
 
 - **Proof of the address.** A setup applies only to the address an account
   signs in with and has proved is its own, the rule for an invitation that makes
@@ -108,9 +109,11 @@ address is kept after it. The applying code locks the account, then the row
   chosen for the address before doesn't. The new address's account is asked about
   and refused as in a new setup, with nothing changed until then. The account
   before loses the access the setup gave it, as when it is canceled. The audit row
-  names both accounts by id, never an address. A setup that was stopped stays
-  stopped for an account at the new address; an address without one takes it
-  without the stop, as staff chose it and can stop whoever proves it.
+  names both accounts by id, never an address. A stop is about the account it was
+  made for. A move to another open account ends it. It stays when nobody had claimed
+  the setup, so that nothing says whom it was for, and for an account that is closed
+  or banned. An address without an account takes the setup without it: staff chose the
+  address and can stop whoever proves it.
 - **A payment reference adds its credits once,** whichever organization they are
   for. Saving a setup with one that an organization's credits or another waiting
   setup has is refused, saying where it is; so is adding it by hand to a second
@@ -165,19 +168,21 @@ address is kept after it. The applying code locks the account, then the row
 For an account that needs something else, such as access without a plan or a
 change to a running plan:
 
-1. Turn organizations on for the buyer's account on **Admin → Organization
-   Access**, with a note such as the invoice. Only an account with its own grant
-   (or the installation override forced on, or the PostHog flag for that account)
-   can create a team organization or convert its personal one. Access inherited
-   through someone else's organization lets an invitee join, not start one;
+1. Turn organizations on for the buyer's account on **Admin → Team customers**,
+   under **Turn organizations on**, with a note such as the invoice. Only an
+   account with its own grant (or the installation override forced on, or the
+   PostHog flag for that account) can create a team organization or convert its
+   personal one. Access inherited through someone else's organization lets an
+   invitee join, not start one;
    `GET /api/orgs/default` says which with `can_create_organization`.
 2. The buyer creates the team organization.
-3. Find it with `GET /api/admin/org-plans/orgs?email=<buyer>` and set its plan with
-   `PUT /api/admin/org-plans/orgs/{org_id}`: `tier` (BASIC, PRO, MAX, BUSINESS or
-   ENTERPRISE), `seats`, `ends_at` (optional), `status` (`active` or `canceled`)
-   and a `note`.
-4. Add the credits the invoice bought with
-   `POST /api/admin/org-plans/orgs/{org_id}/credits` (`amount`, `reference`,
+3. Find it on the same page, under **Find a customer**
+   (`GET /api/admin/org-plans/orgs?email=<buyer>`), and set its plan in its record
+   with **More → Set only a plan…** (`PUT /api/admin/org-plans/orgs/{org_id}`):
+   `tier` (BASIC, PRO, MAX, BUSINESS or ENTERPRISE), `seats`, `ends_at`
+   (optional), `status` (`active` or `canceled`) and a `note`.
+4. Add the credits the invoice bought with **Add credits** in the record
+   (`POST /api/admin/org-plans/orgs/{org_id}/credits`: `amount`, `reference`,
    `note`). The reference, such as the invoice number, makes it safe to repeat:
    sending the same reference again adds nothing and answers `granted: false`.
    Runs in the organization spend its wallet, not the members' own.
@@ -358,7 +363,8 @@ and converting a personal organization, drop the cached copy at once.
   end of it. Without the link's token, the account must have proved its email
   address is its own (its sign-in is marked verified, and is for that address);
   until it has, its list (`GET /api/invitations/pending`) is empty. The list says
-  who sent each one, as the email and its link do.
+  who sent each one, as the email and its link do, and so does the answer to
+  accepting one.
 
 ### Turning it off
 
@@ -373,7 +379,8 @@ and converting a personal organization, drop the cached copy at once.
   to, or has handed to someone else, stay on. Turning it back on switches the
   ones it owns then back on.
 - To turn one organization off whoever owns it, for example after its buyer
-  handed it to a colleague, use the switch on its **Team plans** row
+  handed it to a colleague, find it under **Find a customer** and choose
+  **More → Turn organizations off** in its record
   (`DELETE /api/admin/org-access/orgs/{org_id}`; `PUT` turns it back on and
   `GET` reads it).
 - A transfer of ownership changes nobody's access. The organization stays on

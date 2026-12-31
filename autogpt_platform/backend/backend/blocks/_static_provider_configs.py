@@ -25,7 +25,7 @@ _STATIC_PROVIDER_CONFIGS: dict[str, tuple[str, tuple[CredentialsType, ...]]] = {
     "anthropic": ("Claude language models", ("api_key",)),
     "codex": ("Use your ChatGPT plan with Codex App Server", ("oauth2",)),
     "microsoft": (
-        "Mail, calendar, files, Teams chats, Microsoft 365 Copilot and Work IQ",
+        "Outlook mail, calendar, files, Teams chats, Microsoft 365 Copilot and Work IQ",
         ("oauth2", "device_code"),
     ),
     "groq": ("Fast LLM inference", ("api_key",)),

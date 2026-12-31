@@ -11,9 +11,10 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { useNowMinute } from "@/hooks/useNowMinute";
 import { msUntilPlanStatusChanges } from "@/services/org-team/plan-status";
 
-import { flagsToRole } from "../OrgRoleSelect/roleAccess";
+import { flagsToRole } from "../../roleAccess";
 import {
   firstName,
   matchesSearch,
@@ -40,6 +41,8 @@ export function useMembersSection({
   isAdmin,
 }: Args) {
   const [search, setSearch] = useState("");
+  // An invitation runs out while the page is open.
+  useNowMinute(isAdmin);
 
   const planQuery = useGetV2GetOrganizationPlan(org.id, {
     query: {
@@ -112,11 +115,13 @@ export function useMembersSection({
     plan,
     isPlanLoading: planQuery.isLoading,
     teams,
+    hasInvitations: invitationsQuery.data !== undefined,
     isLoadingInvitations,
     hasInvitationsFailed,
     isRetryingInvitations: invitationsQuery.isFetching,
     refetchInvitations: invitationsQuery.refetch,
     invitedCount,
+    invitations: invitationsQuery.data ?? [],
     nextToEnd: invitations.waiting.at(0),
     waiting,
     expired,
@@ -126,8 +131,10 @@ export function useMembersSection({
       hasInvitationsFailed ||
       waiting.length > 0 ||
       expired.length > 0,
+    // Invitations that didn't load weren't looked through.
     isNobodyFound:
       !isLoadingInvitations &&
+      !hasInvitationsFailed &&
       waiting.length + expired.length + shownMembers.length === 0,
     isPlainMember,
     ownerName,

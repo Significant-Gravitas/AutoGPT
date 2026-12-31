@@ -13,32 +13,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getDeleteV2DeleteOrganizationMockHandler,
   getDeleteV2DeleteOrganizationMockHandler422,
-  getDeleteV2RemoveMemberFromOrganizationMockHandler,
   getGetV2GetOrganizationDetailsMockHandler,
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListOrganizationMembersMockHandler401,
-  getGetV2ListWorkspacesMockHandler,
-  getPatchV2UpdateMemberRoleMockHandler,
   getPatchV2UpdateOrganizationMockHandler,
   getPostV2TransferOrganizationOwnershipMockHandler,
   getPostV2TransferOrganizationOwnershipMockHandler422,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
-import {
-  getDeleteV2RevokeInvitationMockHandler,
-  getGetV2ListPendingInvitationsForCurrentUserMockHandler,
-  getGetV2ListPendingInvitationsMockHandler,
-  getPostV2CreateInvitationMockHandler,
-} from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
+import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { http, HttpResponse } from "msw";
 
 import OrganizationSettingsPage from "../page";
 import {
-  ADMIN_BILLING_MEMBER,
-  ADMIN_MEMBER,
-  BILLING_MEMBER,
-  DEFAULT_TEAM,
-  ENGINEERING_TEAM,
-  MARKETING_TEAM,
   OTHER_ORG,
   OWNER_MEMBER,
   PENDING_INVITATION_FROM_OTHER_ORG,
@@ -74,6 +60,12 @@ vi.mock("next/navigation", async (importOriginal) => {
   };
 });
 
+// An installation without payments has no Billing page and keeps its Spend here.
+vi.mock("@/hooks/useIsBillingEnabled", () => ({
+  useIsBillingEnabled: () => false,
+  useBillingStatus: () => ({ isBillingEnabled: false, isResolved: true }),
+}));
+
 const toastSpy = vi.hoisted(() => vi.fn());
 
 const dangerZoneToggle = vi.hoisted(() => ({ showDelete: false }));
@@ -103,9 +95,7 @@ vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
   };
 });
 
-async function goToTab(
-  name: "General" | "Members" | "Invitations" | "Teams" | "Spend",
-) {
+async function goToTab(name: "General" | "Members" | "Teams" | "Spend") {
   await userEvent.click(await screen.findByRole("tab", { name }));
 }
 
@@ -153,13 +143,7 @@ describe("OrganizationSettingsPage", () => {
     expect(screen.getByTestId("org-danger-zone")).toBeDefined();
 
     const tabs = screen.getAllByRole("tab").map((tab) => tab.textContent);
-    expect(tabs).toEqual([
-      "General",
-      "Members",
-      "Invitations",
-      "Teams",
-      "Spend",
-    ]);
+    expect(tabs).toEqual(["General", "Members", "Teams", "Spend"]);
   });
 
   it("shows a team org's owner no shared memory settings, which the rollout leaves out", async () => {
@@ -171,7 +155,7 @@ describe("OrganizationSettingsPage", () => {
     expect(screen.queryByText("Hold new memories for review")).toBeNull();
   });
 
-  it("keeps the members roster on the Members tab, separate from invitations", async () => {
+  it("shows the members on the Members tab", async () => {
     mockOrg();
     render(<OrganizationSettingsPage />);
 
@@ -179,11 +163,6 @@ describe("OrganizationSettingsPage", () => {
     expect(await screen.findByText("2 members")).toBeDefined();
     expect(screen.getAllByTestId("org-member-row")).toHaveLength(2);
     expect(screen.getByText("Bob")).toBeDefined();
-    expect(screen.queryByTestId("org-invitations-section")).toBeNull();
-
-    await goToTab("Invitations");
-    expect(await screen.findByTestId("org-invitations-section")).toBeDefined();
-    expect(screen.getByPlaceholderText("teammate@example.com")).toBeDefined();
   });
 
   it("hides admin-only sections from a plain member", async () => {
@@ -195,223 +174,13 @@ describe("OrganizationSettingsPage", () => {
     expect(screen.queryByRole("combobox", { name: "New owner" })).toBeNull();
     expect(screen.queryByText("Save changes")).toBeNull();
 
-    expect(screen.queryByRole("tab", { name: "Invitations" })).toBeNull();
     // Every member sees the organization's teams, and their own spend.
     expect(screen.getByRole("tab", { name: "Teams" })).toBeDefined();
     expect(screen.getByRole("tab", { name: "Spend" })).toBeDefined();
 
     await goToTab("Members");
     await screen.findByTestId("org-members-section");
-    expect(screen.queryByTestId("org-invitations-section")).toBeNull();
     expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
-  });
-
-  it("sends an invitation from the invite form", async () => {
-    const createSpy = vi.fn();
-    mockOrg();
-    server.use(
-      getPostV2CreateInvitationMockHandler(() => {
-        createSpy();
-        return {
-          id: "inv-1",
-          email: "new@acme.test",
-          is_admin: false,
-          is_billing_manager: false,
-          token: "tok-1",
-          expires_at: new Date("2026-08-01T00:00:00Z"),
-          created_at: new Date("2026-07-01T00:00:00Z"),
-          team_ids: [],
-        };
-      }),
-    );
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Invitations");
-    const emailInput = await screen.findByPlaceholderText(
-      "teammate@example.com",
-    );
-    await userEvent.type(emailInput, "new@acme.test");
-    await userEvent.click(screen.getByRole("button", { name: "Invite" }));
-
-    await waitFor(() => {
-      expect(createSpy).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it("sends the chosen role's flags when the owner invites", async () => {
-    let sentBody: Record<string, unknown> | undefined;
-    mockOrg();
-    server.use(
-      getPostV2CreateInvitationMockHandler(async (info) => {
-        sentBody = (await info.request.json()) as Record<string, unknown>;
-        return {
-          id: "inv-role",
-          email: "new@acme.test",
-          is_admin: true,
-          is_billing_manager: false,
-          token: "tok-role",
-          expires_at: new Date("2026-08-01T00:00:00Z"),
-          created_at: new Date("2026-07-01T00:00:00Z"),
-          team_ids: [],
-        };
-      }),
-    );
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Invitations");
-    await userEvent.type(
-      await screen.findByPlaceholderText("teammate@example.com"),
-      "new@acme.test",
-    );
-    fireEvent.click(screen.getByRole("combobox", { name: "Role" }));
-    fireEvent.click(await screen.findByRole("option", { name: "Admin" }));
-    await userEvent.click(screen.getByRole("button", { name: "Invite" }));
-
-    await waitFor(() => {
-      expect(sentBody).toBeDefined();
-    });
-    expect(sentBody).toMatchObject({
-      email: "new@acme.test",
-      is_admin: true,
-      is_billing_manager: false,
-    });
-  });
-
-  it("tells the owner an admin or billing invitation needs a verified address to accept", async () => {
-    const hint =
-      "They'll need a verified email address to accept. If they can't verify one, invite them as a member and give them the role once they've joined.";
-    mockOrg();
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Invitations");
-    await screen.findByPlaceholderText("teammate@example.com");
-    expect(screen.queryByText(hint)).toBeNull();
-
-    for (const role of ["Admin", "Billing manager", "Admin & billing"]) {
-      fireEvent.click(screen.getByRole("combobox", { name: "Role" }));
-      fireEvent.click(await screen.findByRole("option", { name: role }));
-      expect(await screen.findByText(hint)).toBeDefined();
-      // Read out with the select, not only shown beside it.
-      expect(
-        screen.getByRole("combobox", { name: "Role", description: hint }),
-      ).toBeDefined();
-
-      fireEvent.click(screen.getByRole("combobox", { name: "Role" }));
-      fireEvent.click(await screen.findByRole("option", { name: "Member" }));
-      await waitFor(() => expect(screen.queryByText(hint)).toBeNull());
-    }
-  });
-
-  it("pre-assigns the selected teams when sending an invitation", async () => {
-    let sentTeamIds: string[] | undefined;
-    mockOrg();
-    server.use(
-      getGetV2ListWorkspacesMockHandler([
-        DEFAULT_TEAM,
-        MARKETING_TEAM,
-        ENGINEERING_TEAM,
-      ]),
-      getPostV2CreateInvitationMockHandler(async (info) => {
-        const body = (await info.request.json()) as { team_ids?: string[] };
-        sentTeamIds = body.team_ids;
-        return {
-          id: "inv-2",
-          email: "new@acme.test",
-          is_admin: false,
-          is_billing_manager: false,
-          token: "tok-2",
-          expires_at: new Date("2026-08-01T00:00:00Z"),
-          created_at: new Date("2026-07-01T00:00:00Z"),
-          team_ids: [MARKETING_TEAM.id, ENGINEERING_TEAM.id],
-        };
-      }),
-    );
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Invitations");
-    await userEvent.click(
-      await screen.findByRole("checkbox", { name: "Marketing" }),
-    );
-    await userEvent.click(
-      screen.getByRole("checkbox", { name: "Engineering" }),
-    );
-    await userEvent.type(
-      screen.getByPlaceholderText("teammate@example.com"),
-      "new@acme.test",
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Invite" }));
-
-    await waitFor(() => {
-      expect(sentTeamIds).toBeDefined();
-    });
-    expect(sentTeamIds).toEqual(
-      expect.arrayContaining([MARKETING_TEAM.id, ENGINEERING_TEAM.id]),
-    );
-    expect(sentTeamIds).toHaveLength(2);
-    expect(sentTeamIds).not.toContain(DEFAULT_TEAM.id);
-  });
-
-  it("hides the team selector when the org has only the default team", async () => {
-    let teamsServed = () => {};
-    const teamsAnswered = new Promise<void>((resolve) => {
-      teamsServed = resolve;
-    });
-    mockOrg();
-    server.use(
-      getGetV2ListWorkspacesMockHandler(() => {
-        teamsServed();
-        return [DEFAULT_TEAM];
-      }),
-      // Answer the invitation list only after the team list, so the empty
-      // list showing means the team list has already arrived.
-      getGetV2ListPendingInvitationsMockHandler(async () => {
-        await teamsAnswered;
-        return [];
-      }),
-    );
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Invitations");
-    await screen.findByText("No pending invitations.");
-    // The default team is auto-joined, so with no other teams there is nothing
-    // to pre-assign — the selector must not render.
-    expect(screen.queryByText("Pre-assign to teams")).toBeNull();
-    expect(
-      screen.queryByRole("group", { name: "Pre-assign to teams" }),
-    ).toBeNull();
-  });
-
-  it("spells out assigned team names on a pending invitation", async () => {
-    mockOrg({
-      orgInvitations: [
-        {
-          id: "inv-teams",
-          email: "new@acme.test",
-          is_admin: false,
-          is_billing_manager: false,
-          expires_at: new Date("2026-08-01T00:00:00Z"),
-          created_at: new Date("2026-07-01T00:00:00Z"),
-          team_ids: [MARKETING_TEAM.id, ENGINEERING_TEAM.id],
-        },
-      ],
-    });
-    server.use(
-      getGetV2ListWorkspacesMockHandler([
-        DEFAULT_TEAM,
-        MARKETING_TEAM,
-        ENGINEERING_TEAM,
-      ]),
-    );
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Invitations");
-    const row = await screen.findByTestId("org-invitation-row");
-    expect(await within(row).findByText("Marketing")).toBeDefined();
-    expect(within(row).getByText("Engineering")).toBeDefined();
-    expect(within(row).queryByText(/\+\d+ teams?/)).toBeNull();
-    expect(within(row).getByText(/Expires/).textContent).not.toContain(
-      "Marketing",
-    );
   });
 
   it("lets an invitee accept from their list, and takes them into the organization", async () => {
@@ -516,95 +285,6 @@ describe("OrganizationSettingsPage", () => {
       await screen.findByText("We couldn't load Acme Inc's settings."),
     ).toBeDefined();
     expect(screen.queryByTestId("org-members-section")).toBeNull();
-  });
-
-  it("only shows a loading state on the invitation being revoked", async () => {
-    let releaseRevoke = () => {};
-    const revokeInFlight = new Promise<void>((resolve) => {
-      releaseRevoke = resolve;
-    });
-    mockOrg({
-      orgInvitations: [
-        {
-          id: "inv-1",
-          email: "first@acme.test",
-          is_admin: false,
-          is_billing_manager: false,
-          expires_at: new Date("2026-08-01T00:00:00Z"),
-          created_at: new Date("2026-07-01T00:00:00Z"),
-          team_ids: [],
-        },
-        {
-          id: "inv-2",
-          email: "second@acme.test",
-          is_admin: false,
-          is_billing_manager: false,
-          expires_at: new Date("2026-08-01T00:00:00Z"),
-          created_at: new Date("2026-07-01T00:00:00Z"),
-          team_ids: [],
-        },
-      ],
-    });
-    server.use(
-      getDeleteV2RevokeInvitationMockHandler(async () => {
-        await revokeInFlight;
-        return undefined;
-      }),
-    );
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Invitations");
-    const rows = await screen.findAllByTestId("org-invitation-row");
-    expect(rows).toHaveLength(2);
-
-    await userEvent.click(
-      within(rows[0]).getByRole("button", { name: "Revoke" }),
-    );
-
-    await waitFor(() => {
-      const revoking = within(rows[0]).getByRole("button", {
-        name: "Revoke",
-      }) as HTMLButtonElement;
-      expect(revoking.disabled).toBe(true);
-    });
-    const untouched = within(rows[1]).getByRole("button", {
-      name: "Revoke",
-    }) as HTMLButtonElement;
-    expect(untouched.disabled).toBe(false);
-
-    releaseRevoke();
-    await waitFor(() => {
-      expect(toastSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ variant: "success" }),
-      );
-    });
-  });
-
-  it("removes a member after confirmation", async () => {
-    const removeSpy = vi.fn();
-    mockOrg();
-    server.use(
-      getDeleteV2RemoveMemberFromOrganizationMockHandler(() => {
-        removeSpy();
-        return undefined;
-      }),
-    );
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Members");
-    await screen.findByText("Bob");
-    await userEvent.click(screen.getByRole("button", { name: "Remove Bob" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(
-      within(dialog).getByText(/^Remove Bob \(bob@acme\.test\) from/),
-    ).toBeDefined();
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Remove member" }),
-    );
-
-    await waitFor(() => {
-      expect(removeSpy).toHaveBeenCalledTimes(1);
-    });
   });
 
   it("transfers ownership to a selected member and drops the ex-owner's controls", async () => {
@@ -804,8 +484,7 @@ describe("OrganizationSettingsPage", () => {
     mockOrg({ members: [OWNER_MEMBER] });
     render(<OrganizationSettingsPage />);
 
-    // The Invitations tab needs the caller's role, so the members have loaded.
-    await screen.findByRole("tab", { name: "Invitations" });
+    await screen.findByTestId("org-profile-section");
     expect(screen.queryByTestId("org-danger-zone")).toBeNull();
   });
 
@@ -830,121 +509,6 @@ describe("OrganizationSettingsPage", () => {
     });
   });
 
-  it("shows the owner each member's current role in the dropdown for every flag pair", async () => {
-    mockOrg({
-      members: [
-        OWNER_MEMBER,
-        PLAIN_MEMBER,
-        BILLING_MEMBER,
-        ADMIN_MEMBER,
-        ADMIN_BILLING_MEMBER,
-      ],
-    });
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Members");
-    await screen.findByText("Bob");
-
-    function roleFor(name: string) {
-      return within(
-        screen.getByText(name).closest("li") as HTMLElement,
-      ).getByRole("combobox");
-    }
-
-    expect(roleFor("Bob").textContent?.trim()).toBe("Member");
-    expect(roleFor("Billy").textContent?.trim()).toBe("Billing manager");
-    expect(roleFor("Adam").textContent?.trim()).toBe("Admin");
-    expect(roleFor("Abby").textContent?.trim()).toBe("Admin & billing");
-  });
-
-  it("PATCHes both flags (admin false, billing true) when the role becomes billing manager", async () => {
-    let sentBody: Record<string, unknown> | undefined;
-    mockOrg();
-    server.use(
-      getPatchV2UpdateMemberRoleMockHandler(async (info) => {
-        sentBody = (await info.request.json()) as Record<string, unknown>;
-        return { ...PLAIN_MEMBER, is_billing_manager: true };
-      }),
-    );
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Members");
-    const bobRow = (await screen.findByText("Bob")).closest(
-      "li",
-    ) as HTMLElement;
-    fireEvent.click(
-      within(bobRow).getByRole("combobox", { name: "Role for Bob" }),
-    );
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Billing manager" }),
-    );
-
-    await waitFor(() => {
-      expect(sentBody).toBeDefined();
-    });
-    // Admin and billing are disjoint: switching to billing manager must clear
-    // admin and set billing, sending both flags in one PATCH.
-    expect(sentBody).toEqual({ is_admin: false, is_billing_manager: true });
-    await waitFor(() => {
-      expect(toastSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ variant: "success" }),
-      );
-    });
-  });
-
-  it("PATCHes both flags true when the role becomes admin & billing", async () => {
-    let sentBody: Record<string, unknown> | undefined;
-    mockOrg();
-    server.use(
-      getPatchV2UpdateMemberRoleMockHandler(async (info) => {
-        sentBody = (await info.request.json()) as Record<string, unknown>;
-        return { ...PLAIN_MEMBER, is_admin: true, is_billing_manager: true };
-      }),
-    );
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Members");
-    const bobRow = (await screen.findByText("Bob")).closest(
-      "li",
-    ) as HTMLElement;
-    fireEvent.click(
-      within(bobRow).getByRole("combobox", { name: "Role for Bob" }),
-    );
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Admin & billing" }),
-    );
-
-    await waitFor(() => {
-      expect(sentBody).toEqual({ is_admin: true, is_billing_manager: true });
-    });
-  });
-
-  it("shows a static Owner badge and no role dropdown for the org owner", async () => {
-    mockOrg();
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Members");
-    const section = await screen.findByTestId("org-members-section");
-    const janeRow = (await within(section).findByText(/Jane/)).closest(
-      "li",
-    ) as HTMLElement;
-    expect(within(janeRow).getByText("Owner")).toBeDefined();
-    expect(within(janeRow).queryByRole("combobox")).toBeNull();
-  });
-
-  it("shows a read-only role badge (not a dropdown) to a plain member", async () => {
-    mockOrg({ members: membersViewedAs(PLAIN_MEMBER, [BILLING_MEMBER]) });
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Members");
-    const section = await screen.findByTestId("org-members-section");
-    const billyRow = (await within(section).findByText("Billy")).closest(
-      "li",
-    ) as HTMLElement;
-    expect(within(billyRow).getByText("Billing manager")).toBeDefined();
-    expect(within(billyRow).queryByRole("combobox")).toBeNull();
-  });
-
   it("defaults to the General tab", async () => {
     mockOrg();
     render(<OrganizationSettingsPage />);
@@ -954,7 +518,6 @@ describe("OrganizationSettingsPage", () => {
     expect(screen.getByTestId("org-profile-section")).toBeDefined();
     // Inactive tabs' sections stay unmounted until selected.
     expect(screen.queryByTestId("org-members-section")).toBeNull();
-    expect(screen.queryByTestId("org-invitations-section")).toBeNull();
     expect(screen.queryByTestId("org-team-spend-section")).toBeNull();
   });
 
@@ -966,19 +529,6 @@ describe("OrganizationSettingsPage", () => {
     await goToTab("Members");
 
     expect(await screen.findByTestId("org-members-section")).toBeDefined();
-    expect(screen.queryByTestId("org-invitations-section")).toBeNull();
-  });
-
-  it("reveals the invite form when the Invitations tab is selected", async () => {
-    mockOrg();
-    render(<OrganizationSettingsPage />);
-
-    await screen.findByTestId("org-profile-section");
-    await goToTab("Invitations");
-
-    expect(await screen.findByTestId("org-invitations-section")).toBeDefined();
-    expect(screen.getByPlaceholderText("teammate@example.com")).toBeDefined();
-    expect(screen.queryByTestId("org-members-section")).toBeNull();
   });
 
   it("keeps the invitation banner visible from every tab", async () => {
@@ -987,8 +537,6 @@ describe("OrganizationSettingsPage", () => {
 
     expect(await screen.findByTestId("my-invitations-section")).toBeDefined();
     await goToTab("Members");
-    expect(screen.getByTestId("my-invitations-section")).toBeDefined();
-    await goToTab("Invitations");
     expect(screen.getByTestId("my-invitations-section")).toBeDefined();
     await goToTab("Spend");
     expect(screen.getByTestId("my-invitations-section")).toBeDefined();
@@ -1032,6 +580,13 @@ describe("OrganizationSettingsPage", () => {
     expect(screen.getByTestId("org-teams-section")).toBeDefined();
     mockSearchParams.current = new URLSearchParams({ tab: "members" });
     rerender(<OrganizationSettingsPage />);
+    expect(await screen.findByTestId("org-members-section")).toBeDefined();
+  });
+
+  it("opens Members from an old link to the Invitations tab", async () => {
+    mockOrg();
+    mockSearchParams.current = new URLSearchParams({ tab: "invitations" });
+    render(<OrganizationSettingsPage />);
     expect(await screen.findByTestId("org-members-section")).toBeDefined();
   });
 

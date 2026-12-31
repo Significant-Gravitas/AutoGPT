@@ -8,15 +8,16 @@ import { useState } from "react";
 import { describeFailure } from "../../../../failures";
 import { useSending } from "../../../../useSending";
 import { StaffDialog } from "../../../StaffDialog";
-import { refreshSetups } from "../../helpers";
+import { refreshSetups } from "../../../../refresh";
 import { useStaffToast } from "../../../../useStaffToast";
 
 interface Props {
   setup: PendingCustomerSetup;
+  onCanceled: () => void;
   onClose: () => void;
 }
 
-export function CancelSetupDialog({ setup, onClose }: Props) {
+export function CancelSetupDialog({ setup, onCanceled, onClose }: Props) {
   const { toast } = useStaffToast();
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();
@@ -32,7 +33,7 @@ export function CancelSetupDialog({ setup, onClose }: Props) {
           title: `Canceled the setup for ${setup.email}`,
           variant: "success",
         });
-        onClose();
+        onCanceled();
       } catch (cancelError) {
         setError(
           describeFailure(

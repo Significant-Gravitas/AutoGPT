@@ -15,26 +15,28 @@ const PAGE_SIZE = 50;
 export function useWaitingSetups() {
   const query = useQuery({
     queryKey: [...getGetAdminListWaitingCustomerSetupsQueryKey(), "all"],
-    queryFn: ({ signal }) => loadWaitingSetups(signal),
+    queryFn: async ({ signal }) => (await loadWaitingSetups(signal)).setups,
     staleTime: 0,
   });
 
   return {
     setups: query.data,
+    /** When these came, 0 before the first. */
+    loadedAt: query.dataUpdatedAt,
     isLoading: query.isLoading,
     isError: query.isError,
     retry: () => void query.refetch(),
   };
 }
 
-async function loadWaitingSetups(signal: AbortSignal) {
+/** The waiting setups as they are now, and whether that is every one of them. */
+export async function loadWaitingSetups(signal?: AbortSignal) {
   const loaded = await loadPages(signal);
   // One that left the list meanwhile moved another onto a page read before.
-  const { setups } = loaded.isWhole ? loaded : await loadPages(signal);
-  return setups;
+  return loaded.isWhole ? loaded : loadPages(signal);
 }
 
-async function loadPages(signal: AbortSignal) {
+async function loadPages(signal?: AbortSignal) {
   // By id: a setup saved meanwhile moves the last of a page onto the next.
   const setups = new Map<string, PendingCustomerSetup>();
   const totals = new Set<number>();

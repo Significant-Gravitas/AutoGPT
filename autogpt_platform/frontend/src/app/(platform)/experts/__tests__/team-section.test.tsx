@@ -15,6 +15,7 @@ import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemb
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { useHireTargetStore } from "@/services/experts/hire-target";
 import { type Team, useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
@@ -157,6 +158,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  useHireTargetStore.getState().forget();
   leaveCompany();
   setScreenWidth(COMPUTER);
 });
@@ -276,7 +278,7 @@ describe("One team's experts on the Experts page", () => {
     ).toBeDefined();
   });
 
-  it("says that a team has none, without sending anybody to hire for it", async () => {
+  it("invites whoever may to hire the first one, for that team", async () => {
     experts = {};
     renderPage();
 
@@ -284,8 +286,34 @@ describe("One team's experts on the Experts page", () => {
     expect(
       await within(section).findByText("Design has no experts yet"),
     ).toBeDefined();
-    expect(within(section).queryByText(/hire|create/i)).toBeNull();
+    expect(
+      within(section).getByText("Hire one and everyone in Design will see it."),
+    ).toBeDefined();
+    const hire = within(section).getByRole("link", { name: "Hire expert" });
+    hire.addEventListener("click", (event) => event.preventDefault());
+    await userEvent.click(hire);
+    expect(useHireTargetStore.getState().chosen).toEqual({
+      orgID: "org-acme",
+      ids: ["design"],
+    });
   });
+
+  it.each([
+    ["the person may not hire for", "design", MEMBER],
+    ["nobody can be hired for", "general", MANAGER],
+  ])(
+    "leaves the Marketplace its own start from a team that %s",
+    async (_, shown, may) => {
+      permissions = may;
+      setLastUsedTeam("org-acme", shown);
+      renderPage();
+      await screen.findByRole("region", { name: /experts$/ });
+      await userEvent.click(
+        screen.getAllByRole("link", { name: "Hire expert" })[0],
+      );
+      expect(useHireTargetStore.getState().chosen).toBeNull();
+    },
+  );
 
   it("pauses, then offers to resume", async () => {
     server.use(
@@ -644,9 +672,65 @@ describe("One team's experts on the Experts page", () => {
     ).toBeDefined();
 
     await userEvent.type(search, "xyz");
+    const section = await findSection("Design");
     expect(
-      await screen.findByText("No experts match that search or filter."),
+      await within(section).findByText(
+        "None of Design's experts match that search or filter.",
+      ),
     ).toBeDefined();
+    // The heading stays, without a count.
+    expect(within(section).getByRole("heading").textContent).toBe(
+      "DDesignexperts",
+    );
+    expect(section.textContent).not.toMatch(/\d|sees these/);
+    expect(
+      screen.queryByText("No experts match that search or filter."),
+    ).toBeNull();
+  });
+
+  it("leads to another team while a search finds nobody in this one", async () => {
+    experts.sales = [teamExpert("Zara", { team_id: "sales" })];
+    renderPage();
+    const section = await findSection("Design");
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Search experts" }),
+      "zara",
+    );
+    await within(section).findByText(/^None of Design's experts match/);
+
+    await userEvent.click(
+      within(section).getByRole("button", {
+        name: "Design. Show another team's experts",
+      }),
+    );
+    const list = await screen.findByRole("radiogroup", {
+      name: "Show experts for",
+    });
+    await userEvent.click(within(list).getAllByRole("radio")[1]);
+    const sales = await findSection("Sales");
+    expect(
+      await within(sales).findByRole("article", { name: "Zara" }),
+    ).toBeDefined();
+  });
+
+  it.each([
+    ["Design", "None of Design's experts match that search or filter."],
+    [
+      "Customer onboarding and renewals",
+      "None of this team's experts match that search or filter.",
+    ],
+  ])("says that nobody of %s is paused", async (name, line) => {
+    useOrgTeamStore.setState({ teams: [team("design", name)] });
+    renderPage();
+    const section = await findSection(name);
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Filter experts/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitemradio", { name: "Paused" }),
+    );
+    expect(await within(section).findByText(line)).toBeDefined();
+    expect(within(section).queryByRole("article")).toBeNull();
   });
 
   it("is a row on a phone, and the list of teams a drawer", async () => {

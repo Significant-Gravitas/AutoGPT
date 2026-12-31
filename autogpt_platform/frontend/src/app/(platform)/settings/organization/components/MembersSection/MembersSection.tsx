@@ -1,7 +1,9 @@
 "use client";
 
 import { UserAdd01Icon } from "@hugeicons/core-free-icons";
+import { useId } from "react";
 
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { Button } from "@/components/atoms/Button/Button";
@@ -12,14 +14,17 @@ import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
 import { AloneCard } from "./components/AloneCard";
 import { GroupHeading } from "./components/GroupHeading";
 import { InvitationGroups } from "./components/InvitationGroups";
+import { InvitationPanel } from "./components/InvitationPanel/InvitationPanel";
+import { InviteDialog } from "./components/InviteDialog/InviteDialog";
 import { MemberRow } from "./components/MemberRow";
 import { MembersLine } from "./components/MembersLine";
 import { PlanAction } from "./components/PlanAction";
-import { RemoveMemberDialog } from "./components/RemoveMemberDialog";
-import { memberActions, membersHeading } from "./helpers";
+import { PersonPanel } from "./components/PersonPanel/PersonPanel";
+import { RemoveMemberDialog } from "./components/RemoveMemberDialog/RemoveMemberDialog";
+import { membersHeading } from "./helpers";
 import { canTakeInvitations, isPlanStopped } from "./plan";
-import { useMemberActions } from "./useMemberActions";
 import { useMembersSection } from "./useMembersSection";
+import { useOpened } from "./useOpened";
 
 interface Props {
   org: OrgResponse;
@@ -27,7 +32,6 @@ interface Props {
   currentMember: OrgMemberResponse | null;
   isAdmin: boolean;
   isOwner: boolean;
-  onInvite: () => void;
 }
 
 export function MembersSection({
@@ -36,12 +40,20 @@ export function MembersSection({
   currentMember,
   isAdmin,
   isOwner,
-  onInvite,
 }: Props) {
   const list = useMembersSection({ org, members, currentMember, isAdmin });
-  const actions = useMemberActions(org.id);
+  const panel = useOpened<string>();
+  const invitationPanel = useOpened<InvitationResponse>({
+    isDroppedWhenClosed: true,
+  });
+  const inviting = useOpened<true>({ isDroppedWhenClosed: true });
+  const removal = useOpened<OrgMemberResponse>();
+  const openedMember = members.find((member) => member.user_id === panel.item);
   const { plan } = list;
-  const canInviteNow = canTakeInvitations(plan);
+  const lineID = useId();
+  const doesPlanAllow = canTakeInvitations(plan);
+  // Who is invited already decides what an address gets, so it comes first.
+  const canInviteNow = doesPlanAllow && list.hasInvitations;
   const isAlone =
     members.length === 1 &&
     list.invitedCount === 0 &&
@@ -58,7 +70,7 @@ export function MembersSection({
             {list.isPlanLoading ? (
               <Skeleton className="h-4 w-56" />
             ) : (
-              <Text variant="small" as="div" tone="secondary">
+              <Text id={lineID} variant="small" as="div" tone="secondary">
                 <MembersLine
                   plan={plan}
                   orgName={org.name}
@@ -76,7 +88,8 @@ export function MembersSection({
               size="small"
               leadingIcon={UserAdd01Icon}
               disabled={!canInviteNow}
-              onClick={onInvite}
+              aria-describedby={doesPlanAllow ? undefined : lineID}
+              onClick={() => inviting.open(true)}
             >
               Invite
             </Button>
@@ -110,6 +123,7 @@ export function MembersSection({
         isRetrying={list.isRetryingInvitations}
         onRetry={() => void list.refetchInvitations()}
         showAll={list.isSearching}
+        onOpen={invitationPanel.open}
       />
 
       {list.shownMembers.length > 0 ? (
@@ -122,27 +136,14 @@ export function MembersSection({
             aria-label="Members"
             className="flex flex-col divide-y divide-separator"
           >
-            {list.shownMembers.map((member) => {
-              const isSelf = member.user_id === currentMember?.user_id;
-              return (
-                <MemberRow
-                  key={member.user_id}
-                  member={member}
-                  isSelf={isSelf}
-                  {...memberActions(member, { isSelf, isAdmin, isOwner })}
-                  pendingRole={
-                    actions.pendingRole?.userId === member.user_id
-                      ? actions.pendingRole.role
-                      : null
-                  }
-                  isUpdatingRole={actions.isUpdatingRole}
-                  onRoleChange={(role) =>
-                    actions.handleRoleChange(member, role)
-                  }
-                  onRemove={() => actions.setMemberToRemove(member)}
-                />
-              );
-            })}
+            {list.shownMembers.map((member) => (
+              <MemberRow
+                key={member.user_id}
+                member={member}
+                isSelf={member.user_id === currentMember?.user_id}
+                onOpen={() => panel.open(member.user_id)}
+              />
+            ))}
           </ul>
         </div>
       ) : null}
@@ -156,16 +157,64 @@ export function MembersSection({
       {isAlone && isAdmin && canInviteNow ? (
         <AloneCard
           countsSeats={plan?.state !== "not_required"}
-          onInvite={onInvite}
+          onInvite={() => inviting.open(true)}
         />
       ) : null}
 
-      <RemoveMemberDialog
-        member={actions.memberToRemove}
-        isRemoving={actions.isRemoving}
-        onCancel={() => actions.setMemberToRemove(null)}
-        onConfirm={actions.handleRemoveConfirmed}
-      />
+      {inviting.item ? (
+        <InviteDialog
+          key={`invite-${inviting.key}`}
+          org={org}
+          members={members}
+          invitations={list.invitations}
+          teams={list.teams}
+          plan={plan}
+          isOwner={isOwner}
+          ownerName={list.ownerName}
+          isOpen={inviting.isOpen}
+          onClose={inviting.close}
+        />
+      ) : null}
+      {invitationPanel.item ? (
+        <InvitationPanel
+          key={`invitation-${invitationPanel.key}`}
+          org={org}
+          invitation={invitationPanel.item}
+          teams={list.teams}
+          plan={plan}
+          isOwner={isOwner}
+          ownerName={list.ownerName}
+          isOpen={invitationPanel.isOpen}
+          onClose={invitationPanel.close}
+        />
+      ) : null}
+      {openedMember && currentMember ? (
+        <PersonPanel
+          key={`person-${panel.key}`}
+          org={org}
+          member={openedMember}
+          currentMember={currentMember}
+          ownerName={list.ownerName}
+          plan={plan}
+          isOpen={panel.isOpen}
+          onClose={panel.close}
+          onRemove={() => {
+            panel.close();
+            removal.open(openedMember);
+          }}
+        />
+      ) : null}
+      {removal.item ? (
+        <RemoveMemberDialog
+          key={`removal-${removal.key}`}
+          org={org}
+          member={removal.item}
+          plan={plan}
+          ownerForReader={isOwner ? "you" : list.ownerName}
+          isOpen={removal.isOpen}
+          onClose={removal.close}
+        />
+      ) : null}
     </section>
   );
 }
