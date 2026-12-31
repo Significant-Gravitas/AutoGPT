@@ -78,22 +78,29 @@ export function PlanCard({ notice, onCheckAgain }: Props) {
   );
 }
 
-// The message says the plan and who writes it, so the button waits for both.
+// A shape keeps the button's place until the first answer, good or bad. The
+// button is there from the start and draws itself once it can: mounted only
+// then, it would ask for a failed answer again, and that without end.
 function ContactButton({ notice }: Pick<Props, "notice">) {
   const { organizationId, canRenew } = notice;
+  const [hasAnswer, setHasAnswer] = useState(false);
   const { isLoading: isPlanLoading } = useOrgPlan(organizationId);
   const { isLoading: arePeopleLoading } = useOrgPeople(organizationId);
-  if (isPlanLoading || arePeopleLoading) {
-    return (
-      <Skeleton
-        data-testid="plan-button-loading"
-        className={canRenew ? "h-9 w-52 rounded-pill" : "h-9 w-32 rounded-pill"}
-      />
-    );
-  }
-  return canRenew ? (
-    <EmailAutoGPT organizationID={organizationId} look="card" />
-  ) : (
-    <AskOwner organizationID={organizationId} look="card" />
+  // Only the message to the owner needs to know the members first.
+  const isWaiting = isPlanLoading || (!canRenew && arePeopleLoading);
+  if (!hasAnswer && !isWaiting) setHasAnswer(true);
+  const Contact = canRenew ? EmailAutoGPT : AskOwner;
+  return (
+    <>
+      {hasAnswer ? null : (
+        <Skeleton
+          data-testid="plan-button-loading"
+          className={
+            canRenew ? "h-9 w-52 rounded-pill" : "h-9 w-32 rounded-pill"
+          }
+        />
+      )}
+      <Contact organizationID={organizationId} look="card" />
+    </>
   );
 }
