@@ -24,6 +24,7 @@ export function SpendAndCharges({ orgName, teams, scrollsIntoView }: Props) {
 
   const onlyTeam =
     teams?.length === 1 ? { team: teams[0], person: null } : null;
+  const severalTeams = teams && teams.length > 1 ? teams : undefined;
   const scope = picked ?? onlyTeam;
   const heading = scope
     ? scopeHeading(scope)
@@ -33,7 +34,12 @@ export function SpendAndCharges({ orgName, teams, scrollsIntoView }: Props) {
 
   return (
     <>
-      <SpendCard card={card} orgName={orgName} onShowCharges={setPicked} />
+      <SpendCard
+        card={card}
+        orgName={orgName}
+        managedTeams={severalTeams}
+        onShowCharges={setPicked}
+      />
       <ChargesCard
         key={heading}
         heading={heading}
@@ -41,7 +47,7 @@ export function SpendAndCharges({ orgName, teams, scrollsIntoView }: Props) {
         // Without a day to pick there is nothing to narrow: credits added long
         // ago still show.
         days={card.isNeverUsed ? null : spendDays.days}
-        teams={teams && teams.length > 1 ? teams : undefined}
+        teams={severalTeams}
         scrollsIntoView={scrollsIntoView}
         onShowAll={picked ? () => setPicked(null) : undefined}
         onShowEarlier={spendDays.showEarlier}

@@ -5,8 +5,7 @@ import { useTransactionHistoryCard } from "../../../AutomationCreditsTab/Transac
 
 import type { SpendDays } from "../../../../spend-days";
 import type { ManagedTeam } from "../../helpers";
-import { historyPart, type ChargesScope } from "./charges-scope";
-import type { Transaction } from "../../../AutomationCreditsTab/TransactionHistoryCard/helpers";
+import { historyPart, isInTeams, type ChargesScope } from "./charges-scope";
 
 const FIRST_SHOWN = 5;
 
@@ -89,11 +88,4 @@ export function useChargesCard({ scope, days, teams, scrollsIntoView }: Args) {
     openRelated,
     ...receipts,
   };
-}
-
-// Someone who manages teams is also sent their own work elsewhere. All that
-// others did is in a team they manage.
-function isInTeams(charge: Transaction, teams: ManagedTeam[]) {
-  if (!charge.initiated_by_you) return true;
-  return teams.some((team) => team.id === charge.team_id);
 }

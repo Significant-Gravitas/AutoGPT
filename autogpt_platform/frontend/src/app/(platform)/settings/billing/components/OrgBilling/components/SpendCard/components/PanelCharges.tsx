@@ -11,8 +11,10 @@ import {
   chargeName,
   chargeTime,
 } from "../../ChargesCard/charge-words";
+import type { ManagedTeam } from "../../../helpers";
 import {
   historyPart,
+  isInTeams,
   shownInRows,
   type ChargesScope,
 } from "../../ChargesCard/charges-scope";
@@ -22,13 +24,17 @@ const SHOWN = 4;
 interface Props {
   scope: ChargesScope;
   days: SpendDays;
+  // Someone who manages several teams: those teams' charges alone.
+  teams?: ManagedTeam[];
 }
 
 // The newest charges of the team or the person a panel shows.
-export function PanelCharges({ scope, days }: Props) {
+export function PanelCharges({ scope, days, teams }: Props) {
   const now = new Date(useNowMinute());
   const history = useTransactionHistoryCard(historyPart(scope, days));
-  const charges = history.transactions.slice(0, SHOWN);
+  const charges = history.transactions
+    .filter((charge) => !teams || isInTeams(charge, teams))
+    .slice(0, SHOWN);
   if (!history.isLoading && !history.isError && charges.length === 0)
     return null;
 

@@ -5,7 +5,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 
-import { CHARGES_ID, showCard } from "../../../helpers";
+import { CHARGES_ID, showCard, type ManagedTeam } from "../../../helpers";
 import {
   everyChargeLabel,
   type ChargesScope,
@@ -23,6 +23,7 @@ interface Props {
   orgName: string;
   // The list outside holds people, so a person has no team to go back to.
   startsWithPerson: boolean;
+  teams?: ManagedTeam[];
   onShowCharges: (scope: ChargesScope) => void;
 }
 
@@ -32,6 +33,7 @@ export function SpendPanel({
   card,
   orgName,
   startsWithPerson,
+  teams,
   onShowCharges,
 }: Props) {
   const { opened, openedTeam, isPanelOpen, open, closePanel, spendDays } = card;
@@ -118,6 +120,7 @@ export function SpendPanel({
         key={everyChargeLabel(scope)}
         scope={scope}
         days={spendDays.days}
+        teams={teams}
       />
       <Button
         variant="secondary"

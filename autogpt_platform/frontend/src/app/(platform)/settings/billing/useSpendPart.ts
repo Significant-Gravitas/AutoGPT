@@ -1,5 +1,4 @@
 import { startOfMonth } from "date-fns";
-import { useState } from "react";
 
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
@@ -23,12 +22,9 @@ export function useSpendPart({ plan, isPlanLoading }: Args) {
     enabled: seesTeams || (hasNoPlan && !hasRows(month.data)),
   });
 
-  // Known once, it stays known, also when a month that failed answers after all
-  // and only then asks for all the days: the cards mustn't give way to waiting.
-  const [wasKnown, setWasKnown] = useState(false);
-  const isKnown =
-    month.isFetched && (!seesTeams || ever.isFetched || ever.failureCount > 0);
-  if (isKnown && !wasKnown) setWasKnown(true);
+  // The two are read apart, so the month can hold a team's first use before the
+  // spend of all days does.
+  const everOrMonth = hasRows(ever.data) ? ever.data : month.data;
 
   function state() {
     if (hasRows(month.data) || hasRows(ever.data)) return "shown";
@@ -42,9 +38,11 @@ export function useSpendPart({ plan, isPlanLoading }: Args) {
     // As much of the month's spend as the server gives this reader.
     month: month.data,
     seesTeams,
-    // Every team that ever used something, which the month can't say.
-    ever: ever.data,
-    isScopeKnown: isKnown || wasKnown,
+    // Every team that ever used something, which the month alone can't say.
+    ever: ever.data && everOrMonth,
+    isScopeKnown:
+      month.isFetched &&
+      (!seesTeams || ever.isFetched || ever.failureCount > 0),
     state: state(),
     retry: () => void ever.refetch(),
   } as const;

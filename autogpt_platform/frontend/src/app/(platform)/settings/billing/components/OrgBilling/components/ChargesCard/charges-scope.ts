@@ -2,6 +2,8 @@ import type { SpendDays } from "../../../../spend-days";
 import { asQueryDate } from "../../../../org-dates";
 import type { HistoryPart } from "../../../AutomationCreditsTab/TransactionHistoryCard/useTransactionHistoryCard";
 import { firstName } from "../../../PlanContact/message";
+import type { Transaction } from "../../../AutomationCreditsTab/TransactionHistoryCard/helpers";
+import type { ManagedTeam } from "../../helpers";
 
 // The team or the person a list of charges is narrowed to. A team without an
 // id is the organization's own work.
@@ -49,4 +51,11 @@ export function shownInRows(scope: ChargesScope | null) {
     person: !scope?.person,
     team: !scope?.team || Boolean(scope.person),
   };
+}
+
+// Someone who manages teams is also sent their own work elsewhere. All that
+// others did is in a team they manage.
+export function isInTeams(charge: Transaction, teams: ManagedTeam[]) {
+  if (!charge.initiated_by_you) return true;
+  return teams.some((team) => team.id === charge.team_id);
 }
