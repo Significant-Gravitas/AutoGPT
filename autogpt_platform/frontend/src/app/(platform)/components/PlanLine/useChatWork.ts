@@ -5,8 +5,7 @@ import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 import {
   isLinkedAccount,
-  isSelectable,
-  matchesSelection,
+  nextChatConnection,
 } from "../../copilot/components/ChatInput/components/ConnectionPicker/helpers";
 import { useCopilotUIStore } from "../../copilot/store";
 
@@ -32,14 +31,11 @@ export function useChatWork(
     },
   });
 
-  const choosable = data?.offers.filter(isSelectable);
-  const next =
-    choosable?.find((offer) => matchesSelection(offer, picked)) ??
-    choosable?.find((offer) => offer.is_default) ??
-    choosable?.[0];
+  const next = nextChatConnection(data?.offers, picked);
   const isOwn = next !== undefined && isLinkedAccount(next);
-  // With the plan missing, the person's connection decides. Which one it would
-  // run on isn't known yet, or can't be read: nothing is off.
+  // With the plan missing, the person's connection decides. While it isn't known,
+  // or can't be read, chats stay on: the server refuses one if it has to. The
+  // plan's line goes by this answer too, so the two never disagree.
   const isOff = !isMissing || (data !== undefined && !isOwn);
 
   return {

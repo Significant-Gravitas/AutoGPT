@@ -32,6 +32,20 @@ export function isSelectable(offer: AIConnectionOffer): boolean {
   );
 }
 
+/** What a new chat runs on: the person's own pick while it can run, else what
+ *  the server marks as the default. */
+export function nextChatConnection(
+  offers: AIConnectionOffer[] | undefined,
+  picked: CopilotLlmAuthSelection | null,
+): AIConnectionOffer | undefined {
+  const choosable = (offers ?? []).filter(isSelectable);
+  return (
+    choosable.find((offer) => matchesSelection(offer, picked)) ??
+    choosable.find((offer) => offer.is_default) ??
+    choosable[0]
+  );
+}
+
 /**
  * Every offer worth showing, selectable or not.
  *
