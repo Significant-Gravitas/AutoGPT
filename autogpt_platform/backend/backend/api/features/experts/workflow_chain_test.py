@@ -6,11 +6,13 @@ from backend.api.features.experts.workflow_chain import (
     CHAIN_LENGTH,
     build_workflow_chain,
     integration_providers,
+    integration_scopes,
 )
 
 AGENT_INPUT_BLOCK = "c0a8e994-ebf1-4a9c-a4d8-89d09c86741b"
 AGENT_OUTPUT_BLOCK = "363ae599-353e-4804-937e-b2ee3cef3da4"
 GMAIL_READ_BLOCK = "25310c70-b89b-43ba-b25c-4dfa7e2a481c"
+GMAIL_SEND_BLOCK = "6c27abc2-e51d-499e-a85f-5a0041ba94f0"
 AI_TEXT_GENERATOR_BLOCK = "1f292d4a-41a4-4977-9684-7c8d560b9f91"
 # Four blocks whose providers a user must connect themselves — the platform
 # holds credentials for neither of these, unlike Gmail's google above.
@@ -92,3 +94,22 @@ def test_integration_providers_ignores_non_credentialed_steps():
     ]
 
     assert integration_providers(nodes) == ["airtable"]
+
+
+def test_integration_scopes_holds_what_every_step_needs():
+    scopes = integration_scopes(
+        [
+            _node(GMAIL_READ_BLOCK),
+            _node(GMAIL_SEND_BLOCK),
+            _node(AIRTABLE_BLOCK),
+            _node(AGENT_MAIL_BLOCK),
+            _node("not-a-block"),
+        ]
+    )
+
+    assert scopes["google"] == [
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.send",
+    ]
+    # Any connection to it will do.
+    assert "agent_mail" not in scopes

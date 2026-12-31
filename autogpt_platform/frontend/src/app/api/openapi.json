@@ -12878,6 +12878,56 @@
         }
       }
     },
+    "/api/integrations/shared-credentials/sign-in-scopes": {
+      "get": {
+        "tags": ["v1", "integrations"],
+        "summary": "List Shared Sign In Scopes",
+        "description": "What a sign-in made for a team, or for the organization, should ask each\nservice for. Only for people who may add connections there.",
+        "operationId": "getV1List shared sign in scopes",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 128 },
+                { "type": "null" }
+              ],
+              "description": "The team the sign-in is for; left out for the organization",
+              "title": "Team Id"
+            },
+            "description": "The team the sign-in is for; left out for the organization"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/SignInScopes" },
+                  "title": "Response Getv1List Shared Sign In Scopes"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/integrations/shared-credentials/{cred_id}": {
       "delete": {
         "tags": ["v1", "integrations"],
@@ -35550,6 +35600,15 @@
             "items": { "type": "string" },
             "type": "array",
             "title": "Integration Providers"
+          },
+          "integration_scopes": {
+            "additionalProperties": {
+              "items": { "type": "string" },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Integration Scopes",
+            "description": "By provider, what a sign-in there has to allow for every step of the workflow. A provider is left out when any connection to it will do."
           }
         },
         "type": "object",
@@ -47342,6 +47401,25 @@
         "type": "object",
         "required": ["result"],
         "title": "SignInConnectionResponse"
+      },
+      "SignInScopes": {
+        "properties": {
+          "provider": { "type": "string", "title": "Provider" },
+          "scopes": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Scopes",
+            "description": "What to ask the service for, its default scopes included."
+          },
+          "needed": {
+            "type": "boolean",
+            "title": "Needed",
+            "description": "Workflows that may use the connection sign in to the service, and `scopes` is what they need. False: none does, and `scopes` is everything our steps can use."
+          }
+        },
+        "type": "object",
+        "required": ["provider", "scopes", "needed"],
+        "title": "SignInScopes"
       },
       "SkillLearningDetail": {
         "properties": {

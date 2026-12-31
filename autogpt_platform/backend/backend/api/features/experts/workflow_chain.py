@@ -7,6 +7,7 @@ from backend.api.features.experts.models import (
     ExpertWorkflowChainItem,
     ExpertWorkflowChainKind,
 )
+from backend.api.features.integrations.sign_in_scopes import scopes_of_steps
 from backend.blocks import get_block
 from backend.blocks._base import AnyBlockSchema, BlockType
 from backend.integrations.providers import ProviderName
@@ -68,6 +69,14 @@ def integration_providers(
         if key is not None and key[0] == "integration" and key[1]:
             providers.add(key[1])
     return sorted(providers)
+
+
+def integration_scopes(
+    nodes: Sequence[prisma.models.AgentNode],
+) -> dict[str, list[str]]:
+    """By integration, every scope the graph's steps need of a sign-in there."""
+    scopes = scopes_of_steps(node.agentBlockId for node in nodes)
+    return {provider: sorted(scopes[provider]) for provider in sorted(scopes)}
 
 
 def _rank(item: tuple[ChainKey, int]) -> tuple[int, str, str]:
