@@ -128,7 +128,7 @@ export function describeRow(team: TeamResponse, orgName: string) {
   return purpose || (team.is_default ? generalPurpose(orgName) : "");
 }
 
-/** Who can start a team, by first name: "Nicholas, Elena or Jonas", and no
+/** Who can start a team, by first name: "Nina, Elena or Jonas", and no
  *  more than four of them. */
 export function whoCanStart(members: OrgMemberResponse[]) {
   const names = members
