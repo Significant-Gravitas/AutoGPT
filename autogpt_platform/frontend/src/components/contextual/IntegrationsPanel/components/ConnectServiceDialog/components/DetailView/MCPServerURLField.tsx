@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Input } from "@/components/atoms/Input/Input";
 import { Select } from "@/components/atoms/Select/Select";
+import { Text } from "@/components/atoms/Text/Text";
 import { noPasswordManager } from "./helpers";
 
 interface Props {
@@ -20,7 +21,8 @@ export function MCPServerURLField({
 }: Props) {
   const [customSelected, setCustomSelected] = useState(false);
   const matched = options.find((option) => option.url === serverURL);
-  const selection = customSelected ? "custom" : (matched?.url ?? "");
+  const isCustom = customSelected || Boolean(serverURL && !matched);
+  const selection = isCustom ? "custom" : (matched?.url ?? "");
 
   function selectURL(value: string) {
     setCustomSelected(value === "custom");
@@ -50,6 +52,11 @@ export function MCPServerURLField({
             { label: "Custom URL", value: "custom" },
           ]}
         />
+      )}
+      {!readOnly && (options.length === 0 || isCustom) && (
+        <Text variant="body" tone="secondary">
+          Enter the server URL from the service&apos;s setup instructions.
+        </Text>
       )}
       <Input
         id="mcp-server-url"
