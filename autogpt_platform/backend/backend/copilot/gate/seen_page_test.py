@@ -25,7 +25,10 @@ _NAME = Control(role="textbox", label="Name")
 @pytest.fixture
 def redis():
     store = _Redis()
-    with patch.object(seen_page, "get_redis_async", AsyncMock(return_value=store)):
+    with (
+        patch.object(seen_page, "get_redis_async", AsyncMock(return_value=store)),
+        patch.dict(seen_page._not_noted, clear=True),
+    ):
         yield store
 
 
@@ -152,6 +155,16 @@ async def test_where_nobody_looked_again_a_thing_keeps_its_name_and_number(redis
     page = await _page()
     assert (page.url, page.focus) == ("https://pay.test/", None)
     assert page.controls["e2"] == _NAME
+
+
+async def test_typing_counts_before_it_is_noted(redis):
+    """A stop in the middle of the write leaves the older page."""
+    await seen_page.keep("chat:1", _SHOP, _REFS)
+    with patch.object(redis, "pipeline", side_effect=asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError):
+            await seen_page.keep("chat:1", _SHOP, _REFS, typed_at=(_SHOP,))
+
+    assert (await _page()).holds_typed_text
 
 
 async def test_a_page_that_cannot_be_kept_leaves_no_older_one(redis):

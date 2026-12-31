@@ -136,7 +136,8 @@ async def last(key: str) -> SeenPage | None:
     except Exception:
         logger.warning(f"Gate could not read the page of {key}", exc_info=True)
         return None
-    return page.model_copy(update={"typed_on": frozenset(typed_on)})
+    known = frozenset(typed_on) | _not_noted.get(key, set())
+    return page.model_copy(update={"typed_on": known})
 
 
 def _controls(refs: dict[str, Any]) -> dict[str, Control]:
