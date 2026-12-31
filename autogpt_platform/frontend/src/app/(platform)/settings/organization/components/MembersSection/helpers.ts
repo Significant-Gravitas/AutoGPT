@@ -49,6 +49,24 @@ export function memberRoleLabel(member: OrgMemberResponse) {
   return member.is_owner ? "Owner" : roleLabel(flagsToRole(member));
 }
 
+// The line of a removal's list about the invitations somebody sent. Only for
+// those who have some; for an admin also while that isn't known.
+export function sentInvitationsLine(
+  sender: OrgMemberResponse,
+  they: string,
+  waiting: InvitationResponse[] | null,
+) {
+  if (!waiting)
+    return sender.is_admin
+      ? `Any invitations ${they} sent that nobody has accepted`
+      : null;
+  return waiting.some(
+    (invitation) => invitation.invited_by_user_id === sender.user_id,
+  )
+    ? `Invitations ${they} sent that nobody has accepted`
+    : null;
+}
+
 const ROLE_ORDER: OrgRole[] = [
   "admin_billing",
   "admin",

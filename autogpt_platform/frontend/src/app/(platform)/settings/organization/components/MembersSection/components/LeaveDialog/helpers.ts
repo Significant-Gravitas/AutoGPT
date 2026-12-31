@@ -8,10 +8,16 @@ import {
   UserLock01Icon,
 } from "@hugeicons/core-free-icons";
 
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 
 import { flagsToRole } from "../../../../roleAccess";
-import { anyOfNames, firstName, sortMembers } from "../../helpers";
+import {
+  anyOfNames,
+  firstName,
+  sentInvitationsLine,
+  sortMembers,
+} from "../../helpers";
 import type { Outcome } from "../Outcomes";
 
 const NAMED_ADMINS = 3;
@@ -45,14 +51,13 @@ export function whoCanRemove(
 export function leavingOutcomes(
   leaver: OrgMemberResponse,
   orgName: string,
+  waiting: InvitationResponse[] | null,
 ): Outcome[] {
   const deleted = { fate: "deleted", badge: "Deleted" } as const;
-  const invitations: Outcome = {
-    icon: Mail01Icon,
-    title: "Any invitations you sent that nobody has accepted",
-    detail: "Taken back",
-    ...deleted,
-  };
+  const sentLine = sentInvitationsLine(leaver, "you", waiting);
+  const invitations: Outcome[] = sentLine
+    ? [{ icon: Mail01Icon, title: sentLine, detail: "Taken back", ...deleted }]
+    : [];
   return [
     {
       icon: BubbleChatIcon,
@@ -71,7 +76,7 @@ export function leavingOutcomes(
       detail: "Anything built on the keys stops working.",
       ...deleted,
     },
-    ...(leaver.is_admin ? [invitations] : []),
+    ...invitations,
     {
       icon: UserLock01Icon,
       title: "Workflows only you can open",

@@ -1,5 +1,6 @@
 "use client";
 
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -24,6 +25,8 @@ interface Props {
   org: OrgResponse;
   member: OrgMemberResponse;
   plan: OrgPlanResponse | undefined;
+  // Those nobody has accepted yet. Null while they aren't known.
+  waiting: InvitationResponse[] | null;
   // "you" for the owner, whose first name an admin reads.
   ownerForReader: string;
   isOpen: boolean;
@@ -34,6 +37,7 @@ export function RemoveMemberDialog({
   org,
   member,
   plan,
+  waiting,
   ownerForReader,
   isOpen,
   onClose,
@@ -41,7 +45,7 @@ export function RemoveMemberDialog({
   const { isRemoving, refusal, teamsToHandOver, handleRemove } =
     useRemoveMemberDialog({ org, member, onRemoved: onClose });
   const { They, them, verb } = wordsFor(member);
-  const countsSeats = seatCount(plan) !== null;
+  const seats = seatCount(plan);
 
   return (
     <Dialog
@@ -73,9 +77,11 @@ export function RemoveMemberDialog({
               {They} {verb("loses", "lose")} access to {org.name} right away.
               This can&apos;t be undone.
             </Text>
-            <Outcomes outcomes={removalOutcomes(member, ownerForReader)} />
+            <Outcomes
+              outcomes={removalOutcomes(member, ownerForReader, waiting)}
+            />
             <Text variant="small" tone="muted">
-              {countsSeats ? `${seatsFreed(member)} ` : null}
+              {seats ? `${seatsFreed(member, seats, waiting)} ` : null}
               {They} {verb("keeps", "keep")} their own AutoGPT account and{" "}
               {verb("isn't", "aren't")} told by email.
             </Text>

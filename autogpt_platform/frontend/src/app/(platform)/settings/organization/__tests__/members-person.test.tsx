@@ -4,6 +4,7 @@ import {
   getGetV2ListWorkspacesMockHandler,
   getPatchV2UpdateMemberRoleMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { server } from "@/mocks/mock-server";
 import {
@@ -253,8 +254,8 @@ describe("The owner opens a person", () => {
       "Workflows other people here useHanded to you or a teammateKept",
     ]);
     expect(
-      dialog.getByText(
-        "This frees their seat. They keep their own AutoGPT account and aren't told by email.",
+      await dialog.findByText(
+        /^This frees a seat: \d+ of \d+ will be taken\. They keep their own AutoGPT account and aren't told by email\.$/,
       ),
     ).toBeDefined();
     expect(dialog.getByRole("button", { name: "Keep them" })).toBeDefined();
@@ -444,8 +445,8 @@ describe("Removing someone", () => {
       "Workflows other people here useHanded to you or a teammateKept",
     ]);
     expect(
-      dialog.getByText(
-        "This frees Bob's seat. Bob keeps their own AutoGPT account and isn't told by email.",
+      await dialog.findByText(
+        "This frees a seat: 13 of 15 will be taken. Bob keeps their own AutoGPT account and isn't told by email.",
       ),
     ).toBeDefined();
 
@@ -464,11 +465,76 @@ describe("Removing someone", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("says that an admin's open invitations are taken back, uncounted", async () => {
+  const IN_DAYS = (days: number) => new Date(Date.now() + days * 86_400_000);
+
+  function sent(email: string, by: string, days = 3): InvitationResponse {
+    return {
+      id: `invite-${email}`,
+      email,
+      is_admin: false,
+      is_billing_manager: false,
+      team_ids: [],
+      created_at: IN_DAYS(-4),
+      expires_at: IN_DAYS(days),
+      invited_by_user_id: by,
+    };
+  }
+
+  it.each([
+    ["Adam", ADMIN_MEMBER, true],
+    ["Bob", PLAIN_MEMBER, false],
+  ])(
+    "counts the seats that %s's open invitations give back",
+    async (name, member, isAdmin) => {
+      mockOrg({
+        members: [OWNER_MEMBER, { ...member, is_admin: isAdmin }],
+        plan: { ...TEAM_PLAN, seats: 15, seats_in_use: 14 },
+        orgInvitations: [
+          sent("one@acme.test", member.user_id),
+          sent("two@acme.test", member.user_id),
+          sent("gone@acme.test", member.user_id, -1),
+          sent(member.email.toUpperCase(), member.user_id),
+          sent("other@acme.test", OWNER_MEMBER.user_id),
+        ],
+      });
+      render(<OrganizationSettingsPage />);
+      const dialog = await askToRemove(name);
+
+      expect(
+        await dialog.findByText(
+          `This frees 4 seats: 10 of 15 will be taken. ${name} keeps their own AutoGPT account and isn't told by email.`,
+        ),
+      ).toBeDefined();
+      expect(
+        dialog.getByText(`Invitations ${name} sent that nobody has accepted`),
+      ).toBeDefined();
+    },
+  );
+
+  it("counts an invitation to the person's own address, without a line for it", async () => {
+    mockOrg({
+      members: [OWNER_MEMBER, ADMIN_MEMBER],
+      plan: { ...TEAM_PLAN, seats: 15, seats_in_use: 14 },
+      orgInvitations: [sent(ADMIN_MEMBER.email, OWNER_MEMBER.user_id)],
+    });
+    render(<OrganizationSettingsPage />);
+    const dialog = await askToRemove("Adam");
+    expect(
+      await dialog.findByText(/^This frees 2 seats: 12 of 15 will be taken\./),
+    ).toBeDefined();
+    expect(dialog.queryByText(/nvitations Adam sent/)).toBeNull();
+  });
+
+  it("names no number while the invitations aren't known", async () => {
     mockOrg({
       members: [OWNER_MEMBER, ADMIN_MEMBER],
       plan: { ...TEAM_PLAN, seats: 15, seats_in_use: 14 },
     });
+    server.use(
+      http.get("*/api/orgs/:orgId/invitations", () =>
+        HttpResponse.json({ detail: "Down" }, { status: 400 }),
+      ),
+    );
     render(<OrganizationSettingsPage />);
     const dialog = await askToRemove("Adam");
 
@@ -476,7 +542,7 @@ describe("Removing someone", () => {
       dialog.getByText("Any invitations Adam sent that nobody has accepted"),
     ).toBeDefined();
     expect(
-      dialog.getByText(
+      await dialog.findByText(
         "This frees Adam's seat, and one more for each invitation taken back. Adam keeps their own AutoGPT account and isn't told by email.",
       ),
     ).toBeDefined();
