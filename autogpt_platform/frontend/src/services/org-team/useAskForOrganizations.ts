@@ -1,4 +1,4 @@
-import { refreshFlags } from "./scoped-queries";
+import { refreshHangingFlags } from "./scoped-queries";
 import { useOrgTeamStore } from "./store";
 
 /** Asks again for what a page of an organization needs first: whether
@@ -7,7 +7,7 @@ export function useAskForOrganizations() {
   const retryLookup = useOrgTeamStore((state) => state.retryLookup);
 
   return function askAgain() {
-    void refreshFlags();
+    void refreshHangingFlags();
     retryLookup();
   };
 }

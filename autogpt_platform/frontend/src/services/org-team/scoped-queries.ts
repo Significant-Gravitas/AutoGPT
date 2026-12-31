@@ -70,3 +70,13 @@ export function refreshFlags() {
       });
   });
 }
+
+/**
+ * `refreshFlags`, for somebody who presses "Try Again": a request that still
+ * hangs gives way to a new one. Without this it would be waited for again, as
+ * React Query joins a first request that is out. The last answer stands.
+ */
+export async function refreshHangingFlags() {
+  await getQueryClient().cancelQueries(FLAG_QUERIES);
+  return refreshFlags();
+}

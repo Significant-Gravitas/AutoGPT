@@ -1,6 +1,14 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { Toaster } from "@/components/molecules/Toast/toaster";
@@ -153,6 +161,32 @@ describe.each(PAGES)(
     });
   },
 );
+
+it("asks anew with another try while the first request still hangs", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const user = userEvent.setup({
+    advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+  });
+  let flagReads = 0;
+  let letGo = () => {};
+  const hanging = new Promise<void>((resolve) => (letGo = resolve));
+  onTestFinished(() => letGo());
+  server.use(
+    http.get("*/api/feature-flags", async () => {
+      flagReads += 1;
+      if (flagReads === 1) await hanging;
+      return flagsAnswer(false);
+    }),
+  );
+  open(AllTeamsPage);
+  await act(() => vi.advanceTimersByTimeAsync(6_000));
+  expect(await screen.findByText(NOT_LOADED)).toBeDefined();
+  expect(flagReads).toBe(1);
+
+  await user.click(screen.getByRole("button", { name: "Try Again" }));
+  expect(await screen.findByText(TEAMS)).toBeDefined();
+  expect(flagReads).toBe(2);
+});
 
 it.each([
   ["All teams", AllTeamsPage],
