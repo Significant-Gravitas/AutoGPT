@@ -5739,7 +5739,6 @@
       "create_gaia_skill",
       "create_gaia_task",
       "create_help_center",
-      "create_help_center_article",
       "create_holiday_hours",
       "create_http_integration",
       "create_macro",
@@ -5772,7 +5771,6 @@
       "restore_macros",
       "save_simulation_plan_draft",
       "set_gaia_skill_enabled",
-      "set_help_center_article_status",
       "set_product_custom_info",
       "set_routine_enabled",
       "set_snippet_status",
@@ -5828,6 +5826,7 @@
       "compare_ai_agent_previews_with_live_actions",
       "continue_ai_agent_preview_with_live_actions",
       "convert_to_advanced_view",
+      "create_help_center_article",
       "create_message",
       "create_ticket",
       "create_user",
@@ -5853,6 +5852,7 @@
       "publish_skill",
       "reply_and_close",
       "run_simulations",
+      "set_help_center_article_status",
       "start_ai_agent_trial",
       "trigger_routine",
       "update_help_center_extra_html",
@@ -5954,14 +5954,14 @@
       "search_resource"
     ],
     "external": [
-      "create_resource",
       "productive_domain",
-      "read_file_from_url",
-      "update_resource"
+      "read_file_from_url"
     ],
     "irreversible": [
+      "create_resource",
       "delete_resource",
-      "perform_action"
+      "perform_action",
+      "update_resource"
     ]
   },
   "mcp_qwilr": {
