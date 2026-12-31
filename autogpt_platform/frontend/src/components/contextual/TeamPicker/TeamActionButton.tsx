@@ -86,7 +86,7 @@ export function TeamActionButton({
         }
         menuAriaLabel="Change the team"
         className="w-full min-w-0"
-        menu={(caret) => (
+        renderMenu={(caret) => (
           <TeamMenu
             title={words.title}
             teams={teams}
