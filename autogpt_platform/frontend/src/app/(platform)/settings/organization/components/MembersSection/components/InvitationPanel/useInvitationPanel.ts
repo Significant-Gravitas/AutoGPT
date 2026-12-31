@@ -12,6 +12,10 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import {
+  hourlyLimitReached,
+  INVITATIONS_PER_HOUR,
+} from "@/services/org-team/invitation-words";
 
 import { refreshPeople } from "../../../../refreshPeople";
 import { isExpired } from "../../helpers";
@@ -94,7 +98,7 @@ function errorText(error: unknown) {
 function resendRefusal(error: unknown, orgName: string) {
   if (!(error instanceof ApiError) || error.status !== 429)
     return errorText(error);
-  return error.message.includes("(60 requests")
-    ? `${orgName} has sent 60 invitations this hour. Try again later.`
+  return error.message.includes(`(${INVITATIONS_PER_HOUR} requests`)
+    ? hourlyLimitReached(orgName)
     : "Sent 3 times in the last hour. Try again later.";
 }

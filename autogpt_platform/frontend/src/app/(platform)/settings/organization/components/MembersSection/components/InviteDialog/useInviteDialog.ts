@@ -14,6 +14,8 @@ import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 import { refreshPeople } from "../../../../refreshPeople";
+import { hourlyLimitReached } from "@/services/org-team/invitation-words";
+
 import { roleToFlags, type OrgRole } from "../../../../roleAccess";
 import { sentInvitation } from "../../invitationLink";
 import { seatCount } from "../../plan";
@@ -114,7 +116,7 @@ export function useInviteDialog({
         return {
           kind: "refused",
           isForAll: true,
-          reason: `Not sent. ${org.name} has sent 60 invitations this hour. Try again later.`,
+          reason: `Not sent. ${hourlyLimitReached(org.name)}`,
         };
       return failed(error instanceof Error ? error.message : "");
     }

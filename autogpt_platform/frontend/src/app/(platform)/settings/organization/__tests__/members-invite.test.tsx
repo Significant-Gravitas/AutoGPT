@@ -404,13 +404,15 @@ describe("Role and teams", () => {
     const requests = serveInvitations();
     const dialog = await openInvite();
     await userEvent.type(field(dialog), "hana@acme.test ");
-    await userEvent.click(dialog.getByRole("button", { name: /Choose teams/ }));
+    await userEvent.click(
+      dialog.getByRole("button", { name: /^Choose teams/ }),
+    );
 
     await screen.findByRole("dialog", { name: "Choose teams" });
     await userEvent.click(dialog.getByRole("checkbox", { name: /^Team 3/ }));
     await userEvent.click(dialog.getByRole("button", { name: "Done" }));
     expect(
-      dialog.getByRole("button", { name: /Choose teams\s*Team 3/ }),
+      dialog.getByRole("button", { name: /^Choose teams\s*Team 3$/ }),
     ).toBeDefined();
     expect(answers(dialog)).toHaveLength(1);
 
@@ -506,19 +508,25 @@ describe("Sending", () => {
     const dialog = await openInvite();
     await userEvent.type(
       field(dialog),
-      "hana@acme.test ravi@acme.test lin@acme.test omar@acme.test bob@acme.test ",
+      "hana@acme.test ravi@acme.test lin@acme.test omar@acme.test zoe@acme.test bob@acme.test ",
     );
     await userEvent.click(
       dialog.getByRole("button", { name: "Send 3 invitations" }),
     );
-    await screen.findByRole("dialog", { name: "2 sent, 2 not sent" });
+    await screen.findByRole("dialog", { name: "2 sent, 3 not sent" });
     expect(results(dialog)).toEqual([
       "hana@acme.testEmailed. They have until Tue, Dec 29.Copy link",
       "ravi@acme.testNot emailed. Send them the link yourself.Copy link",
       "lin@acme.testNot sent. Invitation target changed; retryTry again",
       "omar@acme.testNot sent. No seat is free.Ask for more seats",
+      "zoe@acme.testNot sent. No seat is free.Ask for more seats",
       "bob@acme.testNot needed. Bob is already a member.",
     ]);
+    expect(
+      dialog
+        .getAllByRole("link", { name: "Ask for more seats" })
+        .map((link) => link.getAttribute("href")),
+    ).toEqual(Array(2).fill("/settings/billing?email=seats&count=2"));
     expect(
       dialog.getByText(
         "A link is shown only here. Later, sending an invitation again makes a new link and the old one stops working.",
@@ -527,7 +535,7 @@ describe("Sending", () => {
 
     isDown = false;
     await userEvent.click(dialog.getByRole("button", { name: "Try again" }));
-    await screen.findByRole("dialog", { name: "3 sent, 1 not sent" });
+    await screen.findByRole("dialog", { name: "3 sent, 2 not sent" });
     expect(
       requests.filter(
         (r) => typeof r !== "string" && r.email === "hana@acme.test",
