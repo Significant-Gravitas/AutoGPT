@@ -362,7 +362,8 @@ async def test_a_local_pc_chat_refuses_a_picked_xai_key(world: _World) -> None:
 @pytest.mark.parametrize(
     "others, expected",
     [
-        ([("microsoft_365_copilot", "cred-m365")], "microsoft_365_copilot"),
+        ([("codex", "cred-codex")], "codex"),
+        ([("microsoft_365_copilot", "cred-m365")], None),
         ([], None),
     ],
 )

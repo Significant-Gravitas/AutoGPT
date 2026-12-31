@@ -126,11 +126,12 @@ async def prepare_new_chat(
 
 async def _local_pc_route(user_id: str) -> ChatRoute:
     """What a Local PC chat runs on when the saved default is an xAI key: the
-    connection the user would have had without it."""
+    connection the user would have had without it, among those that can reach
+    the computer."""
     others = [
         transport
         for transport in await get_chat_transports(user_id)
-        if transport.auth_provider != "xai"
+        if transport.auth_provider not in ("xai", "microsoft_365_copilot")
     ]
     fallback = automatic_default(others)
     if fallback is None:
