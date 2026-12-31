@@ -1,7 +1,6 @@
 import type { InvitationCreateResponse } from "@/app/api/__generated__/models/invitationCreateResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
-
-import { formatDay } from "./helpers";
+import { formatOpenUntil } from "@/services/org-team/invitation-words";
 
 // What sending an invitation gives back. The link is kept only while its
 // dialog is open: it lets its holder answer for the address.
@@ -22,7 +21,7 @@ export function sentInvitation(
     link:
       response.join_url ??
       `${window.location.origin}/org/invite/${response.token}`,
-    until: formatDay(response.expires_at),
+    until: formatOpenUntil(response.expires_at),
     isEmailed: response.email_sent ?? false,
   };
 }
@@ -46,7 +45,7 @@ export async function copyLink(link: string) {
 export async function shareLink(sent: SentInvitation, orgName: string) {
   try {
     await navigator.share({
-      text: `Your invitation to ${orgName} on AutoGPT. It is open until ${sent.until}.`,
+      text: `Your invitation to ${orgName} on AutoGPT. It is open until ${sent.until.replaceAll("\u00a0", " ")}.`,
       url: sent.link,
     });
     return true;

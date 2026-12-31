@@ -5,7 +5,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
-import { firstName } from "../../../helpers";
+import { nameOnButton } from "../../../helpers";
 import { mailAddressHref } from "../../../mail";
 import { whatTheyDo } from "../helpers";
 
@@ -37,7 +37,7 @@ export function ContactPerson({ orgName, member, viewer }: Props) {
           leadingIcon={Mail01Icon}
           className="w-full"
         >
-          Email {firstName(member)}
+          Email {nameOnButton(member)}
         </Button>
         <Button
           variant="secondary"

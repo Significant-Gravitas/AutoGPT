@@ -8,7 +8,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
 import { getRole } from "../../../../../roleAccess";
-import { firstName, memberRoleLabel } from "../../../helpers";
+import { memberRoleLabel, nameOnButton } from "../../../helpers";
 import { RoleChoices } from "../../RoleChoices";
 import { OWNER_DESCRIPTION } from "../helpers";
 import { useManagePerson } from "./useManagePerson";
@@ -37,7 +37,7 @@ export function ManagePerson({
     member,
     onRoleSaved,
   });
-  const name = firstName(member);
+  const name = nameOnButton(member);
   const isPlain = role === "member" && !member.is_owner;
 
   return (
@@ -95,7 +95,15 @@ export function ManagePerson({
             leadingIcon={UserRemove01Icon}
             onClick={onRemove}
           >
-            Remove {name} from {org.name}
+            <Text
+              as="span"
+              variant="body"
+              weight="medium"
+              tone="inherit"
+              className="text-left whitespace-normal"
+            >
+              Remove {name} from {org.name}
+            </Text>
           </Button>
         </div>
       ) : null}
