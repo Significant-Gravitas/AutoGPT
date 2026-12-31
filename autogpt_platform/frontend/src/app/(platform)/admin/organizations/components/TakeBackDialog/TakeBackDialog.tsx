@@ -21,7 +21,8 @@ interface Props {
   org: OrgPlanSummary;
   plan: OrgPlanView;
   setups: PendingCustomerSetup[] | undefined;
-  /** The setup's invoice, when it was saved just now. */
+  /** The setup's invoice, when it was given just now. Otherwise the page can't
+   * tell whether a setup made this plan, or whether it gave credits. */
   invoice?: string;
   onClose: () => void;
 }
@@ -97,11 +98,13 @@ export function TakeBackDialog({ org, plan, setups, invoice, onClose }: Props) {
       {org.balance > 0 ? (
         <Effects title="It can't do this">
           <EffectLine isNot>
-            {`Take back the credits it gave. ${possessive(org.name)} balance stays as it is, ${formatDollars(org.balance)}.`}
+            {`Take back ${invoice ? "the credits it gave" : "credits"}. ${possessive(org.name)} balance stays as it is, ${formatDollars(org.balance)}.`}
           </EffectLine>
-          <EffectLine isNot>
-            {`Free ${invoice ?? "the invoice they were for"}. It stays used, so it can't add credits for the right customer.`}
-          </EffectLine>
+          {invoice ? (
+            <EffectLine isNot>
+              {`Free ${invoice}. It stays used, so it can't add credits for the right customer.`}
+            </EffectLine>
+          ) : null}
         </Effects>
       ) : null}
       <Text variant="body" tone="secondary" className="break-words">
