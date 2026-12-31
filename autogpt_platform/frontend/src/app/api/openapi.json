@@ -48400,6 +48400,13 @@
             "title": "Waits For Spend Approval",
             "description": "It reached the approval threshold: its paid work is refused until someone who manages the team's experts approves more.",
             "default": false
+          },
+          "managed_by": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TeamExpertManagedBy" },
+              { "type": "null" }
+            ],
+            "description": "Who can approve more or resume it, while it waits for approval or is paused; null otherwise."
           }
         },
         "type": "object",
@@ -48420,6 +48427,29 @@
         "type": "object",
         "required": ["experts", "permissions"],
         "title": "TeamExpertList"
+      },
+      "TeamExpertManagedBy": {
+        "properties": {
+          "people": {
+            "items": { "$ref": "#/components/schemas/TeamExpertManager" },
+            "type": "array",
+            "title": "People"
+          },
+          "count": { "type": "integer", "title": "Count" }
+        },
+        "type": "object",
+        "required": ["people", "count"],
+        "title": "TeamExpertManagedBy",
+        "description": "Who manages the team's experts: the first few of them, the team's admins\nbefore the others, and how many there are."
+      },
+      "TeamExpertManager": {
+        "properties": {
+          "user_id": { "type": "string", "title": "User Id" },
+          "name": { "type": "string", "title": "Name" }
+        },
+        "type": "object",
+        "required": ["user_id", "name"],
+        "title": "TeamExpertManager"
       },
       "TeamExpertPermissions": {
         "properties": {

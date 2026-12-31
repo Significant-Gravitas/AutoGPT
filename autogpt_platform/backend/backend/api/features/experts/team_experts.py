@@ -27,6 +27,8 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertBudgetUpdate,
     TeamExpertDetail,
     TeamExpertList,
+    TeamExpertManagedBy,
+    TeamExpertManager,
     TeamExpertPermissions,
 )
 from backend.api.features.experts.team_expert_writes import (
@@ -46,11 +48,16 @@ from backend.data.expert_access import (
     expert_access,
     team_expert_standing,
     team_experts_where,
+    who_manages_team_experts,
 )
+from backend.data.org_people import person_names
 from backend.data.team_expert_connections import ConnectionPlace, granted_rows
 from backend.integrations.credential_scope import TeamExpertActor
 from backend.integrations.expert_connections import team_expert_actor
 from backend.util.exceptions import ExpertNotFoundError, NotFoundError
+
+# The page says "Ada, Ben or 4 others", or three names.
+NAMED_MANAGERS = 3
 
 
 async def list_team_experts(
@@ -99,6 +106,7 @@ async def get_team_expert(
     if row is None:
         raise NotFoundError(EXPERT_NOT_FOUND)
     services = await _connected_services(standing, [row])
+    waits = await approval_needed_by_team(row) is not None
     expert = TeamExpert.of(
         row,
         standing,
@@ -110,11 +118,27 @@ async def get_team_expert(
     return TeamExpertDetail(
         expert=expert,
         permissions=await permissions_of(user_id, standing),
-        # Said to those who see its limits.
-        waits_for_spend_approval=(
-            expert.budgets is not None
-            and await approval_needed_by_team(row) is not None
+        waits_for_spend_approval=waits,
+        managed_by=(
+            await _managed_by(standing) if waits or row.schedulesPausedAt else None
         ),
+    )
+
+
+async def _managed_by(standing: TeamExpertStanding) -> TeamExpertManagedBy:
+    """Whoever sees the expert sees who is in its team, so they may read these names."""
+    managers = await who_manages_team_experts(
+        standing.organization_id, standing.team_id
+    )
+    first = managers[:NAMED_MANAGERS]
+    names = await person_names(set(first), standing.organization_id)
+    return TeamExpertManagedBy(
+        people=[
+            TeamExpertManager(user_id=user_id, name=names[user_id])
+            for user_id in first
+            if user_id in names
+        ],
+        count=len(managers),
     )
 
 

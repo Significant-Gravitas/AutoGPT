@@ -227,6 +227,19 @@ class TeamExpert(BaseModel):
         )
 
 
+class TeamExpertManager(BaseModel):
+    user_id: str
+    name: str
+
+
+class TeamExpertManagedBy(BaseModel):
+    """Who manages the team's experts: the first few of them, the team's admins
+    before the others, and how many there are."""
+
+    people: list[TeamExpertManager]
+    count: int
+
+
 class TeamExpertDetail(BaseModel):
     expert: TeamExpert
     permissions: TeamExpertPermissions
@@ -234,6 +247,11 @@ class TeamExpertDetail(BaseModel):
         default=False,
         description="It reached the approval threshold: its paid work is refused "
         "until someone who manages the team's experts approves more.",
+    )
+    managed_by: TeamExpertManagedBy | None = Field(
+        default=None,
+        description="Who can approve more or resume it, while it waits for approval "
+        "or is paused; null otherwise.",
     )
 
 
