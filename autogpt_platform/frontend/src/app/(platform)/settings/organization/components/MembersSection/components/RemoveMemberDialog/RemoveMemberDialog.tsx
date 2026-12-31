@@ -52,7 +52,7 @@ export function RemoveMemberDialog({
   return (
     <Dialog
       title={
-        <span className="flex flex-col gap-2 pr-10">
+        <span className="flex flex-col gap-2 pr-10 [overflow-wrap:anywhere]">
           <span>Remove {personName(member)}?</span>
           {member.name ? (
             <Text variant="small" as="span" tone="muted" className="break-all">
