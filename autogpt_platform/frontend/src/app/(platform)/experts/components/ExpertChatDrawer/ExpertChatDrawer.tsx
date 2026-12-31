@@ -11,6 +11,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { getCopilotHref } from "@/services/org-team/builder";
 import { ArrowExpandIcon, NoteEditIcon } from "@hugeicons/core-free-icons";
+import type { ReactNode } from "react";
 import { ExpertSidePanel } from "../ExpertSidePanel/ExpertSidePanel";
 import {
   IdentityAvatar,
@@ -28,6 +29,8 @@ interface Props {
   threadKey?: number;
   /** Sent as the first message of the thread started by `threadKey`. */
   seedPrompt?: string | null;
+  /** One line over the chat. */
+  notice?: ReactNode;
 }
 
 export function ExpertChatDrawer({
@@ -36,6 +39,7 @@ export function ExpertChatDrawer({
   resumeLatest = true,
   threadKey = 0,
   seedPrompt = null,
+  notice,
 }: Props) {
   const chat = useExpertChatDrawer({
     target,
@@ -96,6 +100,7 @@ export function ExpertChatDrawer({
       defaultWidth={DEFAULT_CHAT_WIDTH}
       onClose={onClose}
     >
+      {target ? notice : null}
       {identity && target ? (
         <ChatUsageOrganizationContext value={chat.chatScope.organizationId}>
           <CopilotTenantScopeProvider {...chat.chatScope}>

@@ -31,6 +31,7 @@ import { expertToChatTarget } from "../components/ExpertChatDrawer/helpers";
 import { FireExpertDialog } from "../components/FireExpertDialog/FireExpertDialog";
 import { ExpertResetSection } from "./components/ExpertResetSection/ExpertResetSection";
 import { SoulDrawer } from "../components/SoulDrawer/SoulDrawer";
+import { UnsavedSoulLine } from "../components/SoulDrawer/UnsavedSoulLine";
 import {
   getExpertCover,
   getLastRun,
@@ -97,6 +98,8 @@ export default function ExpertDetailPage() {
     closeFire,
     isSoulOpen,
     soulDrawerKey,
+    keptSoul,
+    isSoulWaiting,
     openSoul,
     closeSoul,
     isChatOpen,
@@ -140,6 +143,7 @@ export default function ExpertDetailPage() {
         <BackToTeamLink />
         <ExpertDetailHeader
           expert={expert}
+          isSoulWaiting={isSoulWaiting}
           onEditSoul={openSoul}
           onChat={toggleChat}
         />
@@ -283,6 +287,7 @@ export default function ExpertDetailPage() {
       <SoulDrawer
         key={soulDrawerKey}
         expert={isSoulOpen ? expert : null}
+        keptSoul={keptSoul}
         onClose={closeSoul}
       />
       <ExpertChatDrawer
@@ -291,6 +296,11 @@ export default function ExpertDetailPage() {
         seedPrompt={chatSeed}
         onClose={closeChat}
         resumeLatest={false}
+        notice={
+          isSoulWaiting ? (
+            <UnsavedSoulLine expertName={expert.name} onBack={openSoul} />
+          ) : null
+        }
       />
     </div>
   );

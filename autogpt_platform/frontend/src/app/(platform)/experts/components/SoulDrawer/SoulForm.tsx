@@ -12,7 +12,10 @@ interface Props {
   save: (event: FormEvent<HTMLFormElement>) => void;
   isPending: boolean;
   canSave: boolean;
-  onClose: () => void;
+  /** Throws away what was typed. */
+  cancel: () => void;
+  /** It shows what was typed before the panel was away. */
+  isKept: boolean;
   /** Under the fields: what else belongs to this expert's Soul. */
   children?: ReactNode;
 }
@@ -23,7 +26,8 @@ export function SoulForm({
   save,
   isPending,
   canSave,
-  onClose,
+  cancel,
+  isKept,
   children,
 }: Props) {
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(
@@ -41,6 +45,11 @@ export function SoulForm({
           <Text variant="small" tone="muted" className="mb-5">
             A living document that shapes every reply.
           </Text>
+          {isKept ? (
+            <Text variant="small" tone="warning" role="status" className="mb-5">
+              Your changes are still here. They aren&apos;t saved yet.
+            </Text>
+          ) : null}
           <SoulFields soul={soul} updateField={updateField} />
           {children}
         </div>
@@ -53,7 +62,7 @@ export function SoulForm({
         />
       </div>
       <div className="flex shrink-0 justify-end gap-2 border-t border-t-border-base px-5 py-3">
-        <Button type="button" variant="ghost" size="small" onClick={onClose}>
+        <Button type="button" variant="ghost" size="small" onClick={cancel}>
           Cancel
         </Button>
         <Button
