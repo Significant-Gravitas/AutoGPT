@@ -8,7 +8,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { BillingLink } from "@/services/usageExperience/BillingLink";
 
-import { PLAN_EMAIL_PATH } from "./PlanCard";
+import { PLAN_EMAIL_PATH } from "./helpers";
 import type { EndingStrip } from "./useEndingStrip";
 
 /** On top of Home's message box, which still works: the plan ends soon. */

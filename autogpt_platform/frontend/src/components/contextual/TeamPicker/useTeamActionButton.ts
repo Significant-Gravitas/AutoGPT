@@ -1,5 +1,5 @@
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { sortTeams } from "./listedTeams";
+import { sortTeams } from "@/services/org-team/team-order";
 import {
   getActionLine,
   getCompanyWideDetail,

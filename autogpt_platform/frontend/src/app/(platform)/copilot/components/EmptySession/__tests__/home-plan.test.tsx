@@ -1,4 +1,5 @@
 import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
+import { getGetV2ListSessionsQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
@@ -16,6 +17,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -39,7 +41,7 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
 const USAGE_NOTICE = "The usage notice";
 const READ_ONLY = "read-only until renewed";
 
-let chats: Record<string, unknown>[];
+let chats: ReturnType<typeof chat>[];
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -48,26 +50,33 @@ beforeEach(() => {
     http.get(/\/api\/proxy\/api\/home(?:\?.*)?$/, () =>
       HttpResponse.json(makeDashboard([])),
     ),
-    // In the server's order: pinned chats first, unless told otherwise.
+    // In the server's order: the newest first, and pinned chats before them
+    // unless told otherwise.
     http.get("*/api/chat/sessions", ({ request }) => {
       if (request.headers.get("X-Org-Id") !== ACME.id) {
         return HttpResponse.json({}, { status: 400 });
       }
       const { searchParams } = new URL(request.url);
-      const sessions =
-        searchParams.get("pinned_first") === "false"
-          ? chats
-          : chats.toSorted((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
+      const sessions = chats.toSorted((a, b) =>
+        b.updated_at.localeCompare(a.updated_at),
+      );
+      if (searchParams.get("pinned_first") !== "false") {
+        sessions.sort((a, b) => Number(b.pinned) - Number(a.pinned));
+      }
       return HttpResponse.json({ sessions, total: chats.length });
     }),
   );
 });
 
 afterEach(() => {
+  process.env.TZ = "UTC";
   vi.useRealTimers();
 });
 
-function openHome({ needsTeamPlan = false } = {}) {
+function openHome({
+  needsTeamPlan = false,
+  queryClient,
+}: { needsTeamPlan?: boolean; queryClient?: QueryClient } = {}) {
   return render(
     <>
       <EmptySession
@@ -85,6 +94,7 @@ function openHome({ needsTeamPlan = false } = {}) {
       <PlanStateProbe />
       <Toaster />
     </>,
+    { queryClient },
   );
 }
 
@@ -98,12 +108,18 @@ function messageBox() {
   return screen.getByLabelText("Chat message input") as HTMLTextAreaElement;
 }
 
-function chat(id: string, title: string | null) {
+function chat(
+  id: string,
+  title: string | null,
+  day: string,
+  { pinned = false } = {},
+) {
   return {
     id,
     title,
-    created_at: "2027-01-02T12:00:00Z",
-    updated_at: "2027-01-02T12:00:00Z",
+    pinned,
+    created_at: "2026-12-01T12:00:00Z",
+    updated_at: `${day}T12:00:00Z`,
     is_processing: false,
     organization_id: ACME.id,
     team_id: "team-sales",
@@ -227,13 +243,31 @@ describe("a plan that ends within two weeks", () => {
     expect(await screen.findByText(/in 9 days/)).toBeDefined();
   });
 
+  it("is back when the days left count down, wherever the person is", async () => {
+    process.env.TZ = "America/New_York";
+    vi.setSystemTime(new Date("2027-01-05T23:00:00Z"));
+    workInAcme(planStatus({ state: "ending", can_renew: true }));
+    const { unmount } = openHome();
+    expect(await screen.findByText(/in 10 days/)).toBeDefined();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Hide until tomorrow" }),
+    );
+    unmount();
+
+    vi.setSystemTime(new Date("2027-01-06T01:00:00Z"));
+    openHome();
+    expect(await screen.findByText(/in 9 days/)).toBeDefined();
+  });
+
   it("tells a member once, and again three days before the end", async () => {
     const message =
       "Acme's plan ends on Fri, Jan 15. After that it's read-only until renewed. Nothing you make will be deleted. Dana, its owner, looks after the plan.";
     workInAcme(planStatus({ state: "ending" }));
     const { unmount } = openHome();
     expect(await screen.findByText(message)).toBeDefined();
-    expect(screen.queryByRole("link", { name: /Email AutoGPT/ })).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "Email AutoGPT to renew" }),
+    ).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Got it" }));
     expect(screen.queryByText(message)).toBeNull();
     unmount();
@@ -377,14 +411,12 @@ describe("a plan that has ended", () => {
   });
 
   it("says when it couldn't check", async () => {
-    let isDown = false;
     workInAcme(planStatus({ state: "ended", can_renew: true }));
     openHome();
     const check = await screen.findByRole("button", { name: "Check again" });
-    isDown = true;
     server.use(
       http.get(`*/api/orgs/${ACME.id}/plan-status`, () =>
-        HttpResponse.json({}, { status: isDown ? 500 : 200 }),
+        HttpResponse.json({}, { status: 500 }),
       ),
     );
     fireEvent.click(check);
@@ -396,10 +428,10 @@ describe("a plan that has ended", () => {
 
   it("lists up to three recent chats to read", async () => {
     chats = [
-      chat("c1", "Follow-ups for this week"),
-      chat("c2", null),
-      chat("c3", "Notes from Tuesday"),
-      { ...chat("c4", "Too old to list"), pinned: true },
+      chat("c4", "Too old to list", "2027-01-01", { pinned: true }),
+      chat("c3", "Notes from Tuesday", "2027-01-02"),
+      chat("c1", "Follow-ups for this week", "2027-01-04"),
+      chat("c2", null, "2027-01-03"),
     ];
     workInAcme(planStatus({ state: "ended" }));
     openHome();
@@ -410,8 +442,8 @@ describe("a plan that has ended", () => {
     expect(within(list).getByText("Open to read")).toBeDefined();
     const links = within(list).getAllByRole("link");
     expect(links.map((link) => link.textContent)).toEqual([
-      "Follow-ups for this week3d ago",
-      "Untitled chat3d ago",
+      "Follow-ups for this week1d ago",
+      "Untitled chat2d ago",
       "Notes from Tuesday3d ago",
     ]);
     expect(links[0].getAttribute("href")).toBe(
@@ -421,8 +453,20 @@ describe("a plan that has ended", () => {
 
   it("lists nothing for somebody who has no chats", async () => {
     workInAcme(planStatus({ state: "ended" }));
-    openHome();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    openHome({ queryClient });
     await screen.findByText("Acme's plan ended on Jan 15");
+    await waitFor(() =>
+      expect(
+        queryClient
+          .getQueriesData({ queryKey: getGetV2ListSessionsQueryKey() })
+          .map(([, response]) => response),
+      ).toEqual([
+        expect.objectContaining({ data: { sessions: [], total: 0 } }),
+      ]),
+    );
 
     expect(screen.queryByText("Your recent chats")).toBeNull();
   });

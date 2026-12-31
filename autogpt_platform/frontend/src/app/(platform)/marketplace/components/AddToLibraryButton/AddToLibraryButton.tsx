@@ -17,7 +17,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { sortTeams } from "@/components/contextual/TeamPicker/listedTeams";
+import { sortTeams } from "@/services/org-team/team-order";
 import {
   getAddedLine,
   getAddedMessage,

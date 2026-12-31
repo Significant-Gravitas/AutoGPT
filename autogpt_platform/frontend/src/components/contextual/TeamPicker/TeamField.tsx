@@ -6,7 +6,7 @@ import { useId } from "react";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { sortTeams } from "./listedTeams";
+import { sortTeams } from "@/services/org-team/team-order";
 import { PlaceTile } from "./PlaceTile";
 import { TeamMenu } from "./TeamMenu";
 import { TeamsNotLoaded } from "./TeamsNotLoaded";

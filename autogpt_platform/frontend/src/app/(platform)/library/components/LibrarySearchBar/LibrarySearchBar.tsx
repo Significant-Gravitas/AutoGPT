@@ -4,7 +4,6 @@ import { Input } from "@/components/atoms/Input/Input";
 import { useLibrarySearchbar } from "./useLibrarySearchbar";
 import { Search01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { useOrganizationPlaces } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOrganizationPlaces";
 
 interface Props {
   setSearchTerm: (value: string) => void;
@@ -12,7 +11,6 @@ interface Props {
 
 export function LibrarySearchBar({ setSearchTerm }: Props) {
   const { handleSearchInput } = useLibrarySearchbar({ setSearchTerm });
-  const { active, isInOrganization } = useOrganizationPlaces();
 
   return (
     <div
@@ -37,11 +35,7 @@ export function LibrarySearchBar({ setSearchTerm }: Props) {
         className="pl-12 md:min-w-[18rem] lg:min-w-[30rem]"
         type="text"
         data-testid="library-textbox"
-        placeholder={
-          active && isInOrganization
-            ? `Search workflows in ${active.name}`
-            : "Search workflows"
-        }
+        placeholder="Search workflows"
       />
     </div>
   );

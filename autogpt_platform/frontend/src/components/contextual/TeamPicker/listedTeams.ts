@@ -4,18 +4,6 @@ import type { Team } from "@/services/org-team/store";
 const MOST_TEAMS_LISTED = 7;
 const FIRST_TEAMS_LISTED = 5;
 
-// General, the sidebar's teams in its order, then the rest by name.
-export function sortTeams(teams: Team[], listedTeamIDs: string[]) {
-  function rank(team: Team) {
-    if (team.isDefault) return -1;
-    const index = listedTeamIDs.indexOf(team.id);
-    return index === -1 ? listedTeamIDs.length : index;
-  }
-  return [...teams].sort(
-    (a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name),
-  );
-}
-
 export function hasManyTeams(teams: Team[]) {
   return teams.length > MOST_TEAMS_LISTED;
 }

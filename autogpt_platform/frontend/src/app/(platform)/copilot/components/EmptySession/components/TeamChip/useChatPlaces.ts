@@ -1,6 +1,6 @@
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { sortTeams } from "@/components/contextual/TeamPicker/listedTeams";
 import { findWorkPlace } from "@/components/contextual/TeamPicker/workPlace";
+import { sortTeams } from "@/services/org-team/team-order";
 import type { ChatDestination } from "../../chatPlace";
 
 // The organization a chat goes to, the person's teams in it, and where in it

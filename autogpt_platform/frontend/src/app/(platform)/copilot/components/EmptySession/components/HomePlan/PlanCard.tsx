@@ -1,5 +1,5 @@
 import { Mail01Icon, RefreshIcon } from "@hugeicons/core-free-icons";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import { Button } from "@/components/atoms/Button/Button";
@@ -7,9 +7,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { BillingLink } from "@/services/usageExperience/BillingLink";
 
-import { getCardCopy, type PlanNoticeKind } from "./helpers";
-
-export const PLAN_EMAIL_PATH = "/settings/billing?email=time";
+import { getCardCopy, PLAN_EMAIL_PATH, type PlanNoticeKind } from "./helpers";
 
 interface Props {
   kind: PlanNoticeKind;
@@ -21,6 +19,7 @@ interface Props {
 /** Over Home's message box, while the plan keeps it off. */
 export function PlanCard({ kind, status, onCheckAgain }: Props) {
   const [check, setCheck] = useState<"checking" | "checked" | null>(null);
+  const titleId = useId();
   const { title, description, action, stillOff } = getCardCopy(kind, status);
 
   async function checkAgain() {
@@ -30,11 +29,17 @@ export function PlanCard({ kind, status, onCheckAgain }: Props) {
 
   return (
     <section
-      aria-label={title}
+      aria-labelledby={titleId}
       className="mb-3 flex flex-col gap-4 rounded-3xl border border-border-base bg-surface p-5 text-left shadow-sm"
     >
       <div className="flex flex-col gap-1.5">
-        <Text variant="large" weight="semibold" as="h2" className="break-words">
+        <Text
+          id={titleId}
+          variant="large"
+          weight="semibold"
+          as="h2"
+          className="break-words"
+        >
           {title}
         </Text>
         <Text variant="body" tone="secondary" className="break-words">
