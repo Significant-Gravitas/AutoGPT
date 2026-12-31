@@ -415,7 +415,8 @@ describe("Setting a customer up", () => {
     server.use(
       http.post(
         `${SETUPS}/check-address`,
-        answers({ status: 409, body: { detail } }).handler,
+        answers({ status: 409, body: { detail, code: "several_accounts" } })
+          .handler,
       ),
     );
     waiting(() => []);
@@ -424,6 +425,7 @@ describe("Setting a customer up", () => {
 
     expect(await panel.findByText(detail)).toBeDefined();
     expect(panel.queryByRole("button", { name: "Continue" })).toBeNull();
+    expect(panel.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
   it("says when the address couldn't be checked, and what is wrong with a banned account", async () => {

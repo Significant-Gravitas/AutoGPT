@@ -68,7 +68,9 @@ export function useCustomers({ tab, search: sought, isTyping }: Args) {
   // organization can have no plan.
   const typed =
     tab === "all" && ADDRESS.test(sought) ? normalizeAddress(sought) : null;
-  const isSettled = useDebouncedValue(typed, ADDRESS_SETTLES_MS) === typed;
+  const settled = useDebouncedValue(typed, ADDRESS_SETTLES_MS);
+  // Anything else than an address has nothing to wait for.
+  const isSettled = typed === null || settled === typed;
   const address = isSettled ? typed : null;
   const accountQuery = useQuery({
     queryKey: [PATH, "of-account", address],

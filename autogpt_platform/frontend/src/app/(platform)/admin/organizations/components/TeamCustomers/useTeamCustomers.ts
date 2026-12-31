@@ -55,7 +55,8 @@ export function useTeamCustomers() {
   const waiting = useWaitingSetups();
   const [tab, setTab] = useState<TabID>("all");
   const [search, setSearch] = useState("");
-  // Cleared again counts too, so an empty search doesn't say that it wasn't.
+  // Set on any edit, clearing included: the address of a link's account never
+  // comes over it.
   const wasSearchEdited = useRef(false);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
@@ -84,8 +85,9 @@ export function useTeamCustomers() {
     setPanel((current) => current ?? { kind: "set-up", email });
   }
 
-  async function searchFor(userID: string) {
-    const email = await loadEmail(userID);
+  async function searchFor(account: string) {
+    // An older link holds the address itself.
+    const email = account.includes("@") ? account : await loadEmail(account);
     // Not over what staff did with the search while it loaded.
     if (email && !wasSearchEdited.current) setSearch(email);
   }
@@ -113,7 +115,7 @@ export function useTeamCustomers() {
   useTakeParam(SET_UP_QUERY_PARAM, (userID) => void openSetUpFor(userID));
 
   // And to an account's organizations.
-  useTakeParam(ACCOUNT_QUERY_PARAM, (userID) => void searchFor(userID));
+  useTakeParam(ACCOUNT_QUERY_PARAM, (account) => void searchFor(account));
 
   // By the account's id: the address of a page is kept in histories and logs,
   // so a customer's email address stays out of it.

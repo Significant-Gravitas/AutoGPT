@@ -6,6 +6,8 @@ import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSumma
 import { okData } from "@/app/api/helpers";
 import type { AdminUser } from "../../../users/helpers";
 
+/** *email* is the address that was checked, in lowercase: the account's own
+ * may have capitals. */
 type CheckedUser = Pick<
   AdminUser,
   "id" | "email" | "name" | "image" | "createdAt" | "emailVerified" | "banned"
