@@ -56,6 +56,7 @@ async def test_an_account_comes_with_every_fact_and_nothing_is_saved(
     assert account == {
         "id": buyer,
         "name": account["name"],
+        "image": None,
         "created_at": account["created_at"],
         "sign_in_methods": [],
         "last_signed_in_at": None,
@@ -70,7 +71,8 @@ async def test_an_account_comes_with_every_fact_and_nothing_is_saved(
     await prisma.user.update(where={"id": buyer}, data={"name": "Kai Moreno"})
     # An address can be stored with capitals.
     await prisma.authuser.update(
-        where={"id": buyer}, data={"email": f"{buyer}@Example.com"}
+        where={"id": buyer},
+        data={"email": f"{buyer}@Example.com", "image": "https://example.com/kai.png"},
     )
     for provider in ("google", "credential"):
         await prisma.authaccount.create(
@@ -111,6 +113,7 @@ async def test_an_account_comes_with_every_fact_and_nothing_is_saved(
     account = await _account(shop, buyer)
 
     assert account["name"] == "Kai Moreno"
+    assert account["image"] == "https://example.com/kai.png"
     assert account["sign_in_methods"] == ["credential", "google"]
     assert datetime.fromisoformat(account["last_signed_in_at"]) == signed_in
     assert (account["is_verified"], account["has_access"]) == (True, True)
@@ -152,10 +155,17 @@ async def test_it_is_refused_as_saving_a_setup_would_be(shop: Shop) -> None:
     two = await _check(shop, shop.staff, f"{buyer}@example.com")
     assert two.status_code == 409
     assert "More than one account" in two.json()["detail"]
+    assert two.json()["code"] == "several_accounts"
 
-    for typed in ("nobody", "a@example.com, b@example.com", "\u0430nna@example.com"):
+    for typed in ("nobody", "a@example.com, b@example.com"):
         answer = await _check(shop, shop.staff, typed)
         assert answer.status_code == 422, answer.text
+    # This one's first letter only looks like one. Its field says so, by a code as well.
+    looks_right = await _check(shop, shop.staff, "\u0430nna@example.com")
+    assert looks_right.status_code == 422, looks_right.text
+    [why] = looks_right.json()["detail"]
+    assert why["type"] == "character_in_address"
+    assert why["msg"].startswith("Value error, email has a character that isn't")
     assert (await _check(shop, buyer, "a@example.com")).status_code == 403
 
 

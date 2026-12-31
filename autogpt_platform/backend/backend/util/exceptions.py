@@ -573,6 +573,24 @@ class ExpertRunPausedError(ValueError):
         return self.message
 
 
+class CodedError(Exception):
+    """A refusal with a stable `code`, which the answer carries beside the sentence.
+    Combined with the error that decides its status. For what is refused below the API,
+    in the data layer or behind a service; a route that refuses by itself raises
+    `CodedHTTPException` (`backend.api.utils.exceptions`)."""
+
+    def __init__(self, message: str, code: str) -> None:
+        super().__init__(message)
+        # Both, as a caller in another service rebuilds the error from its args: one
+        # made of it takes them too, whatever else it says by itself.
+        self.args = (message, code)
+        self.message = message
+        self.code = code
+
+    def __str__(self) -> str:
+        return self.message
+
+
 class ConflictError(Exception):
     """The request conflicts with the resource's current state (HTTP 409): a name
     already taken, or a lost race with a concurrent change, which a retry may win."""
