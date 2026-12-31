@@ -1,7 +1,7 @@
 import type { PersonSpend } from "@/app/api/__generated__/models/personSpend";
 import type { TeamSpend } from "@/app/api/__generated__/models/teamSpend";
 
-import { SPEND_CARD_ID } from "../../helpers";
+import { SPEND_CARD_ID, type ManagedTeam } from "../../helpers";
 import type { ChargesScope } from "../ChargesCard/charges-scope";
 import { DaysButton } from "./components/DaysButton";
 import { NothingUsedCard, SpendFrame, TotalRow } from "./components/SpendFrame";
@@ -15,12 +15,19 @@ import type { useSpendCard } from "./useSpendCard";
 interface Props {
   card: ReturnType<typeof useSpendCard>;
   orgName: string;
+  // Of someone who manages several, for the charges behind it.
+  managedTeams?: ManagedTeam[];
   onShowCharges: (scope: ChargesScope) => void;
 }
 
 // Where the credits went: by team, or, for someone who manages one team, by
 // person.
-export function SpendCard({ card, orgName, onShowCharges }: Props) {
+export function SpendCard({
+  card,
+  orgName,
+  managedTeams,
+  onShowCharges,
+}: Props) {
   const { teams, cents, managedNames, describeTeam } = card;
   const onlyTeam =
     card.seesEveryTeam === false &&
@@ -95,6 +102,7 @@ export function SpendCard({ card, orgName, onShowCharges }: Props) {
         card={card}
         orgName={orgName}
         startsWithPerson={onlyTeam !== null}
+        teams={managedTeams}
         onShowCharges={onShowCharges}
       />
     </>

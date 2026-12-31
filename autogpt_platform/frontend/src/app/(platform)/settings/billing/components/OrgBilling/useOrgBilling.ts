@@ -1,4 +1,5 @@
 import { parseAsString, useQueryState } from "nuqs";
+import { useState } from "react";
 
 import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 import { useOrgPlan } from "@/services/org-team/useOrgPlan";
@@ -18,6 +19,14 @@ export function useOrgBilling() {
 
   const { viewer } = people;
   const managed = managedTeams(teams, spend.ever ? wholeTeams(spend.ever) : []);
+  // Until it is, a tab's name and the closing line could still change. Known
+  // once, it stays known, also when a month that failed answers after all and
+  // only then says that there are teams: the cards mustn't give way to waiting.
+  const [wasKnown, setWasKnown] = useState(false);
+  const isManagingKnown =
+    spend.isScopeKnown && (!spend.seesTeams || areTeamsAnswered);
+  if (isManagingKnown && !wasKnown) setWasKnown(true);
+
   const looksAfterPlan =
     plan?.can_renew ??
     Boolean(viewer?.is_owner || viewer?.is_admin || viewer?.is_billing_manager);
@@ -38,9 +47,7 @@ export function useOrgBilling() {
     managedTeams: spend.seesTeams
       ? whichTeams(managed, spend.ever !== undefined)
       : null,
-    // Until then a tab's name and the closing line could still change.
-    isManagingKnown:
-      spend.isScopeKnown && (!spend.seesTeams || areTeamsAnswered),
+    isManagingKnown: isManagingKnown || wasKnown,
     spend,
     side: (tab === "you" ? "you" : "org") as BillingSide,
     setSide: (side: string) => void setTab(side === "you" ? "you" : null),
