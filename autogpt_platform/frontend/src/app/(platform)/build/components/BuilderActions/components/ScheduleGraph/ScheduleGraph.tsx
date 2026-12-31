@@ -16,16 +16,22 @@ interface Props {
   // Why the workflow can't be scheduled (its organization's plan has ended),
   // or null.
   blockedReason?: string | null;
+  // Schedules the saved workflow as it is, for someone who can't save it.
+  isShared?: boolean;
 }
 
-export const ScheduleGraph = ({ flowID, blockedReason = null }: Props) => {
+export const ScheduleGraph = ({
+  flowID,
+  blockedReason = null,
+  isShared = false,
+}: Props) => {
   const {
     openScheduleInputDialog,
     setOpenScheduleInputDialog,
     handleScheduleGraph,
     openCronSchedulerDialog,
     setOpenCronSchedulerDialog,
-  } = useScheduleGraph();
+  } = useScheduleGraph({ isShared });
   const scheduleLabel = "Schedule Workflow";
   return (
     <>

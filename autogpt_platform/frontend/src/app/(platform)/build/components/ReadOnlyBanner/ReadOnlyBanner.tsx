@@ -8,7 +8,14 @@ import { BannerShell } from "./components/BannerShell";
 export const READ_ONLY_TITLE =
   "You're viewing a read-only copy of this workflow.";
 
-export function ReadOnlyBanner() {
+export const STARTS_FROM_TRIGGER =
+  "It starts from a trigger, so you can't run it from here.";
+
+interface Props {
+  startsFromTrigger?: boolean;
+}
+
+export function ReadOnlyBanner({ startsFromTrigger = false }: Props) {
   const { organizationId } = useBuilderTenantScope();
   const { keptBy } = useIsReadOnlyGraph();
   const teamSelection = useCreateTeamSelection(organizationId);
@@ -22,9 +29,11 @@ export function ReadOnlyBanner() {
   const ownHint = showDuplicate
     ? "Duplicate it to make changes."
     : "Add it to your library to enable duplication.";
-  const companyHint = `${keptBy}'s owner and admins change it.${
-    showDuplicate ? " Duplicate it to a team to change your own." : ""
-  }`;
+  const companyHint = startsFromTrigger
+    ? STARTS_FROM_TRIGGER
+    : `${keptBy}'s owner and admins change it.${
+        showDuplicate ? " Duplicate it to a team to change your own." : ""
+      }`;
 
   return (
     <BannerShell

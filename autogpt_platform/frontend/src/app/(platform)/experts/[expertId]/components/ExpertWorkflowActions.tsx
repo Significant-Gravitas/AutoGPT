@@ -3,7 +3,11 @@
 import { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
 import { Button } from "@/components/atoms/Button/Button";
 import { stashCopilotPrompt } from "@/services/copilot/prompt-handoff";
-import { PencilEdit02Icon, SparklesIcon } from "@hugeicons/core-free-icons";
+import {
+  PencilEdit02Icon,
+  SparklesIcon,
+  ViewIcon,
+} from "@hugeicons/core-free-icons";
 import { ExpertWorkflowCardMenu } from "./ExpertWorkflowCardMenu";
 
 interface Props {
@@ -11,6 +15,8 @@ interface Props {
   expertId?: string;
   name: string;
   builderHref: string | null;
+  /** The builder only shows it: the person may not change it. */
+  isLookInside: boolean;
   chatHref: string;
   chatPrompt: string;
   /** Hosts with an inline chat open it with the prompt instead of leaving
@@ -26,6 +32,7 @@ export function ExpertWorkflowActions({
   expertId,
   name,
   builderHref,
+  isLookInside,
   chatHref,
   chatPrompt,
   onAsk,
@@ -42,8 +49,8 @@ export function ExpertWorkflowActions({
           variant={variant}
           size={size}
           shape={shape}
-          aria-label="Edit workflow"
-          leadingIcon={PencilEdit02Icon}
+          aria-label={isLookInside ? "Look inside" : "Edit workflow"}
+          leadingIcon={isLookInside ? ViewIcon : PencilEdit02Icon}
         />
       ) : null}
       {onAsk ? (

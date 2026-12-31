@@ -3,7 +3,9 @@ import { useShallow } from "zustand/react/shallow";
 import { useState } from "react";
 import { useSaveGraph } from "@/app/(platform)/build/hooks/useSaveGraph";
 
-export const useScheduleGraph = () => {
+export const useScheduleGraph = ({
+  isShared = false,
+}: { isShared?: boolean } = {}) => {
   const { saveGraph } = useSaveGraph({
     showToast: false,
   });
@@ -15,7 +17,7 @@ export const useScheduleGraph = () => {
   const [openCronSchedulerDialog, setOpenCronSchedulerDialog] = useState(false);
 
   const handleScheduleGraph = async () => {
-    if (!(await saveGraph(undefined))) return;
+    if (!isShared && !(await saveGraph(undefined))) return;
     if (hasInputs() || hasCredentials()) {
       setOpenScheduleInputDialog(true);
     } else {

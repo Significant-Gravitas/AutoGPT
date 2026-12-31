@@ -37,6 +37,7 @@ export function ExpertWorkflowListItem({
     credentialProviders,
     libraryHref,
     builderHref,
+    isLookInside,
     chatHref,
     chatPrompt,
     openRun,
@@ -124,6 +125,7 @@ export function ExpertWorkflowListItem({
           expertId={expertId}
           name={name}
           builderHref={builderHref}
+          isLookInside={isLookInside}
           chatHref={chatHref}
           chatPrompt={chatPrompt}
           onAsk={onAsk}

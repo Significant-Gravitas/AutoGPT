@@ -6,13 +6,15 @@ import { useOrgTeamStore } from "@/services/org-team/store";
  *  for somebody who is neither. Who may delete one is always those two, so the
  *  server's answer to that says which the viewer is. */
 export function useIsKeptByAdmins(
-  agent: Pick<LibraryAgent, "owner_type" | "organization_id" | "can_delete">,
+  agent:
+    | Pick<LibraryAgent, "owner_type" | "organization_id" | "can_delete">
+    | undefined,
 ) {
   const organization = useOrgTeamStore((state) =>
-    state.orgs.find((org) => org.id === agent.organization_id),
+    state.orgs.find((org) => org.id === agent?.organization_id),
   );
   return (
-    agent.owner_type === OwnerType.ORG &&
+    agent?.owner_type === OwnerType.ORG &&
     agent.can_delete === false &&
     organization !== undefined &&
     organization.companyWorkflowManagers !== "MEMBERS"

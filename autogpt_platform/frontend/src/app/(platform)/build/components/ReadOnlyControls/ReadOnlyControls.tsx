@@ -6,12 +6,14 @@ import { Button } from "@/components/atoms/Button/Button";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
 import { useDropRunLink } from "../../hooks/useDropRunLink";
+import { useIsReadOnlyGraph } from "../../hooks/useIsReadOnlyGraph";
 import { useGraphShare } from "../../hooks/useGraphShare";
 import { BuilderActions } from "../BuilderActions/BuilderActions";
 import { BannerShell } from "../ReadOnlyBanner/components/BannerShell";
 import {
   READ_ONLY_TITLE,
   ReadOnlyBanner,
+  STARTS_FROM_TRIGGER,
 } from "../ReadOnlyBanner/ReadOnlyBanner";
 
 interface Props {
@@ -20,21 +22,34 @@ interface Props {
 
 /**
  * What someone who can't change the workflow can do with it: run it when it's
- * shared with their team to run, or duplicate it when it isn't a share. The
- * route behind Duplicate answers a share with "not found".
+ * shared with their team to run or belongs to their whole company, or duplicate
+ * it when it isn't a share. The route behind Duplicate answers a share with
+ * "not found".
  */
 export function ReadOnlyControls({ startsFromTrigger }: Props) {
   const { share, coversVersion, isCheckingShare, hasShareError, retryShare } =
     useGraphShare();
+  const { keptBy } = useIsReadOnlyGraph();
+  const isCompanyWide = keptBy !== null;
   const { organizationId } = useBuilderTenantScope();
   const organizationName = useOrgTeamStore(
     (state) => state.orgs.find((org) => org.id === organizationId)?.name ?? "",
   );
   const canRun =
-    share?.capability === GrantCapability.Execute &&
-    coversVersion &&
-    !startsFromTrigger;
-  useDropRunLink(!isCheckingShare && !hasShareError && !canRun);
+    !startsFromTrigger &&
+    (isCompanyWide ||
+      (share?.capability === GrantCapability.Execute && coversVersion));
+  const isKnown = isCompanyWide || (!isCheckingShare && !hasShareError);
+  useDropRunLink(isKnown && !canRun);
+
+  if (isCompanyWide) {
+    return (
+      <>
+        <ReadOnlyBanner startsFromTrigger={startsFromTrigger} />
+        {canRun ? <BuilderActions isShared canSchedule /> : null}
+      </>
+    );
+  }
 
   if (isCheckingShare) return <BannerShell title={READ_ONLY_TITLE} />;
   if (hasShareError) {
@@ -70,7 +85,7 @@ export function ReadOnlyControls({ startsFromTrigger }: Props) {
     return (
       <BannerShell
         title="This workflow is shared with your team."
-        hint="It starts from a trigger, so you can't run it from here."
+        hint={STARTS_FROM_TRIGGER}
       />
     );
   }

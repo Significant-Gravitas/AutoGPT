@@ -9,6 +9,8 @@ import type { BlockInfo } from "@/app/api/__generated__/models/blockInfo";
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import { server } from "@/mocks/mock-server";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
 import OnboardingProvider from "@/providers/onboarding/onboarding-provider";
 import { getBuilderHref } from "@/services/org-team/builder";
 import {
@@ -193,11 +195,13 @@ function openFromTheCard(
     opensRunDialog = false,
     plan = planStatus({ state: "none" }),
     answers = [],
+    teamId = DESIGN,
   }: {
     opensRunDialog?: boolean;
     plan?: ReturnType<typeof planStatus>;
     /** What the server answers otherwise than here. */
     answers?: RequestHandler[];
+    teamId?: string | null;
   } = {},
 ) {
   const runs: {
@@ -233,7 +237,7 @@ function openFromTheCard(
     graphId: GRAPH_ID,
     graphVersion: 3,
     organizationId: ACME.id,
-    teamId: DESIGN,
+    teamId,
     opensRunDialog,
   });
   render(
@@ -279,6 +283,66 @@ test("a workflow shared to run is run as it is, in the team it's shared with", a
   expect(
     screen.queryByRole("button", { name: "Schedule Workflow" }),
   ).toBeNull();
+});
+
+describe("a company-wide workflow, for a member who may not change it", () => {
+  function openCompanyWide(block: BlockInfo = STORE_VALUE_BLOCK) {
+    useAuthStore.setState({ user: { id: USER_ID } as User });
+    return openFromTheCard([], {
+      teamId: null,
+      answers: [
+        getGetV1GetSpecificGraphMockHandler200({
+          ...SHARED_COPY,
+          owner_type: "ORG",
+          organization_id: ACME.id,
+        }),
+        getGetV2GetSpecificBlocksMockHandler200([block]),
+        http.get(`*/api/orgs/${ACME.id}/members`, () =>
+          HttpResponse.json([
+            { id: "m-1", user_id: USER_ID, is_owner: false, is_admin: false },
+          ]),
+        ),
+      ],
+    });
+  }
+
+  it("runs as it is, and can be scheduled but not published", async () => {
+    const { runs, saves } = openCompanyWide();
+    await screen.findByText(
+      /This workflow belongs to all of Acme\./,
+      undefined,
+      LOAD_WAIT,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Run workflow" }),
+    );
+    await waitFor(() =>
+      expect(runs).toEqual([{ version: "3", orgID: ACME.id, teamID: null }]),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Schedule Workflow" }));
+    expect(await screen.findByLabelText("Schedule Name")).toBeDefined();
+    expect(saves).toEqual([]);
+    expect(
+      screen.queryByRole("button", { name: "Publish to Marketplace" }),
+    ).toBeNull();
+  });
+
+  it("says why it can't be run from here when it starts from a trigger", async () => {
+    openCompanyWide({ ...STORE_VALUE_BLOCK, uiType: "Webhook" });
+
+    expect(
+      await screen.findByText(
+        /It starts from a trigger, so you can't run it from here\./,
+        undefined,
+        LOAD_WAIT,
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Run workflow" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Schedule Workflow" }),
+    ).toBeNull();
+  });
 });
 
 test("a workflow shared to view offers neither a run nor a copy", async () => {

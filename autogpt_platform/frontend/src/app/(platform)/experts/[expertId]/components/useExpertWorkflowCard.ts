@@ -1,3 +1,4 @@
+import { useIsKeptByAdmins } from "@/components/contextual/TeamPicker/useIsKeptByAdmins";
 import { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
 import { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
@@ -65,6 +66,7 @@ export function useExpertWorkflowCard({
   expertId,
 }: Args) {
   const router = useRouter();
+  const isLookInside = useIsKeptByAdmins(libraryAgent);
   const name = workflow.name ?? "Unnamed workflow";
   const needsSetup = workflowNeedsSetup(workflow);
   const libraryHref = workflow.library_agent_id
@@ -107,6 +109,7 @@ export function useExpertWorkflowCard({
     builderHref: workflow.graph_id
       ? `/build?flowID=${workflow.graph_id}`
       : null,
+    isLookInside,
     chatPrompt,
     chatHref: `/home${expertId ? `?expertId=${expertId}` : ""}#prompt=${encodeURIComponent(chatPrompt)}`,
     openRun,

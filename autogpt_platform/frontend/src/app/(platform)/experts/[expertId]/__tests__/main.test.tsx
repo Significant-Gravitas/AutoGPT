@@ -464,6 +464,44 @@ describe("ExpertDetailPage", () => {
     expect(within(calendar).queryByText("See tasks")).toBeNull();
   });
 
+  test("only looks inside a company-wide workflow the person can't change", async () => {
+    useOrgTeamStore.setState({
+      orgs: [
+        {
+          id: "org-acme",
+          name: "Acme",
+          slug: "acme",
+          avatarUrl: null,
+          isPersonal: false,
+          memberCount: 4,
+        },
+      ],
+    });
+    server.use(
+      getGetV2GetLibraryAgentsByIdsMockHandler200([
+        {
+          ...ownLibraryAgent,
+          id: "lib-1",
+          owner_type: "ORG",
+          organization_id: "org-acme",
+          team_id: null,
+          can_delete: false,
+        } as LibraryAgent,
+      ]),
+    );
+    render(<ExpertDetailPage />);
+
+    await openTab("Workflows");
+    const [calendar] = screen.getAllByTestId("expert-workflow-row");
+    const link = await within(calendar).findByRole("link", {
+      name: "Look inside",
+    });
+    expect(link.getAttribute("href")).toBe("/build?flowID=graph-1");
+    expect(
+      within(calendar).queryByRole("link", { name: "Edit workflow" }),
+    ).toBeNull();
+  });
+
   test("opens the run dialog from the card's Run button", async () => {
     const user = userEvent.setup();
     server.use(
