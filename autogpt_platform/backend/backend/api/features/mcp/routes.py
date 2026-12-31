@@ -45,6 +45,7 @@ from backend.blocks.mcp.helpers import (
 from backend.blocks.mcp.oauth import MCPOAuthHandler, MCPTokenEndpointAuthMethod
 from backend.blocks.mcp.resource_metadata import (
     first_authorization_server,
+    is_http_url,
     url_origin,
 )
 from backend.data.entitlement import enforce_payment_paywall
@@ -58,7 +59,6 @@ from backend.integrations.mcp_catalog import get_mcp_catalog_entry_for_url
 from backend.integrations.providers import ProviderName
 from backend.util.product_analytics import track_integration_connected
 from backend.util.request import (
-    ALLOWED_SCHEMES,
     AUTH_STATUS_CODES,
     CREDENTIAL_REJECTED_STATUS_CODES,
     HTTPClientError,
@@ -351,19 +351,8 @@ async def mcp_oauth_login(
     # well-known URL answered; its ``issuer`` is only trusted when it matches
     # (RFC 8414 §3.3).
     metadata, expected_issuer = discovered
+    issuer = _checked_issuer(metadata, expected_issuer)
     authorize_url = metadata["authorization_endpoint"]
-    # The only endpoint here we hand to the browser instead of fetching
-    # ourselves, so nothing downstream vets its scheme.
-    if not _is_http_url(authorize_url):
-        logger.warning(
-            f"Rejecting metadata from {server_host(request.server_url)}: its "
-            "authorization endpoint is not an http(s) URL"
-        )
-        raise fastapi.HTTPException(
-            status_code=400,
-            detail="This MCP server's authorization server metadata names a "
-            "sign-in page that is not an http(s) URL. Sign-in was stopped.",
-        )
     token_url = metadata["token_endpoint"]
     registration_endpoint = metadata.get("registration_endpoint")
     revoke_url = metadata.get("revocation_endpoint")
@@ -385,7 +374,6 @@ async def mcp_oauth_login(
             metadata,
         )
     )
-    issuer = _validated_issuer(metadata, expected_issuer)
     iss_required = bool(issuer) and (
         metadata.get("authorization_response_iss_parameter_supported") is True
     )
@@ -489,8 +477,7 @@ async def mcp_oauth_login(
         # through its link may say it takes public clients and still refuse the
         # placeholder, so it gets the same answer.
         if requires_registered_client(metadata) or (
-            client.metadata_was_linked
-            and not await _resolves_at_well_known_urls(server_url)
+            client.metadata_was_linked and not await _signs_in_without_link(server_url)
         ):
             raise fastapi.HTTPException(
                 status_code=400,
@@ -909,17 +896,40 @@ async def _sign_in_metadata(
     return discovered
 
 
-async def _resolves_at_well_known_urls(server_url: str) -> bool:
-    """Whether sign-in details are found without following the server's link."""
+async def _signs_in_without_link(server_url: str) -> bool:
+    """Whether sign-in would go ahead without following the server's link: the
+    details at its well-known URLs pass every check sign-in makes of them."""
     client = MCPClient(server_url)
     try:
         async with asyncio.timeout(LINKED_METADATA_TIMEOUT_SECONDS):
             resource = await client.discover_auth(follow_link=False)
             auth_server_url = first_authorization_server(resource)
             found = await _sign_in_metadata(client, auth_server_url, server_url)
-            return found is not None
-    except (TimeoutError, ValueError):
+        if not found:
+            return False
+        metadata, expected_issuer = found
+        _checked_issuer(metadata, expected_issuer)
+    except (TimeoutError, ValueError, fastapi.HTTPException):
         return False
+    return not requires_registered_client(metadata)
+
+
+def _checked_issuer(metadata: dict[str, Any], expected_issuer: str) -> str:
+    """The issuer ``_validated_issuer`` vouches for, once the sign-in page has
+    been checked too. Raises the 400 to answer with when either is refused."""
+    # The only endpoint we hand to the browser instead of fetching ourselves,
+    # so nothing downstream vets its scheme.
+    if not is_http_url(metadata["authorization_endpoint"]):
+        logger.warning(
+            f"Rejecting metadata from {server_host(expected_issuer)}: its "
+            "authorization endpoint is not an http(s) URL"
+        )
+        raise fastapi.HTTPException(
+            status_code=400,
+            detail="This MCP server's authorization server metadata names a "
+            "sign-in page that is not an http(s) URL. Sign-in was stopped.",
+        )
+    return _validated_issuer(metadata, expected_issuer)
 
 
 def _trusted_resource(resource: Any, server_url: str) -> str:
@@ -956,22 +966,6 @@ def _canonical_issuer(url: str) -> str:
     return f"{scheme}://{host}{urlparse(url).path.rstrip('/')}"
 
 
-def _is_http_url(url: Any) -> bool:
-    """Whether *url* is an absolute http(s) URL with a host.
-
-    Endpoints we fetch ourselves go through ``Requests``, which refuses other
-    schemes; this is for the one we only hand on.
-    """
-    if not isinstance(url, str):
-        return False
-    try:
-        parsed = urlparse(url)
-        return parsed.scheme in ALLOWED_SCHEMES and bool(parsed.hostname)
-    except ValueError:
-        # A malformed authority, e.g. an unclosed IPv6 bracket.
-        return False
-
-
 def _validated_issuer(metadata: dict[str, Any], expected_issuer: str) -> str:
     """The metadata's ``issuer``, rejecting the document if it names another.
 
@@ -993,7 +987,9 @@ def _validated_issuer(metadata: dict[str, Any], expected_issuer: str) -> str:
     issuer = metadata.get("issuer")
     if not isinstance(issuer, str) or not issuer:
         return ""
-    if _canonical_issuer(issuer) != _canonical_issuer(expected_issuer):
+    if not is_http_url(issuer) or (
+        _canonical_issuer(issuer) != _canonical_issuer(expected_issuer)
+    ):
         logger.warning(
             "Rejecting metadata from %s: it declares issuer %r, which names "
             "another server",

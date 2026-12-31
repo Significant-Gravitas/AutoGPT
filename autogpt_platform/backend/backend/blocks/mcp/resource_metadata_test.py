@@ -2,6 +2,7 @@ import pytest
 
 from backend.blocks.mcp.resource_metadata import (
     describes_server,
+    first_authorization_server,
     is_safe_metadata_url,
     resource_metadata_url,
 )
@@ -150,6 +151,25 @@ def test_metadata_naming_the_server_describes_it(resource: str):
 )
 def test_metadata_naming_anything_else_does_not(metadata: dict):
     metadata = {"authorization_servers": ["https://a.example"], **metadata}
+    assert not describes_server(metadata, SERVER)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://[",
+        "https://auth.example.com:99999",
+        "https://",
+        "auth.example.com",
+        "ftp://auth.example.com",
+        "",
+        None,
+    ],
+)
+def test_an_authorization_server_that_is_not_an_http_url_counts_as_none(url):
+    metadata = {"resource": SERVER, "authorization_servers": [url]}
+
+    assert first_authorization_server(metadata) is None
     assert not describes_server(metadata, SERVER)
 
 

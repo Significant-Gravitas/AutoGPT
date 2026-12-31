@@ -7,6 +7,8 @@ from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import ParseResult, urlparse, urlsplit
 
+from backend.util.request import ALLOWED_SCHEMES
+
 _DEFAULT_PORTS = {"http": "80", "https": "443"}
 _TOKEN = r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+"
 # A scheme name, or a parameter with its value. A quote that is never closed
@@ -80,7 +82,22 @@ def first_authorization_server(metadata: dict[str, Any] | None) -> str | None:
     servers = (metadata or {}).get("authorization_servers")
     if not isinstance(servers, list) or not servers:
         return None
-    return servers[0] if isinstance(servers[0], str) and servers[0] else None
+    return servers[0] if is_http_url(servers[0]) else None
+
+
+def is_http_url(url: Any) -> bool:
+    """Whether *url* is an absolute http(s) URL with a host. Which addresses it
+    may resolve to is up to ``validate_url_host`` and ``Requests``."""
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlparse(url)
+        # Reading the port is what checks it.
+        parsed.port
+        return parsed.scheme in ALLOWED_SCHEMES and bool(parsed.hostname)
+    except ValueError:
+        # A malformed authority, e.g. an unclosed IPv6 bracket.
+        return False
 
 
 def url_origin(url: str) -> tuple[str, str]:

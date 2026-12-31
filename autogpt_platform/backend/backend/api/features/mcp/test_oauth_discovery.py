@@ -163,17 +163,54 @@ async def test_a_server_found_by_its_link_alone_needs_a_way_to_register(server: 
     _assert_offered_the_manual_form(await _login(f"{server.url}/mcp"))
 
 
-@pytest.mark.parametrize("missing", ["authorization_endpoint", "token_endpoint"])
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param({"authorization_endpoint": None}, id="no-sign-in-page"),
+        pytest.param({"token_endpoint": None}, id="no-token-endpoint"),
+        pytest.param({"issuer": "https://other.example"}, id="another-issuer"),
+        pytest.param({"issuer": "https://["}, id="malformed-issuer"),
+        pytest.param({"authorization_endpoint": "javascript:1"}, id="not-a-web-page"),
+        pytest.param(
+            {"token_endpoint_auth_methods_supported": ["client_secret_post"]},
+            id="needs-a-registered-app",
+        ),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_well_known_document_without_an_endpoint_does_not_count_as_found(
-    server: Server, missing: str
+async def test_well_known_details_sign_in_would_refuse_do_not_count_as_found(
+    server: Server, changes: dict[str, Any]
 ):
     del server.documents[ISSUER]["registration_endpoint"]
-    incomplete = {**server.documents[ISSUER], "issuer": server.url}
-    del incomplete[missing]
-    server.documents[OWN_ISSUER] = incomplete
+    document = {**server.documents[ISSUER], "issuer": server.url, **changes}
+    server.documents[OWN_ISSUER] = {
+        key: value for key, value in document.items() if value is not None
+    }
 
     _assert_offered_the_manual_form(await _login(f"{server.url}/mcp"))
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_issuer_is_refused(server: Server):
+    server.documents[ISSUER]["issuer"] = "https://["
+
+    response = await _login(f"{server.url}/mcp")
+
+    assert response.status_code == 400
+    assert "an issuer that does not match" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_a_link_to_a_malformed_authorization_server_leaves_the_well_known_url(
+    server: Server,
+):
+    server.documents[WELL_KNOWN] = server.documents[LINKED]
+    server.documents[LINKED] = {
+        **server.documents[LINKED],
+        "authorization_servers": ["https://["],
+    }
+
+    assert _query(await _login(f"{server.url}/mcp"))["client_id"] == ["registered"]
 
 
 @pytest.mark.asyncio
@@ -190,7 +227,17 @@ async def test_a_well_known_url_that_never_answers_does_not_count_as_found(
 
 @pytest.mark.parametrize("path", [LINKED, WELL_KNOWN])
 @pytest.mark.parametrize(
-    "authorization_servers", [[], [None], [123], [{"issuer": "x"}], {"issuer": "x"}, 5]
+    "authorization_servers",
+    [
+        [],
+        [None],
+        [123],
+        [{"issuer": "x"}],
+        {"issuer": "x"},
+        5,
+        ["https://["],
+        ["https://auth.example.com:99999"],
+    ],
 )
 @pytest.mark.asyncio
 async def test_malformed_authorization_servers_offer_the_manual_form(
