@@ -50,8 +50,9 @@ it.each([
 
     const line = await screen.findByRole("status");
     expect(line.textContent).toContain(`Acme has no plan yet. ${sentence}`);
-    expect(
-      screen.getByRole("button", { name: "Start a chat" }),
-    ).toHaveProperty("disabled", isOff);
+    expect(screen.getByRole("button", { name: "Start a chat" })).toHaveProperty(
+      "disabled",
+      isOff,
+    );
   },
 );
