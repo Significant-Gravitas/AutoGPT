@@ -8862,3 +8862,25 @@ def test_change_connection_keeps_a_local_pc_chat_off_xai(
     assert response.status_code == 422
     assert response.json()["detail"] == "xai_local_pc_unsupported"
     mock_update.assert_not_called()
+
+
+def test_change_connection_keeps_a_builder_chat_off_xai(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_update = _mock_route_change(mocker, transports=[_transport("xai", "cred-xai")])
+    session = _make_session_info()
+    session.metadata.builder_graph_id = "graph-1"
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=session,
+    )
+
+    response = client.put(
+        "/sessions/sess-1/connection",
+        json={"llm_auth_provider": "xai", "llm_credential_id": "cred-xai"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "xai_builder_session_unsupported"
+    mock_update.assert_not_called()

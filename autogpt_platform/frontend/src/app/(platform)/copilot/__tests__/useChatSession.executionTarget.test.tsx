@@ -355,3 +355,32 @@ describe("useChatSession execution target", () => {
     );
   });
 });
+
+describe("Grok picked for a Local PC chat", () => {
+  it("says in words that Grok can't run there", async () => {
+    server.use(
+      http.post(SESSIONS_URL, () =>
+        HttpResponse.json(
+          { detail: "xai_local_pc_unsupported" },
+          { status: 422 },
+        ),
+      ),
+    );
+
+    const session = renderChatSession({
+      kind: "local",
+      machineID: "machine-1",
+      machineLabel: "Workstation",
+      connectionID: "connection-1",
+      browseID: "browse-1",
+      directoryRef: "directory-1",
+      displayPath: "C:\\Projects",
+    });
+
+    await act(async () => {
+      await expect(session.result.current.createSession()).rejects.toThrow(
+        /Grok can't run on your computer/,
+      );
+    });
+  });
+});

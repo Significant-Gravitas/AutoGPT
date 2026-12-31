@@ -246,3 +246,15 @@ describe("a Local PC chat", () => {
     expect(found).toBeNull();
   });
 });
+
+describe("a builder chat", () => {
+  it("is not offered Grok, which the builder doesn't run on", () => {
+    const found = alternativeConnection(
+      [offer(), grok()],
+      limitOn("platform"),
+      { inBuilder: true },
+    );
+
+    expect(found).toBeNull();
+  });
+});

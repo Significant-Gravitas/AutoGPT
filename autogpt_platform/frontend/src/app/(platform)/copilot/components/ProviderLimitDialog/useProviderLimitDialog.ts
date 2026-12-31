@@ -61,19 +61,24 @@ export function useProviderLimitDialog({
     connectionsQuery.isError ||
     (connectionsQuery.data !== undefined &&
       connectionsQuery.data.status !== 200);
-  const onLocalPC = queryClient
-    .getQueriesData<getV2GetSessionResponse>({
-      queryKey: getGetV2GetSessionQueryKey(sessionId ?? ""),
-    })
-    .some(
-      ([, response]) =>
-        response?.status === 200 &&
-        response.data.metadata?.execution_target?.kind === "local",
-    );
+  // Read on every render: the session may arrive after the first one.
+  const chatMetadata = useReadEveryRender(() =>
+    queryClient
+      .getQueriesData<getV2GetSessionResponse>({
+        queryKey: getGetV2GetSessionQueryKey(sessionId ?? ""),
+      })
+      .map(([, response]) =>
+        response?.status === 200 ? response.data.metadata : undefined,
+      )
+      .find(Boolean),
+  );
   const alternative = alternativeConnection(
     eligible ? offers?.filter(eligible) : offers,
     failure,
-    { onLocalPC },
+    {
+      onLocalPC: chatMetadata?.execution_target?.kind === "local",
+      inBuilder: Boolean(chatMetadata?.builder_graph_id),
+    },
   );
 
   const { mutateAsync: changeConnection, isPending: isSwitching } =

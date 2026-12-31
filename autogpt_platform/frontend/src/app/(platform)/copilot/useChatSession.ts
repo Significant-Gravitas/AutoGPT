@@ -554,6 +554,19 @@ export function useChatSession({
         toast({ variant: "destructive", title, description: message });
         throw new ReportedSendError(message);
       }
+      if (
+        error instanceof ApiError &&
+        error.response?.detail === "xai_local_pc_unsupported"
+      ) {
+        const message =
+          "Grok can't run on your computer. Pick another connection, or start a Cloud chat.";
+        toast({
+          variant: "destructive",
+          title: "Grok can't run this chat",
+          description: message,
+        });
+        throw new ReportedSendError(message);
+      }
       const refusal = organizationRefusal(error);
       if (refusal) {
         // What couldn't be checked says nothing against the choice, so it
