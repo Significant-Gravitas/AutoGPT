@@ -14,6 +14,7 @@ import { MembersSection } from "../MembersSection/MembersSection";
 import { OrgHeader } from "../OrgHeader/OrgHeader";
 import { TeamSpendSection } from "../TeamSpendSection/TeamSpendSection";
 import { TeamsSection } from "../TeamsSection/TeamsSection";
+import { SPEND_TAB, TEAMS_TAB } from "./helpers";
 import { useTeamOrgSettings } from "./useTeamOrgSettings";
 
 interface Props {
@@ -48,9 +49,9 @@ export function TeamOrgSettings({
         <div className="overflow-x-auto">
           <TabsLineList className="w-max min-w-full">
             <TabsLineTrigger value="members">Members</TabsLineTrigger>
-            <TabsLineTrigger value="teams">Teams</TabsLineTrigger>
+            <TabsLineTrigger value={TEAMS_TAB}>Teams</TabsLineTrigger>
             {hasSpendTab ? (
-              <TabsLineTrigger value="billing">Spend</TabsLineTrigger>
+              <TabsLineTrigger value={SPEND_TAB}>Spend</TabsLineTrigger>
             ) : null}
           </TabsLineList>
         </div>
@@ -72,7 +73,7 @@ export function TeamOrgSettings({
           </div>
         </TabsLineContent>
 
-        <TabsLineContent value="teams">
+        <TabsLineContent value={TEAMS_TAB}>
           <TeamsSection
             orgId={org.id}
             orgMembers={members}
@@ -81,7 +82,7 @@ export function TeamOrgSettings({
         </TabsLineContent>
 
         {hasSpendTab ? (
-          <TabsLineContent value="billing">
+          <TabsLineContent value={SPEND_TAB}>
             <TeamSpendSection orgId={org.id} />
           </TabsLineContent>
         ) : null}
