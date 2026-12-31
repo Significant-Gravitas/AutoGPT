@@ -406,19 +406,27 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
 
   it("sends nothing while the teams are loading, and then once", async () => {
     setLastUsedTeam("org-1", "team-b");
-    useOrgTeamStore.setState({ teams: [], isLoaded: false, isOrgOpen: true });
     renderHost({ newChat: true });
-    await screen.findByRole("status", { name: "Loading teams" });
+    await screen.findByRole("button", startingIn("Research"));
     const composer = screen.getByLabelText(
       "Chat message input",
     ) as HTMLTextAreaElement;
+    await waitFor(() => expect(composer.disabled).toBe(false));
+    fireEvent.change(composer, { target: { value: "plan the launch" } });
+    act(() =>
+      useOrgTeamStore.setState({ teams: [], isLoaded: false, isOrgOpen: true }),
+    );
+    await screen.findByRole("status", { name: "Loading teams" });
     expect(composer.disabled).toBe(true);
     fireEvent.keyDown(composer, { key: "Enter" });
+    expect(composer.value).toBe("plan the launch");
     expect(scopes).toEqual([]);
 
     act(() => useOrgTeamStore.setState({ teams: TEAMS, isLoaded: true }));
     await screen.findByRole("button", startingIn("Research"));
-    await typeAndSend("plan the launch");
+    await waitFor(() => expect(composer.disabled).toBe(false));
+    expect(composer.value).toBe("plan the launch");
+    fireEvent.keyDown(composer, { key: "Enter" });
     await waitFor(() =>
       expect(scopes).toEqual([{ org: "org-1", team: "team-b" }]),
     );

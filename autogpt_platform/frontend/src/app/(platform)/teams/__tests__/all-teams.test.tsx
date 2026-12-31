@@ -21,6 +21,7 @@ import {
   GENERAL,
   OPS,
   ORG_ID,
+  ORG_NAME,
   SECRET,
   openCompany,
   withAdmins,
@@ -127,6 +128,18 @@ describe("All teams", () => {
       expect(useOrgTeamStore.getState().teams.map((each) => each.id)).toContain(
         OPS.id,
       ),
+    );
+  });
+});
+
+describe("All teams while the workspace loads", () => {
+  it("already names its tab", async () => {
+    openCompany();
+    useOrgTeamStore.setState({ isLoaded: false });
+    render(<AllTeamsPage />);
+
+    await waitFor(() =>
+      expect(document.title).toBe(`All teams · ${ORG_NAME} – AutoGPT Platform`),
     );
   });
 });

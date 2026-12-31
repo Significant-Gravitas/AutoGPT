@@ -1,88 +1,60 @@
 "use client";
 
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
-import { Button } from "@/components/atoms/Button/Button";
-import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
-import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import type { FormEvent } from "react";
+import { Text } from "@/components/atoms/Text/Text";
+import { useState } from "react";
+import { SetupQuestion } from "../../../SetupFixes/components/SetupQuestion";
+import { useSaveSetup } from "../../../SetupFixes/useSaveSetup";
+import { StaffDialog } from "../../../StaffDialog";
+import { getSetupForm, type SetupForm, toSetupTerms } from "../../helpers";
 import { CustomerSetupFields } from "../CustomerSetupFields/CustomerSetupFields";
-import { SetupChoiceNotice } from "../SetupChoiceNotice";
-import { useChangeSetupDialog } from "./useChangeSetupDialog";
 
 interface Props {
   setup: PendingCustomerSetup;
+  onClose: () => void;
 }
 
-export function ChangeSetupDialog({ setup }: Props) {
-  const dialog = useChangeSetupDialog(setup);
+export function ChangeSetupDialog({ setup, onClose }: Props) {
+  const [form, setForm] = useState(() => getSetupForm(setup));
+  const saving = useSaveSetup({ setup, onSaved: onClose });
+  const terms = toSetupTerms(form);
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    void dialog.save();
+  function update(patch: Partial<SetupForm>) {
+    setForm((current) => ({ ...current, ...patch }));
+    saving.reset();
   }
 
   return (
-    <Dialog
-      title={`Setup for ${setup.email}`}
-      styling={{ maxWidth: "640px" }}
-      controlled={{ isOpen: dialog.isOpen, set: dialog.handleOpenChange }}
+    <StaffDialog
+      title="Change this setup"
+      maxWidth="40rem"
+      error={saving.error}
+      keepLabel="Close"
+      actionLabel="Save setup"
+      isOff={!terms || saving.choice !== null}
+      isSending={saving.isSending}
+      onAction={() => {
+        if (terms) saving.save(terms);
+      }}
+      onClose={onClose}
     >
-      <Dialog.Trigger>
-        <Button
-          variant="secondary"
-          size="small"
-          aria-label={`Change the setup for ${setup.email}`}
-        >
-          Change
-        </Button>
-      </Dialog.Trigger>
-      <Dialog.Content>
-        <form
-          onSubmit={handleSubmit}
-          className="flex flex-col gap-4 px-1 pb-4 md:pb-1"
-        >
-          <CustomerSetupFields
-            idPrefix={`setup-${setup.id}`}
-            form={dialog.form}
-            onChange={dialog.update}
-            disabled={dialog.isSaving}
-          />
-          {dialog.error ? (
-            <Alert variant="error">
-              <AlertDescription>{dialog.error}</AlertDescription>
-            </Alert>
-          ) : null}
-          {dialog.choice ? (
-            <SetupChoiceNotice
-              choice={dialog.choice}
-              isSaving={dialog.isSaving}
-              onConfirmAccount={dialog.confirmAccount}
-              onUse={dialog.saveFor}
-              onCreate={dialog.saveAnother}
-            />
-          ) : null}
-          <Dialog.Footer>
-            <Button
-              type="button"
-              variant="secondary"
-              size="small"
-              disabled={dialog.isSaving}
-              onClick={dialog.close}
-            >
-              Close
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              size="small"
-              loading={dialog.isSaving}
-              disabled={!dialog.canSave}
-            >
-              Save setup
-            </Button>
-          </Dialog.Footer>
-        </form>
-      </Dialog.Content>
-    </Dialog>
+      <Text variant="body" weight="medium" className="break-all">
+        {setup.email}
+      </Text>
+      <CustomerSetupFields
+        idPrefix={`setup-${setup.id}`}
+        form={form}
+        onChange={update}
+        disabled={saving.isSending}
+      />
+      {saving.choice ? (
+        <SetupQuestion
+          email={setup.email}
+          choice={saving.choice}
+          isSending={saving.isSending}
+          onAnswer={saving.answer}
+        />
+      ) : null}
+    </StaffDialog>
   );
 }

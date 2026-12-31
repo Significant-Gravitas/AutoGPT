@@ -46,6 +46,7 @@ beforeEach(() => {
   sent = [];
   useOrgTeamStore.setState({
     activeOrgID: "org-1",
+    activeTeamID: null,
     isOrgOpen: true,
     orgs: [
       {
@@ -112,6 +113,8 @@ it.each([
   { place: "the organization's own place", teamId: null },
 ])("adds where a saved workflow is: $place", async ({ teamId }) => {
   setLastUsedTeam("org-1", "team-general");
+  // The app works in one team, which says nothing about the workflow's place.
+  useOrgTeamStore.setState({ activeTeamID: "team-general" });
   useGraphStore.setState({
     loadedGraph: { id: "graph-1", team_id: teamId } as GraphModel,
   });

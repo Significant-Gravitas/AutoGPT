@@ -28,6 +28,8 @@ import { parseAsString, useQueryStates } from "nuqs";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useControlPanelStore } from "../../../stores/controlPanelStore";
+import { NewSaveControl } from "../../NewControlPanel/NewSaveControl/NewSaveControl";
 import { BuilderChatPanel } from "../BuilderChatPanel";
 
 // A self-hosted install with no model: chat can never answer, so opening the
@@ -330,6 +332,8 @@ describe("Builder chat with no AI model connected", () => {
   });
 });
 
+const CHAT_HINT = "Ask the builder to edit or run this workflow…";
+
 describe("The blank workflow the builder chat makes", () => {
   function openAcme(teams: string[]) {
     vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
@@ -387,6 +391,70 @@ describe("The blank workflow the builder chat makes", () => {
 
     await waitFor(() => expect(teams.length).toBeGreaterThan(0));
     expect(new Set(teams)).toEqual(new Set([goesTo]));
+  });
+
+  // As the server does: a workflow's chat opens only in the exact place the
+  // workflow is in.
+  function serveWorkflows() {
+    let madeIn: string | null = null;
+    const chats: { org: string | null; team: string | null }[] = [];
+    server.use(
+      getPostV1CreateNewGraphMockHandler(({ request }) => {
+        madeIn = request.headers.get("X-Team-Id");
+        return {
+          ...getPostV1CreateNewGraphResponseMock(),
+          id: "graph-new",
+          organization_id: "org-1",
+          team_id: madeIn,
+        };
+      }),
+      http.post("*/api/chat/sessions", ({ request }) => {
+        const team = request.headers.get("X-Team-Id");
+        chats.push({ org: request.headers.get("X-Org-Id"), team });
+        return team === madeIn
+          ? HttpResponse.json({
+              id: "session-1",
+              created_at: "2026-10-12T00:00:00Z",
+              user_id: "user-1",
+            })
+          : HttpResponse.json({ detail: "not found" }, { status: 404 });
+      }),
+    );
+    return chats;
+  }
+
+  it.each([
+    { picked: null, goesTo: "general" },
+    { picked: "design", goesTo: "design" },
+  ])("gets its chat in $goesTo too", async ({ picked, goesTo }) => {
+    openAcme(["General", "Design"]);
+    if (picked) setLastUsedTeam("org-1", picked);
+    const chats = serveWorkflows();
+
+    renderPanel();
+    fireEvent.click(screen.getByLabelText("Chat with builder"));
+
+    await screen.findByPlaceholderText(CHAT_HINT);
+    expect(chats[0]).toEqual({ org: "org-1", team: goesTo });
+  });
+
+  it("gets its chat where a first save put it", async () => {
+    openAcme(["General", "Design"]);
+    useControlPanelStore.setState({ saveControlOpen: true });
+    const chats = serveWorkflows();
+
+    renderPanel({ beside: <NewSaveControl /> });
+    fireEvent.change(await screen.findByLabelText("Name"), {
+      target: { value: "Morning digest" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Workflow" }));
+    await waitFor(() =>
+      expect(useControlPanelStore.getState().saveControlOpen).toBe(false),
+    );
+    fireEvent.click(screen.getByLabelText("Chat with builder"));
+
+    await screen.findByPlaceholderText(CHAT_HINT);
+    expect(chats[0]).toEqual({ org: "org-1", team: "general" });
   });
 
   it("isn't made while the teams can't be loaded", async () => {

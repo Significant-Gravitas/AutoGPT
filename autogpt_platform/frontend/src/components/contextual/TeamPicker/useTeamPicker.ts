@@ -14,7 +14,7 @@ interface Params {
 export function useTeamPicker({ value, onChange, organizationOption }: Params) {
   const allTeams = useOrgTeamStore((s) => s.teams);
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
-  const canAddCompanyWide = useCanAddCompanyWide(
+  const { canAddCompanyWide } = useCanAddCompanyWide(
     organizationOption === "company-wide",
   );
   const teams = allTeams.filter((team) => team.orgId === activeOrgID);

@@ -39,8 +39,8 @@ export const useNewSaveControl = () => {
     });
   };
 
-  // Only a brand-new agent gets a team owner; saving over an existing graph
-  // (flowID present) reuses its ownership, so hide the picker then.
+  // Where a first save puts a new workflow. A later one leaves the workflow
+  // where it is, so it offers no choice.
   const teamSelection = useCreateTeamSelection(tenantScope.organizationId);
 
   const { saveGraph, isSaving } = useSaveGraph({
