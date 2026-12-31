@@ -4,6 +4,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import type { FormEvent, ReactNode } from "react";
+import { useShowEnd } from "../useShowEnd";
 
 interface Props {
   title: string;
@@ -12,10 +13,16 @@ interface Props {
   error?: string | null;
   /** The way out that changes nothing. */
   keepLabel: string;
+  /** What that button does, when it isn't to close. */
+  onKeep?: () => void;
   actionLabel: string;
   isDestructive?: boolean;
   isOff?: boolean;
   isSending: boolean;
+  /** What has to be filled in before the action, always in view above it. */
+  needed?: ReactNode;
+  /** A quiet way to another question, apart from the two buttons. */
+  aside?: ReactNode;
   onAction: () => void;
   onClose: () => void;
 }
@@ -28,13 +35,18 @@ export function StaffDialog({
   children,
   error,
   keepLabel,
+  onKeep,
   actionLabel,
   isDestructive = false,
   isOff = false,
   isSending,
+  needed,
+  aside,
   onAction,
   onClose,
 }: Props) {
+  const formRef = useShowEnd<HTMLFormElement>(error);
+
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!isOff && !isSending) onAction();
@@ -52,6 +64,7 @@ export function StaffDialog({
     >
       <Dialog.Content>
         <form
+          ref={formRef}
           onSubmit={handleSubmit}
           // Keeps the customer's address out of what clicks and replays record.
           className="ph-no-capture flex flex-col gap-4 px-1 pb-1"
@@ -59,6 +72,7 @@ export function StaffDialog({
           {children}
           {/* Stays in view at the foot of a dialog that scrolls. */}
           <div className="sticky -bottom-1 z-raised -mx-1 -mb-1 flex flex-col bg-surface px-1 pb-1">
+            {needed ? <div className="pt-3 pb-4">{needed}</div> : null}
             {error ? (
               <Alert variant="error">
                 <AlertDescription className="break-words">
@@ -67,12 +81,15 @@ export function StaffDialog({
               </Alert>
             ) : null}
             <Dialog.Footer className="max-lg:flex-col-reverse max-lg:items-stretch">
+              {aside ? (
+                <div className="flex max-lg:flex-col lg:mr-auto">{aside}</div>
+              ) : null}
               <Button
                 type="button"
                 variant="secondary"
                 size="small"
                 disabled={isSending}
-                onClick={onClose}
+                onClick={onKeep ?? onClose}
               >
                 {keepLabel}
               </Button>

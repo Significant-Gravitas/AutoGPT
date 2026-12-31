@@ -22,12 +22,13 @@ import {
   type SetupForm,
   toSetupTerms,
 } from "../CustomerSetups/form";
-import { refreshSetups } from "../CustomerSetups/helpers";
+import { refreshSetups } from "../../refresh";
 import type { Destination } from "../SetupFixes/destination";
 import { placeRefusal, type Step } from "./refusals";
 
 interface Args {
   setups: PendingCustomerSetup[];
+  initialEmail?: string;
   onSaved: (
     email: string,
     result: CustomerSetupResult,
@@ -35,11 +36,11 @@ interface Args {
   ) => void;
 }
 
-export function useSetUpCustomer({ setups, onSaved }: Args) {
+export function useSetUpCustomer({ setups, initialEmail, onSaved }: Args) {
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();
   const { mutateAsync } = usePostAdminSetUpACustomer();
-  const check = useAddressCheck(setups);
+  const check = useAddressCheck(setups, initialEmail);
   const [step, setStep] = useState<Step>("buyer");
   const [hasMoved, setHasMoved] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -56,7 +57,12 @@ export function useSetUpCustomer({ setups, onSaved }: Args) {
   const isBuyerSettled = serverAccount
     ? isServerAccountTheirs && !check.waiting
     : check.isSettled;
-  const theirs = serverChoices ?? getChoices(check.account);
+  // What the check found is about another account when the server names one.
+  const account =
+    !serverAccount || serverAccount.id === check.account?.user.id
+      ? check.account
+      : null;
+  const theirs = serverChoices ?? getChoices(account);
   const destination = getDestination(form, isNewOne);
   // With theirs there, a setup that names none of them, or a new one without a
   // name, could go on one that staff didn't mean.
@@ -112,8 +118,8 @@ export function useSetUpCustomer({ setups, onSaved }: Args) {
 
   function answer(choice: SetupChoice) {
     if (choice.account) {
+      forgetAccount();
       setServerAccount(choice.account);
-      setIsServerAccountTheirs(false);
       goTo("buyer");
       return;
     }
@@ -163,6 +169,8 @@ export function useSetUpCustomer({ setups, onSaved }: Args) {
 
   return {
     check: { ...check, change: changeAddress, check: checkAgain },
+    /** What the check found, unless the server names another account. */
+    account,
     serverAccount,
     isBuyerSettled,
     confirmServerAccount: () => {

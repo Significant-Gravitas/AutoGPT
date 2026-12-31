@@ -8,7 +8,6 @@ import { SectionHeader } from "../SectionHeader";
 import { ExpertCard } from "./components/ExpertCard";
 import { useExpertsSection } from "./useExpertsSection";
 
-const RAISE_LABEL = "Create an Expert";
 const RAISE_HREF = "/raise";
 
 interface Props {
@@ -18,7 +17,7 @@ interface Props {
 export function ExpertsSection({ category }: Props) {
   const { isLoggedIn, templates, hiredTemplateIds, isLoading, isError } =
     useExpertsSection({ category });
-  const { seeAll } = useExpertsLabels();
+  const labels = useExpertsLabels();
 
   useTrackFunnelViewOnce(
     "experts_section_viewed",
@@ -43,7 +42,7 @@ export function ExpertsSection({ category }: Props) {
           variant="secondary"
           size="small"
         >
-          {RAISE_LABEL}
+          {labels.createExpert}
         </Button>
       </section>
     );
@@ -52,8 +51,8 @@ export function ExpertsSection({ category }: Props) {
   return (
     <section id="experts" className="mb-20 scroll-mt-24">
       <SectionHeader
-        title="Meet the AI Experts"
-        subtitle="Hire a ready-made specialist — competent on day one, working for you in minutes."
+        title={labels.meetTitle}
+        subtitle={labels.meetLine}
         actions={
           isLoggedIn ? (
             <div className="flex items-center gap-2">
@@ -63,10 +62,10 @@ export function ExpertsSection({ category }: Props) {
                 variant="secondary"
                 size="small"
               >
-                {seeAll}
+                {labels.seeAll}
               </Button>
               <Button as="NextLink" href={RAISE_HREF} size="small">
-                {RAISE_LABEL}
+                {labels.createExpert}
               </Button>
             </div>
           ) : undefined

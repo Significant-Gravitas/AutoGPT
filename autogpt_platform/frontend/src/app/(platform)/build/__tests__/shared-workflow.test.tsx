@@ -13,6 +13,7 @@ import OnboardingProvider from "@/providers/onboarding/onboarding-provider";
 import { getBuilderHref } from "@/services/org-team/builder";
 import {
   ACME,
+  PERSONAL,
   planOf,
   planStatus,
   workInAcme,
@@ -34,6 +35,7 @@ import { useEdgeStore } from "../stores/edgeStore";
 import { useGraphStore } from "../stores/graphStore";
 import { useHistoryStore } from "../stores/historyStore";
 import { useNodeStore } from "../stores/nodeStore";
+import { useOrgTeamStore } from "@/services/org-team/store";
 
 // The builder as the "Shared with your teams" card opens it, for someone who
 // can't change the workflow: a share to run it can be run, one to view it
@@ -171,12 +173,27 @@ const linkIsUsed = () =>
     expect(address).not.toContain("run=");
   }, LOAD_WAIT);
 
+/** Something a test holds back. The end of the test lets it go too. */
+let letGo = () => {};
+function heldBack() {
+  return new Promise<void>((resolve) => (letGo = resolve));
+}
+
+const workflowIsLoaded = () =>
+  waitFor(
+    () => expect(useGraphStore.getState().loadedGraph).not.toBeNull(),
+    LOAD_WAIT,
+  );
+const runDialogs = () =>
+  screen.queryAllByRole("button", { name: "Manual Run" });
+
 beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
   setTabIntroSeen("build", USER_ID);
 });
 
 afterEach(() => {
+  letGo();
   signedIn.waits = null;
   address = "";
   useNodeStore.getState().setNodes([]);
@@ -188,17 +205,34 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** The plan itself, held back until `letGo`. */
+function heldPlan(state: "ended" | "none") {
+  const told = heldBack();
+  let isAsked = false;
+  return {
+    isAsked: () => isAsked,
+    answer: http.get("/api/proxy/api/orgs/:orgID/plan", async () => {
+      isAsked = true;
+      await told;
+      return HttpResponse.json(planOf(planStatus({ state })));
+    }),
+  };
+}
+
 function openFromTheCard(
   grants: ReceivedGrantResponse[],
   {
     opensRunDialog = false,
     plan = planStatus({ state: "none" }),
     answers = [],
+    knowsOrganizations = true,
   }: {
     opensRunDialog?: boolean;
     plan?: ReturnType<typeof planStatus>;
     /** What the server answers otherwise than here. */
     answers?: RequestHandler[];
+    /** Whether the person's organizations are loaded already. */
+    knowsOrganizations?: boolean;
   } = {},
 ) {
   const runs: {
@@ -208,6 +242,8 @@ function openFromTheCard(
   }[] = [];
   const saves: string[] = [];
   workInAcme(plan);
+  if (!knowsOrganizations)
+    useOrgTeamStore.setState({ orgs: [], isLoaded: false });
   server.use(
     getGetV1GetSpecificGraphMockHandler200(SHARED_COPY),
     getGetV2GetSpecificBlocksMockHandler200([STORE_VALUE_BLOCK]),
@@ -397,47 +433,90 @@ describe("opened with Run, from the list of what was shared", () => {
   ])(
     "waits to hear whether the plan has ended, when it %s",
     async (_what, state, dialogs) => {
-      let tell = () => {};
-      const told = new Promise<void>((resolve) => (tell = resolve));
+      const plan = heldPlan(state);
       openFromTheCard([GRANT], {
         opensRunDialog: true,
-        answers: [
-          http.get("/api/proxy/api/orgs/:orgID/plan", async () => {
-            await told;
-            return HttpResponse.json(planOf(planStatus({ state })));
-          }),
-        ],
+        answers: [plan.answer],
       });
 
       await screen.findByRole("button", { name: "Run workflow" }, LOAD_WAIT);
-      await waitFor(() =>
-        expect(useGraphStore.getState().loadedGraph).not.toBeNull(),
-      );
-      await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
-      expect(screen.queryByRole("button", { name: "Manual Run" })).toBeNull();
+      await workflowIsLoaded();
+      await waitFor(() => expect(plan.isAsked()).toBe(true));
+      expect(runDialogs()).toHaveLength(0);
 
-      tell();
+      letGo();
       await linkIsUsed();
-      await waitFor(() =>
-        expect(
-          screen.queryAllByRole("button", { name: "Manual Run" }),
-        ).toHaveLength(dialogs),
-      );
+      await waitFor(() => expect(runDialogs()).toHaveLength(dialogs));
+    },
+  );
+
+  it("opens no dialog on an ended plan while a run is still going", async () => {
+    const plan = heldPlan("ended");
+    openFromTheCard([GRANT], { opensRunDialog: true, answers: [plan.answer] });
+    await screen.findByRole("button", { name: "Run workflow" }, LOAD_WAIT);
+    await workflowIsLoaded();
+    act(() => useGraphStore.setState({ isGraphRunning: true }));
+
+    letGo();
+    await linkIsUsed();
+    expect(screen.getByRole("button", { name: "Stop workflow" })).toBeDefined();
+    expect(runDialogs()).toHaveLength(0);
+  });
+
+  it("waits for the organizations, without which an ended plan looks like none", async () => {
+    openFromTheCard([GRANT], {
+      opensRunDialog: true,
+      plan: planStatus({ state: "ended" }),
+      knowsOrganizations: false,
+    });
+    await screen.findByRole("button", { name: "Run workflow" }, LOAD_WAIT);
+    await workflowIsLoaded();
+    expect(runDialogs()).toHaveLength(0);
+
+    act(() =>
+      useOrgTeamStore.setState({ orgs: [PERSONAL, ACME], isLoaded: true }),
+    );
+    await linkIsUsed();
+    expect(
+      await screen.findByTestId("builder-plan-notice", undefined, LOAD_WAIT),
+    ).toBeDefined();
+    expect(runDialogs()).toHaveLength(0);
+  });
+
+  it.each([
+    ["shared with their team", {}, /It starts from a trigger/],
+    [
+      "their own",
+      { user_id: USER_ID, owner_type: "USER" as const },
+      /You are building a Trigger Workflow/,
+    ],
+  ])(
+    "drops the link for a workflow that starts by itself, %s",
+    async (_whose, owner, words) => {
+      openFromTheCard([GRANT], {
+        opensRunDialog: true,
+        answers: [
+          getGetV1GetSpecificGraphMockHandler200({ ...SHARED_COPY, ...owner }),
+          getGetV2GetSpecificBlocksMockHandler200([
+            { ...STORE_VALUE_BLOCK, uiType: "Webhook" },
+          ]),
+        ],
+      });
+
+      await screen.findByText(words, undefined, LOAD_WAIT);
+      await linkIsUsed();
+      expect(runDialogs()).toHaveLength(0);
+      expect(screen.queryByRole("button", { name: "Run workflow" })).toBeNull();
     },
   );
 
   it("still opens the dialog when the workflow loads before the person is known", async () => {
-    let know = () => {};
-    signedIn.waits = new Promise((resolve) => (know = resolve));
+    signedIn.waits = heldBack();
     openFromTheCard([GRANT], { opensRunDialog: true });
-    await waitFor(
-      () => expect(useGraphStore.getState().loadedGraph).not.toBeNull(),
-      LOAD_WAIT,
-    );
     await screen.findByRole("button", { name: "Run workflow" }, LOAD_WAIT);
-    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    await workflowIsLoaded();
 
-    know();
+    letGo();
     await screen.findByText(
       /This workflow is shared with your team to run\./,
       undefined,
@@ -487,4 +566,13 @@ test("the bar names whose connections a shared run uses", async () => {
       LOAD_WAIT,
     ),
   ).toBeDefined();
+});
+
+test.each([
+  ["Elena Petrova", /To run it, ask Elena\./],
+  [null, /To run it, ask whoever shared it for run access\./],
+])("someone who may only view is told whom to ask: %s", async (name, words) => {
+  openFromTheCard([{ ...GRANT, capability: "VIEW", shared_by_name: name }]);
+
+  expect(await screen.findByText(words, undefined, LOAD_WAIT)).toBeDefined();
 });
