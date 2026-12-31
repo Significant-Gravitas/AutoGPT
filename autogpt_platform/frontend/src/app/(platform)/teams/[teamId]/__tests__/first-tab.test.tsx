@@ -114,7 +114,9 @@ describe("Only you", () => {
     expect(await within(second).findByText("Alex")).toBeDefined();
     expect(within(second).getByText("1d")).toBeDefined();
     expect(
-      within(box.getByRole("link", { name: /^Old posts/ })).getByText("Working"),
+      within(box.getByRole("link", { name: /^Old posts/ })).getByText(
+        "Working",
+      ),
     ).toBeDefined();
     expect(box.queryByText("With others")).toBeNull();
     const files = box.getByRole("link", { name: /^Your files here/ });
