@@ -4,7 +4,7 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 import { useNowMinute } from "@/hooks/useNowMinute";
 
-import { useOrgSpend } from "./useOrgSpend";
+import { useOrgSpend } from "@/services/org-team/useOrgSpend";
 
 interface Args {
   plan: OrgPlanResponse | undefined;

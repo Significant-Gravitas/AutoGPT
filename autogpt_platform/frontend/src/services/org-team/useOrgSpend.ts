@@ -2,7 +2,7 @@ import { useGetV2SpendByTeamAndPerson } from "@/app/api/__generated__/endpoints/
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
-import { asQueryDate } from "./org-dates";
+import { asQueryDate } from "./query-date";
 
 interface Args {
   from?: Date;
