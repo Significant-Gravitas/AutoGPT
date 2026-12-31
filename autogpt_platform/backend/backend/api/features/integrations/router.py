@@ -507,12 +507,13 @@ class CredentialsMetaResponse(BaseModel):
 
 
 class ConnectedResponse(CredentialsMetaResponse):
-    """The answer that ends a connecting."""
+    """Returned when connecting an account is done."""
 
     made_new: bool = Field(
         default=False,
-        description="Whether it is a connection of its own, with none of the person's "
-        "renewed or replaced by it. False too where that isn't known.",
+        description="True only when this created a new connection, rather than renewing "
+        "or replacing one the person had. False when that isn't known; left out, it "
+        "means false.",
     )
 
 
@@ -1159,7 +1160,8 @@ async def device_auth_poll(
             return DeviceAuthPollResponse(status="approved")
         return DeviceAuthPollResponse(
             status="approved",
-            # Found by the id of the one that was to be renewed.
+            # Found by the id of the one that was to be renewed, so never a new one. If
+            # the first request was allowed less, it saved a new one beside this.
             credentials=to_connected_response(stored, made_new=False),
         )
 
@@ -2394,6 +2396,9 @@ async def _merge_or_create_credential(
     401/403s on the missing scopes ("Otto keeps picking the old
     creds" symptom).  On a narrowing re-auth we keep the existing
     credential intact and persist the new one alongside it instead.
+
+    The id says which it was, and callers rely on it: that of *credentials* for a new
+    one, and the existing one's for an upgrade.
     """
     if credential_id:
         existing = await creds_manager.store.get_creds_by_id(user_id, credential_id)

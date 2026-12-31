@@ -30444,14 +30444,14 @@
           "made_new": {
             "type": "boolean",
             "title": "Made New",
-            "description": "Whether it is a connection of its own, with none of the person's renewed or replaced by it. False too where that isn't known.",
+            "description": "True only when this created a new connection, rather than renewing or replacing one the person had. False when that isn't known; left out, it means false.",
             "default": false
           }
         },
         "type": "object",
         "required": ["id", "provider", "type", "title", "scopes", "username"],
         "title": "ConnectedResponse",
-        "description": "The answer that ends a connecting."
+        "description": "Returned when connecting an account is done."
       },
       "ConnectionTier": {
         "properties": {

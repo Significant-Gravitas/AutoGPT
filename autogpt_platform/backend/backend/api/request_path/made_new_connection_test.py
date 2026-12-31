@@ -30,6 +30,8 @@ class Login(BaseModel):
 
     name: str = "octocat"
     scopes: list[str] = ["repo"]
+    # The connection that the sign-in is to renew, if it names one.
+    renews: str | None = None
 
 
 class Person(BaseModel):
@@ -84,7 +86,10 @@ async def _in_a_window(person: Person, login: Login) -> dict[str, Any]:
     )
     return await person.post(
         "/api/integrations/github/callback",
-        {"code": "code", "state_token": await person.state("github")},
+        {
+            "code": "code",
+            "state_token": await person.state("github", credential_id=login.renews),
+        },
     )
 
 
@@ -99,7 +104,11 @@ async def _with_a_code(person: Person, login: Login) -> dict[str, Any]:
             return_value=MagicMock(poll_for_tokens=AsyncMock(return_value=approved))
         ),
     )
-    state = await person.state("github", state_metadata={"device_code": "device"})
+    state = await person.state(
+        "github",
+        state_metadata={"device_code": "device"},
+        credential_id=login.renews,
+    )
     answer = await person.post(
         "/api/integrations/github/device-auth/poll", {"state_token": state}
     )
@@ -190,6 +199,24 @@ async def test_the_same_account_with_less_allowed_is_one_of_its_own(
 
     assert less["made_new"] is True
     assert await person.ids() >= {first["id"], less["id"]}
+
+
+@pytest.mark.parametrize("way", [_in_a_window, _with_a_code])
+async def test_a_sign_in_that_names_the_connection_it_renews(
+    person: Person, way: Way
+) -> None:
+    first = await way(person, Login(scopes=["repo", "read:org"]))
+    before = await person.ids()
+    renews = first["id"]
+
+    again = await way(person, Login(scopes=["repo", "read:org"], renews=renews))
+    assert (again["id"], again["made_new"]) == (renews, False)
+    assert await person.ids() == before
+
+    # Allowed less, it leaves that one as it was and is another beside it.
+    less = await way(person, Login(renews=renews))
+    assert less["made_new"] is True
+    assert await person.ids() == before | {less["id"]}
 
 
 async def test_a_token_beside_a_sign_in_to_the_same_server_is_one_of_its_own(
