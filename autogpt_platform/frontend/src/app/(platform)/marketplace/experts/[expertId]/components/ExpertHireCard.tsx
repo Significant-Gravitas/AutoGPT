@@ -1,7 +1,7 @@
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { creditsToUsdLabel } from "@/lib/credits";
-import { useExpertWords } from "@/services/experts/experts-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { CheckmarkCircle02Icon, Coins01Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 
@@ -17,7 +17,7 @@ interface Props {
 export function ExpertHireCard({ expert, firstName, actions }: Props) {
   const weeklyBudget = expert.weekly_budget ?? null;
   const workflowCount = expert.workflows.length;
-  const words = useExpertWords();
+  const words = useExpertsLabels();
 
   return (
     <aside className="rounded-2xl bg-surface p-5 smooth-shadow-ring-sm">

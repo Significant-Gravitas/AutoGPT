@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from prisma.models import Organization, OrgBalance, OrgInvitation, OrgMember
 from pydantic import BaseModel
 
+from backend.data.db import query_raw_with_schema
 from backend.data.org_plan import OrgPlan, plan_from_row
 from backend.util.exceptions import NotFoundError
 
@@ -34,16 +35,30 @@ class OrgPlanSummary(BaseModel):
     access_enabled: bool
 
 
+class _Owner(BaseModel):
+    id: str
+    email: str
+
+
+# The active owner of the organization ``{org}``, of whom the database allows one.
+# ``org_plan_list`` reads the same.
+OWNER_OF_ORG = """
+    SELECT u."id", u."email"
+    FROM {schema_prefix}"OrgMember" m
+    JOIN {schema_prefix}"User" u ON u."id" = m."userId"
+    WHERE m."orgId" = {org} AND m."isOwner" AND m."status" = 'ACTIVE'
+"""
+_OWNER = OWNER_OF_ORG.replace("{org}", "$1")
+
+
 async def org_plan_summary(org_id: str) -> OrgPlanSummary:
     org = await Organization.prisma().find_unique(
         where={"id": org_id}, include={"Subscription": True, "Access": True}
     )
     if org is None or org.deletedAt is not None:
         raise NotFoundError(f"Organization #{org_id} not found")
-    owner = await OrgMember.prisma().find_first(
-        where={"orgId": org_id, "isOwner": True, "status": "ACTIVE"},
-        include={"User": True},
-    )
+    owners = await query_raw_with_schema(_OWNER, org_id, model=_Owner)
+    owner = owners[0] if owners else None
     members = await OrgMember.prisma().count(
         where={"orgId": org_id, "status": "ACTIVE"}
     )
@@ -61,8 +76,8 @@ async def org_plan_summary(org_id: str) -> OrgPlanSummary:
         org_id=org.id,
         name=org.name,
         slug=org.slug,
-        owner_user_id=owner.userId if owner else None,
-        owner_email=owner.User.email if owner and owner.User else None,
+        owner_user_id=owner.id if owner else None,
+        owner_email=owner.email if owner else None,
         plan=(
             OrgPlanView(**plan.model_dump(), in_effect=plan.counts()) if plan else None
         ),

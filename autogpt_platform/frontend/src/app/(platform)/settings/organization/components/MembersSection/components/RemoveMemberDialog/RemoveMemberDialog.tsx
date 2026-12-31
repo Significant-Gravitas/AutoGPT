@@ -41,7 +41,7 @@ export function RemoveMemberDialog({
   const { isRemoving, refusal, teamsToHandOver, handleRemove } =
     useRemoveMemberDialog({ org, member, onRemoved: onClose });
   const name = firstName(member);
-  const seats = seatCount(plan);
+  const countsSeats = seatCount(plan) !== null;
 
   return (
     <Dialog
@@ -75,7 +75,7 @@ export function RemoveMemberDialog({
             </Text>
             <Outcomes outcomes={removalOutcomes(member, ownerForReader)} />
             <Text variant="small" tone="muted">
-              {seats ? `${seatsFreed(member, seats)} ` : null}
+              {countsSeats ? `${seatsFreed(member)} ` : null}
               {name} keeps their own AutoGPT account and isn&apos;t told by
               email.
             </Text>
