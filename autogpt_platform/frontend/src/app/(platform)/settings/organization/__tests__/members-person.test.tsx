@@ -790,7 +790,7 @@ describe("Everyone else opens a person", () => {
     ],
     [
       "Abby",
-      "Abby can invite people, add you to a private team and start a team, and looks after seats and credits.",
+      "Abby can invite people, add you to a private team, start a team and remove you from Acme Inc, and looks after seats and credits.",
     ],
     ["Billy", "Billy looks after seats, credits and what things cost."],
     ["Carl", "Carl is a member, like you."],
