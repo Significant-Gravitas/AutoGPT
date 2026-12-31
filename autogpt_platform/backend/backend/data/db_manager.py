@@ -993,6 +993,7 @@ class DatabaseManager(AppService):
     # identity/team context via db_accessors.experts_db().
     get_expert = _(experts_db.get_expert)
     expert_row_exists = _(experts_db.expert_row_exists)
+    installed_workflow_ids = _(experts_db.installed_workflow_ids)
     resolve_attributable_expert = _(experts_db.resolve_attributable_expert)
     list_experts = _(experts_db.list_experts)
     expert_team_names = _(experts_db.expert_team_names)
@@ -1745,6 +1746,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # ============ Experts ============ #
     get_expert = d.get_expert
     expert_row_exists = d.expert_row_exists
+    installed_workflow_ids = d.installed_workflow_ids
     resolve_attributable_expert = d.resolve_attributable_expert
     list_experts = d.list_experts
     expert_team_names = d.expert_team_names

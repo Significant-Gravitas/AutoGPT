@@ -10935,6 +10935,58 @@
         }
       }
     },
+    "/api/experts/{expert_id}/schedules/{schedule_id}/resume": {
+      "post": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Resume Expert Workflow Schedule",
+        "description": "Resume one paused workflow without resetting the expert's budget.",
+        "operationId": "resume_expert_workflow_schedule",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Schedule Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ExpertScheduleResume" }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "402": {
+            "description": "The plan of the organization the expert is in"
+          },
+          "404": { "description": "Expert or schedule not found" },
+          "409": {
+            "description": "The expert's schedules are paused or being changed; it is safe to retry"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/experts/{expert_id}/skills": {
       "put": {
         "tags": ["v2", "experts", "experts", "private"],
@@ -34379,6 +34431,16 @@
         "title": "ExpertRun",
         "description": "One expert-attributed execution, for the /team Work surface."
       },
+      "ExpertScheduleResume": {
+        "properties": {
+          "workflow_id": { "type": "string", "title": "Workflow Id" },
+          "fingerprint": { "type": "string", "title": "Fingerprint" }
+        },
+        "type": "object",
+        "required": ["workflow_id", "fingerprint"],
+        "title": "ExpertScheduleResume",
+        "description": "Resume the paused schedule the owner was shown.\n\n``workflow_id`` is the installed workflow the schedule was shown under.\n``fingerprint`` is the schedule's ``fingerprint`` from the listing. A\nschedule edited or replaced since then no longer matches it."
+      },
       "ExpertSetupItem": {
         "properties": {
           "expert_id": { "type": "string", "title": "Expert Id" },
@@ -35848,6 +35910,10 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Expert Id"
           },
+          "generation": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Generation"
+          },
           "paused_by_expert_archive": {
             "type": "boolean",
             "title": "Paused By Expert Archive",
@@ -35867,6 +35933,15 @@
               { "$ref": "#/components/schemas/SkippedRunsView" },
               { "type": "null" }
             ]
+          },
+          "fingerprint": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Fingerprint"
+          },
+          "removal_pending": {
+            "type": "boolean",
+            "title": "Removal Pending",
+            "default": false
           }
         },
         "type": "object",

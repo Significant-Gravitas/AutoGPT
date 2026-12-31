@@ -9,13 +9,14 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
+from backend.api.features.experts.errors import ExpertScheduleCleanupError
 from backend.api.features.experts.models import ExpertCredentialRef, ExpertWorkflowRef
 from backend.copilot.context import is_unattended_turn
 from backend.copilot.limit_report import cut_to_limit, report_limit_hit
 from backend.copilot.model import ChatSession, PendingQuestion
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import chat_db, experts_db
-from backend.util.exceptions import ExpertNotFoundError, NotFoundError
+from backend.util.exceptions import ConflictError, ExpertNotFoundError, NotFoundError
 
 from .base import BaseTool
 from .expert_proposal import autopilot_session_guard
@@ -252,6 +253,16 @@ class RemoveExpertWorkflowTool(BaseTool):
             stopped = await experts_db().remove_workflow(user_id, target, row.id)
         except (ExpertNotFoundError, NotFoundError) as exc:
             return ErrorResponse(message=str(exc), session_id=session_id)
+        except (ConflictError, ExpertScheduleCleanupError):
+            # Nothing was unlinked, so the same removal can simply be retried.
+            return ErrorResponse(
+                message=(
+                    "The workflow is still installed: its schedules could not be "
+                    "stopped right now. Try removing it again in a moment."
+                ),
+                error="workflow_removal_retryable",
+                session_id=session_id,
+            )
         message = f"Removed '{row.name or 'workflow'}' from expert {target}."
         if stopped:
             message += " Also stopped: " + ", ".join(stopped) + "."

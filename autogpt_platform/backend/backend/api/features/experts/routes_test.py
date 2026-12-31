@@ -164,6 +164,107 @@ def _make_raised_expert(
     )
 
 
+@pytest.mark.parametrize(
+    "workflow_id, expected",
+    [
+        ("installed", 204),
+        ("uninstalled", 404),
+        ("installed", 404),  # The schedule changed since the owner saw it.
+        ("installed", 409),  # The hire paused during the resume.
+        ("installed", 409),  # A removal holds the expert's lease: retry.
+    ],
+)
+def test_resume_one_expert_schedule(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+    workflow_id: str,
+    expected: int,
+):
+    expert = _make_expert(workflows=[_make_workflow_ref(schedule_id="morning")])
+    installed = expert.workflows[0].id
+    get_expert = mocker.patch.object(experts_db, "get_expert", return_value=expert)
+    scheduler = AsyncMock()
+    if expected == 409:
+        scheduler.resume_expert_schedule.side_effect = ConflictError(
+            "Could not lock this workflow. Please retry."
+        )
+    elif expected == 404 and workflow_id == "installed":
+        scheduler.resume_expert_schedule.side_effect = NotFoundError("changed")
+    mocker.patch(
+        "backend.api.features.experts.scheduling.get_scheduler_client",
+        return_value=scheduler,
+    )
+
+    response = client.post(
+        "/experts/expert-1/schedules/morning/resume",
+        json={
+            "workflow_id": installed if workflow_id == "installed" else "gone",
+            "fingerprint": "as-shown",
+        },
+    )
+
+    assert response.status_code == expected
+    get_expert.assert_awaited_once_with(test_user_id, "expert-1")
+    if workflow_id == "uninstalled":
+        scheduler.resume_expert_schedule.assert_not_awaited()
+        return
+    scheduler.pause_schedule.assert_not_awaited()
+    # The scheduler reads its own job; the request carries only the
+    # schedule in the URL, and the workflow and fingerprint the owner was
+    # shown.
+    scheduler.resume_expert_schedule.assert_awaited_once_with(
+        user_id=test_user_id,
+        expert_id="expert-1",
+        workflow_id=installed,
+        schedule_id="morning",
+        fingerprint="as-shown",
+    )
+
+
+def test_resume_one_schedule_refuses_a_body_without_a_fingerprint(
+    mocker: pytest_mock.MockerFixture,
+):
+    """The request must carry a fingerprint: a schedule's configuration in
+    its place is refused. Extra fields next to a fingerprint are ignored, as
+    the scheduler only reads the fingerprint."""
+    mocker.patch.object(experts_db, "get_expert", return_value=_make_expert())
+    scheduler = mocker.patch(
+        "backend.api.features.experts.scheduling.get_scheduler_client"
+    )
+
+    response = client.post(
+        "/experts/expert-1/schedules/morning/resume",
+        json={
+            "workflow_id": "workflow-1",
+            "id": "morning",
+            "cron": "0 9 * * *",
+            "input_data": {},
+        },
+    )
+
+    assert response.status_code == 422
+    scheduler.assert_not_called()
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_resume_one_schedule_requires_an_active_expert(
+    mocker: pytest_mock.MockerFixture, missing: bool
+):
+    expert = None if missing else _make_expert(schedules_paused_at=datetime.now(UTC))
+    mocker.patch.object(experts_db, "get_expert", return_value=expert)
+    scheduler = mocker.patch(
+        "backend.api.features.experts.scheduling.get_scheduler_client"
+    )
+
+    response = client.post(
+        "/experts/expert-1/schedules/morning/resume",
+        json={"workflow_id": "workflow-1", "fingerprint": "as-shown"},
+    )
+
+    assert response.status_code == (404 if missing else 409)
+    scheduler.assert_not_called()
+
+
 # ─── List templates ────────────────────────────────────────────────────
 
 

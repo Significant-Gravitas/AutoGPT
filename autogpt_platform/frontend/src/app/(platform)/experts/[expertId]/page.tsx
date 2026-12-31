@@ -50,6 +50,7 @@ import { ExpertSettingsSection } from "./components/ExpertSettingsSection";
 import { ExpertSkillsSection } from "./components/ExpertSkillsSection";
 import { ExpertSoulSection } from "./components/ExpertSoulSection";
 import { ExpertWorkflowsSection } from "./components/ExpertWorkflowsSection";
+import { PausedSchedules } from "./components/PausedSchedules/PausedSchedules";
 import { useExpertDetailPage } from "./useExpertDetailPage";
 
 const MAIN_CLASS =
@@ -158,7 +159,9 @@ export default function ExpertDetailPage() {
               Resume schedules
             </Button>
           </div>
-        ) : null}
+        ) : (
+          <PausedSchedules expert={expert} schedules={schedules} />
+        )}
 
         <ExpertNeedsYouSection expert={expert} />
 

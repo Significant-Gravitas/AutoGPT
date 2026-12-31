@@ -164,6 +164,19 @@ ROUTES = {
         finds="expert",
         let_through=(200, "the expert"),
     ),
+    "expert workflow schedule resume": Route(
+        method="POST",
+        path="/api/experts/{id}/schedules/no-such-schedule/resume",
+        # The workflow and fingerprint of a schedule the page showed, which
+        # is not there: the route finds the expert and checks its plan before
+        # it looks at the schedule.
+        body={
+            "workflow_id": "no-such-workflow",
+            "fingerprint": "no-such-fingerprint",
+        },
+        finds="expert",
+        let_through=(404, "Schedule not found"),
+    ),
     "expert budget reset": Route(
         method="POST",
         path="/api/experts/{id}/budget/reset",
@@ -300,6 +313,7 @@ ROWS = [
     *_found_where_open("expert skills"),
     *_found_where_open("expert workflows"),
     *_found_where_open("expert schedules resume"),
+    *_found_where_open("expert workflow schedule resume"),
     *_found_where_open("expert budget reset"),
     *_found_where_open("expert routine enable"),
     *_listed_where_open("scheduled chat resume"),

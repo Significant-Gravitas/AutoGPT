@@ -8,11 +8,15 @@ scheduler job implementations at import time.
 
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Union
 
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
     ValidationError,
     ValidatorFunctionWrapHandler,
@@ -54,6 +58,9 @@ class GraphExecutionJobArgs(BaseModel):
     # every execution this schedule fires. Optional for backward compat
     # with rows persisted before expert attribution.
     expert_id: str | None = None
+    # Generated only on creation. Reusing a deleted job's request ID does
+    # not authorize an old resume against a replacement with the same inputs.
+    generation: str | None = None
     # True while the job is paused only because its expert was let go: set
     # when the archive pauses a running job, and re-hiring resumes exactly
     # the jobs carrying it. Any other pause or resume clears it, so one the
@@ -181,6 +188,73 @@ def _job_info_fields(job_obj: "JobObj") -> dict[str, str]:
     }
 
 
+# The private job kwarg naming the removal whose workflow's install-time job
+# this is (see ``Scheduler.pause_execution_schedule``).
+REMOVING_INSTALL = "_removing_install"
+# The private job kwarg holding a workflow removal's receipt for its pause
+# (see ``WorkflowRemovalReceipt``).
+WORKFLOW_REMOVAL = "_workflow_removal"
+
+
+class WorkflowRemovalReceipt(BaseModel):
+    """The receipt a workflow removal leaves on a graph job it paused, so
+    only that removal's undo restarts the job, or its delete removes it.
+
+    It is pickled with the job, so the job's kwargs never hold this model:
+    ``read`` and ``stored`` are the only reader and writer of the stored
+    shape, a plain tuple ``(removal_id, paused_by_expert_archive,
+    removal_workflow)``. A tuple keeps the job readable by every Scheduler
+    that may run during a rollout or a rollback: one that indexes the tuple,
+    and one that predates receipts and has no class to unpickle. ``read``
+    also accepts the older two-entry tuple, which names no installation.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    removal_id: str
+    # Whether the job carried the re-hire mark when the removal paused it,
+    # so its undo gives the mark back.
+    paused_by_expert_archive: bool
+    # The installation being removed; None on a two-entry receipt.
+    removal_workflow: str | None = None
+
+    @classmethod
+    def read(cls, kwargs: Mapping[str, Any]) -> WorkflowRemovalReceipt | None:
+        """The receipt in a job's *kwargs*, or None when it carries none."""
+        stored = kwargs.get(WORKFLOW_REMOVAL)
+        if not stored:
+            return None
+        if isinstance(stored, (tuple, list)) and len(stored) in (2, 3):
+            removal_id, paused_by_expert_archive, *rest = stored
+            return cls(
+                removal_id=removal_id,
+                paused_by_expert_archive=paused_by_expert_archive,
+                removal_workflow=rest[0] if rest else None,
+            )
+        raise ValueError(f"Unreadable workflow removal receipt: {stored!r}")
+
+    def stored(self) -> tuple[str, bool, str | None]:
+        """The value to keep under ``WORKFLOW_REMOVAL`` in the job's kwargs."""
+        return (self.removal_id, self.paused_by_expert_archive, self.removal_workflow)
+
+
+# State a pause, a resume or a skipped run changes, not the configuration.
+_FINGERPRINT_STATE = {"paused_by_expert_archive", "runs_skipped"}
+
+
+def schedule_fingerprint(job_args: GraphExecutionJobArgs, info: dict[str, str]) -> str:
+    """Digest of a stored graph schedule's configuration.
+
+    Covers its id, name, timezone and every argument but its state, including
+    the generation a new job gets, so an edit or a replacement job under a
+    reused id changes it. The scheduler computes it from its own copy each
+    time, so the browser never has to echo the configuration losslessly.
+    """
+    config = job_args.model_dump(mode="json", exclude=_FINGERPRINT_STATE)
+    config.update(id=info["id"], name=info["name"], timezone=info["timezone"])
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
 class GraphExecutionJobInfo(GraphExecutionJobArgs):
     id: str
     name: str
@@ -189,6 +263,14 @@ class GraphExecutionJobInfo(GraphExecutionJobArgs):
     # Why the schedule skips its runs, and since when, while its page should
     # say so: always read from ``runs_skipped``, which no client sees.
     skipped_runs: SkippedRunsView | None = None
+    # Opaque digest of an expert schedule's stored configuration. The Team
+    # page sends it back to resume exactly the schedule it showed; see
+    # ``schedule_fingerprint``.
+    fingerprint: str | None = None
+    # True for the install-time job of a workflow a removal stopped. Only a
+    # resume through the installation that still records it as its schedule
+    # restarts it; once that removal commits, nothing does.
+    removal_pending: bool = False
 
     @model_validator(mode="after")
     def _show_skipped_runs(self) -> "GraphExecutionJobInfo":
@@ -199,8 +281,16 @@ class GraphExecutionJobInfo(GraphExecutionJobArgs):
     def from_db(
         job_args: GraphExecutionJobArgs, job_obj: "JobObj"
     ) -> "GraphExecutionJobInfo":
+        fields = _job_info_fields(job_obj)
+        private = getattr(job_obj, "kwargs", None)
         return GraphExecutionJobInfo(
-            **_job_info_fields(job_obj), **job_args.model_dump()
+            **fields,
+            **job_args.model_dump(),
+            fingerprint=(
+                schedule_fingerprint(job_args, fields) if job_args.expert_id else None
+            ),
+            removal_pending=isinstance(private, dict)
+            and bool(private.get(REMOVING_INSTALL)),
         )
 
 

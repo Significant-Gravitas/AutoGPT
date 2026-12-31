@@ -21,6 +21,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Literal,
+    NamedTuple,
     Optional,
     Protocol,
     Union,
@@ -137,6 +138,13 @@ from backend.data.api_activity import no_plan_report_enabled
 from backend.data.db_accessors import LiveResourceAccessRevoked, experts_db
 from backend.data.entitlement import org_plan_has_ended
 from backend.data.execution import ExecutionTrigger, GraphExecutionWithNodes
+from backend.data.expert_workflow_lock import (
+    CREATE_LEASE_WAIT_SECONDS,
+    active_installation,
+    lease_held,
+    workflow_creation_lock,
+    workflow_trigger_lock,
+)
 from backend.data.memory_schedule import ScopeRunKind
 from backend.data.model import CredentialsMetaInput, GraphInput
 from backend.data.redis_client import get_redis_async
@@ -157,6 +165,8 @@ from backend.executor.schedule_skip_notice import (
     NoticeState,
     RunsSkipped,
 )
+from backend.executor.scheduler_models import REMOVING_INSTALL as _REMOVING_INSTALL
+from backend.executor.scheduler_models import WORKFLOW_REMOVAL as _WORKFLOW_REMOVAL
 from backend.executor.scheduler_models import CopilotTurnJobArgs as CopilotTurnJobArgs
 from backend.executor.scheduler_models import CopilotTurnJobInfo as CopilotTurnJobInfo
 from backend.executor.scheduler_models import (
@@ -166,7 +176,11 @@ from backend.executor.scheduler_models import (
     GraphExecutionJobInfo as GraphExecutionJobInfo,
 )
 from backend.executor.scheduler_models import ScheduleInfo as ScheduleInfo
-from backend.executor.scheduler_models import _next_run_time_iso, _timezone_from_job
+from backend.executor.scheduler_models import (
+    WorkflowRemovalReceipt,
+    _next_run_time_iso,
+    _timezone_from_job,
+)
 from backend.executor.scheduler_shutdown import StopSafeBackgroundScheduler
 from backend.executor.team_routines import start_due_team_routines
 from backend.integrations.creds_manager import IntegrationCredentialsManager
@@ -244,6 +258,22 @@ def _extract_schema_from_url(database_url) -> tuple[str, str]:
     database_url_clean = str(urlunparse(new_parsed_url))
 
     return schema, database_url_clean
+
+
+def _platform_database() -> tuple[str, str]:
+    """Schema and URL of the platform database, for the expert installation
+    checks a create or resume makes there.
+
+    Raises:
+        RuntimeError: ``DIRECT_URL`` is not set.
+    """
+    direct_url = os.getenv("DIRECT_URL")
+    if not direct_url:
+        raise RuntimeError(
+            "DIRECT_URL is not set; the Scheduler needs it to check an "
+            "expert's installed workflows"
+        )
+    return _extract_schema_from_url(direct_url)
 
 
 logger = logging.getLogger(__name__)
@@ -3454,6 +3484,7 @@ _SCHEDULE_KEY_TAKEN = (
 # The archive's mark and the skipped-runs notice are state, set later like
 # ``next_run_time``.
 _GRAPH_CREATE_FIELDS = set(GraphExecutionJobArgs.model_fields) - {
+    "generation",
     "paused_by_expert_archive",
     "runs_skipped",
 }
@@ -3466,6 +3497,38 @@ def _as_json(args: dict[str, Any]) -> str:
     Python ``True == 1``, so a request sending ``1`` where the schedule holds
     ``true`` would match it."""
     return json.dumps(args, sort_keys=True)
+
+
+# Patched by tests instead of ``asyncio.to_thread`` itself, which is shared.
+_to_thread = asyncio.to_thread
+
+
+# Private graph-job kwargs a workflow removal keeps: the receipt of the pause
+# it may undo (``WorkflowRemovalReceipt``, its only reader and writer), and
+# the removals whose undo arrived before their pause.
+_CANCELLED_REMOVALS = "_cancelled_removals"
+# ``_REMOVING_INSTALL`` marks the install-time job of a workflow being
+# removed, by the removal's id; listings show it as ``removal_pending``. A
+# generic resume refuses it: once the unlink commits it must stay stopped
+# even if its delete never lands. So does a selected resume through any
+# workflow but the one still recording the job. Undoing that removal clears it.
+_REMOVAL_KWARGS = (_WORKFLOW_REMOVAL, _CANCELLED_REMOVALS, _REMOVING_INSTALL)
+_MAX_CANCELLED_REMOVALS = 8
+
+
+class _ExpertSelection(NamedTuple):
+    """The expert schedule an owner chose to resume, as the Team page saw it."""
+
+    expert_id: str
+    workflow_id: str
+    fingerprint: str
+
+
+async def _installed_workflows(user_id: str, expert_id: str, graph_id: str) -> set[str]:
+    installed = await experts_db().installed_workflow_ids(user_id, expert_id, graph_id)
+    if installed is None:
+        raise ConflictError("The expert is no longer active.")
+    return installed
 
 
 def _fires_alike(stored: BaseTrigger, built: BaseTrigger) -> bool:
@@ -4452,6 +4515,7 @@ class Scheduler(AppService):
         user_timezone = _resolve_timezone(user_timezone, user_id)
         trigger = _build_trigger(cron=cron, run_at=None, user_timezone=user_timezone)
         job_args = GraphExecutionJobArgs(
+            generation=str(uuid.uuid4()),
             schedule_id=schedule_id or str(uuid.uuid4()),
             user_id=user_id,
             graph_id=graph_id,
@@ -4471,6 +4535,13 @@ class Scheduler(AppService):
             if replayed is not None:
                 return replayed
 
+        # Chat can also schedule a graph with no installation. Distinguish
+        # that case from an installation removed while validation was in flight.
+        installations = (
+            run_async(_installed_workflows(user_id, expert_id, graph_id))
+            if expert_id
+            else set()
+        )
         # Validate the graph before scheduling to prevent runtime failures
         # We don't need the return value, just want the validation to run
         run_async(
@@ -4495,13 +4566,36 @@ class Scheduler(AppService):
         _require_creator_may_run_it(user_id, organization_id, team_id)
 
         try:
-            job = self._persist_schedule(
-                dispatch_func=execute_graph,
-                job_args=job_args,
-                trigger=trigger,
-                name=name,
-                replace_existing=False,
-            )
+            with (
+                workflow_creation_lock(user_id, expert_id)
+                if expert_id
+                else nullcontext()
+            ) as lease:
+                if expert_id and installations != run_async(
+                    _installed_workflows(user_id, expert_id, graph_id)
+                ):
+                    raise ConflictError("Installed workflows changed. Please retry.")
+                if expert_id and lease is not None and installations:
+                    owned = lease
+                    schema, url = _platform_database()
+                    guard = active_installation(
+                        url,
+                        schema,
+                        expert_id,
+                        installations,
+                        require_unpaused=False,
+                        held=lambda: lease_held(owned),
+                    )
+                else:
+                    guard = nullcontext()
+                with guard:
+                    job = self._persist_schedule(
+                        dispatch_func=execute_graph,
+                        job_args=job_args,
+                        trigger=trigger,
+                        name=name,
+                        replace_existing=False,
+                    )
         except ConflictingIdError:
             # Sent again while this copy validated, and that one got in first.
             replayed = self._replayed_graph_schedule(job_args, trigger)
@@ -4730,22 +4824,56 @@ class Scheduler(AppService):
         user_id: str,
         organization_id: str | None = None,
         team_ids: list[str] | None = None,
+        paused_by_removal: str | None = None,
+        graph_id: str | None = None,
+        generation: str | None = None,
     ) -> Union[GraphExecutionJobInfo, CopilotTurnJobInfo]:
         """Delete a schedule by id, regardless of kind.
 
         Endpoint name kept for wire back-compat; the client binding is
         ``SchedulerClient.delete_schedule`` and accepts both graph and
         copilot-turn schedules.
+
+        Workflow removal passes *paused_by_removal*, the receipt of the pause
+        it made, the workflow's *graph_id* and the *generation* of the job it
+        paused: it deletes only after the unlink commits, by when the id may
+        belong to a newer job. Only that job, still paused and carrying no
+        other removal's receipt, is deleted, or the install-time job this
+        removal marked whatever receipt it carries; any other is reported not
+        found.
+        A job stored before generations has none, so a legacy job is matched
+        by graph instead.
         """
-        job, info = self._authorized_job(
-            schedule_id,
-            user_id,
-            action="delete",
-            organization_id=organization_id,
-            team_ids=team_ids,
-        )
-        logger.info(f"Deleting job {schedule_id} (kind={info.kind})")
-        job.remove()
+        with self._jobstore_locked():
+            job, info = self._authorized_job(
+                schedule_id,
+                user_id,
+                action="delete",
+                organization_id=organization_id,
+                team_ids=team_ids,
+            )
+            if paused_by_removal is not None:
+                receipt = WorkflowRemovalReceipt.read(job.kwargs)
+                if not (
+                    isinstance(info, GraphExecutionJobInfo)
+                    and job.next_run_time is None
+                    and (graph_id is None or info.graph_id == graph_id)
+                    and info.generation == generation
+                    and (
+                        receipt is None
+                        or receipt.removal_id == paused_by_removal
+                        # Its own install-time job, still paused under the
+                        # receipt of another installation's removal.
+                        or job.kwargs.get(_REMOVING_INSTALL) == paused_by_removal
+                    )
+                ):
+                    logger.info(
+                        f"Not deleting job {schedule_id}: it is no longer the "
+                        "schedule the workflow removal paused"
+                    )
+                    raise NotFoundError(f"Job #{schedule_id} not found.")
+            logger.info(f"Deleting job {schedule_id} (kind={info.kind})")
+            job.remove()
         self._delete_schedule_index_row(schedule_id)
         # Invalidate the read cache so the deletion shows up immediately
         # on the next ``get_execution_schedules`` call.
@@ -4838,8 +4966,18 @@ class Scheduler(AppService):
                     input_data=input_data,
                     input_credentials=input_credentials,
                 )
-                changes: dict[str, Any] = {"kwargs": job_args.model_dump(mode="json")}
-                _check_schedule_size(changes["kwargs"])
+                kwargs = job_args.model_dump(mode="json")
+                # Measured on the owner's payload alone: the removal
+                # bookkeeping below is the scheduler's state, so a schedule
+                # near the limit still takes an edit that doesn't grow it.
+                _check_schedule_size(kwargs)
+                # Editing a schedule leaves its pause in place. The receipt
+                # and the cancelled removals are private job state, so the
+                # public model omits them.
+                for private in _REMOVAL_KWARGS:
+                    if private in job.kwargs:
+                        kwargs[private] = job.kwargs[private]
+                changes: dict[str, Any] = {"kwargs": kwargs}
                 if name:
                     changes["name"] = job_args.agent_name
                 if cron is not None or user_timezone:
@@ -4981,7 +5119,14 @@ class Scheduler(AppService):
 
     @expose
     def pause_execution_schedule(
-        self, schedule_id: str, user_id: str, for_expert_archive: bool = False
+        self,
+        schedule_id: str,
+        user_id: str,
+        for_expert_archive: bool = False,
+        removal_id: str | None = None,
+        generation: str | None = None,
+        removing_install: bool = False,
+        removal_workflow: str | None = None,
     ) -> bool:
         """Suspend a schedule without discarding it.
 
@@ -4997,22 +5142,96 @@ class Scheduler(AppService):
         that was already paused, since that pause was someone else's. Any
         other pause clears the mark, even on a job already paused, so the
         schedule stays paused when the expert is hired again.
+
+        Workflow removal passes the *generation* of the job it listed, None
+        for a job stored before generations, and a job under the id with any
+        other is reported not found: a delayed pause must leave a replacement
+        alone. It marks the workflow's
+        install-time job with *removing_install*.
+
+        *removal_workflow* is the installation being removed. The receipt
+        records it, and a removal takes over an earlier receipt only from an
+        attempt on that same installation: one that failed, since a committed
+        removal unlinked its installation. A receipt a committed removal of
+        another installation left behind is never handed to a later removal,
+        whose undo would restart a job the owner had already stopped. It stays
+        on the job, so if that removal failed its delayed undo still restarts
+        the job.
         """
         # The mark goes back with the job's other kwargs, which an edit or
         # another pause could change between the read and the write.
+        took_over = False
         with self._jobstore_locked():
             job, info = self._authorized_job(schedule_id, user_id, action="pause")
+            # A removal always names the generation it listed, None for a
+            # legacy job, so a delayed pause of a legacy job never stops a
+            # newer one created under the same id.
+            if (removal_id or generation is not None) and (
+                not isinstance(info, GraphExecutionJobInfo)
+                or info.generation != generation
+            ):
+                raise NotFoundError(f"Workflow schedule #{schedule_id} changed.")
             running = job.next_run_time is not None
             changes: dict[str, Any] = {"next_run_time": None} if running else {}
             if isinstance(info, GraphExecutionJobInfo):
                 marked = for_expert_archive and (
                     running or info.paused_by_expert_archive
                 )
+                # Keep the rollback receipt private to this job, in the same
+                # write as the pause. A later owner action supersedes it.
+                kwargs = dict(job.kwargs)
+                receipt = WorkflowRemovalReceipt.read(kwargs)
+                if not removal_id:
+                    kwargs.pop(_WORKFLOW_REMOVAL, None)
+                if removal_id and removal_id in kwargs.get(_CANCELLED_REMOVALS, ()):
+                    # Its removal already gave up and undid this pause before
+                    # it landed. Pausing now would stop an installed workflow.
+                    return False
+                if removal_id and receipt and receipt.removal_id == removal_id:
+                    return not receipt.paused_by_expert_archive
+                if removal_id and (running or info.paused_by_expert_archive):
+                    kwargs[_WORKFLOW_REMOVAL] = WorkflowRemovalReceipt(
+                        removal_id=removal_id,
+                        paused_by_expert_archive=info.paused_by_expert_archive,
+                        removal_workflow=removal_workflow,
+                    ).stored()
+                elif (
+                    removal_id
+                    and receipt
+                    and (
+                        (
+                            # Two-entry receipts carry no installation and
+                            # never match here.
+                            removal_workflow is not None
+                            and receipt.removal_workflow == removal_workflow
+                        )
+                        # Only a removal of the installation that owns the
+                        # job marks it, so an attempt the marker names was
+                        # on this same installation.
+                        or (
+                            removing_install
+                            and receipt.removal_id == kwargs.get(_REMOVING_INSTALL)
+                        )
+                    )
+                ):
+                    # An earlier attempt on this installation paused it and
+                    # its undo may yet arrive. Take its receipt over, so only
+                    # this removal can undo it: a late undo from the attempt
+                    # that failed can't restart a removed workflow. Any other
+                    # receipt stays as it is, for its own undo: its removal
+                    # may have committed, or may yet undo its pause.
+                    kwargs[_WORKFLOW_REMOVAL] = WorkflowRemovalReceipt(
+                        removal_id=removal_id,
+                        paused_by_expert_archive=receipt.paused_by_expert_archive,
+                        removal_workflow=removal_workflow,
+                    ).stored()
+                    took_over = not receipt.paused_by_expert_archive
+                if removal_id and removing_install:
+                    kwargs[_REMOVING_INSTALL] = removal_id
                 if marked != info.paused_by_expert_archive:
-                    changes["kwargs"] = {
-                        **job.kwargs,
-                        "paused_by_expert_archive": marked,
-                    }
+                    kwargs["paused_by_expert_archive"] = marked
+                if kwargs != job.kwargs:
+                    changes["kwargs"] = kwargs
             if not changes:
                 return False
             logger.info(
@@ -5023,7 +5242,98 @@ class Scheduler(AppService):
                 schedule_id, jobstore=Jobstores.EXECUTION.value, **changes
             )
         self._invalidate_jobs_cache()
-        return running
+        return running or took_over
+
+    @expose
+    def resume_expert_schedule(
+        self,
+        user_id: str,
+        expert_id: str,
+        workflow_id: str,
+        schedule_id: str,
+        fingerprint: str,
+    ) -> bool:
+        """Resume one selected workflow, never a replacement at the same id.
+
+        *fingerprint* is the ``GraphExecutionJobInfo.fingerprint`` the owner
+        was shown; an edit or a new job under the id makes it stale."""
+        selection = _ExpertSelection(expert_id, workflow_id, fingerprint)
+        return run_async(
+            self._resume_expert_schedule(user_id, schedule_id, selection),
+            cancel_on_timeout=True,
+        )
+
+    async def _resume_expert_schedule(
+        self, user_id: str, schedule_id: str, selection: "_ExpertSelection"
+    ) -> bool:
+        # Acquire at the writer. An RPC delayed past an uninstall must inspect
+        # the current installation, even when the caller has timed out. The
+        # wait holds one of the Scheduler's shared RPC threads, so it is as
+        # short as a create's and gives up at once on a removal's lease: the
+        # owner retries the ConflictError (a 409).
+        async with workflow_trigger_lock(
+            user_id,
+            selection.expert_id,
+            CREATE_LEASE_WAIT_SECONDS,
+            yield_to_removal=True,
+        ) as lock:
+            expert = await experts_db().get_expert(user_id, selection.expert_id)
+            workflow = (
+                next(
+                    (w for w in expert.workflows if w.id == selection.workflow_id),
+                    None,
+                )
+                if expert
+                else None
+            )
+            if (
+                not expert
+                or expert.is_archived
+                or expert.schedules_paused_at is not None
+                or workflow is None
+                or not workflow.graph_id
+                or not await lock.refresh()
+            ):
+                raise ConflictError("This workflow is no longer active on the expert.")
+            graph_id = workflow.graph_id
+            # A removal that committed unlinked the workflow recording this job.
+            owns_install = workflow.schedule_id == schedule_id
+            # Removal sweeps every schedule for the graph. Its other
+            # installations must still exist when the job is written, even
+            # if a Redis lease expires during the sweep.
+            installations = {w.id for w in expert.workflows if w.graph_id == graph_id}
+
+            def resume_if_active() -> bool:
+                # Lock and write on the same worker. Waiting on PostgreSQL
+                # must not block the scheduler loop or Redis heartbeat.
+                schema, url = _platform_database()
+                with active_installation(
+                    url,
+                    schema,
+                    selection.expert_id,
+                    installations,
+                    require_unpaused=True,
+                    held=lambda: lease_held(lock),
+                ):
+                    return self._resume_schedule(
+                        schedule_id,
+                        user_id,
+                        expected=(selection.expert_id, graph_id, selection.fingerprint),
+                        owns_install=owns_install,
+                    )
+
+            # Cancelling the RPC cannot interrupt an active worker. Keep the
+            # lease and heartbeat until the job write has actually finished.
+            write = asyncio.create_task(_to_thread(resume_if_active))
+            cancelled = False
+            while not write.done():
+                try:
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    cancelled = True
+            if cancelled:
+                raise asyncio.CancelledError
+            return write.result()
 
     @expose
     def resume_execution_schedule(
@@ -5031,6 +5341,7 @@ class Scheduler(AppService):
         schedule_id: str,
         user_id: str,
         only_if_paused_by_expert_archive: bool = False,
+        undo_removal: str | None = None,
     ) -> bool:
         """Reverse of ``pause_execution_schedule``.
 
@@ -5044,8 +5355,69 @@ class Scheduler(AppService):
         ``paused_by_expert_archive`` mark) and otherwise returns False. Every
         resume clears the mark.
         """
+        return self._resume_schedule(
+            schedule_id,
+            user_id,
+            only_if_paused_by_expert_archive,
+            undo_removal=undo_removal,
+        )
+
+    def _resume_schedule(
+        self,
+        schedule_id: str,
+        user_id: str,
+        only_if_paused_by_expert_archive: bool = False,
+        *,
+        expected: tuple[str, str, str] | None = None,
+        undo_removal: str | None = None,
+        owns_install: bool = False,
+    ) -> bool:
+        """*expected* is the expert, graph and fingerprint of a selected
+        recurring schedule, compared under the write lock: a deleted
+        schedule's id can be reused, even by the same owner.
+
+        *owns_install* says the selected workflow still records this job as
+        its install-time schedule. Only then may a selected resume restart a
+        job marked by a removal: one whose unlink committed belongs to no
+        workflow any more, even if the expert has another installation of
+        the same graph."""
         with self._jobstore_locked():
             job, info = self._authorized_job(schedule_id, user_id, action="resume")
+            if expected is not None and not (
+                isinstance(info, GraphExecutionJobInfo)
+                and info.cron
+                and (info.expert_id, info.graph_id, info.fingerprint) == expected
+            ):
+                raise NotFoundError(f"Workflow schedule #{schedule_id} changed.")
+            if undo_removal is not None:
+                held = WorkflowRemovalReceipt.read(job.kwargs)
+                if held is None or held.removal_id != undo_removal:
+                    # Its pause has not landed (it may still be on its way),
+                    # or a later pause superseded it, or the job was already
+                    # paused. Either way it is not this removal's to restart,
+                    # and a pause with this receipt arriving later must not
+                    # land.
+                    self._cancel_removal(job, info, undo_removal)
+                    return False
+                removing = job.kwargs.get(_REMOVING_INSTALL)
+                if removing and removing != undo_removal:
+                    # Another installation's removal paused this job, and the
+                    # removal of the installation that owns it is under way.
+                    # That removal decides now: hand it the receipt, so the
+                    # job stays stopped if its unlink commits and its own
+                    # undo restarts it if not.
+                    kwargs = {
+                        **job.kwargs,
+                        _WORKFLOW_REMOVAL: WorkflowRemovalReceipt(
+                            removal_id=removing,
+                            paused_by_expert_archive=held.paused_by_expert_archive,
+                        ).stored(),
+                    }
+                    self.scheduler.modify_job(
+                        schedule_id, jobstore=Jobstores.EXECUTION.value, kwargs=kwargs
+                    )
+                    self._invalidate_jobs_cache()
+                    return False
             if job.next_run_time is not None:
                 return False
             marked = (
@@ -5054,33 +5426,87 @@ class Scheduler(AppService):
             )
             if only_if_paused_by_expert_archive and not marked:
                 return False
-            # Resuming computes the next fire time from the stored trigger. The
-            # check changes the end date of the trigger it is given, so it gets
-            # a copy, and the next fire time below comes from the stored one.
-            if isinstance(job.trigger, CronTrigger):
-                check_cron_fires(copy.copy(job.trigger), info.cron or "")
-            logger.info(f"Resuming job {schedule_id} (kind={info.kind})")
-            # APScheduler's ``resume_job``, with the mark cleared in the same
-            # write: a trigger with no next fire time removes the job.
-            next_run_time = job.trigger.get_next_fire_time(
-                None, datetime.now(self.scheduler.timezone)
+            if (
+                undo_removal is None
+                and job.kwargs.get(_REMOVING_INSTALL)
+                and not (expected is not None and owns_install)
+            ):
+                # Only the removal's own undo, or the Team page's resume
+                # through the installation that still owns the job (its
+                # removal failed), restarts it.
+                raise ConflictError(
+                    f"Schedule #{schedule_id} belongs to a workflow being removed."
+                )
+            kwargs = dict(job.kwargs)
+            receipt = WorkflowRemovalReceipt.read(kwargs)
+            kwargs.pop(_WORKFLOW_REMOVAL, None)
+            kwargs.pop(_REMOVING_INSTALL, None)
+            restore_mark = bool(
+                undo_removal and receipt and receipt.paused_by_expert_archive
             )
-            if next_run_time is None:
-                self.scheduler.remove_job(
-                    schedule_id, jobstore=Jobstores.EXECUTION.value
+            if restore_mark:
+                # A re-hire may still be restoring triggers. Give it back
+                # the archive mark without starting this schedule ourselves.
+                kwargs["paused_by_expert_archive"] = True
+                self.scheduler.modify_job(
+                    schedule_id, jobstore=Jobstores.EXECUTION.value, kwargs=kwargs
                 )
             else:
-                changes: dict[str, Any] = {"next_run_time": next_run_time}
-                if marked:
-                    changes["kwargs"] = {
-                        **job.kwargs,
-                        "paused_by_expert_archive": False,
-                    }
-                self.scheduler.modify_job(
-                    schedule_id, jobstore=Jobstores.EXECUTION.value, **changes
+                # Resuming computes the next fire time from the stored trigger. The
+                # check changes the end date of the trigger it is given, so it gets
+                # a copy, and the next fire time below comes from the stored one.
+                if isinstance(job.trigger, CronTrigger):
+                    check_cron_fires(copy.copy(job.trigger), info.cron or "")
+                logger.info(f"Resuming job {schedule_id} (kind={info.kind})")
+                # APScheduler's ``resume_job``, with the mark cleared in the same
+                # write: a trigger with no next fire time removes the job.
+                next_run_time = job.trigger.get_next_fire_time(
+                    None, datetime.now(self.scheduler.timezone)
                 )
+                if next_run_time is None:
+                    self.scheduler.remove_job(
+                        schedule_id, jobstore=Jobstores.EXECUTION.value
+                    )
+                else:
+                    changes: dict[str, Any] = {"next_run_time": next_run_time}
+                    if kwargs != job.kwargs or marked:
+                        kwargs["paused_by_expert_archive"] = False
+                        changes["kwargs"] = kwargs
+                    self.scheduler.modify_job(
+                        schedule_id, jobstore=Jobstores.EXECUTION.value, **changes
+                    )
         self._invalidate_jobs_cache()
-        return True
+        return not restore_mark
+
+    def _cancel_removal(
+        self,
+        job: JobObj,
+        info: Union[GraphExecutionJobInfo, CopilotTurnJobInfo],
+        removal_id: str,
+    ) -> None:
+        """Record that *removal_id*'s pause was undone, so it can't land late,
+        and hand an install-time job it marked back to the owner.
+
+        Held under the jobstore lock. A removal pauses only graph jobs, and
+        keeps the newest few ids: a removal's pause and its undo are seconds
+        apart, so an id older than that is long settled."""
+        if not isinstance(info, GraphExecutionJobInfo):
+            return
+        cancelled = list(job.kwargs.get(_CANCELLED_REMOVALS, ()))
+        kwargs = dict(job.kwargs)
+        if kwargs.get(_REMOVING_INSTALL) == removal_id:
+            # The workflow stays installed: its job is the owner's again.
+            del kwargs[_REMOVING_INSTALL]
+        if removal_id not in cancelled:
+            kwargs[_CANCELLED_REMOVALS] = [*cancelled, removal_id][
+                -_MAX_CANCELLED_REMOVALS:
+            ]
+        if kwargs == job.kwargs:
+            return
+        self.scheduler.modify_job(
+            job.id, jobstore=Jobstores.EXECUTION.value, kwargs=kwargs
+        )
+        self._invalidate_jobs_cache()
 
     @expose
     def mark_runs_skipped(
@@ -6749,6 +7175,7 @@ class SchedulerClient(AppServiceClient):
     )
     pause_schedule = endpoint_to_async(Scheduler.pause_execution_schedule)
     resume_schedule = endpoint_to_async(Scheduler.resume_execution_schedule)
+    resume_expert_schedule = endpoint_to_async(Scheduler.resume_expert_schedule)
     mark_runs_skipped = endpoint_to_async(Scheduler.mark_runs_skipped)
     confirm_runs_skipped = endpoint_to_async(Scheduler.confirm_runs_skipped)
     release_runs_skipped = endpoint_to_async(Scheduler.release_runs_skipped)

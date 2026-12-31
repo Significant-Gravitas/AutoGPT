@@ -57,6 +57,7 @@ from backend.integrations.credential_scope import acting_team_expert
 from backend.util.clients import get_database_manager_async_client, get_scheduler_client
 from backend.util.exceptions import (
     BlockDisabledError,
+    ConflictError,
     DatabaseError,
     ExpertNotFoundError,
     ExpertRunPausedError,
@@ -1642,6 +1643,20 @@ class RunAgentTool(BaseTool):
             logger.info("Schedule refused: %s", e)
             return ErrorResponse(
                 message=str(e), error="not_authorized", session_id=session_id
+            ).from_outside()
+        except ConflictError as e:
+            # The expert's schedules are changing: a workflow removal holds
+            # its lease, or another create, resume or re-hire held it past
+            # the create's short wait. Nothing was scheduled, and the same
+            # request can simply be sent again in a moment.
+            logger.info("Schedule create conflicted: %s", e)
+            return ErrorResponse(
+                message=(
+                    "Nothing was scheduled: this expert's schedules are changing "
+                    "right now. Try scheduling it again in a moment."
+                ),
+                error="schedule_conflict",
+                session_id=session_id,
             ).from_outside()
 
         # Track successful schedule

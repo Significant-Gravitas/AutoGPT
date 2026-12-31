@@ -25,6 +25,7 @@ from backend.data.model import (
 from backend.executor.scheduler import GraphExecutionJobInfo
 from backend.executor.utils import is_credential_validation_error_message
 from backend.util.exceptions import (
+    ConflictError,
     ExpertPrivateTenancyNotFoundError,
     GraphValidationError,
     NotAuthorizedError,
@@ -1029,6 +1030,46 @@ async def test_a_schedule_the_scheduler_refuses_its_creator_says_why(
 
     result = orjson.loads(response.output)
     assert (result["message"], result.get("error")) == (refusal, "not_authorized")
+    assert [r for r in caplog.records if r.levelname == "ERROR"] == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_schedule_refused_while_the_experts_schedules_change_is_retryable(
+    setup_test_data, caplog
+):
+    """The scheduler refuses the create with a ConflictError while a workflow
+    removal holds the expert's lease: Otto hears that nothing was scheduled
+    and that the same request can be sent again, not a generic failure."""
+    user = setup_test_data["user"]
+    store_submission = setup_test_data["store_submission"]
+    fake_scheduler = AsyncMock()
+    fake_scheduler.add_execution_schedule.side_effect = ConflictError(
+        "Expert schedules are changing. Please retry."
+    )
+
+    with (
+        patch(
+            "backend.copilot.tools.run_agent.get_scheduler_client",
+            return_value=fake_scheduler,
+        ),
+        caplog.at_level("ERROR", logger="backend.copilot.tools.run_agent"),
+    ):
+        response = await RunAgentTool().execute(
+            user_id=user.id,
+            session_id=str(uuid.uuid4()),
+            tool_call_id=str(uuid.uuid4()),
+            username_agent_slug=f"{user.email.split('@')[0]}/{store_submission.slug}",
+            inputs={"test_input": "value"},
+            schedule_name="My Schedule",
+            cron="0 9 * * *",
+            dry_run=False,
+            session=make_session(user_id=user.id),
+        )
+
+    result = orjson.loads(response.output)
+    assert result.get("error") == "schedule_conflict"
+    assert "Try scheduling it again in a moment" in result["message"]
+    fake_scheduler.add_execution_schedule.assert_awaited_once()
     assert [r for r in caplog.records if r.levelname == "ERROR"] == []
 
 

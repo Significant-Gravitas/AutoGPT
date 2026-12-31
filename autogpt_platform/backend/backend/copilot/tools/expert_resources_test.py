@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.api.features.experts.errors import ExpertScheduleCleanupError
 from backend.api.features.experts.models import ExpertCredentialRef, ExpertWorkflowRef
 from backend.copilot.context import set_turn_unattended
 from backend.copilot.model import PENDING_QUESTION_MAX_LENGTH, ChatSession
@@ -19,6 +20,7 @@ from backend.copilot.tools.expert_resources import (
     RevokeExpertCredentialTool,
 )
 from backend.copilot.tools.models import ErrorResponse
+from backend.util.exceptions import ConflictError
 
 _PATH = "backend.copilot.tools.expert_resources"
 _SCOPE = "backend.copilot.tools.expert_scope"
@@ -165,6 +167,28 @@ async def test_remove_unknown_workflow_is_refused(experts):
     assert isinstance(result, ErrorResponse)
     assert result.error == "workflow_not_installed"
     experts.remove_workflow.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ConflictError("Expert schedules are changing. Please retry."),
+        ExpertScheduleCleanupError("The workflow's schedules could not be paused."),
+    ],
+)
+async def test_a_removal_that_unlinked_nothing_says_it_can_be_retried(experts, failure):
+    """The workflow is still installed, so the expert is told to try again
+    rather than that the removal failed for good."""
+    experts.remove_workflow = AsyncMock(side_effect=failure)
+
+    result = await RemoveExpertWorkflowTool()._execute(
+        "user-1", _session("expert-a"), workflow_id="wf-1"
+    )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "workflow_removal_retryable"
+    assert "still installed" in result.message
+    experts.remove_workflow.assert_awaited_once_with("user-1", "expert-a", "wf-1")
 
 
 async def test_autopilot_grants_and_revokes(experts):

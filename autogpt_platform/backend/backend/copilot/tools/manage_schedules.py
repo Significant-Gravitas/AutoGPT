@@ -18,7 +18,7 @@ from backend.data.db_accessors import library_db, scheduled_chats_db
 from backend.data.tenancy import ResourceAccess
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
-from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
 
 from .base import BaseTool
 from .external_scope import (
@@ -490,6 +490,14 @@ class _ToggleScheduleTool(BaseTool):
             return ErrorResponse(
                 message=f"Not authorized: {e}",
                 error="not_authorized",
+                session_id=session_id,
+            )
+        except ConflictError as e:
+            # The install-time job of a workflow being removed: only the
+            # Team page's resume, which checks the installation, restarts it.
+            return ErrorResponse(
+                message=str(e),
+                error="schedule_conflict",
                 session_id=session_id,
             )
         state = "paused" if self._pause else "resumed"

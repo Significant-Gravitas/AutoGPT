@@ -208,6 +208,21 @@ def test_a_retried_create_is_answered_at_the_accounts_limit(
     assert recorded.call_count == 2
 
 
+def test_every_new_schedule_gets_its_own_generation(scheduler: Scheduler):
+    """Not only an expert's: a workflow removal's delayed pause or cleanup
+    tells a job it listed from a newer one under the same id by it."""
+    first_key = str(uuid.uuid4())
+    first = _add(scheduler, first_key)
+    second = _add(scheduler, str(uuid.uuid4()))
+
+    assert first.expert_id is None
+    assert first.generation and second.generation
+    assert first.generation != second.generation
+    # A create sent again is answered with the schedule it made, generation
+    # and all.
+    assert _add(scheduler, first_key).generation == first.generation
+
+
 def test_a_new_create_at_the_accounts_limit_is_refused(scheduler: Scheduler):
     held = sorted([_add(scheduler, str(uuid.uuid4())).id for _ in range(2)])
 

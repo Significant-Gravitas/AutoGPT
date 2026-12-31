@@ -632,12 +632,25 @@ test.describe("experts journey", () => {
           stateOf(states, RUNNING_SCHEDULE),
           "re-hiring should resume what letting go paused",
         ).toBe("active");
-        await deleteSchedules(page, own.graphID, scheduleIDs);
         // Guards #14577: re-hiring must not resume a schedule the user paused.
         expect(
           stateOf(states, PAUSED_SCHEDULE),
           "a schedule the user paused before letting the expert go should stay paused",
         ).toBe("paused");
+      });
+
+      await test.step("the expert names each paused schedule and can resume just that one", async () => {
+        await page.goto(`/team/${expert.id}`);
+        const paused = page.getByRole("list", { name: "Paused schedules" });
+        await expect(paused.getByText(PAUSED_SCHEDULE)).toBeVisible();
+        await expect(paused.getByText(RUNNING_SCHEDULE)).toHaveCount(0);
+        await paused
+          .getByRole("button", { name: `Resume ${PAUSED_SCHEDULE}` })
+          .click();
+        await expect(paused).toHaveCount(0);
+        const states = await scheduleStates(page, own.graphID);
+        expect(stateOf(states, PAUSED_SCHEDULE)).toBe("active");
+        expect(stateOf(states, RUNNING_SCHEDULE)).toBe("active");
       });
     } finally {
       await deleteSchedules(page, own.graphID, scheduleIDs);

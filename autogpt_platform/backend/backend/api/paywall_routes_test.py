@@ -51,6 +51,7 @@ CHECKED_AFTER_THE_LOOKUP = {
     "POST /api/experts/{expert_id}/credentials",
     "POST /api/experts/{expert_id}/routines/{routine_id}/enable",
     "POST /api/experts/{expert_id}/schedules/resume",
+    "POST /api/experts/{expert_id}/schedules/{schedule_id}/resume",
     "PUT /api/experts/{expert_id}/skills",
     "POST /api/experts/{expert_id}/workflows",
     "POST /api/integrations/webhooks/{webhook_id}/ping",

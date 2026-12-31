@@ -18,7 +18,7 @@ from backend.copilot.tools.manage_schedules import (
 )
 from backend.copilot.tools.models import ErrorResponse
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import ConflictError, NotFoundError
 
 from ._test_data import make_session
 
@@ -775,6 +775,25 @@ async def test_a_schedule_deleted_since_the_lookup_is_not_found(session, pause: 
         )
 
     assert isinstance(result, ErrorResponse) and result.error == "schedule_not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_removed_workflows_install_job_is_refused_not_a_failure(session):
+    """The Scheduler refuses a generic resume of the install-time job of a
+    workflow being removed; the tool says so instead of failing."""
+    job = _make_graph_info(schedule_id="install-job")
+    mock_client = AsyncMock()
+    mock_client.get_execution_schedules = AsyncMock(return_value=[job])
+    mock_client.resume_schedule = AsyncMock(
+        side_effect=ConflictError("belongs to a workflow being removed")
+    )
+
+    with patch(f"{_SCHEDULES_PATH}.get_scheduler_client", return_value=mock_client):
+        result = await ResumeScheduleTool()._execute(
+            user_id=_USER, session=session, schedule_id="install-job"
+        )
+
+    assert isinstance(result, ErrorResponse) and result.error == "schedule_conflict"
 
 
 @pytest.mark.asyncio

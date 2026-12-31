@@ -9,6 +9,7 @@ from prisma.enums import OwnerType, ResourceVisibility
 
 from backend.api.features.experts import scheduling
 from backend.util.exceptions import (
+    ConflictError,
     ExpertRunPausedError,
     NotAuthorizedError,
     ScheduleCreatorAccessRevoked,
@@ -72,9 +73,27 @@ async def test_reattach_rehomes_presets_to_current_personal_tenancy(mocker) -> N
     resume_routines = mocker.patch.object(
         scheduling.routine_jobs, "resume_routines_after_revive", new=AsyncMock()
     )
+    held: list[bool] = []
+
+    @asynccontextmanager
+    async def lease(user_id, expert_id):
+        assert (user_id, expert_id) == ("owner", "expert-1")
+        held.append(True)
+        yield
+        held.append(False)
+
+    def update_many(**kwargs):
+        # Removal holds the same lease from its sweep to its unlink, so a
+        # trigger restored here cannot reappear after removal stopped it.
+        assert held == [True]
+        return 1
+
+    preset_client.update_many.side_effect = update_many
+    mocker.patch.object(scheduling, "workflow_trigger_lock", lease)
 
     await scheduling.reattach_expert_triggers("owner", "expert-1")
 
+    assert held == [True, False]
     resume_routines.assert_awaited_once_with("owner", "expert-1")
     resolve_tenancy.assert_awaited_once_with("owner", "expert-1")
     preset_client.update_many.assert_awaited_once_with(
@@ -417,6 +436,103 @@ async def test_a_schedule_the_scheduler_refuses_is_logged_as_refused(mocker) -> 
     [message] = [call.args[0] for call in logger.info.call_args_list]
     assert "access refused" in message
     assert "Access to the team was revoked" in message
+
+
+@pytest.mark.asyncio
+async def test_a_create_conflicting_with_the_experts_lease_is_logged_as_stranded(
+    mocker,
+) -> None:
+    """A create refused because the expert's schedules are changing (a
+    removal holds its lease) records nothing and is not retried on its own,
+    so it is a warning that names what brings the schedule back."""
+    seen = _schedule_steps(
+        mocker,
+        scheduler={
+            "error": ConflictError("Expert schedules are changing. Please retry.")
+        },
+    )
+    logger = mocker.patch.object(scheduling, "logger")
+
+    assert await _create_schedule() is False
+    assert "recorded" not in seen
+    logger.info.assert_not_called()
+    [message] = [call.args[0] for call in logger.warning.call_args_list]
+    assert "schedules changing" in message
+    assert "next credential grant" in message
+    assert "will retry" not in message
+
+
+@pytest.mark.asyncio
+async def test_a_grant_refused_by_the_lease_leaves_the_row_for_the_next_grant(
+    mocker,
+) -> None:
+    """The pending pass a credential grant runs finds the expert's lease
+    held past the create's wait. The workflow keeps its cadence and no
+    schedule, so it is still pending, and the pass the next grant runs, once
+    the lease is free, creates and records its schedule."""
+    row = SimpleNamespace(
+        id="wf-1",
+        scheduleCron="0 9 * * 1",
+        scheduleId=None,
+        LibraryAgent=SimpleNamespace(agentGraphId="g1", agentGraphVersion=1),
+        StoreListingVersion=SimpleNamespace(name="SEO Audit"),
+    )
+
+    async def find_many(*, where, include):
+        return [r for r in [row] if r.scheduleId is where["scheduleId"]]
+
+    async def update_many(*, where, data):
+        if row.id != where["id"] or row.scheduleId != where["scheduleId"]:
+            return 0
+        row.scheduleId = data["scheduleId"]
+        return 1
+
+    workflow_client = mocker.MagicMock()
+    workflow_client.find_many = AsyncMock(side_effect=find_many)
+    workflow_client.update_many = AsyncMock(side_effect=update_many)
+    mocker.patch.object(
+        scheduling.prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
+    )
+    mocker.patch.object(
+        scheduling,
+        "get_user_by_id",
+        new=AsyncMock(return_value=SimpleNamespace(timezone="UTC")),
+    )
+
+    @asynccontextmanager
+    async def barrier(_graph_id):
+        yield
+
+    mocker.patch.object(scheduling, "agent_graph_attachment_barrier", barrier)
+    mocker.patch.object(
+        scheduling, "_load_workflow_graph", new=AsyncMock(return_value=_graph([]))
+    )
+    mocker.patch.object(
+        scheduling, "_resolve_workflow_credentials", new=AsyncMock(return_value={})
+    )
+    scheduler_client = mocker.MagicMock()
+    scheduler_client.add_execution_schedule = AsyncMock(
+        side_effect=[
+            ConflictError("Expert schedules are changing. Please retry."),
+            SimpleNamespace(id="sched-1"),
+        ]
+    )
+    mocker.patch.object(
+        scheduling, "get_scheduler_client", return_value=scheduler_client
+    )
+    logger = mocker.patch.object(scheduling, "logger")
+
+    assert await scheduling.create_pending_workflow_schedules("owner", "expert-1") == 0
+    assert (row.scheduleCron, row.scheduleId) == ("0 9 * * 1", None)
+    [message] = [call.args[0] for call in logger.warning.call_args_list]
+    assert "wf-1" in message and "next credential grant" in message
+
+    assert await scheduling.create_pending_workflow_schedules("owner", "expert-1") == 1
+    assert row.scheduleId == "sched-1"
+    assert scheduler_client.add_execution_schedule.await_count == 2
+    # Nothing is left pending, so a later grant creates nothing more.
+    assert await scheduling.create_pending_workflow_schedules("owner", "expert-1") == 0
+    assert scheduler_client.add_execution_schedule.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -783,3 +899,50 @@ async def test_a_failed_thread_post_does_not_change_the_decision(mocker) -> None
 
     with pytest.raises(ExpertRunPausedError, match="daily"):
         await scheduling.enforce_expert_run_budget("owner", "expert-1")
+
+
+@pytest.mark.asyncio
+async def test_a_removal_records_each_pause_as_a_named_record(mocker) -> None:
+    """Each pause a removal sends is recorded, before it is sent, with the
+    receipt id it passed the Scheduler and the job's generation."""
+    scheduler = AsyncMock()
+    scheduler.pause_schedule.return_value = True
+    mocker.patch.object(scheduling, "get_scheduler_client", return_value=scheduler)
+    mocker.patch.object(
+        scheduling,
+        "_get_expert_schedules",
+        AsyncMock(
+            return_value=[
+                SimpleNamespace(
+                    id="job-1", graph_id="graph-1", generation="gen-1", name="Daily"
+                ),
+                SimpleNamespace(
+                    id="job-2", graph_id="other", generation="gen-2", name="Other"
+                ),
+            ]
+        ),
+    )
+    paused: list[scheduling.RemovalPause] = []
+
+    stopped = await scheduling.suspend_workflow_triggers(
+        "user-1",
+        "expert-1",
+        "graph-1",
+        lock=SimpleNamespace(refresh=AsyncMock(return_value=True)),  # type: ignore[arg-type]
+        paused=paused,
+        workflow_id="workflow-1",
+    )
+
+    assert stopped == ["Daily"]
+    assert len(paused) == 1
+    (pause,) = paused
+    assert isinstance(pause, scheduling.RemovalPause)
+    assert (pause.schedule_id, pause.generation) == ("job-1", "gen-1")
+    scheduler.pause_schedule.assert_awaited_once_with(
+        "job-1",
+        user_id="user-1",
+        removal_id=pause.removal_id,
+        generation="gen-1",
+        removing_install=False,
+        removal_workflow="workflow-1",
+    )
