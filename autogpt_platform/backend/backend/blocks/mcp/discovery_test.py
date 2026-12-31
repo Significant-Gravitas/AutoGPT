@@ -165,10 +165,28 @@ async def test_a_server_too_slow_to_answer_does_not_hold_up_the_well_known_urls(
     async def never_answers(*args: Any, **kwargs: Any) -> None:
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(client_module, "_CHALLENGE_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(client_module, "_LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
     http = FakeHTTP(None, {PATH_FORM: _metadata("path")}, never_answers)
 
     assert await _discover(http) == _metadata("path")
+
+
+@pytest.mark.asyncio
+async def test_a_link_that_never_answers_does_not_hold_up_the_well_known_urls(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    class StalledLink(FakeHTTP):
+        async def get(self, url: str) -> MagicMock:
+            reply = await super().get(url)
+            if url == LINK:
+                await asyncio.Event().wait()
+            return reply
+
+    monkeypatch.setattr(client_module, "_LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
+    http = StalledLink(_challenge(), {PATH_FORM: _metadata("path")})
+
+    assert await _discover(http) == _metadata("path")
+    assert http.fetched == [LINK, PATH_FORM]
 
 
 @pytest.mark.asyncio

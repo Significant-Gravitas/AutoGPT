@@ -3,9 +3,9 @@ Protected Resource Metadata, and deciding whether to believe what it links to
 (RFC 9728 §3.3 and §5.1)."""
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse, urlsplit
 
 _DEFAULT_PORTS = {"http": "80", "https": "443"}
 _TOKEN = r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+"
@@ -41,6 +41,20 @@ def is_safe_metadata_url(url: str, server_url: str) -> bool:
         return False
     schemes = {"https", urlparse(server_url).scheme.lower()}
     return has_host and parsed.scheme.lower() in schemes
+
+
+def keeps_https(url: str) -> Callable[[ParseResult], ParseResult] | None:
+    """A check for ``Requests`` to make of every hop of a request to *url*: one
+    that starts on https is never redirected off it."""
+    if urlparse(url).scheme.lower() != "https":
+        return None
+
+    def check(hop: ParseResult) -> ParseResult:
+        if hop.scheme.lower() != "https":
+            raise ValueError("A request to an https URL was redirected off https")
+        return hop
+
+    return check
 
 
 def describes_server(metadata: dict[str, Any], server_url: str) -> bool:
@@ -88,5 +102,6 @@ def _bearer_resource_metadata(header: str) -> str | None:
 def _canonical_resource(url: str) -> tuple[tuple[str, str], str, str]:
     """*url* for comparison. A trailing slash is ignored because server URLs
     are stored without the one a user may have pasted."""
-    parsed = urlparse(url)
+    # ``urlparse`` would split ``;params`` off the path.
+    parsed = urlsplit(url)
     return url_origin(url), parsed.path.rstrip("/"), parsed.query

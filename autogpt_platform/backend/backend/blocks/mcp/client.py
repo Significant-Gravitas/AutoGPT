@@ -22,7 +22,9 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Callable
 from typing import Any, NoReturn
+from urllib.parse import ParseResult
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -58,6 +60,7 @@ from backend.blocks.mcp.protocol import (
 from backend.blocks.mcp.resource_metadata import (
     describes_server,
     is_safe_metadata_url,
+    keeps_https,
     resource_metadata_url,
 )
 from backend.blocks.mcp.tool_pages import ReplyBytes, collect_tool_pages
@@ -79,9 +82,9 @@ _DATED_VERSION_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # How many times ``Requests`` sends a throttled/5xx call. MCP calls run inside
 # graph executions and chat turns, so they get the same small bound everywhere.
 _HTTP_RETRY_ATTEMPTS = 3
-# Bound on asking a server for its sign-in challenge. The well-known lookups
-# still run when it is too slow to answer.
-_CHALLENGE_TIMEOUT_SECONDS = 15
+# Bound on asking a server for its sign-in challenge and reading the metadata
+# it links to, together. The well-known lookups still run when it is spent.
+_LINKED_METADATA_TIMEOUT_SECONDS = 15
 _SUPPORTED_AUTH_SCHEMES = {
     "basic": "Basic",
     "bearer": "Bearer",
@@ -212,6 +215,7 @@ class MCPClient:
         server_url: str,
         authorization: str | None = None,
         follow_redirects: bool = True,
+        extra_url_validator: Callable[[ParseResult], ParseResult] | None = None,
     ):
         """*follow_redirects* exists for credential verification.
 
@@ -220,12 +224,16 @@ class MCPClient:
         checking "was this credential accepted?" would misread as a rejection.
         Such a caller should pass ``False`` and treat the resulting
         ``MCPClientError`` as "could not verify".
+
+        *extra_url_validator* is applied to every URL the client requests of
+        the server, redirects included, as ``Requests`` applies its own.
         """
         from backend.blocks.mcp.helpers import normalize_mcp_url
 
         self.server_url = normalize_mcp_url(server_url)
         self.authorization = authorization
         self.follow_redirects = follow_redirects
+        self.extra_url_validator = extra_url_validator
         self._request_id = 0
         self._session_id: str | None = None
         self.era: MCPProtocolEra | None = None
@@ -325,6 +333,7 @@ class MCPClient:
             extra_headers=headers,
             keep_post_on_same_origin_redirect=True,
             reply_bytes=reply_bytes,
+            extra_url_validator=self.extra_url_validator,
         )
         return await requests.post(
             self.server_url, json=payload, allow_redirects=self.follow_redirects
@@ -409,6 +418,7 @@ class MCPClient:
             retry_max_attempts=_HTTP_RETRY_ATTEMPTS,
             extra_headers=headers,
             keep_post_on_same_origin_redirect=True,
+            extra_url_validator=self.extra_url_validator,
         )
         await requests.post(
             self.server_url, json=notification, allow_redirects=self.follow_redirects
@@ -779,34 +789,50 @@ class MCPClient:
         if path:
             well_known.insert(0, f"{base}/.well-known/oauth-protected-resource{path}")
 
-        requests = Requests(
-            raise_for_status=False,
-            retry_max_attempts=_HTTP_RETRY_ATTEMPTS,
-        )
         # The server's own link to its metadata comes first (RFC 9728 §5.1). It
         # is held to a stricter check than the well-known URLs, which are tried
         # in full when it fails, even if it names one of them.
-        linked = await self._challenged_metadata_url()
-        if linked and linked != well_known[0]:
-            metadata = await self._fetch_resource_metadata(requests, linked)
-            if metadata and describes_server(metadata, self.server_url):
-                return metadata
-            logger.info(
-                f"Not using the metadata {server_host(self.server_url)} links to: "
-                "it could not be read or does not describe that server"
-            )
+        metadata = await self._linked_resource_metadata(well_known[0])
+        if metadata:
+            return metadata
 
         for url in well_known:
-            metadata = await self._fetch_resource_metadata(requests, url)
+            metadata = await self._fetch_resource_metadata(url)
             if metadata:
                 return metadata
 
         return None
 
-    @staticmethod
-    async def _fetch_resource_metadata(
-        requests: Requests, url: str
+    async def _linked_resource_metadata(
+        self, first_well_known: str
     ) -> dict[str, Any] | None:
+        """The metadata the server's 401 links to, if it describes the server.
+        A link to *first_well_known* is left to the lookup that comes next."""
+        host = server_host(self.server_url)
+        try:
+            async with asyncio.timeout(_LINKED_METADATA_TIMEOUT_SECONDS):
+                linked = await self._challenged_metadata_url()
+                if not linked or linked == first_well_known:
+                    return None
+                metadata = await self._fetch_resource_metadata(linked)
+        except TimeoutError:
+            logger.info(f"Gave up on a metadata link from {host}: it took too long")
+            return None
+        if metadata and describes_server(metadata, self.server_url):
+            return metadata
+        logger.info(
+            f"Not using the metadata {host} links to: it could not be read or "
+            "does not describe that server"
+        )
+        return None
+
+    @staticmethod
+    async def _fetch_resource_metadata(url: str) -> dict[str, Any] | None:
+        requests = Requests(
+            raise_for_status=False,
+            retry_max_attempts=_HTTP_RETRY_ATTEMPTS,
+            extra_url_validator=keeps_https(url),
+        )
         try:
             resp = await requests.get(url)
             data = resp.json() if resp.status == 200 else None
@@ -819,19 +845,22 @@ class MCPClient:
     async def _challenged_metadata_url(self) -> str | None:
         """The metadata URL the server names when it refuses an unauthenticated call.
 
-        Best-effort: a server that lets the call through, fails it or never
-        answers has named nothing. The call is made by a client of its own,
-        so it carries no credential and leaves this one's session alone.
+        Best-effort: a server that lets the call through or fails it has named
+        nothing. The call is made by a client of its own, so it carries no
+        credential and leaves this one's session alone.
         """
-        probe = MCPClient(self.server_url, follow_redirects=self.follow_redirects)
+        probe = MCPClient(
+            self.server_url,
+            follow_redirects=self.follow_redirects,
+            extra_url_validator=keeps_https(self.server_url),
+        )
         try:
-            async with asyncio.timeout(_CHALLENGE_TIMEOUT_SECONDS):
-                response = await probe._post(
-                    probe._build_jsonrpc_request("initialize", _initialize_params()),
-                    probe._build_headers(),
-                )
-                probe._session_id = response.headers.get(HEADER_SESSION_ID)
-                await probe.close()
+            response = await probe._post(
+                probe._build_jsonrpc_request("initialize", _initialize_params()),
+                probe._build_headers(),
+            )
+            probe._session_id = response.headers.get(HEADER_SESSION_ID)
+            await probe.close()
         except Exception as e:
             logger.debug(
                 "No sign-in challenge from %s: %s",
@@ -897,6 +926,7 @@ class MCPClient:
         requests = Requests(
             raise_for_status=False,
             retry_max_attempts=_HTTP_RETRY_ATTEMPTS,
+            extra_url_validator=keeps_https(auth_server_url),
         )
         for url, expected_issuer in candidates:
             try:
@@ -927,6 +957,7 @@ class MCPClient:
                 raise_for_status=False,
                 retry_max_attempts=_HTTP_RETRY_ATTEMPTS,
                 extra_headers=headers,
+                extra_url_validator=self.extra_url_validator,
             )
             await requests.delete(
                 self.server_url, allow_redirects=self.follow_redirects

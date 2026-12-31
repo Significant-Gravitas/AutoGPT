@@ -133,6 +133,7 @@ def test_metadata_naming_the_server_describes_it(resource: str):
         pytest.param({"resource": "https://mcp.example.com"}, id="bare-origin"),
         pytest.param({"resource": "https://mcp.example.com/V1/mcp"}, id="other-path"),
         pytest.param({"resource": f"{SERVER}?tenant=b"}, id="other-query"),
+        pytest.param({"resource": f"{SERVER};tenant=b"}, id="other-path-params"),
         pytest.param({"resource": "http://mcp.example.com/v1/mcp"}, id="other-scheme"),
         pytest.param({"resource": "https://[::1/mcp"}, id="unparseable"),
         pytest.param({"resource": [SERVER]}, id="not-a-string"),
@@ -146,3 +147,13 @@ def test_metadata_naming_the_server_describes_it(resource: str):
 def test_metadata_naming_anything_else_does_not(metadata: dict):
     metadata = {"authorization_servers": ["https://a.example"], **metadata}
     assert not describes_server(metadata, SERVER)
+
+
+def test_a_path_parameter_is_part_of_the_resource():
+    metadata = {
+        "resource": f"{SERVER};tenant=a",
+        "authorization_servers": ["https://a.example"],
+    }
+
+    assert describes_server(metadata, f"{SERVER};tenant=a")
+    assert not describes_server(metadata, f"{SERVER};tenant=b")
