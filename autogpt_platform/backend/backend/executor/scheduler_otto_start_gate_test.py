@@ -231,6 +231,67 @@ async def test_a_one_shot_whose_gate_read_fails_is_held_not_lost(otto):
     } == {"counted": 1, "held": 1}
 
 
+def _expert_turn(mocker, recovered_scope: bool, **overrides) -> dict:
+    """A one-shot of expert ``expert-1``: into a fresh chat, or one saved
+    before turns had an organization scope, into an existing chat whose
+    organization and team are recovered from it (the gate's second site)."""
+    if not recovered_scope:
+        return _turn(expert_id="expert-1", **overrides).model_dump(mode="json")
+    saved = _saved_without_a_scope(mocker, expert_id="expert-1", **overrides)
+    saved["expert_id"] = "expert-1"
+    chat = scheduler.get_chat_session.return_value
+    chat.expert_id = "expert-1"
+    return saved
+
+
+@pytest.mark.parametrize(
+    "recovered_scope", [False, True], ids=["fresh-chat", "recovered-scope"]
+)
+async def test_a_rollout_hold_starts_a_resumed_experts_pause_wait_over(
+    otto, mocker, recovered_scope: bool
+):
+    """The rollout gate can hold a one-shot before its expert is checked.
+    Held for a pause until the last hour of its 90 days, the expert is then
+    resumed but the gate can't be read: the hold starts the pause wait over,
+    so a pause after it gets its own 90 days instead of dropping the turn."""
+    status = mocker.patch.object(
+        scheduler, "_expert_scope_status", new=mocker.AsyncMock(return_value="active")
+    )
+    otto.gate.side_effect = ConnectionError("The database manager is gone")
+    waits = scheduler._MAX_EXPERT_PAUSED_WAITS - 1
+
+    await scheduler._execute_copilot_turn(
+        **_expert_turn(mocker, recovered_scope, expert_paused_wait_count=waits)
+    )
+
+    held = otto.put_back.await_args.kwargs
+    assert (held["rollout_wait_count"], held["expert_paused_wait_count"]) == (1, 0)
+
+    # The gate answers again, and the expert is paused again.
+    otto.gate.side_effect = None
+    status.return_value = "paused"
+    otto.put_back.reset_mock()
+    await scheduler._execute_copilot_turn(
+        **_expert_turn(mocker, recovered_scope, expert_paused_wait_count=0)
+    )
+
+    otto.dropped.assert_not_awaited()
+    assert otto.put_back.await_args.kwargs["expert_paused_wait_count"] == 1
+
+
+async def test_a_rollout_hold_keeps_a_still_paused_experts_pause_wait(otto, mocker):
+    """Only a resume starts the wait over: an expert still paused keeps
+    counting toward its 90 days through the rollout hold."""
+    mocker.patch.object(
+        scheduler, "_expert_scope_status", new=mocker.AsyncMock(return_value="paused")
+    )
+    otto.gate.return_value = "off"
+
+    await _fire(_turn(expert_id="expert-1", expert_paused_wait_count=7))
+
+    assert otto.put_back.await_args.kwargs["expert_paused_wait_count"] == 7
+
+
 @pytest.fixture
 def at_reset(mocker, otto) -> SimpleNamespace:
     """A resume at the budget reset of a chat in a team org: the chat is

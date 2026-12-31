@@ -934,6 +934,7 @@ async def _execute_copilot_turn(**kwargs):
                 args.schedule_id,
             )
             return
+        args = await _without_a_lifted_expert_pause(args)
         if await _organizations_refuse(args):
             return
         if args.organization_id is not None:
@@ -1094,6 +1095,7 @@ async def _execute_copilot_turn(**kwargs):
             # A turn saved without a scope runs in its chat's, recovered just
             # now: asked about that scope here, as any other turn was above.
             if "organization_id" in scope_updates:
+                args = await _without_a_lifted_expert_pause(args)
                 if await _organizations_refuse(args):
                     return
                 args = args.model_copy(update={"rollout_wait_count": 0})
@@ -1811,6 +1813,20 @@ async def _otto_start_refusal(
             exc_info=True,
         )
         return "unreadable"
+
+
+async def _without_a_lifted_expert_pause(
+    args: "CopilotTurnJobArgs",
+) -> "CopilotTurnJobArgs":
+    """*args* with its paused-expert wait started over when the expert is
+    active again. Asked before the organization rollout, which can hold the
+    job before its expert is checked: held there, a resume would go unseen,
+    and a later pause would go on from the earlier one's count."""
+    if args.expert_id is None or args.expert_paused_wait_count == 0:
+        return args
+    if await _expert_scope_status(args.user_id, args.expert_id) != "active":
+        return args
+    return args.model_copy(update={"expert_paused_wait_count": 0})
 
 
 async def _organizations_refuse(args: "CopilotTurnJobArgs") -> bool:
@@ -4698,6 +4714,9 @@ class Scheduler(AppService):
                 return newer
             if newer is not None:
                 message, created_at = _put_back_onto(newer, message)
+                # The newer send the user set is the one that stands: its own
+                # pause wait, not the one the old send ran up.
+                expert_paused_wait_count = newer.expert_paused_wait_count
 
         user_timezone = _resolve_timezone(user_timezone, user_id)
         trigger = _build_trigger(cron=cron, run_at=run_at, user_timezone=user_timezone)
