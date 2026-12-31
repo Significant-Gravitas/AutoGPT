@@ -2242,7 +2242,12 @@ async def stream_chat_completion_baseline(
             )
             # Saved, so a reloaded chat still says why the turn did not run.
             if append_error_marker(session, unavailable, retryable=False):
-                await upsert_chat_session(session)
+                try:
+                    await upsert_chat_session(session)
+                except Exception as marker_err:
+                    logger.error(
+                        "[Baseline] Failed to persist the error marker: %s", marker_err
+                    )
             yield StreamError(errorText=unavailable, code="xai_credential_required")
             return
         xai_key = xai_credentials

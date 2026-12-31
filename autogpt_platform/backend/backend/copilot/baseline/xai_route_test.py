@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+import pytest_mock
 from openai import (
     APIStatusError,
     BadRequestError,
@@ -195,3 +196,17 @@ def test_an_xai_refusal_is_said_in_words(
     error = cls("boom", response=httpx.Response(status, request=request), body=body)
 
     assert said in service._humanize_baseline_error(error, "xai")
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_is_still_said_when_it_cannot_be_saved(
+    turn_io: dict[str, MagicMock], mocker: pytest_mock.MockerFixture
+) -> None:
+    mocker.patch.object(
+        service, "upsert_chat_session", AsyncMock(side_effect=ConnectionError)
+    )
+
+    events = await _run_turn()
+
+    [error] = [e for e in events if isinstance(e, StreamError)]
+    assert error.code == "xai_credential_required"

@@ -45,7 +45,7 @@ export function NoAIConnectionNotice({ enabled, className }: Props) {
               (setup guide)
             </a>
             , or you can connect your own ChatGPT or Microsoft 365 Copilot plan,
-            or an xAI API key, in{" "}
+            or an xAI API key for Cloud chats, in{" "}
             <Link
               href="/settings/integrations"
               className="font-medium underline underline-offset-2"

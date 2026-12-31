@@ -62,16 +62,17 @@ export function useProviderLimitDialog({
     (connectionsQuery.data !== undefined &&
       connectionsQuery.data.status !== 200);
   // Read on every render: the session may arrive after the first one.
-  const chatMetadata = useReadEveryRender(() =>
-    queryClient
+  const chatMetadata = useReadEveryRender(() => {
+    if (!failure) return undefined;
+    return queryClient
       .getQueriesData<getV2GetSessionResponse>({
         queryKey: getGetV2GetSessionQueryKey(sessionId ?? ""),
       })
       .map(([, response]) =>
         response?.status === 200 ? response.data.metadata : undefined,
       )
-      .find(Boolean),
-  );
+      .find(Boolean);
+  });
   const alternative = alternativeConnection(
     eligible ? offers?.filter(eligible) : offers,
     failure,
