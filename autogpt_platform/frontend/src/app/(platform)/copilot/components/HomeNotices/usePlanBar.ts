@@ -25,7 +25,8 @@ export function usePlanBar() {
 
   return {
     plan,
-    isLoading: waiting.isLoading || (waiting.plan !== null && !payment.isResolved),
+    isLoading:
+      waiting.isLoading || (waiting.plan !== null && !payment.isResolved),
     isVisible: plan !== null && hidden !== markOf(plan),
     handleHide,
   };

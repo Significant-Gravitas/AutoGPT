@@ -63,7 +63,12 @@ export function OwnPlaceTeams() {
           {invitations.map((invitation) => (
             <InvitationRow key={invitation.id} invitation={invitation} />
           ))}
-          {hasPlan ? <PlanRow isFirstStep={invitations.length === 0} onStart={() => setIsStarting(true)} /> : null}
+          {hasPlan ? (
+            <PlanRow
+              isFirstStep={invitations.length === 0}
+              onStart={() => setIsStarting(true)}
+            />
+          ) : null}
           {organizations.map((org) => (
             <OrganizationRow
               key={org.id}
@@ -72,7 +77,9 @@ export function OwnPlaceTeams() {
               isFirstStep={invitations.length === 0 && !hasPlan}
             />
           ))}
-          {ask ? <AskRow offer={ask} onStart={() => setIsStarting(true)} /> : null}
+          {ask ? (
+            <AskRow offer={ask} onStart={() => setIsStarting(true)} />
+          ) : null}
         </ul>
       )}
       <StartOrganizationDialog open={isStarting} onOpenChange={setIsStarting} />

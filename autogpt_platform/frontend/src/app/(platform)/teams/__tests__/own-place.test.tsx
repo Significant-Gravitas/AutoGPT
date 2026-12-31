@@ -415,7 +415,8 @@ describe("All teams in your own place", () => {
     await userEvent.click(
       await screen.findByRole("button", { name: /^Ask for a team plan/ }),
     );
-    const company = await screen.findByLabelText<HTMLInputElement>("Company name");
+    const company =
+      await screen.findByLabelText<HTMLInputElement>("Company name");
     await userEvent.type(company, "Acme Labs");
 
     server.use(

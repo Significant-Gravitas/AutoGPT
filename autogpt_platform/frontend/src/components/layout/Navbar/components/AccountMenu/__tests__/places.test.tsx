@@ -686,7 +686,8 @@ test("the dialog stays while its row goes, here for an invitation that arrives",
   inPlaces(OWN, [OWN]);
   await openMenu();
   await userEvent.click(await screen.findByTestId("start-organization-row"));
-  const company = await screen.findByLabelText<HTMLInputElement>("Company name");
+  const company =
+    await screen.findByLabelText<HTMLInputElement>("Company name");
   await userEvent.type(company, "Acme Labs");
 
   iAmInvited(BRIGHTBOOKS);
