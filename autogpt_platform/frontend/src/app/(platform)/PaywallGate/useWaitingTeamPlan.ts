@@ -4,7 +4,7 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { useIsAnsweringInvitation } from "@/components/contextual/InvitationSheet/useIsAnsweringInvitation";
 import { toWaitingPlan } from "@/components/contextual/StartOrganization/helpers";
-import { useLastKnown } from "./useLastKnown";
+import { useLastKnown } from "@/hooks/useLastKnown";
 
 // How soon a page that waits on a team plan notices that an admin changed or
 // canceled it.

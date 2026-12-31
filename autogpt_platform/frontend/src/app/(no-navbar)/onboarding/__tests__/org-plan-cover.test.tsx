@@ -386,6 +386,12 @@ describe("onboarding for someone a team organization's plan covers", () => {
   });
 
   it("says what the plan gives, credits too, and whom it was set up for", async () => {
+    // A plan's day leaves out the year while it is this one.
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2026-12-22T17:00:00Z"),
+    });
+    onTestFinished(() => void vi.useRealTimers());
     serveAccount({ covered: false, teamPlanWaiting: true });
     render(<OnboardingPage />);
 

@@ -1,9 +1,19 @@
+import { webcrypto } from "node:crypto";
+
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { getGetV2GetPersonalOrganizationContextMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -14,6 +24,7 @@ import { START_ORGANIZATION_HREF } from "@/components/contextual/StartOrganizati
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  fireEvent,
   normalizeWhitespace,
   render,
   screen,
@@ -49,6 +60,20 @@ vi.mock("../components/FileDropZone/FileDropZone", () => ({
     <div>{children}</div>
   ),
 }));
+// Its two retries take their time; a test about their end says it itself.
+const payment = vi.hoisted(() => ({
+  current: null as null | Record<string, boolean>,
+}));
+vi.mock("@/hooks/usePlatformPayment", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/usePlatformPayment")>();
+  return {
+    usePlatformPayment: () => {
+      const answer = actual.usePlatformPayment();
+      return payment.current ?? answer;
+    },
+  };
+});
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({
     user: {
@@ -92,6 +117,8 @@ const READY: DefaultOrgResponse = {
   team_plan_terms: TERMS,
 };
 
+const UNREAD: DefaultOrgResponse = { ...NOTHING, team_plan_ready: null };
+
 const NORTHWIND: UserInvitationResponse = {
   id: "inv-northwind",
   org_id: "org-northwind",
@@ -106,6 +133,8 @@ const NORTHWIND: UserInvitationResponse = {
 let context: DefaultOrgResponse;
 let invitations: UserInvitationResponse[];
 let sent: Record<string, unknown>[];
+let isPaymentEnabled: boolean;
+const asked = new Set<string>();
 
 function mockCreating(
   refuse?: (body: Record<string, unknown>) => Response | undefined,
@@ -128,6 +157,18 @@ function mockCreating(
   );
 }
 
+/** Holds the answer to creating back, until the test lets it come. */
+function holdCreating() {
+  let finish = () => {};
+  const creating = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  onTestFinished(() => finish());
+  // It returns nothing, so that `mockCreating` answers.
+  server.use(http.post("/api/proxy/api/orgs", () => creating));
+  return finish;
+}
+
 function refusal(status: number, detail: string) {
   return HttpResponse.json({ detail }, { status });
 }
@@ -139,6 +180,31 @@ function openHome(href = "/home", queryClient?: QueryClient) {
     </NuqsTestingAdapter>,
     { queryClient },
   );
+}
+
+function retriesAtOnce() {
+  return new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
+}
+
+/** Holds the answer about invitations back, until the test gives it. */
+function holdInvitations() {
+  let answer = (_: UserInvitationResponse[]) => {};
+  const late = new Promise<UserInvitationResponse[]>((resolve) => {
+    answer = resolve;
+  });
+  onTestFinished(() => answer([]));
+  server.use(
+    getGetV2ListPendingInvitationsForCurrentUserMockHandler(() => late),
+  );
+  return answer;
+}
+
+/** Everything else the dialog waits for has been asked and answered. */
+function allButInvitations(queryClient: QueryClient) {
+  return waitFor(() => {
+    expect([...asked]).toEqual(expect.arrayContaining(["plan", "payment"]));
+    expect(queryClient.isFetching()).toBe(1);
+  });
 }
 
 async function openDialog(name: string) {
@@ -155,6 +221,11 @@ function nameField(dialog: HTMLElement) {
 }
 
 beforeEach(() => {
+  // A plan's day leaves out the year while it is this one.
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date("2026-12-22T17:00:00Z"),
+  });
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
   window.localStorage.clear();
   router.push.mockClear();
@@ -162,6 +233,9 @@ beforeEach(() => {
   context = READY;
   invitations = [];
   sent = [];
+  isPaymentEnabled = true;
+  asked.clear();
+  payment.current = null;
   useOrgTeamStore.setState({
     ...useOrgTeamStore.getInitialState(),
     activeOrgID: NOTHING.id,
@@ -169,13 +243,20 @@ beforeEach(() => {
     isOrgOpen: true,
   });
   server.use(
-    getGetV2GetPersonalOrganizationContextMockHandler(() => context),
+    getGetV2GetPersonalOrganizationContextMockHandler(() => {
+      asked.add("plan");
+      return context;
+    }),
     getGetV2ListPendingInvitationsForCurrentUserMockHandler(() => invitations),
-    getGetPlatformConfigMockHandler({ payment_enabled: true }),
+    getGetPlatformConfigMockHandler(() => {
+      asked.add("payment");
+      return { payment_enabled: isPaymentEnabled };
+    }),
   );
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
 });
 
@@ -234,7 +315,7 @@ describe("Home's bar for a team plan", () => {
 
     context = { ...READY, team_plan_terms: { ...TERMS, seats: 20 } };
     openHome();
-    expect(await screen.findByText(/Your team plan is ready/)).toBeDefined();
+    expect(await screen.findByText(/^Your team plan is ready/)).toBeDefined();
   });
 
   it.each([[false], [null]])(
@@ -246,6 +327,20 @@ describe("Home's bar for a team plan", () => {
       expect(await screen.findByText("Turn on notifications")).toBeDefined();
     },
   );
+
+  it("leaves the usual bar when the plan can't be read, after one question", async () => {
+    let asked = 0;
+    server.use(
+      http.get("/api/proxy/api/orgs/default", () => {
+        asked += 1;
+        return refusal(500, "Down");
+      }),
+    );
+    openHome();
+
+    expect(await screen.findByText("Turn on notifications")).toBeDefined();
+    expect(asked).toBe(1);
+  });
 });
 
 describe("starting an organization with the plan that waits", () => {
@@ -338,7 +433,29 @@ describe("starting an organization with the plan that waits", () => {
     expect(sent.map(({ slug }) => slug)).toEqual(["acme", "acme-2", "acme-3"]);
   });
 
-  it("makes an address for a name with no Latin letter", async () => {
+  it("never names the address, not even when every one is taken", async () => {
+    mockCreating(({ slug }) =>
+      refusal(400, `Slug '${slug}' is already in use`),
+    );
+    const dialog = await openDialog("Your team plan is ready");
+    await userEvent.type(nameField(dialog), "Acme");
+    await press(dialog, "Create Acme");
+
+    expect(
+      await within(dialog).findByText(
+        "We couldn't create it. Check your connection and try again.",
+      ),
+    ).toBeDefined();
+    expect(sent).toHaveLength(6);
+    expect(normalizeWhitespace(dialog)).not.toMatch(/slug|acme-/i);
+  });
+
+  it("makes an address for a name with no Latin letter, on plain HTTP too", async () => {
+    // No browser has `crypto.randomUUID` there.
+    vi.stubGlobal("crypto", {
+      getRandomValues: webcrypto.getRandomValues.bind(webcrypto),
+    });
+    onTestFinished(() => void vi.unstubAllGlobals());
     mockCreating();
     const dialog = await openDialog("Your team plan is ready");
     await userEvent.type(nameField(dialog), "株式会社");
@@ -456,11 +573,7 @@ describe("starting an organization with the plan that waits", () => {
     await press(dialog, "Create Acme");
 
     expect(
-      await within(dialog).findByText(
-        "We couldn't create it. Not now.",
-        undefined,
-        { timeout: 5_000 },
-      ),
+      await within(dialog).findByText("We couldn't create it. Not now."),
     ).toBeDefined();
   });
 
@@ -472,6 +585,123 @@ describe("starting an organization with the plan that waits", () => {
     expect(within(dialog).getByText("Or start your own")).toBeDefined();
     await press(dialog, "View the invitation to Northwind");
     expect(router.push).toHaveBeenCalledWith("/home?invitation=inv-northwind");
+  });
+
+  it("waits to know of a waiting invitation, however late the answer", async () => {
+    context = { ...READY, team_plan_organization_name: "Acme" };
+    const answer = holdInvitations();
+    const queryClient = new QueryClient();
+    openHome(START_ORGANIZATION_HREF, queryClient);
+    await allButInvitations(queryClient);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create Acme" })).toBeNull();
+
+    answer([NORTHWIND]);
+    expect(
+      await screen.findByRole("dialog", {
+        name: "One invitation is waiting for you",
+      }),
+    ).toBeDefined();
+  });
+
+  it("lets them create it when the invitations can't be read", async () => {
+    server.use(
+      http.get("/api/proxy/api/invitations/pending", () =>
+        refusal(500, "Down"),
+      ),
+    );
+    mockCreating();
+    openHome(START_ORGANIZATION_HREF, retriesAtOnce());
+    const dialog = await screen.findByRole("dialog", {
+      name: "Your team plan is ready",
+    });
+    await userEvent.type(nameField(dialog), "Acme");
+    await press(dialog, "Create Acme");
+    await waitFor(() => expect(sent).toHaveLength(1));
+  });
+
+  it("stays with the organization that is being created", async () => {
+    invitations = [NORTHWIND];
+    mockCreating(() => refusal(500, "Down"));
+    const finish = holdCreating();
+    const dialog = await openDialog("One invitation is waiting for you");
+    await userEvent.type(nameField(dialog), "Acme");
+    await press(dialog, "Create Acme");
+
+    const view = within(dialog).getByRole("button", {
+      name: "View the invitation to Northwind",
+    });
+    await waitFor(() => expect(view.hasAttribute("disabled")).toBe(true));
+    fireEvent.click(view);
+    await userEvent.keyboard("{Escape}");
+
+    finish();
+    await within(dialog).findByText(/^We couldn't create it\./);
+    expect(nameField(dialog).value).toBe("Acme");
+    expect(router.push).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "another plan",
+      { ...READY, team_plan_organization_name: "Globex" },
+      /^Your team plan for Globex is ready/,
+    ],
+    ["no plan", NOTHING, "Turn on notifications"],
+  ])(
+    "keeps the form while it creates, though %s was read meanwhile",
+    async (_, later, homeSays) => {
+      mockCreating();
+      const finish = holdCreating();
+      const queryClient = new QueryClient();
+      openHome(START_ORGANIZATION_HREF, queryClient);
+      const dialog = await screen.findByRole("dialog", {
+        name: "Your team plan is ready",
+      });
+      await userEvent.type(nameField(dialog), "Acme");
+      await press(dialog, "Create Acme");
+
+      context = later;
+      void queryClient.refetchQueries();
+      await screen.findByText(homeSays);
+      expect(
+        screen.getByRole("dialog", { name: "Your team plan is ready" }),
+      ).toBe(dialog);
+      expect(nameField(dialog).value).toBe("Acme");
+      const submit = within(dialog).getByRole("button", {
+        name: "Create Acme",
+      });
+      expect(submit.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(submit);
+
+      finish();
+      await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
+      expect(sent).toHaveLength(1);
+    },
+  );
+
+  it("ties each field to what is wrong with it", async () => {
+    const dialog = await openDialog("Your team plan is ready");
+    expect(nameField(dialog).required).toBe(true);
+    const about = within(dialog).getByLabelText(/^About the company/);
+    fireEvent.change(about, { target: { value: "a".repeat(2_001) } });
+    await press(dialog, "Create organization");
+
+    await waitFor(() =>
+      expect(about.getAttribute("aria-invalid")).toBe("true"),
+    );
+    expect(about).toBe(
+      within(dialog).getByRole("textbox", {
+        name: /^About the company/,
+        description: /^Must be 2,000 characters or less/,
+      }),
+    );
+    expect(
+      within(dialog).getByRole("textbox", {
+        name: "Organization name",
+        description: "Enter a name.",
+      }),
+    ).toBeDefined();
   });
 
   it("creates it on Enter, also with an invitation above the form", async () => {
@@ -486,16 +716,17 @@ describe("starting an organization with the plan that waits", () => {
   });
 
   it("keeps to the plan when the payment setting can't be read", async () => {
-    server.use(
-      http.get("/api/proxy/api/platform-config", () => refusal(500, "Down")),
-    );
+    payment.current = {
+      isPaymentEnabled: false,
+      isResolved: true,
+      isPending: false,
+      isError: true,
+    };
     mockCreating();
-    openHome(START_ORGANIZATION_HREF);
-    const dialog = await screen.findByRole(
-      "dialog",
-      { name: "Your team plan is ready" },
-      { timeout: 8_000 },
-    );
+    openHome(START_ORGANIZATION_HREF, retriesAtOnce());
+    const dialog = await screen.findByRole("dialog", {
+      name: "Your team plan is ready",
+    });
     await userEvent.type(nameField(dialog), "Acme");
     await press(dialog, "Create Acme");
 
@@ -519,7 +750,9 @@ describe("without a plan", () => {
     context = NOTHING;
     const user = userEvent.setup();
     const dialog = await openDialog("No team plan is set up for you yet");
-    expect(within(dialog).queryByRole("button", { name: /Create/ })).toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: /^Create/ }),
+    ).toBeNull();
     expect(within(dialog).queryByText(/No team plan is waiting/)).toBeNull();
 
     await user.type(within(dialog).getByLabelText("Company name"), "Acme");
@@ -547,6 +780,83 @@ describe("without a plan", () => {
       await within(dialog).findByText("Copied. Send it to sales@agpt.co."),
     ).toBeDefined();
     expect(await navigator.clipboard.readText()).toBe(message);
+  });
+
+  it.each(["", "0", "-3", "2.5"])(
+    "says nothing of people for '%s'",
+    async (count) => {
+      context = NOTHING;
+      const dialog = await openDialog("No team plan is set up for you yet");
+      fireEvent.change(within(dialog).getByLabelText("How many people?"), {
+        target: { value: count },
+      });
+
+      const href = within(dialog)
+        .getByRole("link", { name: "Email AutoGPT" })
+        .getAttribute("href");
+      expect(new URL(href ?? "").searchParams.get("body")).toBe(
+        "Hello, I'd like a team plan on AutoGPT. My account: nora@acme.com.",
+      );
+    },
+  );
+
+  it.each([
+    ["the server says it couldn't read it", () => (context = UNREAD)],
+    [
+      "the question fails",
+      () =>
+        server.use(
+          http.get("/api/proxy/api/orgs/default", () => refusal(500, "Down")),
+        ),
+    ],
+  ])("never says there is none when %s, and tries again", async (_, fail) => {
+    fail();
+    openHome(START_ORGANIZATION_HREF);
+    const dialog = await screen.findByRole("dialog", {
+      name: "We couldn't check your team plan",
+    });
+    expect(
+      within(dialog).queryByText(/An organization starts with/),
+    ).toBeNull();
+
+    let answer = () => {};
+    const later = new Promise<DefaultOrgResponse>((resolve) => {
+      answer = () => resolve(READY);
+    });
+    onTestFinished(() => answer());
+    server.use(getGetV2GetPersonalOrganizationContextMockHandler(() => later));
+    await press(dialog, "Try again");
+    // Nor while it asks.
+    await waitFor(() =>
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Try again" })
+          .hasAttribute("disabled"),
+      ).toBe(true),
+    );
+
+    answer();
+    expect(
+      await screen.findByRole("dialog", { name: "Your team plan is ready" }),
+    ).toBeDefined();
+  });
+
+  it("keeps the plan it knows when a later look can't be read", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { staleTime: Infinity } },
+    });
+    const home = openHome("/home", queryClient);
+    await screen.findByText(/^Your team plan is ready/);
+    context = UNREAD;
+    await userEvent.click(
+      screen.getByRole("button", { name: "Create organization" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Your team plan is ready",
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(nameField(dialog)).toBeDefined();
+    home.unmount();
   });
 
   it("asks the server once more before it says there is none", async () => {
@@ -580,7 +890,7 @@ it("opens nothing while organizations are off", async () => {
 
 describe("on a server without payments", () => {
   it("has no bar for a plan the dialog wouldn't mention", async () => {
-    server.use(getGetPlatformConfigMockHandler({ payment_enabled: false }));
+    isPaymentEnabled = false;
     openHome();
 
     expect(await screen.findByText("Turn on notifications")).toBeDefined();
@@ -588,7 +898,7 @@ describe("on a server without payments", () => {
   });
 
   it("creates an organization with no word of plans", async () => {
-    server.use(getGetPlatformConfigMockHandler({ payment_enabled: false }));
+    isPaymentEnabled = false;
     context = NOTHING;
     mockCreating();
     const dialog = await openDialog("Create organization");
@@ -598,5 +908,23 @@ describe("on a server without payments", () => {
     await press(dialog, "Create Acme");
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ for_team_plan: false, description: null });
+  });
+
+  it("shows a waiting invitation first, however late the answer", async () => {
+    isPaymentEnabled = false;
+    context = NOTHING;
+    const answer = holdInvitations();
+    const queryClient = new QueryClient();
+    openHome(START_ORGANIZATION_HREF, queryClient);
+    await allButInvitations(queryClient);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    answer([NORTHWIND]);
+    const dialog = await screen.findByRole("dialog", {
+      name: "One invitation is waiting for you",
+    });
+    expect(normalizeWhitespace(dialog)).not.toMatch(/plan|seat/i);
+    await press(dialog, "View the invitation to Northwind");
+    expect(router.push).toHaveBeenCalledWith("/home?invitation=inv-northwind");
   });
 });

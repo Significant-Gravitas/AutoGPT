@@ -6,6 +6,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import type { Org } from "@/services/org-team/store";
 import { Tick02Icon } from "@hugeicons/core-free-icons";
 import { CreateOrganizationRow } from "../../OrganizationSwitcher/components/CreateOrganizationRow";
+import { InvitationRows } from "../../OrganizationSwitcher/components/InvitationRows";
 import { OrganizationButtons } from "../../OrganizationSwitcher/components/OrganizationButtons";
 import { SwitchToList } from "../../OrganizationSwitcher/components/SwitchToList";
 import { JUST_YOU, type Person } from "../../OrganizationSwitcher/helpers";
@@ -15,6 +16,7 @@ import { InitialAvatar } from "./InitialAvatar";
 
 interface Props {
   person: Person;
+  /** Something was picked: the menu closes. */
   onSwitch: () => void;
 }
 
@@ -25,6 +27,7 @@ export function AccountMenuPlaces({ person, onSwitch }: Props) {
 
   return (
     <div className="px-2">
+      {isAlone ? <InvitationRows onPick={onSwitch} /> : null}
       {active && isInOrganization ? (
         <OrganizationCard
           key={active.id}

@@ -9,15 +9,17 @@ from unittest.mock import AsyncMock, Mock, patch
 from pydantic_core import to_jsonable_python
 
 from backend.blocks._base import Block
+from backend.blocks.facebook._api import GRAPH_URL
 from backend.blocks.facebook._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.data.execution import ExecutionContext
 from backend.data.model import OAuth2Credentials
 from backend.util import json
 
-GRAPH = "https://graph.facebook.com/v27.0"
 PAGES = "GET /me/accounts"
 PAGE = {"id": "101", "name": "Maple Florist", "access_token": "mock-page-token"}
 CAFE = {"id": "102", "name": "Maple Cafe", "access_token": "mock-cafe-token"}
+# A connection made with both Pages.
+BOTH_PAGES = TEST_CREDENTIALS.model_copy(update={"username": "101,102"})
 # Checks in these tests happen at noon.
 NOON = int(datetime(2026, 12, 20, 12, tzinfo=timezone.utc).timestamp())
 
@@ -92,7 +94,7 @@ class FakeFacebook:
         return [call for name, call in self.calls if name == route]
 
     async def _answer(self, method: str, url: str, **request: Any) -> object:
-        route = f"{method} {url.replace(GRAPH, '')}"
+        route = f"{method} {url.removeprefix(GRAPH_URL)}"
         self.calls.append((route, request))
         if serve := self._serving.get(route):
             answer = serve(request)

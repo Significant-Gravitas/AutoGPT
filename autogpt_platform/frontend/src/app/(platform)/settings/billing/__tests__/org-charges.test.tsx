@@ -162,6 +162,41 @@ describe("The charges of an organization, by who reads them", () => {
     ]);
   });
 
+  it("calls a charge the same in its row and its receipt", async () => {
+    const unnamed = { ...samsRun, id: "unnamed", agent_name: null };
+    const step = {
+      ...samsRun,
+      id: "step",
+      activity_type: "block_usage",
+      usage_execution_id: null,
+    };
+    const { handler } = chargesOf("org", [unnamed, step]);
+    openOrgBilling({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
+    const user = userEvent.setup();
+
+    const card = await charges("Latest charges");
+    for (const name of ["Private workflow", "A step run by hand"]) {
+      await user.click(
+        await card.findByRole("button", { name: new RegExp(`^${name}`) }),
+      );
+      expect(
+        await screen.findByRole("region", { name: `${name} credit receipt` }),
+      ).toBeDefined();
+    }
+    expect(screen.queryByText("Workflow unavailable")).toBeNull();
+    expect(screen.queryByText("Direct block usage")).toBeNull();
+  });
+
+  it("shows a charge of nobody in particular without a dot in front", async () => {
+    const { handler } = chargesOf("org", [
+      { ...topUp, initiated_by_user_id: null, initiated_by_name: null },
+    ]);
+    openOrgBilling({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
+
+    await charges("Latest charges");
+    expect(rows()[0]).toMatch(/^Credits added(?! ·)/);
+  });
+
   it("shows five, then the rest, then asks for older ones", async () => {
     const { asked, handler } = chargesOf(
       "org",
@@ -297,6 +332,9 @@ describe("The charges of an organization, by who reads them", () => {
     });
     const retry = await screen.findByRole("button", { name: "Try Again" });
     expect(screen.getByRole("heading", { name: "Team plan" })).toBeDefined();
+    expect(
+      document.querySelector('[data-slot="error-card-detail"]'),
+    ).toBeNull();
 
     server.use(chargesOf("org", [granted]).handler);
     await userEvent.setup().click(retry);

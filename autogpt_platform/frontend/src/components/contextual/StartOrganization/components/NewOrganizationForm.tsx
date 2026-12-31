@@ -48,6 +48,7 @@ export function NewOrganizationForm({
               invitations={invitations}
               onPick={onViewInvitation}
               isAside
+              isDisabled={isCreating}
             />
             <Text variant="small" tone="muted" className="-mb-2">
               Or start your own

@@ -1,4 +1,5 @@
 import { companyAboutSchema } from "@/components/contextual/CompanyAboutField/helpers";
+import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
 
 const SLUG_MIN_LENGTH = 3;
@@ -29,7 +30,7 @@ export function slugForRequiredName(name: string): string {
   const slug = slugify(name);
   return slug.length >= SLUG_MIN_LENGTH
     ? slug
-    : `team-${crypto.randomUUID().slice(0, 8)}`;
+    : `team-${uuidv4({}).slice(0, 8)}`;
 }
 
 export type CreateOrgFormValues = z.infer<typeof createOrgSchema>;

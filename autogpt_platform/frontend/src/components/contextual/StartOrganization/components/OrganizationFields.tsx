@@ -35,6 +35,7 @@ export function OrganizationFields({ organization, hint }: Props) {
                 textSize="body-lg"
                 autoComplete="organization"
                 hint={hint}
+                required
                 disabled={isCreating}
                 aria-invalid={Boolean(errors.name)}
                 aria-describedby="organization-name-error"
@@ -61,12 +62,15 @@ export function OrganizationFields({ organization, hint }: Props) {
                   : "Otto and your experts read this in every chat there."
               }
               disabled={isCreating}
+              errorID={errors.about ? "organization-about-error" : undefined}
               value={field.value}
               onChange={field.onChange}
             />
           )}
         />
-        <FieldError>{errors.about?.message}</FieldError>
+        <FieldError id="organization-about-error">
+          {errors.about?.message}
+        </FieldError>
       </div>
     </>
   );

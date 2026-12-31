@@ -30,16 +30,7 @@ const HOUR_MS = 60 * 60 * 1000;
  * itself: "Tue, Dec 29, 11:00 AM".
  */
 export function formatOpenUntil(expiresAt: Date | string, now = new Date()) {
-  const end = new Date(expiresAt);
-  // A day ends last in UTC-12, so there the day before is over.
-  const lastDay = new Date(end.getTime() - 36 * HOUR_MS);
-  const isOver =
-    now >=
-    new Date(
-      lastDay.getUTCFullYear(),
-      lastDay.getUTCMonth(),
-      lastDay.getUTCDate() + 1,
-    );
+  const { end, lastDay, isOver } = openUntil(expiresAt, now);
   return isOver
     ? end.toLocaleString("en-US", {
         ...DAY,
@@ -51,6 +42,34 @@ export function formatOpenUntil(expiresAt: Date | string, now = new Date()) {
       );
 }
 
+/** How many days off the day `formatOpenUntil` names is: 0 is today. */
+export function daysStillOpen(expiresAt: Date | string, now = new Date()) {
+  const { end, lastDay, isOver } = openUntil(expiresAt, now);
+  const day = isOver
+    ? Date.UTC(end.getFullYear(), end.getMonth(), end.getDate())
+    : Date.UTC(
+        lastDay.getUTCFullYear(),
+        lastDay.getUTCMonth(),
+        lastDay.getUTCDate(),
+      );
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((day - today) / (24 * HOUR_MS));
+}
+
+function openUntil(expiresAt: Date | string, now: Date) {
+  const end = new Date(expiresAt);
+  // A day ends last in UTC-12, so there the day before is over.
+  const lastDay = new Date(end.getTime() - 36 * HOUR_MS);
+  const isOver =
+    now >=
+    new Date(
+      lastDay.getUTCFullYear(),
+      lastDay.getUTCMonth(),
+      lastDay.getUTCDate() + 1,
+    );
+  return { end, lastDay, isOver };
+}
+
 function onOneLine(text: string) {
   return text.replaceAll(" ", "\u00a0");
 }
@@ -59,7 +78,7 @@ function onOneLine(text: string) {
 export function invitationRowDetail(
   invitation: InvitedRole & { expires_at: Date | string },
 ) {
-  return `As ${invitedRole(invitation)} · until ${formatOpenUntil(invitation.expires_at)}`;
+  return `As ${invitedRole(invitation)} · until\u00a0${formatOpenUntil(invitation.expires_at)}`;
 }
 
 /** What joining means for the person, by the role they are invited to. */
@@ -82,6 +101,8 @@ function workThere(
 const LONGEST_NAME_ON_A_BUTTON = 24;
 
 /** "Join Acme", or "Join" when the name is too long for a button. */
-export function buttonWithName(verb: string, name: string) {
-  return [...name].length > LONGEST_NAME_ON_A_BUTTON ? verb : `${verb} ${name}`;
+export function buttonWithName(verb: string, name: string, short = verb) {
+  return [...name].length > LONGEST_NAME_ON_A_BUTTON
+    ? short
+    : `${verb} ${name}`;
 }

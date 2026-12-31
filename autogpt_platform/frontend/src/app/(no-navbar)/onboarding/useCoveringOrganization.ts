@@ -1,5 +1,5 @@
 import { useGetV2GetPersonalOrganizationContext } from "@/app/api/__generated__/endpoints/orgs/orgs";
-import { useLastKnown } from "@/app/(platform)/PaywallGate/useLastKnown";
+import { useLastKnown } from "@/hooks/useLastKnown";
 import { getTeamPlanRefresh } from "@/app/(platform)/PaywallGate/useWaitingTeamPlan";
 import { useIsAnsweringInvitation } from "@/components/contextual/InvitationSheet/useIsAnsweringInvitation";
 import { toWaitingPlan } from "@/components/contextual/StartOrganization/helpers";

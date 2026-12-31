@@ -1559,7 +1559,10 @@ async def test_an_admin_is_told_when_someone_else_created_their_organization(
     another = await shop.saved(buyer, organization_name="Acme")
 
     assert (unnamed.status_code, same_name.status_code) == (409, 409)
-    assert "someone else created" in unnamed.json()["detail"]
+    assert "someone else created. Open its record to set its plan" in (
+        unnamed.json()["detail"]
+    )
+    assert "Open its record to set its plan" in same_name.json()["detail"]
     assert another["organization_created"] is True
     plans = {org["org_id"]: _plan(org) for org in await shop.orgs(buyer)}
     assert plans.pop(handed_over)[:3] == (None, None, 0)
@@ -1662,7 +1665,10 @@ async def test_an_existing_plan_is_never_overwritten(shop: Shop) -> None:
     another = await shop.saved(buyer, organization_name="Acme Labs")
 
     assert (unnamed.status_code, same_name.status_code) == (409, 409)
-    assert "already has a plan" in unnamed.json()["detail"]
+    assert "already has a plan. Open its record to change that plan" in (
+        unnamed.json()["detail"]
+    )
+    assert "Open its record to change its plan" in same_name.json()["detail"]
     assert another["organization_created"] is True
     first, second = await shop.orgs(buyer)
     assert _plan(first) == ("PRO", 9, 0, True)

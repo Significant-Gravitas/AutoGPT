@@ -1,3 +1,4 @@
+import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
 
 import type { DefaultOrgResponse } from "@/app/api/__generated__/models/defaultOrgResponse";
@@ -41,6 +42,20 @@ export function toWaitingPlan(context: DefaultOrgResponse): WaitingPlan {
     about: context.team_plan_about ?? null,
     terms: context.team_plan_terms ?? null,
   };
+}
+
+/** Tells one plan from another: they have no id here. A new text about the
+ * company leaves it the same plan. */
+export function planKey(plan: WaitingPlan | null) {
+  if (!plan) return null;
+  const { name, terms } = plan;
+  return JSON.stringify([
+    name,
+    terms?.tier,
+    terms?.seats,
+    terms?.ends_at,
+    terms?.credits,
+  ]);
 }
 
 /** What the plan gives, a row for each fact there is. */
@@ -91,7 +106,7 @@ export function* slugsFor(name: string) {
   for (let n = 2; base === slug && n <= NUMBERED_TRIES; n++) {
     yield withEnding(base, String(n));
   }
-  yield withEnding(base, crypto.randomUUID().slice(0, 8));
+  yield withEnding(base, uuidv4({}).slice(0, 8));
 }
 
 const LONGEST_SLUG = 50;
@@ -119,16 +134,18 @@ export function isPlanRefusal(error: unknown) {
 export const COULD_NOT_CREATE =
   "We couldn't create it. Check your connection and try again.";
 
-/** With the server's own reason where it gives one the person can act on. */
+/** With the server's own reason where it gives one the person can act on. An
+ * address isn't: they never see the one made for them. */
 export function creationError(error: unknown) {
   const isTheirs =
-    error instanceof ApiError && error.status >= 400 && error.status < 500;
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    !isSlugTaken(error);
   return isTheirs && error.message
     ? `We couldn't create it. ${error.message}`
     : COULD_NOT_CREATE;
 }
-
-export const SALES_ADDRESS = RENEW_PLAN_URL.replace("mailto:", "");
 
 interface PlanAsk {
   company: string;
@@ -138,9 +155,10 @@ interface PlanAsk {
 
 /** The email that asks AutoGPT for a team plan, already written. */
 export function planAskMessage({ company, people, email }: PlanAsk) {
+  const count = Number(people);
   const facts = [
     company.trim() && `Company: ${company.trim()}.`,
-    people.trim() && `People: ${people.trim()}.`,
+    Number.isInteger(count) && count >= 1 && `People: ${count}.`,
     `My account: ${email}.`,
   ];
   return `Hello, I'd like a team plan on AutoGPT. ${facts.filter(Boolean).join(" ")}`;

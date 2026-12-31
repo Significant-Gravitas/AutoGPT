@@ -21,7 +21,8 @@ interface Props {
 export function StartOrganizationDialog({ open, onOpenChange }: Props) {
   const dialog = useStartOrganizationDialog({ open, onOpenChange });
   const { view, plan } = dialog;
-  const invitations = view === "ready" ? dialog.invitations : [];
+  const isForm = view === "ready" || view === "plain";
+  const invitations = isForm ? dialog.invitations : [];
 
   return (
     <Dialog
@@ -35,16 +36,15 @@ export function StartOrganizationDialog({ open, onOpenChange }: Props) {
       }}
     >
       <Dialog.Content>
-        {view === "ready" || view === "plain" ? (
+        {isForm ? (
           <NewOrganizationForm
-            // A plan with another name or text is another form; what was typed
-            // for the last one isn't kept.
-            key={JSON.stringify([plan?.name, plan?.about])}
+            // A plan for another name is another form.
+            key={plan?.name}
             plan={view === "ready" ? plan : null}
             isLoadingPlan={dialog.isLoadingPlan}
             invitations={invitations}
             onViewInvitation={dialog.handleViewInvitation}
-            onBusyChange={dialog.setIsBusy}
+            onBusyChange={dialog.handleBusyChange}
             onPlanRefused={dialog.handlePlanRefused}
             onNotNow={dialog.handleClose}
           />
@@ -58,6 +58,13 @@ export function StartOrganizationDialog({ open, onOpenChange }: Props) {
           />
         ) : null}
         {view === "changed" ? <PlanChanged /> : null}
+        {view === "unknown" ? (
+          <PlanUnknown
+            isChecking={dialog.isCheckingAgain}
+            onCheckAgain={dialog.handleCheckAgain}
+            onNotNow={dialog.handleClose}
+          />
+        ) : null}
       </Dialog.Content>
     </Dialog>
   );
@@ -71,6 +78,31 @@ function PlanChanged() {
       </Text>
       <Dialog.Footer>
         <Button onClick={() => window.location.reload()}>Reload</Button>
+      </Dialog.Footer>
+    </>
+  );
+}
+
+interface PlanUnknownProps {
+  isChecking: boolean;
+  onCheckAgain: () => void;
+  onNotNow: () => void;
+}
+
+function PlanUnknown({ isChecking, onCheckAgain, onNotNow }: PlanUnknownProps) {
+  return (
+    <>
+      <Text variant="body" tone="secondary">
+        A plan may still be waiting for you. Check your connection and try
+        again.
+      </Text>
+      <Dialog.Footer>
+        <Button variant="secondary" onClick={onNotNow}>
+          Not now
+        </Button>
+        <Button loading={isChecking} onClick={onCheckAgain}>
+          Try again
+        </Button>
       </Dialog.Footer>
     </>
   );
@@ -93,5 +125,7 @@ function titleFor(
       return "No team plan is set up for you yet";
     case "changed":
       return "Your team plan changed";
+    case "unknown":
+      return "We couldn't check your team plan";
   }
 }

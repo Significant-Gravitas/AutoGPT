@@ -1,4 +1,4 @@
-import { getV2ListOrganizationMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { getGetV2ListOrganizationMembersQueryOptions } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
 import { Button } from "@/components/atoms/Button/Button";
 import {
@@ -7,6 +7,7 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { getQueryClient } from "@/lib/react-query/queryClient";
 import { type Org, useOrgTeamStore } from "@/services/org-team/store";
 import { useOrganizationNavigation } from "@/services/org-team/useOrganizationNavigation";
 import { useRouter } from "next/navigation";
@@ -25,16 +26,20 @@ function startSwitch() {
   return () => number === latestSwitch;
 }
 
-/** Switches to a place from a list of them: its Home opens, and a message says
- *  where the person is and offers the page they left. */
+/** Switches to a place: its Home opens, or a page of that place's, and a message
+ *  says where the person is and offers the page they left. */
 export function useSwitchPlace() {
   const router = useRouter();
   const { openOrganization } = useOrganizationNavigation();
   const expertsLabels = useExpertsLabels();
 
-  function say(path: string, title: string, description: string) {
-    // Only the pages every organization has are named.
-    const page = getPageName(path, expertsLabels.name);
+  // `page`: the one they left, by its name, if this place has it too.
+  function say(
+    path: string,
+    page: string | null,
+    title: string,
+    description: string,
+  ) {
     const message = toast({
       title,
       description,
@@ -57,18 +62,20 @@ export function useSwitchPlace() {
     });
   }
 
-  async function switchToOrganization(org: Org) {
+  async function switchToOrganization(org: Org, path?: string) {
     const { id, name } = org;
     const { pathname } = window.location;
     const isLatest = startSwitch();
-    if (!(await openOrganization(id)) || !isLatest()) return;
+    if (!(await openOrganization(id, path)) || !isLatest()) return;
     const isStillThere = watchPlace(id);
     const [role] = await Promise.all([readRole(id), whenTeamsLoad(id)]);
     // They have switched again, or lost it: a newer message says so.
     if (!isLatest() || !isStillThere()) return;
-    const destination = readDestination(org);
+    // On a page of its own, new work may belong there: one team's, say.
+    const destination = path ? null : readDestination(org);
     say(
       pathname,
+      getPageName(pathname, expertsLabels.name, false),
       `You're in ${name} now`,
       [
         role && `You're ${role} here.`,
@@ -84,8 +91,8 @@ export function useSwitchPlace() {
     const isLatest = startSwitch();
     if (!(await openOrganization(id)) || !isLatest()) return;
     say(
-      // It has no teams to open.
-      pathname === "/teams" ? "" : pathname,
+      pathname,
+      getPageName(pathname, expertsLabels.name, true),
       "You're in your personal account now",
       "Only you see work here.",
     );
@@ -114,13 +121,16 @@ function readDestination({ id, name, isPersonal }: Org) {
   return teams.find((team) => team.id === teamID)?.name ?? name;
 }
 
+// From the cache the account menu and the members page read too. A newer switch
+// resets what is in it, which cancels a read still under way.
 async function readRole(orgID: string) {
   const userID = useAuthStore.getState().user?.id;
   try {
     const members = okData(
-      await getV2ListOrganizationMembers(
-        orgID,
-        getTenantRequestInit(orgID, null),
+      await getQueryClient().fetchQuery(
+        getGetV2ListOrganizationMembersQueryOptions(orgID, {
+          request: getTenantRequestInit(orgID, null),
+        }),
       ),
     );
     const member = members?.find(({ user_id }) => user_id === userID);

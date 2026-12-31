@@ -525,8 +525,25 @@ describe("popularProviders", () => {
           auth_methods: ["oauth"],
         },
       }),
+      makeProvider("paypal", {
+        supportedAuthTypes: [],
+        mcpServer: {
+          documentation_url: "https://developer.paypal.com/mcp",
+          setup_instructions: "Choose Sandbox or Production.",
+          connection_mode: "custom",
+          auth_methods: ["oauth"],
+          server_url_options: [
+            { label: "Production", url: "https://mcp.paypal.com/mcp" },
+            { label: "Sandbox", url: "https://mcp.sandbox.paypal.com/mcp" },
+          ],
+        },
+      }),
     ]);
-    expect(popular.map((p) => p.serviceId)).toEqual(["google", "atlassian"]);
+    expect(popular.map((p) => p.serviceId)).toEqual([
+      "google",
+      "atlassian",
+      "paypal",
+    ]);
   });
 
   test("shows at most eight", () => {

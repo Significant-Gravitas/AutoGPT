@@ -13,7 +13,7 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 
-import { planAskHref, planAskMessage, SALES_ADDRESS } from "../helpers";
+import { planAskHref, planAskMessage } from "../helpers";
 import { PinnedFoot } from "./PinnedFoot";
 
 const STEPS = [
