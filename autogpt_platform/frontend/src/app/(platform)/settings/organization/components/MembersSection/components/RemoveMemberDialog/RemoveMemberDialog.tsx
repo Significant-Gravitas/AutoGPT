@@ -13,7 +13,13 @@ import {
 } from "@/components/molecules/Alert/Alert";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
-import { joinNames, memberRowId, personName, wordsFor } from "../../helpers";
+import {
+  joinNames,
+  MEMBERS_SECTION_ID,
+  memberRowId,
+  personName,
+  wordsFor,
+} from "../../helpers";
 import { seatCount } from "../../plan";
 import { Outcomes } from "../Outcomes";
 import { ReturnFocusTo } from "../ReturnFocusTo";
@@ -38,9 +44,13 @@ export function RemoveMemberDialog({
   isOpen,
   onClose,
 }: Props) {
-  const { isRemoving, refusal, teamsToHandOver, handleRemove } =
+  const { isRemoving, isRemoved, refusal, teamsToHandOver, handleRemove } =
     useRemoveMemberDialog({ org, member, onRemoved: onClose });
-  const { They, them, verb } = wordsFor(member);
+  const isBlocked = teamsToHandOver.length > 0;
+  const { They, them, verb } = wordsFor(
+    member,
+    isBlocked ? personName(member) : undefined,
+  );
   const countsSeats = seatCount(plan) !== null;
 
   return (
@@ -64,9 +74,15 @@ export function RemoveMemberDialog({
       }}
     >
       <Dialog.Content>
-        <ReturnFocusTo elementId={memberRowId(member)} />
-        {teamsToHandOver.length > 0 ? (
-          <OnlyTeamAdmin member={member} teams={teamsToHandOver} />
+        <ReturnFocusTo
+          elementId={isRemoved ? MEMBERS_SECTION_ID : memberRowId(member)}
+        />
+        {isBlocked ? (
+          <OnlyTeamAdmin
+            name={personName(member)}
+            them={them}
+            teams={teamsToHandOver}
+          />
         ) : (
           <div className="flex flex-col gap-3">
             <Text variant="body" tone="secondary">
@@ -90,7 +106,7 @@ export function RemoveMemberDialog({
           <Button variant="secondary" disabled={isRemoving} onClick={onClose}>
             Keep {them}
           </Button>
-          {teamsToHandOver.length > 0 ? (
+          {isBlocked ? (
             // Where a team's admins are changed.
             <Button as="NextLink" href="/settings/organization?tab=teams">
               Go to Teams
@@ -111,18 +127,21 @@ export function RemoveMemberDialog({
 }
 
 function OnlyTeamAdmin({
-  member,
+  name,
+  them,
   teams,
 }: {
-  member: OrgMemberResponse;
+  name: string;
+  them: string;
   teams: TeamResponse[];
 }) {
-  const { They, them, verb } = wordsFor(member);
   const teamNames = joinNames(teams.map((team) => team.name));
   return (
     <Alert variant="warning">
       <AlertTitle>
-        {They} {verb("is", "are")} the only team admin of {teamNames}
+        <span className="[overflow-wrap:anywhere]">
+          {name} is the only team admin of {teamNames}
+        </span>
       </AlertTitle>
       <AlertDescription>
         Give {teams.length === 1 ? teamNames : "them"} another team admin, then

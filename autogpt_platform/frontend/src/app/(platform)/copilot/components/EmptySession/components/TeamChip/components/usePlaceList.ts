@@ -52,11 +52,9 @@ export function usePlaceList({ places, onClosed }: Args) {
   // The button goes away with the click, so focus moves to the first team it
   // brought in.
   function handleShowAll() {
-    const listedBefore = new Set(teams.map((team) => team.teamID));
+    const listedBefore = new Set(teams.map((team) => team.id));
     flushSync(() => setShowsAll(true));
-    const first = places.teams.findIndex(
-      (team) => !listedBefore.has(team.teamID),
-    );
+    const first = places.teams.findIndex((team) => !listedBefore.has(team.id));
     getRows()[first]?.focus();
   }
 
