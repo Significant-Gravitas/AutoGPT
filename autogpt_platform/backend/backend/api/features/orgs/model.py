@@ -7,7 +7,7 @@ from email.utils import getaddresses
 from typing import Literal
 
 from prisma.models import OrgCustomerSetup
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
 from backend.api.features.store import media as store_media
 from backend.copilot.rate_limit import SubscriptionTier
@@ -69,7 +69,7 @@ class TeamPlanRefusal(BaseModel):
 
     detail: str
     code: TeamPlanRefusalCode | None = Field(
-        default=None, description="Null when it isn't about the team plan."
+        default=None, description="Absent or null when it isn't about the team plan."
     )
 
 
@@ -238,23 +238,25 @@ class WaitingPlanTerms(BaseModel):
     credits: int = Field(
         description="Credits the organization starts with, 100 to a dollar."
     )
-    version: str = Field(
-        default="",
-        description="Changes with any of these terms, and only with them. Sent back "
-        "as `team_plan_version` to start the plan as it was shown.",
+
+    @computed_field(
+        description="Changes with any of these terms, and only with them. Sent back as "
+        "`team_plan_version` to start the plan as it was shown."
     )
+    @property
+    def version(self) -> str:
+        # Named one by one: what is only shown beside them later is no term.
+        said = self.model_dump_json(include={"tier", "seats", "ends_at", "credits"})
+        return hashlib.sha256(said.encode()).hexdigest()[:16]
 
     @staticmethod
     def of(setup: OrgCustomerSetup) -> "WaitingPlanTerms":
-        terms = WaitingPlanTerms(
+        return WaitingPlanTerms(
             tier=SubscriptionTier(setup.planTier),
             seats=setup.seats,
             ends_at=setup.endsAt,
             credits=setup.credits or 0,
         )
-        said = terms.model_dump_json(exclude={"version"})
-        version = hashlib.sha256(said.encode()).hexdigest()[:16]
-        return terms.model_copy(update={"version": version})
 
 
 class DefaultOrgResponse(OrgResponse):

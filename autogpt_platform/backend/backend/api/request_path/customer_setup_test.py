@@ -1119,6 +1119,34 @@ async def test_with_no_plan_waiting_a_version_stops_nothing(shop: Shop) -> None:
     assert created.status_code == 200, created.text
 
 
+@pytest.mark.parametrize("why", ["another name", "one they own", "ended"])
+async def test_a_version_stops_no_organization_the_plan_is_not_for(
+    shop: Shop, why: str
+) -> None:
+    """Its terms aren't about this one, whatever they were when it was opened."""
+    buyer = await _team_owner(shop)
+    before = 0
+    if why == "one they own":
+        acme = (await shop.create_org(buyer)).json()["id"]
+        await shop.saved_not_applied(buyer, organization_id=acme)
+        before = 1
+    else:
+        setup = (await shop.saved(buyer))["pending"]
+        if why == "ended":
+            await _setup_past_its_last_day(shop, buyer)
+        else:
+            await prisma.orgcustomersetup.update(
+                where={"id": setup["id"]}, data={"organizationName": "Other"}
+            )
+
+    created = await shop.create_org(buyer, "Beta", team_plan_version="old")
+
+    assert created.status_code == 200, created.text
+    orgs = await shop.orgs(buyer)
+    assert len(orgs) == before + 1
+    assert _plan(orgs[-1]) != WHOLE
+
+
 async def test_a_change_saved_while_it_starts_is_seen(
     shop: Shop, monkeypatch: pytest.MonkeyPatch
 ) -> None:

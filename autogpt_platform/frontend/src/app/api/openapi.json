@@ -50114,7 +50114,7 @@
               { "type": "null" }
             ],
             "title": "Code",
-            "description": "Null when it isn't about the team plan."
+            "description": "Absent or null when it isn't about the team plan."
           }
         },
         "type": "object",
@@ -53522,11 +53522,11 @@
             "type": "string",
             "title": "Version",
             "description": "Changes with any of these terms, and only with them. Sent back as `team_plan_version` to start the plan as it was shown.",
-            "default": ""
+            "readOnly": true
           }
         },
         "type": "object",
-        "required": ["tier", "seats", "ends_at", "credits"],
+        "required": ["tier", "seats", "ends_at", "credits", "version"],
         "title": "WaitingPlanTerms",
         "description": "What the team plan set up for someone gives, as they may read it: not\nAutoGPT's own note, nor its payment reference."
       },

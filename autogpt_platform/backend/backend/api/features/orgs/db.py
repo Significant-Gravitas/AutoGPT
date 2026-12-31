@@ -550,8 +550,9 @@ async def create_org(
     """Create a team organization and make the user the owner. With
     *needs_grant*, only an admin's grant lets them, and it still has to. With
     *for_team_plan*, only together with the plan an admin set up for them, and with
-    *team_plan_version* only if that has the terms they were shown. A *description*, an empty one too, is kept rather than the text AutoGPT's staff
-    wrote with that plan.
+    *team_plan_version* only if that has the terms they were shown. A *description*,
+    an empty one too, is kept rather than the text AutoGPT's staff wrote with that
+    plan.
 
     The organizations journey makes its team organizations with the same rows
     (``TEAM_ORG_INSERT`` in ``frontend/src/playwright/journeys/organizations.ts``)
