@@ -13,6 +13,7 @@ def _reject_nul(value: str) -> str:
         raise ValueError("Value cannot contain NUL characters")
     return value
 
+
 STATE_LABELS: dict[str, str] = {
     "ready": "Ready to use",
     "pending_write": "Saving",
