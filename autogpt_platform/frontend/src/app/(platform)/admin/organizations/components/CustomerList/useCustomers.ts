@@ -151,8 +151,9 @@ async function findOrganizations(address: string) {
   try {
     return (await checkAddress(address))?.organizations ?? null;
   } catch (error) {
-    // Not an address that an account can have.
-    if (isRefusal(error) && error.status === 422) return null;
+    // Not an address that an account can have, and no word on what to do.
+    const isNoAddress = isRefusal(error) && error.status === 422;
+    if (isNoAddress && !describeRefusal(error)) return null;
     throw error;
   }
 }
