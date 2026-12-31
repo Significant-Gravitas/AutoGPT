@@ -5,11 +5,10 @@ import {
 } from "@/app/api/__generated__/endpoints/experts/experts";
 import { getGetHomeDashboardQueryKey } from "@/app/api/__generated__/endpoints/home/home";
 import { okData } from "@/app/api/helpers";
-import { getExpertLimitCode } from "@/app/(platform)/raise/helpers";
 import { Button } from "@/components/atoms/Button/Button";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { readActiveLimit } from "@/services/experts/expert-limit";
 import { trackFunnel } from "@/services/experts/experts-analytics";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
 import {
@@ -57,23 +56,22 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
         failures: hired?.setup_failures ?? [],
       };
     } catch (error) {
-      return { targets, status: getRefusal(error), failures: [] };
+      return { targets, ...getRefusal(error), failures: [] };
     }
   }
 
   async function askForYou(): Promise<HireOutcome> {
     const targets = { isYou: true, teams: [] };
-    trackFunnel("hire_started", {
-      template_id: expert.id,
-      surface: "expert_page",
-    });
     try {
-      // Without a surface the server sends the expert's first message itself,
-      // since this hire opens no chat that would.
-      await hireExpert({ template_id: expert.id }, ownRequest);
+      // The server sends the expert's first message, since this hire opens no
+      // chat that would.
+      await hireExpert(
+        { template_id: expert.id, surface: "expert_page", kickoff: true },
+        ownRequest,
+      );
       return { targets, status: "joined", failures: [] };
     } catch (error) {
-      return { targets, status: getRefusal(error), failures: [] };
+      return { targets, ...getRefusal(error), failures: [] };
     }
   }
 
@@ -105,7 +103,15 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
     hire: async () => {
       const { targets } = hireFor;
       if (hireFor.isUndecided) return false;
-      if (targets.teams.length > 0) return hireForAll(targets);
+      if (targets.teams.length > 0) {
+        trackFunnel("hire_started", {
+          template_id: expert.id,
+          surface: "expert_page",
+          team_count: targets.teams.length,
+          for_self: targets.isYou,
+        });
+        return hireForAll(targets);
+      }
       if (targets.isYou) hireForYou();
       return true;
     },
@@ -114,12 +120,9 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
 
 export type Hiring = ReturnType<typeof useHiring>;
 
-// Somebody who has as many experts as they can have is refused again each time.
-function getRefusal(error: unknown): HireOutcome["status"] {
-  return error instanceof ApiError &&
-    getExpertLimitCode(error.response) === "active_expert_limit"
-    ? "full"
-    : "failed";
+function getRefusal(error: unknown): Pick<HireOutcome, "status" | "limit"> {
+  const full = readActiveLimit(error);
+  return full ? { status: "full", ...full } : { status: "failed" };
 }
 
 // Says how a hire for teams went, and offers to try again for those it failed for.

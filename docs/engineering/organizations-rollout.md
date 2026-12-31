@@ -177,7 +177,8 @@ change to a running plan:
    invitee join, not start one;
    `GET /api/orgs/default` says which with `can_create_organization`.
 2. The buyer creates the team organization.
-3. Find it on the same page, under **Find a customer**
+3. Find it on the same page: choose **All** and type the buyer's whole address
+   in the search box
    (`GET /api/admin/org-plans/orgs?email=<buyer>`), and set its plan in its record
    with **More → Set only a plan…** (`PUT /api/admin/org-plans/orgs/{org_id}`):
    `tier` (BASIC, PRO, MAX, BUSINESS or ENTERPRISE), `seats`, `ends_at`
@@ -380,8 +381,9 @@ and converting a personal organization, drop the cached copy at once.
   to, or has handed to someone else, stay on. Turning it back on switches the
   ones it owns then back on.
 - To turn one organization off whoever owns it, for example after its buyer
-  handed it to a colleague, find it under **Find a customer** and choose
-  **More → Turn organizations off** in its record
+  handed it to a colleague, search the list on **Admin → Team customers** for
+  its name or for somebody's address in it, and choose **More → Turn
+  organizations off** in its record
   (`DELETE /api/admin/org-access/orgs/{org_id}`; `PUT` turns it back on and
   `GET` reads it).
 - A transfer of ownership changes nobody's access. The organization stays on
