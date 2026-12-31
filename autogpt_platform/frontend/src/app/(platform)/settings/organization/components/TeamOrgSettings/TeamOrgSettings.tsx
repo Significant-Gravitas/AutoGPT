@@ -10,7 +10,6 @@ import {
 } from "@/components/molecules/TabsLine/TabsLine";
 
 import { DangerZoneSection } from "../DangerZoneSection/DangerZoneSection";
-import { InvitationsSection } from "../InvitationsSection/InvitationsSection";
 import { MembersComputersSection } from "../MembersComputersSection/MembersComputersSection";
 import { MembersSection } from "../MembersSection/MembersSection";
 import { OrgProfileSection } from "../OrgProfileSection/OrgProfileSection";
@@ -37,8 +36,7 @@ export function TeamOrgSettings({
   onOrgChanged,
   onMembersChanged,
 }: Props) {
-  const { activeTab, canSeeInvitations, hasSpendTab, handleTabChange } =
-    useTeamOrgSettings({ isAdmin });
+  const { activeTab, hasSpendTab, handleTabChange } = useTeamOrgSettings();
 
   return (
     <TabsLine value={activeTab} onValueChange={handleTabChange}>
@@ -46,9 +44,6 @@ export function TeamOrgSettings({
         <TabsLineList className="w-max min-w-full">
           <TabsLineTrigger value="profile">General</TabsLineTrigger>
           <TabsLineTrigger value="members">Members</TabsLineTrigger>
-          {canSeeInvitations ? (
-            <TabsLineTrigger value="invitations">Invitations</TabsLineTrigger>
-          ) : null}
           <TabsLineTrigger value="teams">Teams</TabsLineTrigger>
           {hasSpendTab ? (
             <TabsLineTrigger value="billing">Spend</TabsLineTrigger>
@@ -87,19 +82,8 @@ export function TeamOrgSettings({
           currentMember={currentMember}
           isAdmin={isAdmin}
           isOwner={isOwner}
-          onInvite={() => handleTabChange("invitations")}
         />
       </TabsLineContent>
-
-      {canSeeInvitations ? (
-        <TabsLineContent value="invitations">
-          <InvitationsSection
-            orgId={org.id}
-            isAdmin={isAdmin}
-            isOwner={isOwner}
-          />
-        </TabsLineContent>
-      ) : null}
 
       <TabsLineContent value="teams">
         <TeamsSection

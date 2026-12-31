@@ -19,9 +19,21 @@ export function describeFailure(error: unknown, unknown: string) {
   return isRefusal(error) ? toSentence(error.message) : unknown;
 }
 
+// Three of the server's sentences send staff to a box that this page no longer
+// has (customer_setup_destination.py).
+const SENDS_TO_TEAM_PLANS =
+  /^This account (?:already )?owns (.+?)(?:, with a plan\.|, which already has a plan\.|, which someone else created\.|\.) .*under Team plans/;
+
 // A field's own check answers "Value error, email has a character that…".
 function toSentence(message: string) {
-  const plain = message.replace(/^Value error, /, "");
+  const owned = SENDS_TO_TEAM_PLANS.exec(message)?.[1];
+  if (owned) {
+    return `This account already owns ${owned}. Open its record to change its plan, or give another name.`;
+  }
+  const plain = message
+    .replace(/^Value error, /, "")
+    // As its field is called here.
+    .replace(/^This payment reference /, "This invoice ");
   return plain === message
     ? message
     : plain.charAt(0).toUpperCase() + plain.slice(1);
