@@ -35,7 +35,7 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
     >
       <TabHeading
         title="Routines"
-        count={routines?.length || undefined}
+        count={routines?.length}
         line={`Work ${name} does at set times`}
       />
       {routines === null && !tab.isError ? (

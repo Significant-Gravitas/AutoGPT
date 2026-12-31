@@ -392,6 +392,15 @@ describe("A team's expert's page", () => {
     ).toBeDefined();
   });
 
+  it("says that there are no workflows, without counting them", async () => {
+    expert = { ...MARIA, workflows: [] };
+    search.value = "?tab=workflows";
+    renderPage();
+    const tab = await screen.findByRole("region", { name: "Workflows" });
+    expect(within(tab).getByText("No workflows yet")).toBeDefined();
+    expect(within(tab).queryByText("0")).toBeNull();
+  });
+
   it("opens the Overview for a tab that isn't there", async () => {
     search.value = "?tab=runs";
     renderPage();
