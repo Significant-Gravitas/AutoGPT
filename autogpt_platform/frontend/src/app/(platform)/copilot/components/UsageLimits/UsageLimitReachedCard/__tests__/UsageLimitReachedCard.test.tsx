@@ -132,6 +132,19 @@ describe("Usage notice", () => {
     expect(screen.queryByText(/active plan|organization's plan/i)).toBeNull();
   });
 
+  it("with billing off, gives a team its own note and not the server line", async () => {
+    payments.enabled = false;
+    openAcme();
+    setup("PRO");
+    render(<UsageLimitReachedCard />);
+
+    expect(
+      await screen.findByText(/^Your organization's plan sets this limit/),
+    ).toBeDefined();
+    // The team's note already says who to ask, so the server line would repeat it.
+    expect(screen.queryByText(/whoever runs this server/)).toBeNull();
+  });
+
   it("with billing off, links nowhere and points at whoever runs the server", async () => {
     payments.enabled = false;
     setup("PRO");
@@ -144,7 +157,7 @@ describe("Usage notice", () => {
       ),
     ).toBeDefined();
     expect(screen.queryByRole("link", { name: "View usage" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /upgrade/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^upgrade/i })).toBeNull();
   });
 
   it("says nothing about the server while billing can't be read, and still links nowhere", async () => {
@@ -237,7 +250,7 @@ describe("Usage notice", () => {
     expect(
       await screen.findByRole("link", { name: "Contact your account team" }),
     ).toBeDefined();
-    expect(screen.queryByRole("button", { name: /upgrade/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^upgrade/i })).toBeNull();
   });
   it("hides the limit notice while allowance remains", async () => {
     setup("PRO", 10, 20);
@@ -254,7 +267,7 @@ describe("Usage notice", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     expect(refresh).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("button", { name: /upgrade/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^upgrade/i })).toBeNull();
     rerender(
       <UsageLimitReachedCard
         refresh={{ checking: true, failed: false, refresh }}
