@@ -1,57 +1,75 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 
 import { useReceiptSelection } from "../../../AutomationCreditsTab/TransactionHistoryCard/useReceiptSelection";
 import { useTransactionHistoryCard } from "../../../AutomationCreditsTab/TransactionHistoryCard/useTransactionHistoryCard";
 
-import type { ManagedTeam } from "../../helpers";
-import type { Transaction } from "../../../AutomationCreditsTab/TransactionHistoryCard/helpers";
+import type { SpendDays } from "../../../../spend-days";
+import { CHARGES_ID, type ManagedTeam } from "../../helpers";
+import { historyPart, isListed, type ChargesScope } from "./charges-scope";
 
 const FIRST_SHOWN = 5;
 
 interface Args {
-  scrollsIntoView: boolean;
+  scope: ChargesScope | null;
+  days: SpendDays | null;
   teams?: ManagedTeam[];
-  isYours?: boolean;
+  scrollsIntoView: boolean;
+  hasScrolledRef: RefObject<boolean>;
+}
+
+// The focus stays on the card when another list takes this one's place, and
+// takes the button that asked for it along.
+export function useFocusKept() {
+  const isKeptRef = useRef(false);
+  useEffect(function focusTheListShownNow() {
+    if (!isKeptRef.current) return;
+    isKeptRef.current = false;
+    document.getElementById(CHARGES_ID)?.focus({ preventScroll: true });
+  });
+  return function keepFocus() {
+    isKeptRef.current = true;
+  };
 }
 
 export function useChargesCard({
-  scrollsIntoView,
+  scope,
+  days,
   teams,
-  isYours = false,
+  scrollsIntoView,
+  hasScrolledRef,
 }: Args) {
-  const history = useTransactionHistoryCard();
-  const charges = history.transactions.filter(
-    (charge) =>
-      (!isYours || charge.initiated_by_you) &&
-      (!teams || isInTeams(charge, teams)),
+  const history = useTransactionHistoryCard(historyPart(scope, days));
+  const charges = history.transactions.filter((charge) =>
+    isListed(charge, { scope, teams }),
   );
   const [isExpanded, setIsExpanded] = useState(false);
   const shown = isExpanded ? charges : charges.slice(0, FIRST_SHOWN);
   const { selectRelated, ...receipts } = useReceiptSelection(charges);
 
   const cardRef = useRef<HTMLElement>(null);
-  const hasScrolledRef = useRef(false);
   useEffect(
     function scrollToCharges() {
       const card = cardRef.current;
-      if (!scrollsIntoView || !card || hasScrolledRef.current) return;
+      if (!scrollsIntoView || !card || history.isLoading) return;
+      if (hasScrolledRef.current) return;
       hasScrolledRef.current = true;
       card.scrollIntoView({ block: "start" });
     },
-    [scrollsIntoView, history.isLoading],
+    [scrollsIntoView, hasScrolledRef, history.isLoading],
   );
 
   // The retry button leaves with the error, and would take the focus along.
   const isRetryingRef = useRef(false);
-  const hasFailed = history.isError || history.isRefreshError;
+  const isAnswered =
+    !history.isLoading && !history.isError && !history.isRefreshError;
   useEffect(
     function focusChargesAfterRetry() {
       const card = cardRef.current;
-      if (!isRetryingRef.current || !card || hasFailed) return;
+      if (!isRetryingRef.current || !card || !isAnswered) return;
       isRetryingRef.current = false;
       card.focus({ preventScroll: true });
     },
-    [history.isLoading, hasFailed],
+    [isAnswered],
   );
 
   async function retry() {
@@ -78,7 +96,7 @@ export function useChargesCard({
     cardRef,
     charges: shown,
     loadedCharges: charges,
-    view: isYours ? ("own" as const) : history.view,
+    view: history.view,
     isLoading: history.isLoading,
     isError: history.isError,
     isRefreshError: history.isRefreshError,
@@ -90,11 +108,4 @@ export function useChargesCard({
     openRelated,
     ...receipts,
   };
-}
-
-// Someone who manages teams is also sent their own work elsewhere. All that
-// others did is in a team they manage.
-function isInTeams(charge: Transaction, teams: ManagedTeam[]) {
-  if (!charge.initiated_by_you) return true;
-  return teams.some((team) => team.id === charge.team_id);
 }

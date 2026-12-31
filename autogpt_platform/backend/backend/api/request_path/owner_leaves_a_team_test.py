@@ -165,9 +165,10 @@ async def test_a_member_suspended_in_the_organization_cant_take_them(
 async def test_whoever_would_take_them_leaves_meanwhile(
     api: httpx.AsyncClient, company: Company, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The same refusal, with their place in the team given back, so that they can leave
-    once somebody else is there."""
+    """The same refusal, for all the workflows and not only the listed one, with their
+    place in the team given back, so that they can leave once somebody else is there."""
     workflow = await _own_workflow(company, company.owner, shared=True)
+    other = await _own_workflow(company, company.owner, shared=True)
     await _joins(company, company.colleague)
 
     async def leaves(*_: Any) -> None:
@@ -176,21 +177,22 @@ async def test_whoever_would_take_them_leaves_meanwhile(
         )
 
     monkeypatch.setattr(member_removal, "stop_member_runs", leaves)
-    refused = await _leave(api, company, company.owner)
+    async with _listing(company, workflow):
+        refused = await _leave(api, company, company.owner)
 
     assert refused.status_code == 409, refused.text
     assert refused.json() == {
-        "detail": "Nobody else in Design can take over the workflow you made here that "
-        "other people still use. Add someone to the team first, then leave.",
+        "detail": "Nobody else in Design can take over the 2 workflows you made here "
+        "that other people still use. Add someone to the team first, then leave.",
         "code": "only_one_in_team",
     }
     assert await _members(company) == [company.owner.user_id]
-    assert await _owners(company, workflow) == [company.owner.user_id]
+    assert await _owners(company, workflow, other) == [company.owner.user_id] * 2
 
     monkeypatch.setattr(member_removal, "stop_member_runs", AsyncMock())
     await _joins(company, company.colleague)
     assert (await _leave(api, company, company.owner)).status_code == 204
-    assert await _owners(company, workflow) == [company.colleague.user_id]
+    assert await _owners(company, workflow, other) == [company.colleague.user_id] * 2
 
 
 async def test_a_listing_goes_to_somebody_who_had_no_profile(
