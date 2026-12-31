@@ -48,7 +48,9 @@ export function LeaveDialog({
   return (
     <Dialog
       // On a computer the button to close lies over the end of the title.
-      title={<span className="block lg:pr-10">Leaving {org.name}</span>}
+      title={
+        <span className="block leading-snug lg:pr-10">Leaving {org.name}</span>
+      }
       styling={{ maxWidth: "35rem" }}
       controlled={{
         isOpen,
