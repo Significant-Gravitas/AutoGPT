@@ -8,6 +8,7 @@ import { getOpeners, returnFocus } from "@/components/molecules/Dialog/helpers";
 import {
   Sheet,
   SheetContent,
+  SheetDescription,
   SheetTitle,
 } from "@/components/molecules/Sheet/Sheet";
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
@@ -76,10 +77,10 @@ export function SidePanel({
     <Sheet open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <SheetContent
         className="w-full overflow-y-auto sm:max-w-md"
-        aria-describedby={undefined}
         onCloseAutoFocus={(event) => returnFocus(openers, event)}
       >
         <SheetTitle className="sr-only">{title}</SheetTitle>
+        <SheetDescription className="sr-only">{detail}</SheetDescription>
         <div aria-hidden className="pb-5">
           {heading}
         </div>

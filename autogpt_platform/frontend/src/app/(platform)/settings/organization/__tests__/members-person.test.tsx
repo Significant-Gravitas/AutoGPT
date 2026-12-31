@@ -108,7 +108,10 @@ describe("The owner opens a person", () => {
     const panel = await open("Billy");
 
     expect(
-      panel.getByText("billy@acme.test · Joined Jan 1, 2026"),
+      screen.getByRole("dialog", {
+        name: "Billy",
+        description: "billy@acme.test · Joined Jan 1, 2026",
+      }),
     ).toBeDefined();
     const roles = panel.getAllByRole<HTMLInputElement>("radio");
     expect(
@@ -237,17 +240,23 @@ describe("The owner opens a person", () => {
       }),
     );
     render(<OrganizationSettingsPage />);
-    const bob = await open("Bob");
-    await userEvent.click(bob.getByRole("radio", { name: "Billing manager" }));
-    await userEvent.click(
-      bob.getByRole("button", { name: "Make Bob a billing manager" }),
-    );
-    await userEvent.click(bob.getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    let adam;
+    try {
+      const bob = await open("Bob");
+      await userEvent.click(
+        bob.getByRole("radio", { name: "Billing manager" }),
+      );
+      await userEvent.click(
+        bob.getByRole("button", { name: "Make Bob a billing manager" }),
+      );
+      await userEvent.click(bob.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    const adam = await open("Adam");
-    await userEvent.click(adam.getByRole("radio", { name: "Member" }));
-    save();
+      adam = await open("Adam");
+      await userEvent.click(adam.getByRole("radio", { name: "Member" }));
+    } finally {
+      save();
+    }
     await waitFor(() =>
       expect(toastSpy).toHaveBeenCalledWith(
         expect.objectContaining({ title: "Bob is now a billing manager" }),
@@ -339,7 +348,7 @@ describe("Removing someone", () => {
     ]);
     expect(
       dialog.getByText(
-        "This frees a seat: 13 of 15 will be taken. Bob keeps their own AutoGPT account and isn't told by email.",
+        "This frees Bob's seat. Bob keeps their own AutoGPT account and isn't told by email.",
       ),
     ).toBeDefined();
 
@@ -367,7 +376,7 @@ describe("Removing someone", () => {
     const dialog = await askToRemove("Adam");
 
     expect(
-      dialog.getByText("Invitations Adam sent that nobody has accepted"),
+      dialog.getByText("Any invitations Adam sent that nobody has accepted"),
     ).toBeDefined();
     expect(
       dialog.getByText(
@@ -420,10 +429,13 @@ describe("Removing someone", () => {
     const dialog = await askToRemove("Bob");
     await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
 
-    expect((await dialog.findByRole("alert")).textContent).toBe(
-      "They are the last admin of a workspace.",
-    );
-    find();
+    try {
+      expect((await dialog.findByRole("alert")).textContent).toBe(
+        "They are the last admin of a workspace.",
+      );
+    } finally {
+      find();
+    }
     expect(
       await dialog.findByText("Bob is the only team admin of Marketing"),
     ).toBeDefined();
