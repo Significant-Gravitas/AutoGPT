@@ -42,6 +42,7 @@ export function useInvitationSheet({ onDone }: Args) {
   if (isLeaving && param === null) {
     setIsLeaving(false);
     setJoined(null);
+    setIsDeclining(false);
   }
   const isOpen =
     param !== null &&

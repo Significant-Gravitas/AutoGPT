@@ -39,9 +39,13 @@ export function useTeamPlanRefusal() {
       });
       return true;
     }
-    setErrors({ name: { type: "server", message: creationError(error) } });
+    showFailure(error);
     return true;
   }
 
-  return { errors, handlePlanRefused };
+  function showFailure(error: unknown) {
+    setErrors({ name: { type: "server", message: creationError(error) } });
+  }
+
+  return { errors, handlePlanRefused, showFailure };
 }

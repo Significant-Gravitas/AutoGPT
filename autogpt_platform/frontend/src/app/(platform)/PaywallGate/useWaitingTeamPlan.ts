@@ -26,16 +26,19 @@ export function getTeamPlanRefresh(
  *
  * With `watch`, it is read again and again while `enabled`, also when none
  * waited at first: an admin may set one up any time. Null while not `enabled`.
+ * That page has an invitation's sheet over it, and waits while it is open.
  */
 export function useWaitingTeamPlan(watch?: { enabled: boolean }) {
-  const isAnswering = useIsAnsweringInvitation();
+  const isHeld = useIsAnsweringInvitation() && watch !== undefined;
   const { data } = useGetV2GetPersonalOrganizationContext({
     query: {
       ...(watch && { enabled: watch.enabled, staleTime: 0 }),
       refetchInterval: ({ state }) => {
-        if (isAnswering) return false;
+        if (isHeld) return false;
         return watch ? TEAM_PLAN_REFRESH_MS : getTeamPlanRefresh(state.data);
       },
+      refetchOnWindowFocus: !isHeld,
+      refetchOnReconnect: !isHeld,
       select: (res) =>
         res.status === 200
           ? {

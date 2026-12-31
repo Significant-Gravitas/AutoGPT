@@ -29,6 +29,8 @@ interface Args {
   /** No plan can start with it, so nothing was created. Answers whether it was
    * explained; otherwise the reason stands under the name. */
   onPlanRefused: (name: string, error: unknown) => Promise<boolean>;
+  /** Says why it couldn't be created, when the page around the form does. */
+  onFailed?: (error: unknown) => void;
   onBusyChange?: (isBusy: boolean) => void;
   /** It is there, and opens next. */
   onCreated?: () => void;
@@ -41,6 +43,7 @@ export function useNewOrganization({
   isForPlan,
   errors,
   onPlanRefused,
+  onFailed,
   onBusyChange,
   onCreated,
 }: Args) {
@@ -100,9 +103,9 @@ export function useNewOrganization({
         isForPlan &&
         isPlanRefusal(error) &&
         (await onPlanRefused(values.name, error));
-      if (!isExplained) {
-        form.setError("name", { message: creationError(error) });
-      }
+      if (isExplained) return;
+      if (onFailed) onFailed(error);
+      else form.setError("name", { message: creationError(error) });
     } finally {
       setIsCreating(false);
     }

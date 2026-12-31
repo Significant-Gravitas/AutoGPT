@@ -29,6 +29,9 @@ const NO_COVER = {
  * `teamPlan`: one is ready for them and starts with the organization they
  * create, which comes before the wizard. It would otherwise ask them to buy a
  * plan of their own first.
+ *
+ * `decideAgain`: they have just joined an organization from here, whose plan may
+ * cover them. What was decided stands until the new answer is there.
  */
 export function useCoveringOrganization(
   userID: string | null,
@@ -52,6 +55,8 @@ export function useCoveringOrganization(
       retry: false,
       refetchInterval: ({ state }) =>
         isAnswering ? false : getTeamPlanRefresh(state.data),
+      refetchOnWindowFocus: !isAnswering,
+      refetchOnReconnect: !isAnswering,
       select: (res) =>
         res.status === 200
           ? {
@@ -66,17 +71,21 @@ export function useCoveringOrganization(
   // the wizard is laid out from a fresh answer. A look that couldn't be read
   // says nothing of the plan.
   const latest = useLastKnown(query.data, query.data?.isPlanWaiting !== null);
-  const [hasStoppedWaiting, setHasStoppedWaiting] = useState(false);
+  const [round, setRound] = useState(0);
+  const [askedAgainAt, setAskedAgainAt] = useState<number | null>(null);
+  const answeredAt = Math.max(query.dataUpdatedAt, query.errorUpdatedAt);
+  if (askedAgainAt !== null && answeredAt >= askedAgainAt) {
+    setAskedAgainAt(null);
+    setRound(round + 1);
+  }
   const answer = useFrozenPerUser(
-    userID && hasStoppedWaiting ? `${userID}:plan-gone` : userID,
+    userID && `${userID}:${round}`,
     hasPayment !== null &&
       (!asking || query.dataUpdatedAt >= mountedAt || query.isError),
     () => (asking ? (query.data ?? NO_COVER) : NO_COVER),
   );
   const waiting = answer?.isPlanWaiting ? (latest ?? answer) : null;
-  if (waiting && !waiting.isPlanWaiting && !hasStoppedWaiting) {
-    setHasStoppedWaiting(true);
-  }
+  if (waiting && !waiting.isPlanWaiting) setRound(round + 1);
   const coveringOrgID = answer?.coveringOrgID ?? null;
   const isOpen = !!coveringOrgID && activeOrgID === coveringOrgID;
   // Ready once it has been open, whatever opens later.
@@ -88,7 +97,13 @@ export function useCoveringOrganization(
     if (store.activeOrgID !== coveringOrgID) store.setActiveOrg(coveringOrgID);
   }, [coveringOrgID]);
 
+  function decideAgain() {
+    setAskedAgainAt(Date.now());
+    void query.refetch();
+  }
+
   return {
+    decideAgain,
     isReady: answer !== null && (!coveringOrgID || !!hasOpened),
     coversOpenOrg: isOpen,
     teamPlan: waiting?.isPlanWaiting ? waiting.plan : null,

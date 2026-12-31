@@ -11,6 +11,7 @@ import { getGetV2GetPersonalOrganizationContextResponseMock } from "@/app/api/__
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { OnboardingStep } from "@/app/api/__generated__/models/onboardingStep";
 import type { OnboardingWizardProgress } from "@/app/api/__generated__/models/onboardingWizardProgress";
+import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import type { UserOnboardingUpdate } from "@/app/api/__generated__/models/userOnboardingUpdate";
 import { Providers } from "@/app/providers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
@@ -28,6 +29,7 @@ import {
   waitFor,
 } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { render as renderTheApp } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -233,6 +235,44 @@ function serveAccount({
   useOrgTeamStore.setState({ activeOrgID: PERSONAL_ORG, isLoaded: true });
 }
 
+const NORTHWIND: UserInvitationResponse = {
+  id: "inv-northwind",
+  org_id: COMPANY_ORG,
+  org_name: "Northwind",
+  org_slug: "northwind",
+  is_admin: false,
+  is_billing_manager: false,
+  expires_at: new Date("2026-12-29T17:00:00Z"),
+  created_at: new Date("2026-12-21T12:00:00Z"),
+};
+
+/** The invitations that wait, and what joining the first does. */
+function invite(onJoin: () => void, waiting = [NORTHWIND]) {
+  vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+  onTestFinished(() => void vi.unstubAllEnvs());
+  server.use(
+    getGetV2ListPendingInvitationsForCurrentUserMockHandler(() => waiting),
+    http.post("*/api/invitations/by-id/inv-northwind/accept", () => {
+      onJoin();
+      return HttpResponse.json({ message: "Invitation accepted" });
+    }),
+    http.post("*/api/invitations/by-id/inv-northwind/decline", () => {
+      onJoin();
+      return HttpResponse.json({ message: "Invitation declined" });
+    }),
+  );
+}
+
+function renderWithAddress() {
+  return render(
+    <NuqsTestingAdapter hasMemory>
+      <OnboardingPage />
+    </NuqsTestingAdapter>,
+  );
+}
+
+const VIEW_NORTHWIND = { name: "View the invitation to Northwind" };
+
 // Someone stopped at the plan step before: the steps before it are done.
 function stoppedAtThePlanStep() {
   stored.progress = makeProgress({
@@ -421,45 +461,22 @@ describe("onboarding for someone a team organization's plan covers", () => {
   it("offers a waiting invitation first, and keeps the welcome open after joining though the plan no longer waits", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     onTestFinished(() => void vi.useRealTimers());
-    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
-    onTestFinished(() => void vi.unstubAllEnvs());
     let finish = () => {};
     const creating = new Promise<void>((resolve) => {
       finish = resolve;
     });
     onTestFinished(() => finish());
     serveAccount({ covered: false, teamPlanWaiting: true });
+    invite(() => serveAccount({ covered: true }));
     server.use(
-      getGetV2ListPendingInvitationsForCurrentUserMockHandler([
-        {
-          id: "inv-northwind",
-          org_id: COMPANY_ORG,
-          org_name: "Northwind",
-          org_slug: "northwind",
-          is_admin: false,
-          is_billing_manager: false,
-          expires_at: new Date("2026-12-29T17:00:00Z"),
-          created_at: new Date("2026-12-21T12:00:00Z"),
-        },
-      ]),
-      http.post("*/api/invitations/by-id/inv-northwind/accept", () => {
-        serveAccount({ covered: true });
-        return HttpResponse.json({ message: "Invitation accepted" });
-      }),
       http.post("*/api/orgs", async () => {
         await creating;
         return HttpResponse.json({ detail: "Down" }, { status: 500 });
       }),
     );
-    render(
-      <NuqsTestingAdapter hasMemory>
-        <OnboardingPage />
-      </NuqsTestingAdapter>,
-    );
+    renderWithAddress();
 
-    const view = await screen.findByRole("button", {
-      name: "View the invitation to Northwind",
-    });
+    const view = await screen.findByRole("button", VIEW_NORTHWIND);
     fireEvent.change(screen.getByLabelText("Organization name"), {
       target: { value: "Acme" },
     });
@@ -477,6 +494,13 @@ describe("onboarding for someone a team organization's plan covers", () => {
     expect(await screen.findByRole("dialog", welcome)).toBeDefined();
     const looks = readsOfTheAccount;
     await vi.advanceTimersByTimeAsync(2 * TEAM_PLAN_REFRESH_MS);
+    // Back in the tab, and online again.
+    onTestFinished(() => focusManager.setFocused(undefined));
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(readsOfTheAccount).toBe(looks);
     expect(screen.getByRole("dialog", welcome)).toBeDefined();
 
@@ -656,6 +680,88 @@ describe("onboarding for someone a team organization's plan covers", () => {
     await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
     expect(await screen.findByTestId("step-subscription")).toBeDefined();
     expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG);
+  });
+
+  it("goes on in the organization they joined beside a plan that came up at the personal checkout, never back to that", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    stoppedAtThePlanStep();
+    serveAccount({ covered: false });
+    invite(() => serveAccount({ covered: true }));
+    renderWithAddress();
+    expect(await screen.findByTestId("step-subscription")).toBeDefined();
+
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    fireEvent.click(await screen.findByRole("button", VIEW_NORTHWIND));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Join Northwind" }),
+    );
+    await screen.findByRole("dialog", { name: "You're in Northwind" });
+    shownPlanSteps.length = 0;
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    expect(await screen.findByTestId("step-connect-tools")).toBeDefined();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG);
+    expect(shownPlanSteps).toEqual([]);
+  });
+
+  it("leaves an open invitation alone when their progress comes late", async () => {
+    let answer = () => {};
+    const late = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    onTestFinished(() => answer());
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    invite(() => {});
+    let isAsked = false;
+    server.use(
+      http.get("*/api/onboarding", async () => {
+        isAsked = true;
+        await late;
+      }),
+    );
+    renderWithAddress();
+    fireEvent.click(await screen.findByRole("button", VIEW_NORTHWIND));
+    await screen.findByRole("dialog", { name: "Join Northwind?" });
+    await waitFor(() => expect(isAsked).toBe(true));
+
+    answer();
+    await waitFor(() =>
+      expect(useOnboardingWizardStore.getState().userID).toBe(user.id),
+    );
+    expect(router.replace).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(router.replace).toHaveBeenCalled());
+  });
+
+  it("asks about the next invitation from the start, after one was declined", async () => {
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    const waiting = [NORTHWIND];
+    invite(
+      () =>
+        waiting.splice(0, 1, {
+          ...NORTHWIND,
+          id: "inv-globex",
+          org_name: "Globex",
+        }),
+      waiting,
+    );
+    renderWithAddress();
+    fireEvent.click(await screen.findByRole("button", VIEW_NORTHWIND));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Decline instead" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Decline" }));
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "View the invitation to Globex",
+      }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Join Globex" }),
+    ).toBeDefined();
   });
 
   it("takes someone who stopped at the paywall before past it, to connecting their tools", async () => {

@@ -53,6 +53,7 @@ function Form({ plan, refusal, onBusyChange }: FormProps) {
     isForPlan: true,
     errors: refusal.errors,
     onPlanRefused: refusal.handlePlanRefused,
+    onFailed: refusal.showFailure,
     onBusyChange,
   });
   const { isCreating, lockedName, name } = organization;

@@ -409,7 +409,27 @@ describe("Choose your plan, in the personal organization of someone a company's 
 
       finish();
       await waitFor(() => expect(view.hasAttribute("disabled")).toBe(false));
-      // What was read meanwhile shows now.
+      // What was read meanwhile shows now, and why nothing was created.
+      expect(
+        await screen.findByRole("button", { name: "Create Globex" }),
+      ).toBeDefined();
+      expect(screen.getByText(/^We couldn't create it\./)).toBeDefined();
+    });
+
+    it("follows the plan on a page that shows no invitation, though the address names one", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      page.path = "/library";
+      covering(null, true, "Acme");
+      render(
+        <NuqsTestingAdapter searchParams="?invitation=inv-northwind">
+          <PaywallGate>protected</PaywallGate>
+        </NuqsTestingAdapter>,
+      );
+      await screen.findByRole("button", { name: "Create Acme" });
+
+      covering(null, true, "Globex");
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
       expect(
         await screen.findByRole("button", { name: "Create Globex" }),
       ).toBeDefined();
