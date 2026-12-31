@@ -176,6 +176,30 @@ async def test_a_waiting_setup_says_who_stopped_it_and_when(shop: Shop) -> None:
     assert len(await _history(shop, f"/setups/{setup['id']}")) == 4
 
 
+async def test_saving_a_stopped_setup_again_turns_the_buyer_on_again(
+    shop: Shop,
+) -> None:
+    await _named(shop, "Dana")
+    buyer = shop.buyer()
+    setup = (await shop.saved(buyer))["pending"]
+    await shop.sign_in(buyer)
+    await shop.switch_access(buyer, False)
+    saved = await shop.change(setup, seats=4)
+    assert saved.status_code == 200, saved.text
+
+    history = await _history(shop, f"/setups/{setup['id']}")
+
+    assert [_said(e) for e in reversed(history)][:3] == [
+        ("set_up", "Dana"),
+        ("buyer_signed_in", None),
+        ("turned_off_for_buyer", "Dana"),
+    ]
+    assert {_said(e) for e in history[:-3]} == {
+        ("setup_changed", "Dana"),
+        ("turned_on_for_buyer", "Dana"),
+    }
+
+
 async def test_nothing_of_another_customer_is_in_it(shop: Shop) -> None:
     one, other = shop.buyer(), shop.buyer()
     for buyer in (one, other):

@@ -8,7 +8,7 @@ here; staff are. What staff wrote about an account or a payment is left out.
 """
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal, TypeVar
 
 from prisma.models import AuditLog, User
@@ -26,6 +26,8 @@ T = TypeVar("T", bound=BaseModel)
 MOST_ROWS = 500
 # More than one start is written with.
 _MOST_WITH_A_START = 10
+# Longer than one takes.
+_ONE_TRANSACTION = timedelta(minutes=1)
 
 HistoryStep = Literal[
     "set_up",
@@ -207,12 +209,8 @@ async def _told(rows: list[AuditLog]) -> CustomerHistory:
     started = [row for row in kept if _STEPS[row.action] == "started"]
     came = await asyncio.gather(*(_came_with(row) for row in started))
     starts = {row.id: gave for row, gave in zip(started, came)}
-    with_a_start = {row.id for gave in came for row in gave}
-    shown = [
-        row
-        for row in kept
-        if row.id not in with_a_start and not _is_part_of_signing_in(row)
-    ]
+    parts = {row.id for gave in came for row in gave} | _given_by_signing_in(kept)
+    shown = [row for row in kept if row.id not in parts]
     names, methods = await asyncio.gather(
         _staff_names({row.actorUserId for row in shown}),
         _sign_in_methods(
@@ -267,13 +265,25 @@ async def _came_with(start: AuditLog) -> list[AuditLog]:
     return came
 
 
-def _is_part_of_signing_in(row: AuditLog) -> bool:
-    """Whether it is the access an account got by claiming its setup, which only that
-    records with this note."""
-    return (
-        row.action == "org_access.grant"
+def _given_by_signing_in(rows: list[AuditLog]) -> set[str]:
+    """The ids of the rows of the access that accounts got by claiming their setup,
+    each written just before the claim, in one transaction. Saving a setup again can
+    give it once more, which is a step of its own."""
+    claims = [
+        (_json(row.afterJson).get("user_id"), row.createdAt)
+        for row in rows
+        if row.action == "org_customer_setup.claim"
+    ]
+    return {
+        row.id
+        for row in rows
+        if row.action == "org_access.grant"
         and _json(row.afterJson).get("note") == ACCESS_NOTE
-    )
+        and any(
+            row.entityId == user_id and at - _ONE_TRANSACTION <= row.createdAt <= at
+            for user_id, at in claims
+        )
+    }
 
 
 def _entry(
