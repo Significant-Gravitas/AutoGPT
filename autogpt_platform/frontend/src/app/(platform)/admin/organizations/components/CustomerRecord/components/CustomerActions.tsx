@@ -90,7 +90,9 @@ export function CustomerActions({
           )}
           {plan ? (
             <DropdownMenuItem onSelect={() => onJob("take-back")}>
-              Take back this setup…
+              {org.from_setup
+                ? "Take back this setup…"
+                : "Take back this plan…"}
             </DropdownMenuItem>
           ) : null}
           {plan && !isCanceled(plan) ? (
