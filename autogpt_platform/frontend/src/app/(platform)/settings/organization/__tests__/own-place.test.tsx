@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import OrganizationSettingsPage from "../page";
@@ -47,19 +48,43 @@ it("opens Home, with the invitation that waits, in your own place", async () => 
   expect(screen.queryByRole("heading", { name: "Organization" })).toBeNull();
 });
 
-it("opens Home alone for whoever leaves the organization from here", async () => {
-  seedActiveOrg(TEAM_ORG);
-  mockOrg();
+it.each([
+  ["", false],
+  [", though the page is mounted anew", true],
+])(
+  "opens Home alone for whoever leaves the organization from here%s",
+  async (_, isMountedAnew) => {
+    seedActiveOrg(TEAM_ORG);
+    mockOrg();
+    const { unmount } = render(<OrganizationSettingsPage />);
+    await screen.findByRole("heading", { name: "Organization" });
+    expect(replace).not.toHaveBeenCalled();
+
+    if (isMountedAnew) unmount();
+    act(() => {
+      const { setActiveOrg, setLoaded, setOrgs } = useOrgTeamStore.getState();
+      setOrgs([storeOrg(PERSONAL_ORG)]);
+      setActiveOrg(PERSONAL_ORG.id);
+      setLoaded(true);
+    });
+    if (isMountedAnew) render(<OrganizationSettingsPage />);
+
+    await waitFor(() => expect(replace.mock.calls).toEqual([["/home"]]));
+  },
+);
+
+it("offers to try again when it can't be told whose personal organization is open", async () => {
+  seedActiveOrg(PERSONAL_ORG);
+  const theirs = { ...PERSONAL_ORG, id: "org-theirs" };
+  useOrgTeamStore.setState({
+    orgs: [storeOrg(PERSONAL_ORG), storeOrg(theirs)],
+  });
+  mockOrg({ org: PERSONAL_ORG });
   render(<OrganizationSettingsPage />);
-  await screen.findByRole("heading", { name: "Organization" });
+  act(() => useOrgTeamStore.getState().stopAwaitingPersonalOrg());
+
+  await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
+
+  expect(useOrgTeamStore.getState().missesPersonalOrg).toBe(true);
   expect(replace).not.toHaveBeenCalled();
-
-  act(() =>
-    useOrgTeamStore.setState({
-      activeOrgID: PERSONAL_ORG.id,
-      orgs: [storeOrg(PERSONAL_ORG)],
-    }),
-  );
-
-  await waitFor(() => expect(replace.mock.calls).toEqual([["/home"]]));
 });

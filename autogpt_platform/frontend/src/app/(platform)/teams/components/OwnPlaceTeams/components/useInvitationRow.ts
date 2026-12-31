@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 
-import { usePostV2DeclineInvitationById } from "@/app/api/__generated__/endpoints/invitations/invitations";
+import {
+  getGetV2ListPendingInvitationsForCurrentUserQueryKey,
+  type getV2ListPendingInvitationsForCurrentUserResponse,
+  usePostV2DeclineInvitationById,
+} from "@/app/api/__generated__/endpoints/invitations/invitations";
+import { okData } from "@/app/api/helpers";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invitationRefusal } from "@/services/org-team/invitation-refusal";
-import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
+import { useQueryClient } from "@tanstack/react-query";
 
 export function useInvitationRow(invitation: UserInvitationResponse) {
-  const { refetch } = useWaitingInvitations();
+  const queryClient = useQueryClient();
   const decline = usePostV2DeclineInvitationById();
   const [isDeclining, setIsDeclining] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -35,7 +40,18 @@ export function useInvitationRow(invitation: UserInvitationResponse) {
       title: `Invitation to ${invitation.org_name} declined`,
       variant: "success",
     });
-    void refetch();
+    // Gone at once: answered again, the server would refuse.
+    const queryKey = getGetV2ListPendingInvitationsForCurrentUserQueryKey();
+    queryClient.setQueryData<getV2ListPendingInvitationsForCurrentUserResponse>(
+      queryKey,
+      (response) => {
+        const waiting = okData(response);
+        if (!response || !waiting) return response;
+        const data = waiting.filter(({ id }) => id !== invitation.id);
+        return { ...response, data } as typeof response;
+      },
+    );
+    void queryClient.invalidateQueries({ queryKey });
   }
 
   return {

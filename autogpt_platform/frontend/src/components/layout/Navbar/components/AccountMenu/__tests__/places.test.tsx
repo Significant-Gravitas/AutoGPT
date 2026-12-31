@@ -789,6 +789,12 @@ test.each([
     [OWN, ACME],
     "Open profile menu: Nicholas, Personal",
   ],
+  [
+    "somebody else's personal organization",
+    THEIRS,
+    [THEIRS, OWN],
+    "Open profile menu: Priya's organization, Nicholas",
+  ],
 ])(
   "the button says that the person is in %s",
   async (_, active, orgs, name) => {
@@ -922,4 +928,29 @@ test("invitations that couldn't be read leave the button and the menu as they ar
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   expect(screen.queryByTestId("invitation-row")).toBeNull();
   expect(screen.queryByRole("button", { name: /is waiting/ })).toBeNull();
+});
+
+test("organizations that start alike have different letters on the button", async () => {
+  const labs = { ...ACME, id: "org-labs", name: "Acme Labs" };
+  inPlaces(ACME, [OWN, ACME, labs]);
+  const button = await menuButton();
+  expect(within(button).getByText("AC")).toBeDefined();
+
+  act(() => inPlaces(labs, [OWN, ACME, labs]));
+  expect(within(button).getByText("AL")).toBeDefined();
+  expect(within(button).queryByText("AC")).toBeNull();
+});
+
+test("the button has the organization's name alone while the person's is missing", async () => {
+  server.use(
+    http.get("*/api/store/profile", () =>
+      HttpResponse.json({ username: "", name: "", avatar_url: "" }),
+    ),
+  );
+  inPlaces(ACME, [OWN, ACME]);
+  const button = await menuButton();
+
+  expect(button.getAttribute("aria-label")).toBe("Open profile menu: Acme");
+  const name = within(button).getByText("Acme");
+  expect(name.parentElement?.children).toHaveLength(1);
 });

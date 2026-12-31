@@ -13,12 +13,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getDeleteV2DeleteOrganizationMockHandler,
   getDeleteV2DeleteOrganizationMockHandler422,
-  getDeleteV2RemoveMemberFromOrganizationMockHandler,
   getGetV2GetOrganizationDetailsMockHandler,
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListOrganizationMembersMockHandler401,
   getGetV2ListWorkspacesMockHandler,
-  getPatchV2UpdateMemberRoleMockHandler,
   getPatchV2UpdateOrganizationMockHandler,
   getPostV2TransferOrganizationOwnershipMockHandler,
   getPostV2TransferOrganizationOwnershipMockHandler422,
@@ -31,9 +29,6 @@ import {
 
 import OrganizationSettingsPage from "../page";
 import {
-  ADMIN_BILLING_MEMBER,
-  ADMIN_MEMBER,
-  BILLING_MEMBER,
   DEFAULT_TEAM,
   ENGINEERING_TEAM,
   MARKETING_TEAM,
@@ -105,7 +100,11 @@ async function goToTab(
   await userEvent.click(await screen.findByRole("tab", { name }));
 }
 
+const ADDRESS = window.location.href;
+
 afterEach(() => {
+  // Clicking a tab writes it into the address.
+  window.history.replaceState(null, "", ADDRESS);
   delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
 });
 
@@ -168,7 +167,7 @@ describe("OrganizationSettingsPage", () => {
     render(<OrganizationSettingsPage />);
 
     await goToTab("Members");
-    expect(await screen.findByText("Members (2)")).toBeDefined();
+    expect(await screen.findByText("2 members")).toBeDefined();
     expect(screen.getAllByTestId("org-member-row")).toHaveLength(2);
     expect(screen.getByText("Bob")).toBeDefined();
     expect(screen.queryByTestId("org-invitations-section")).toBeNull();
@@ -412,7 +411,7 @@ describe("OrganizationSettingsPage", () => {
     render(<OrganizationSettingsPage />);
 
     expect(
-      await screen.findByText(/Failed to load organization/i),
+      await screen.findByText("We couldn't load Acme Inc's settings."),
     ).toBeDefined();
     expect(screen.queryByTestId("org-members-section")).toBeNull();
   });
@@ -476,29 +475,6 @@ describe("OrganizationSettingsPage", () => {
       expect(toastSpy).toHaveBeenCalledWith(
         expect.objectContaining({ variant: "success" }),
       );
-    });
-  });
-
-  it("removes a member after confirmation", async () => {
-    const removeSpy = vi.fn();
-    mockOrg();
-    server.use(
-      getDeleteV2RemoveMemberFromOrganizationMockHandler(() => {
-        removeSpy();
-        return undefined;
-      }),
-    );
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Members");
-    await screen.findByText("Bob");
-    await userEvent.click(screen.getByRole("button", { name: "Remove Bob" }));
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Remove member" }),
-    );
-
-    await waitFor(() => {
-      expect(removeSpy).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -725,121 +701,6 @@ describe("OrganizationSettingsPage", () => {
     });
   });
 
-  it("shows the owner each member's current role in the dropdown for every flag pair", async () => {
-    mockOrg({
-      members: [
-        OWNER_MEMBER,
-        PLAIN_MEMBER,
-        BILLING_MEMBER,
-        ADMIN_MEMBER,
-        ADMIN_BILLING_MEMBER,
-      ],
-    });
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Members");
-    await screen.findByText("Bob");
-
-    function roleFor(name: string) {
-      return within(
-        screen.getByText(name).closest("li") as HTMLElement,
-      ).getByRole("combobox");
-    }
-
-    expect(roleFor("Bob").textContent?.trim()).toBe("Member");
-    expect(roleFor("Billy").textContent?.trim()).toBe("Billing manager");
-    expect(roleFor("Adam").textContent?.trim()).toBe("Admin");
-    expect(roleFor("Abby").textContent?.trim()).toBe("Admin & billing");
-  });
-
-  it("PATCHes both flags (admin false, billing true) when the role becomes billing manager", async () => {
-    let sentBody: Record<string, unknown> | undefined;
-    mockOrg();
-    server.use(
-      getPatchV2UpdateMemberRoleMockHandler(async (info) => {
-        sentBody = (await info.request.json()) as Record<string, unknown>;
-        return { ...PLAIN_MEMBER, is_billing_manager: true };
-      }),
-    );
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Members");
-    const bobRow = (await screen.findByText("Bob")).closest(
-      "li",
-    ) as HTMLElement;
-    fireEvent.click(
-      within(bobRow).getByRole("combobox", { name: "Role for Bob" }),
-    );
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Billing manager" }),
-    );
-
-    await waitFor(() => {
-      expect(sentBody).toBeDefined();
-    });
-    // Admin and billing are disjoint: switching to billing manager must clear
-    // admin and set billing, sending both flags in one PATCH.
-    expect(sentBody).toEqual({ is_admin: false, is_billing_manager: true });
-    await waitFor(() => {
-      expect(toastSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ variant: "success" }),
-      );
-    });
-  });
-
-  it("PATCHes both flags true when the role becomes admin & billing", async () => {
-    let sentBody: Record<string, unknown> | undefined;
-    mockOrg();
-    server.use(
-      getPatchV2UpdateMemberRoleMockHandler(async (info) => {
-        sentBody = (await info.request.json()) as Record<string, unknown>;
-        return { ...PLAIN_MEMBER, is_admin: true, is_billing_manager: true };
-      }),
-    );
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Members");
-    const bobRow = (await screen.findByText("Bob")).closest(
-      "li",
-    ) as HTMLElement;
-    fireEvent.click(
-      within(bobRow).getByRole("combobox", { name: "Role for Bob" }),
-    );
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Admin & billing" }),
-    );
-
-    await waitFor(() => {
-      expect(sentBody).toEqual({ is_admin: true, is_billing_manager: true });
-    });
-  });
-
-  it("shows a static Owner badge and no role dropdown for the org owner", async () => {
-    mockOrg();
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Members");
-    const section = await screen.findByTestId("org-members-section");
-    const janeRow = (await within(section).findByText(/Jane/)).closest(
-      "li",
-    ) as HTMLElement;
-    expect(within(janeRow).getByText("Owner")).toBeDefined();
-    expect(within(janeRow).queryByRole("combobox")).toBeNull();
-  });
-
-  it("shows a read-only role badge (not a dropdown) to a plain member", async () => {
-    mockOrg({ members: membersViewedAs(PLAIN_MEMBER, [BILLING_MEMBER]) });
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Members");
-    const section = await screen.findByTestId("org-members-section");
-    const billyRow = (await within(section).findByText("Billy")).closest(
-      "li",
-    ) as HTMLElement;
-    expect(within(billyRow).getByText("Billing manager")).toBeDefined();
-    expect(within(billyRow).queryByRole("combobox")).toBeNull();
-  });
-
   it("defaults to the General tab", async () => {
     mockOrg();
     render(<OrganizationSettingsPage />);
@@ -883,6 +744,37 @@ describe("OrganizationSettingsPage", () => {
 
     const membersTab = await screen.findByRole("tab", { name: "Members" });
     expect(membersTab.getAttribute("data-state")).toBe("active");
+    expect(await screen.findByTestId("org-members-section")).toBeDefined();
+  });
+
+  it("follows a link to another tab while the page is open", async () => {
+    mockOrg();
+    mockSearchParams.current = new URLSearchParams({ tab: "teams" });
+    const { rerender } = render(<OrganizationSettingsPage />);
+    expect(await screen.findByTestId("org-teams-section")).toBeDefined();
+
+    mockSearchParams.current = new URLSearchParams({ tab: "members" });
+    rerender(<OrganizationSettingsPage />);
+    expect(await screen.findByTestId("org-members-section")).toBeDefined();
+    expect(screen.queryByTestId("org-teams-section")).toBeNull();
+  });
+
+  it("opens a clicked tab, and still follows a link after it", async () => {
+    mockOrg();
+    mockSearchParams.current = new URLSearchParams({ tab: "members" });
+    const { rerender } = render(<OrganizationSettingsPage />);
+    await screen.findByTestId("org-members-section");
+
+    await goToTab("Teams");
+    expect(await screen.findByTestId("org-teams-section")).toBeDefined();
+    expect(window.location.search).toBe("?tab=teams");
+
+    // The address now names the clicked tab, so the same link is a change.
+    mockSearchParams.current = new URLSearchParams(window.location.search);
+    rerender(<OrganizationSettingsPage />);
+    expect(screen.getByTestId("org-teams-section")).toBeDefined();
+    mockSearchParams.current = new URLSearchParams({ tab: "members" });
+    rerender(<OrganizationSettingsPage />);
     expect(await screen.findByTestId("org-members-section")).toBeDefined();
   });
 

@@ -5,8 +5,10 @@ import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pen
 import type { MessagePart } from "../ChatMessagesContainer/helpers";
 import type { HeldOutcome } from "../ChatMessagesContainer/heldCallRows";
 import { ChainRowView } from "../ToolChain/ChainRowView";
-import { applyHeldOutcome } from "../ToolChain/heldRow";
-import { toChainRow } from "../ToolChain/helpers";
+import {
+  applyHeldOutcome,
+  toChainRow,
+} from "../ToolChain/__tests__/withTeamLabels";
 import { AttentionRow } from "../../../home/components/NeedsYou/components/AttentionRow";
 import { ApprovalQueue } from "./ApprovalQueue";
 import { toApprovalItem } from "./helpers";

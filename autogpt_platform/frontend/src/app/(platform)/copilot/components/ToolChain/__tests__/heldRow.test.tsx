@@ -10,8 +10,7 @@ import {
 import { realCard, realCards } from "../../ApprovalQueue/__tests__/fixtures";
 import { HeldOutcomesContext } from "../../ChatMessagesContainer/HeldOutcomesContext";
 import { ChainRowView } from "../ChainRowView";
-import { applyHeldOutcome } from "../heldRow";
-import { toChainRow } from "../helpers";
+import { applyHeldOutcome, toChainRow } from "./withTeamLabels";
 import { ToolChain } from "../ToolChain";
 import { useHeldAnswersStore } from "../../ApprovalQueue/heldAnswersStore";
 

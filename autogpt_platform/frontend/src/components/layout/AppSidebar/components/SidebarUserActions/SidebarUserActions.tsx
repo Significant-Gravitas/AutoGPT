@@ -21,8 +21,9 @@ import { useAuth } from "@/lib/auth/hooks/useAuth";
 
 export function SidebarUserActions() {
   const { user, isLoggedIn, isUserLoading } = useAuth();
-  const { state } = useSidebar();
-  const isCollapsed = state === "collapsed";
+  const { state, isMobile } = useSidebar();
+  // A phone's drawer is always whole, whatever a computer's was left at.
+  const isCollapsed = state === "collapsed" && !isMobile;
   const isBillingEnabled = useIsBillingEnabled();
   const { isInOrganization } = useOrganizationPlaces();
   const dynamicMenuItems = getAccountMenuItems(

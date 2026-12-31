@@ -1,5 +1,6 @@
 import {
   getGetV2GetOrganizationDetailsMockHandler,
+  getGetV2GetOrganizationPlanMockHandler,
   getGetV2GetPersonalOrganizationContextMockHandler,
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspacesMockHandler,
@@ -7,6 +8,7 @@ import {
 import { getGetV2ListPendingInvitationsMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { server } from "@/mocks/mock-server";
@@ -112,6 +114,27 @@ export const ENGINEERING_TEAM: TeamResponse = {
   is_default: false,
 };
 
+// As the server answers the owner, an admin or a billing manager. A member's
+// answer has no seats.
+export const TEAM_PLAN: OrgPlanResponse = {
+  org_id: TEAM_ORG.id,
+  state: "active",
+  tier: "BUSINESS",
+  ends_at: null,
+  full_access_until: null,
+  seats: 15,
+  seats_in_use: 2,
+  owner_name: "Jane",
+  can_renew: true,
+};
+
+export const MEMBERS_TEAM_PLAN: OrgPlanResponse = {
+  ...TEAM_PLAN,
+  seats: null,
+  seats_in_use: null,
+  can_renew: false,
+};
+
 export function storeOrg(org: OrgResponse) {
   return {
     id: org.id,
@@ -138,6 +161,7 @@ interface MockOrgArgs {
   members?: OrgMemberResponse[];
   orgInvitations?: InvitationResponse[];
   canCreateOrganization?: boolean;
+  plan?: OrgPlanResponse;
 }
 
 export function mockOrg({
@@ -145,9 +169,11 @@ export function mockOrg({
   members = [OWNER_MEMBER, PLAIN_MEMBER],
   orgInvitations = [],
   canCreateOrganization = true,
+  plan = TEAM_PLAN,
 }: MockOrgArgs = {}) {
   mockOrgDetails(org, canCreateOrganization);
   server.use(
+    getGetV2GetOrganizationPlanMockHandler(plan),
     getGetV2ListOrganizationMembersMockHandler(members),
     getGetV2ListWorkspacesMockHandler([]),
     getGetV2ListPendingInvitationsMockHandler(orgInvitations),

@@ -9,7 +9,7 @@ import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { toWelcomePeople, toWelcomeTeams } from "../helpers";
 
 /** The teams and people of an organization just joined, before it is open. */
-export function useInvitationWelcome(orgId: string) {
+export function useInvitationWelcome(orgId: string, invitedBy: string | null) {
   const { user } = useAuth();
   const request = getTenantRequestInit(orgId, null);
   const teams = useGetV2ListWorkspaces(orgId, undefined, {
@@ -24,6 +24,8 @@ export function useInvitationWelcome(orgId: string) {
   return {
     isLoading: teams.isLoading || members.isLoading,
     teams: teams.data ? toWelcomeTeams(teams.data) : null,
-    people: members.data ? toWelcomePeople(members.data, user?.id) : null,
+    people: members.data
+      ? toWelcomePeople(members.data, user?.id, invitedBy)
+      : null,
   };
 }

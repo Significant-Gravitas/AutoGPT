@@ -1,5 +1,6 @@
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { normalizeTeam } from "@/services/org-team/normalize";
 
 export const INVITATION_PARAM = "invitation";
 export const ANY_INVITATION = "waiting";
@@ -18,34 +19,35 @@ const LISTED_TEAMS = 4;
 export function toWelcomeTeams(teams: TeamResponse[]) {
   const own = teams
     .filter((team) => team.is_member)
-    .toSorted((a, b) => Number(b.is_default) - Number(a.is_default));
+    .map(normalizeTeam)
+    .toSorted((a, b) => Number(b.isDefault) - Number(a.isDefault));
   return {
     count: own.length,
     listed: own.slice(0, LISTED_TEAMS),
     more: Math.max(0, own.length - LISTED_TEAMS),
-    first: own.find((team) => !team.is_default) ?? null,
+    first: own.find((team) => !team.isDefault) ?? null,
   };
-}
-
-/** A team's size, as its row says it. */
-export function describeTeamSize(team: TeamResponse) {
-  const members = `${team.member_count} ${team.member_count === 1 ? "member" : "members"}`;
-  if (team.is_default) return `Everyone · ${members}`;
-  if (team.join_policy === "PRIVATE") return `Private · ${members}`;
-  return members;
 }
 
 const FACES = 4;
 const NAMED_PEOPLE = 3;
 
-/** Who is there besides the person, the owner first, in one line. */
+/**
+ * Who is there besides the person, in one line: whoever invited them first,
+ * where that is known, then the owner.
+ */
 export function toWelcomePeople(
   members: OrgMemberResponse[],
   userId: string | undefined,
+  invitedBy: string | null,
 ) {
+  function rank(member: OrgMemberResponse) {
+    if (invitedBy && (member.name || member.email) === invitedBy) return 0;
+    return member.is_owner ? 1 : 2;
+  }
   const others = members
     .filter((member) => member.user_id !== userId)
-    .toSorted((a, b) => Number(b.is_owner) - Number(a.is_owner));
+    .toSorted((a, b) => rank(a) - rank(b));
   const self = members.filter((member) => member.user_id === userId);
   const faces =
     others.length > 1 ? others.slice(0, FACES) : [...others, ...self];
