@@ -12,6 +12,9 @@ import { environment } from "../environment";
 import { GoogleConsentModeSync } from "./GoogleConsentModeSync";
 import { DATA_LAYER_NAME, gtag } from "./gtag";
 import { DATAFAST_SCRIPT_SRC } from "./loading-policy";
+// For what it does as it loads: the scripts below then read a page's title
+// without the names in it.
+import "./page-title";
 import { useSetupAnalytics } from "./useSetupAnalytics";
 
 type DatafastEvent = [name: string, metadata: Record<string, unknown>];
