@@ -5339,13 +5339,6 @@ class TestTeamManagementByTeamId:
 
         resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}{path}")
 
-        if (
-            path == "/members"
-            and join_policy == "PRIVATE"
-            and caller_status != "ACTIVE"
-            and org_admin
-        ):
-            expected = 403
         assert resp.status_code == expected
         if expected == 404:
             # The same answer as for an id that does not exist.
@@ -6116,9 +6109,9 @@ class TestTeamListVisibility:
 
 
 class TestTeamMembersVisibility:
-    """The members roster is part of a workspace's contents: members and OPEN
-    workspaces list normally; org admins get 403 on private non-member teams
-    (join to view); regular non-members get the same 404 as everywhere else."""
+    """Members list their workspace's roster, anyone in the org an OPEN one's,
+    and org admins every private one's too; regular non-members get the same 404
+    as everywhere else."""
 
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
@@ -6189,14 +6182,13 @@ class TestTeamMembersVisibility:
         resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members")
         assert resp.status_code == 200
 
-    def test_org_admin_gets_403_for_private_non_member_roster(self, _app_and_client):
+    def test_org_admin_lists_a_private_teams_roster_from_outside(self, _app_and_client):
         _, client = _app_and_client
         self._mock_team("PRIVATE", caller_is_member=False)
         self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
 
         resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members")
-        assert resp.status_code == 403
-        assert "Join this workspace" in resp.json()["detail"]
+        assert resp.status_code == 200
 
     def test_regular_member_gets_404_for_private_non_member_roster(
         self, _app_and_client

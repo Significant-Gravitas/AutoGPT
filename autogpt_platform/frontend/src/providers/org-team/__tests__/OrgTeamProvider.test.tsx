@@ -4,7 +4,6 @@ import { http, HttpResponse } from "msw";
 import { Key, storage } from "@/services/storage/local-storage";
 import { resetClientRequestFailureLog } from "@/app/api/mutators/request-failure-log";
 import { AccountMenu } from "@/components/layout/Navbar/components/AccountMenu/AccountMenu";
-import { AccountMenuOrgList } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuOrgList";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
@@ -1295,36 +1294,33 @@ describe("the account menu once the org list loads", () => {
     delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
     vi.unstubAllGlobals();
   });
-  it("starts in the personal org, marked Personal and showing its avatar", async () => {
+  it("starts in the personal org, and lists the other one with its picture", async () => {
     mockLoggedIn();
     mockOrgsResponse([COMPANY_ORG_API, PERSONAL_ORG_API]);
 
     render(
       <OrgTeamProvider>
-        <AccountMenuOrgList />
+        <AccountMenu
+          userName="Jane"
+          userEmail="jane@acme.test"
+          menuItemGroups={[]}
+        />
       </OrgTeamProvider>,
     );
-
-    const personalRow = (await screen.findByText(PERSONAL_ORG.name)).closest(
-      "button",
-    );
-    const companyRow = screen.getByText(COMPANY_ORG.name).closest("button");
-    if (!personalRow || !companyRow) throw new Error("org rows not rendered");
-
     await waitForOrgs();
     expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
     expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL_ORG.id);
 
-    expect(within(personalRow).getByText("Personal")).toBeDefined();
-    expect(within(companyRow).queryByText("Personal")).toBeNull();
+    await userEvent.click(screen.getByTestId("profile-popout-menu-trigger"));
 
-    await waitFor(() => {
-      expect(personalRow.querySelector("img")?.getAttribute("src")).toBe(
-        PERSONAL_ORG.avatarUrl,
-      );
-    });
-    expect(companyRow.querySelector("img")?.getAttribute("src")).toBe(
-      COMPANY_ORG.avatarUrl,
+    const card = await screen.findByTestId("account-menu-place");
+    expect(within(card).getByText("Jane")).toBeDefined();
+    expect(within(card).getByText("Personal · just you")).toBeDefined();
+    const row = screen.getByText(COMPANY_ORG.name).closest("button")!;
+    await waitFor(() =>
+      expect(row.querySelector("img")?.getAttribute("src")).toBe(
+        COMPANY_ORG.avatarUrl,
+      ),
     );
   });
 });

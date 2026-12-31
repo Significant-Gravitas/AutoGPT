@@ -197,22 +197,25 @@ test.describe("organization spend journey", () => {
       heading: "Your charges",
       teams: [alpha.name],
       people: [],
-      charges: [`You · ${alpha.name}`],
+      charges: [alpha.name],
     });
     await expectSlice(people.betaMember, org, {
       heading: "Your charges",
       teams: [beta.name],
       people: [],
-      charges: [`You · ${beta.name}`],
+      charges: [beta.name],
     });
     await expectSlice(people.teamAdmin, org, {
       heading: "Charges in your teams",
       teams: [alpha.name],
       people: ["You", name.alphaMember],
-      charges: [`You · ${alpha.name}`, `${name.alphaMember} · ${alpha.name}`],
+      charges: [
+        `${name.teamAdmin} (you) · ${alpha.name}`,
+        `${name.alphaMember} · ${alpha.name}`,
+      ],
     });
     await expectSlice(people.orgAdmin, org, {
-      heading: "Organization charges",
+      heading: "Latest charges",
       teams: [alpha.name, beta.name],
       people: [name.alphaMember, name.teamAdmin, name.betaMember],
       charges: [
@@ -237,7 +240,8 @@ interface Slice {
   /** The teams on their Spend tab, and the people listed under them. */
   teams: string[];
   people: string[];
-  /** Whose work each charge in their history was, and its team. */
+  /** Whose work each charge on their Billing page was, and its team; the
+   * team alone on a member's, whose charges are all their own. */
   charges: string[];
 }
 
@@ -267,14 +271,13 @@ async function expectSlice(person: Person, org: Org, slice: Slice) {
   await expect(
     page.getByRole("heading", { name: slice.heading }),
   ).toBeVisible();
-  const history = page.getByRole("table", {
-    name: "Automation credit transactions",
-  });
+  const history = page.getByRole("region", { name: slice.heading });
   await expect
     .poll(
       async () =>
-        (await history.getByText(/^Workflow run · /).allTextContents())
-          .map((line) => line.replace(/^Workflow run · /, ""))
+        (await history.getByTestId("charged-to").allTextContents())
+          // The credits an admin added are on it too.
+          .filter((line) => line !== "AutoGPT")
           .sort(),
       {
         message: `${person.user.email}'s history should hold exactly their charges`,

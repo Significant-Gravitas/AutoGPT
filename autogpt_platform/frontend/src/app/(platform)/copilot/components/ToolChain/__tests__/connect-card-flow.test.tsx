@@ -746,7 +746,7 @@ describe("copilot Connect card, API-key provider", () => {
     await user.click(await screen.findByText("API Key"));
     await user.type(await screen.findByLabelText("Name"), "My key");
     await user.type(
-      await screen.findByPlaceholderText("sk-..."),
+      await screen.findByPlaceholderText("Paste your API key"),
       "sk-test-value",
     );
     await user.click(await screen.findByRole("button", { name: "Continue" }));

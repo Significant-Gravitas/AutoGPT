@@ -1,16 +1,10 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
-
-import {
-  getGetV2GetWorkspaceDetailsQueryKey,
-  getGetV2ListWorkspacesQueryKey,
-  getV2ListWorkspaces,
-  usePostV2SelfJoinOpenWorkspace,
-} from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { usePostV2SelfJoinOpenWorkspace } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { syncMemberTeams } from "@/services/org-team/member-teams";
+
+import { useRefreshTeams } from "../../../useRefreshTeams";
 
 interface Args {
   orgID: string;
@@ -18,7 +12,7 @@ interface Args {
 }
 
 export function useNotInTeam({ orgID, team }: Args) {
-  const queryClient = useQueryClient();
+  const refreshTeams = useRefreshTeams(orgID);
   const { mutateAsync: joinTeam, isPending: isJoining } =
     usePostV2SelfJoinOpenWorkspace({
       mutation: {
@@ -41,22 +35,8 @@ export function useNotInTeam({ orgID, team }: Args) {
       return;
     }
     toast({ title: `You joined ${team.name}`, variant: "success" });
-    try {
-      const teams = await getV2ListWorkspaces(orgID);
-      if (teams.status === 200) syncMemberTeams(orgID, teams.data);
-    } catch {
-      // They joined all the same; the list catches up on its next read.
-    } finally {
-      // The page becomes the member's own once the team reads back.
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: getGetV2GetWorkspaceDetailsQueryKey(orgID, team.id),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: getGetV2ListWorkspacesQueryKey(orgID),
-        }),
-      ]);
-    }
+    // The page becomes the member's own once the team reads back.
+    await refreshTeams(team.id);
   }
 
   return { join, isJoining };

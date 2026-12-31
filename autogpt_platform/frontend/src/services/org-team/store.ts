@@ -56,6 +56,10 @@ interface OrgTeamState {
   switchCount: number;
   // Goes up each time someone asks to load the organizations again.
   lookupRetries: number;
+  // Goes up each time someone asks to load the open organization's teams again.
+  // `useMemberTeams`, which loads them, also says that they are loading: where
+  // it is off, nothing would ever end that.
+  teamRetries: number;
   // The caller's own personal organization, as the server names it (`GET
   // /api/orgs/default`), once it has answered. Never picked from the list,
   // which can hold someone else's personal organization too.
@@ -66,6 +70,9 @@ interface OrgTeamState {
   // The personal organization is missed by a screen that lists places, so the
   // provider asks the server for it, once however often it is missed.
   missesPersonalOrg: boolean;
+  // The organization the person just lost while it was open, until they have
+  // been told.
+  lostOrg: { name: string; isDeleted: boolean } | null;
 
   // `leavingPath`: the page a switch leaves for Home, if it isn't Home.
   setActiveOrg(orgID: string, leavingPath?: string | null): void;
@@ -87,6 +94,8 @@ interface OrgTeamState {
   setLoaded(loaded: boolean): void;
   // Loads the organizations again after they failed to.
   retryLookup(): void;
+  // Loads the open organization's teams again after they failed to.
+  retryTeams(): void;
   // `orgID` is open: ignored if another organization is active by now.
   setOrgOpen(orgID: string): void;
   // The caller's own personal organization and its default team, as the server
@@ -102,7 +111,9 @@ interface OrgTeamState {
   // organization opens and is saved in its place, or, until the server has
   // named that, requests go out with none. A refusal for an organization
   // already left, or for the personal one, changes nothing.
-  loseOrg(orgID: string): void;
+  loseOrg(orgID: string, isDeleted?: boolean): void;
+  // The person has been told which organization they lost.
+  forgetLostOrg(): void;
   // The server refused the open team of the open organization: the caller
   // left it or was taken out of it, or it was archived. In one update,
   // before any other request can name it, the organization's home opens in
@@ -164,9 +175,11 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   leavingPath: null,
   switchCount: 0,
   lookupRetries: 0,
+  teamRetries: 0,
   personalOrgID: null,
   awaitingPersonalOrg: false,
   missesPersonalOrg: false,
+  lostOrg: null,
 
   setActiveOrg(orgID: string, leavingPath: string | null = null) {
     storage.set(Key.ACTIVE_ORG, orgID);
@@ -236,6 +249,10 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
     }));
   },
 
+  retryTeams() {
+    set((state) => ({ teamRetries: state.teamRetries + 1 }));
+  },
+
   setOrgOpen(orgID: string) {
     if (get().activeOrgID === orgID) set({ isOrgOpen: true });
   },
@@ -253,9 +270,10 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
     set((state) => ({ ...openScope(state, null), orgs: [] }));
   },
 
-  loseOrg(orgID: string) {
+  loseOrg(orgID: string, isDeleted = false) {
     const state = get();
-    if (state.activeOrgID !== orgID || !isTeamOrgActive(state)) return;
+    const lost = state.orgs.find((org) => org.id === orgID);
+    if (state.activeOrgID !== orgID || !lost || lost.isPersonal) return;
     const personalID = state.personalOrgID;
     if (personalID) storage.set(Key.ACTIVE_ORG, personalID);
     else storage.clean(Key.ACTIVE_ORG);
@@ -268,7 +286,12 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       // nothing waits.
       isLoaded: personalID === null,
       awaitingPersonalOrg: personalID === null,
+      lostOrg: { name: lost.name, isDeleted },
     });
+  },
+
+  forgetLostOrg() {
+    set({ lostOrg: null });
   },
 
   loseTeam(orgID: string, teamID: string) {
@@ -320,6 +343,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       personalOrgID: null,
       awaitingPersonalOrg: false,
       missesPersonalOrg: false,
+      lostOrg: null,
     });
   },
 }));
