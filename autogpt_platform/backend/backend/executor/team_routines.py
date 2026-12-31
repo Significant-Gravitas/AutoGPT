@@ -151,6 +151,6 @@ async def _skipped(run: TeamRoutineRun, refusal: TurnRefusal) -> None:
         )
     if not run.repeats:
         # Its person has been told that it was left out, so it isn't tried again.
-        await get_database_manager_async_client().start_team_routine_once(
+        await get_database_manager_async_client().give_up_team_routine(
             run.routine_id, run.run_at
         )

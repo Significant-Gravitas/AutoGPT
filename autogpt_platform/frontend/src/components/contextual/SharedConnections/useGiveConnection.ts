@@ -1,10 +1,12 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
+import { useContext } from "react";
 
 import { postV1GiveCredentialToTeam } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
 
 import { refreshConnections } from "./refreshConnections";
 
@@ -18,6 +20,7 @@ interface Receiver {
  *  Only after they were told that others will act as them. */
 export function useGiveConnection() {
   const queryClient = useQueryClient();
+  const credentialsActions = useContext(CredentialsActionsContext);
 
   return async function give(
     credential: Pick<CredentialsMetaResponse, "id">,
@@ -30,6 +33,8 @@ export function useGiveConnection() {
     );
     if (response.status !== 200 || !response.data.given)
       throw new Error("It wasn't given");
+    // It isn't the person's any more, also where they pick one for a step.
+    credentialsActions?.reload();
     await refreshConnections(queryClient);
     return response.data.credential;
   };

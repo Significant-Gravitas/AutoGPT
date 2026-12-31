@@ -64,7 +64,6 @@ export function TeamExpertRow({
           {/* Its link lies under the whole row, but for what else can be pressed. */}
           <Link
             href={getTeamExpertHref(expert)}
-            aria-label={`View ${expert.name}`}
             className="flex min-w-0 after:absolute after:inset-0"
           >
             <Text

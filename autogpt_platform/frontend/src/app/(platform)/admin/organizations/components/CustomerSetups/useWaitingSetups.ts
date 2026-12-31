@@ -16,7 +16,7 @@ const PAGE_SIZE = 50;
 export function useWaitingSetups() {
   const query = useQuery({
     queryKey: [...getGetAdminListWaitingCustomerSetupsQueryKey(), "all"],
-    queryFn: async ({ signal }) => (await loadWaitingSetups(signal)).setups,
+    queryFn: loadAll,
     staleTime: 0,
   });
 
@@ -30,9 +30,8 @@ export function useWaitingSetups() {
   };
 }
 
-/** The waiting setups as they are now, and whether that is every one of them. */
-export async function loadWaitingSetups(signal?: AbortSignal) {
-  const { rows, isWhole } = await loadWhole({
+async function loadAll({ signal }: { signal: AbortSignal }) {
+  const { rows } = await loadWhole({
     pageSize: PAGE_SIZE,
     getID: (setup: PendingCustomerSetup) => setup.id,
     loadPage: async (page) => {
@@ -46,5 +45,5 @@ export async function loadWaitingSetups(signal?: AbortSignal) {
       return { rows: answer.setups, total: answer.total };
     },
   });
-  return { setups: rows, isWhole };
+  return rows;
 }

@@ -36,6 +36,8 @@ interface Props {
   owner: ConnectionOwner;
   /** The experts that use it; null while that isn't known. */
   users: string[] | null;
+  /** The experts of whom it can't be told. */
+  unknownUsers: string[];
   /** What stays connected, as one phrase. */
   kept: string | null;
   isOpen: boolean;
@@ -49,6 +51,7 @@ export function RemoveConnectionDialog({
   connection,
   owner,
   users,
+  unknownUsers,
   kept,
   isOpen,
   onClose,
@@ -109,7 +112,15 @@ export function RemoveConnectionDialog({
                 : `It stops for everyone at ${name}.`}
             </Text>
             <FateList
-              fates={fatesOf({ connection, service, owner, name, users, kept })}
+              fates={fatesOf({
+                connection,
+                service,
+                owner,
+                name,
+                users,
+                unknownUsers,
+                kept,
+              })}
             />
             <Text variant="small" tone="muted">
               It can&apos;t be put back. To use {service} again, someone
@@ -145,14 +156,27 @@ export function RemoveConnectionDialog({
   );
 }
 
+const ANY_OF = new Intl.ListFormat("en-GB", { type: "disjunction" });
+
 interface FatesArgs
-  extends Pick<Props, "connection" | "owner" | "users" | "kept"> {
+  extends Pick<
+    Props,
+    "connection" | "owner" | "users" | "unknownUsers" | "kept"
+  > {
   service: string;
   // As a sentence says it.
   name: string;
 }
 
-function fatesOf({ connection, service, owner, name, users, kept }: FatesArgs) {
+function fatesOf({
+  connection,
+  service,
+  owner,
+  name,
+  users,
+  unknownUsers,
+  kept,
+}: FatesArgs) {
   const isTeam = owner.kind === "team";
   const fates: Fate[] = [
     {
@@ -182,6 +206,12 @@ function fatesOf({ connection, service, owner, name, users, kept }: FatesArgs) {
       detail: `Until ${users.length === 1 ? `${users[0]} is` : "they are"} given another ${service} connection`,
       mark: "Stops",
     });
+  if (isTeam && unknownUsers.length > 0)
+    fates.push({
+      icon: AiUserIcon,
+      text: `It isn't known whether ${ANY_OF.format(unknownUsers)} ${unknownUsers.length === 1 ? "uses" : "use"} it`,
+      mark: null,
+    });
   fates.push(
     connection.type === "oauth2"
       ? {
@@ -189,12 +219,19 @@ function fatesOf({ connection, service, owner, name, users, kept }: FatesArgs) {
           text: `${connection.username || connection.title || "The account"} is signed out at ${service}`,
           mark: null,
         }
-      : {
-          icon: Key01Icon,
-          text: "The key is deleted here",
-          detail: `It keeps working at ${service} until someone turns it off there.`,
-          mark: null,
-        },
+      : connection.type === "user_password"
+        ? {
+            icon: Key01Icon,
+            text: "The login is deleted here",
+            detail: `Its password stays the same at ${service} until someone changes it there.`,
+            mark: null,
+          }
+        : {
+            icon: Key01Icon,
+            text: "The key is deleted here",
+            detail: `It keeps working at ${service} until someone turns it off there.`,
+            mark: null,
+          },
   );
   if (kept) fates.push({ icon: PlugSocketIcon, text: kept, mark: "Kept" });
   return fates;

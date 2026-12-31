@@ -5,7 +5,6 @@ import { Button } from "@/components/atoms/Button/Button";
 import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
-import { whoCanUseIt } from "@/components/contextual/SharedConnections/helpers";
 import { formatTeamSize } from "@/components/molecules/TeamRow/helpers";
 import { TeamChoice } from "@/components/molecules/TeamRow/TeamChoice";
 import { NamedRow, TeamRow } from "@/components/molecules/TeamRow/TeamRow";
@@ -24,8 +23,16 @@ export function ConnectOwnerField({ isSignIn }: Props) {
   const choice = useConnectOwner();
   const { user } = useAuth();
   if (!choice) return null;
-  const { owner, setOwner, isAsking, setIsAsking, teams, org, orgName } =
-    choice;
+  const {
+    owner,
+    setOwner,
+    isAsking,
+    setIsAsking,
+    isSettled,
+    teams,
+    org,
+    orgName,
+  } = choice;
   const meaning = whatItMeans(owner, isSignIn, user?.email);
 
   return (
@@ -40,8 +47,10 @@ export function ConnectOwnerField({ isSignIn }: Props) {
             aria-labelledby="connect-owner"
             className="flex flex-col gap-1 rounded-xl border border-border-base p-1"
           >
+            {choice.isForOthers ? null : (
             <TeamChoice
               isDrawer
+              isDisabled={isSettled}
               isSelected={owner.kind === "you"}
               onSelect={() => setOwner(JUST_YOU)}
             >
@@ -57,6 +66,7 @@ export function ConnectOwnerField({ isSignIn }: Props) {
                 detail="Only you, your own experts and your own runs."
               />
             </TeamChoice>
+            )}
             {teams.map((team) => {
               const row = {
                 id: team.id,
@@ -69,6 +79,7 @@ export function ConnectOwnerField({ isSignIn }: Props) {
                 <TeamChoice
                   key={team.id}
                   isDrawer
+                  isDisabled={isSettled}
                   isSelected={owner.id === team.id}
                   onSelect={() =>
                     setOwner({
@@ -81,7 +92,7 @@ export function ConnectOwnerField({ isSignIn }: Props) {
                 >
                   <TeamRow
                     team={row}
-                    detail={`${formatTeamSize(row, orgName)}. Everyone in it can use it.`}
+                    detail={`${formatTeamSize(row, orgName)}. Everyone in it can use it, and the experts you choose.`}
                   />
                 </TeamChoice>
               );
@@ -89,6 +100,7 @@ export function ConnectOwnerField({ isSignIn }: Props) {
             {org ? (
               <TeamChoice
                 isDrawer
+                isDisabled={isSettled}
                 isSelected={owner.kind === "organization"}
                 onSelect={() =>
                   setOwner({
@@ -102,11 +114,7 @@ export function ConnectOwnerField({ isSignIn }: Props) {
                 <NamedRow
                   mark={<OrgTile name={org.name} avatarUrl={org.avatarUrl} />}
                   name={org.name}
-                  detail={whoCanUseIt({
-                    kind: "organization",
-                    name: org.name,
-                    memberCount: org.memberCount,
-                  })}
+                  detail={`All ${org.memberCount} members of ${org.name}, and any team's expert that is given it.`}
                 />
               </TeamChoice>
             ) : null}
@@ -126,6 +134,7 @@ export function ConnectOwnerField({ isSignIn }: Props) {
             type="button"
             variant="link"
             size="inline"
+            disabled={isSettled}
             onClick={() => setIsAsking(true)}
           >
             Change

@@ -1,8 +1,6 @@
 "use client";
 
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
-import { teamInSentence } from "@/app/(platform)/teams/helpers";
-import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { Button } from "@/components/atoms/Button/Button";
 import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import { whoCanUseIt } from "@/components/contextual/SharedConnections/helpers";
@@ -10,8 +8,8 @@ import { useGiveConnection } from "@/components/contextual/SharedConnections/use
 import { startSentence } from "@/components/molecules/TeamRow/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
-import type { ConnectOwner } from "./ConnectOwner";
-import { useMadeHere } from "./useMadeHere";
+import { ownerInSentence, type ConnectOwner } from "./ConnectOwner";
+import { isOnOwnList, useMadeHere } from "./useMadeHere";
 
 interface Args {
   orgID: string | null;
@@ -22,7 +20,7 @@ interface Giving {
   credential: CredentialsMetaResponse;
   orgID: string;
   owner: ConnectOwner;
-  onGiven?: (connection: SharedCredentialMeta, owner: ConnectOwner) => void;
+  onGiven?: (credential: CredentialsMetaResponse, owner: ConnectOwner) => void;
 }
 
 const STILL_YOURS = "Connected, but it is still only yours";
@@ -40,22 +38,22 @@ export function sayStillYours() {
 /** "Finance has Stripe". A sign-in says whose it is, for somebody who took
  *  their own account by habit. */
 export function whatItHas(
-  connection: SharedCredentialMeta,
+  credential: CredentialsMetaResponse,
   owner: ConnectOwner,
 ) {
   const account =
-    connection.type === "oauth2" && connection.username
-      ? `, signed in as ${connection.username}`
+    credential.type === "oauth2" && credential.username
+      ? `, signed in as ${credential.username}`
       : "";
-  return `${owner.name} has ${serviceName(connection)}${account}`;
+  return `${owner.name} has ${serviceName(credential)}${account}`;
 }
 
 export function sayGiven(
-  connection: SharedCredentialMeta,
+  credential: CredentialsMetaResponse,
   owner: ConnectOwner,
 ) {
   toast({
-    title: whatItHas(connection, owner),
+    title: whatItHas(credential, owner),
     description: `${whoCanUseIt(owner)}${owner.kind === "team" ? " Choose which experts do." : ""}`,
     variant: "success",
   });
@@ -70,7 +68,7 @@ export function useGiveNewConnection({ orgID, isOpen }: Args) {
 
   async function giveIfNew(giving: Giving) {
     const { credential, owner } = giving;
-    const isNew = await wasMadeHere(credential.id);
+    const isNew = await wasMadeHere(credential);
     if (isNew) return handOver(giving);
     toast({
       ...(isNew === null
@@ -82,14 +80,25 @@ export function useGiveNewConnection({ orgID, isOpen }: Args) {
   }
 
   async function handOver(giving: Giving) {
-    const { credential, orgID, owner, onGiven } = giving;
-    let connection: SharedCredentialMeta;
+    const { credential, orgID, owner, onGiven = sayGiven } = giving;
     try {
-      connection = await give(credential, {
+      await give(credential, {
         orgID,
         teamID: owner.kind === "team" ? owner.id : null,
       });
     } catch {
+      // The answer can get lost after it was given.
+      const isStillTheirs = await isOnOwnList(credential.id, orgID);
+      if (isStillTheirs === false) return onGiven(credential, owner);
+      if (isStillTheirs === null) {
+        toast({
+          title: `We don't know whether ${ownerInSentence(owner, "the")} got ${accountOf(credential)}`,
+          description: "Load this page again to see whose it is.",
+          variant: "destructive",
+          duration: Infinity,
+        });
+        return;
+      }
       const { dismiss } = toast({
         title: STILL_YOURS,
         description: `${accountOf(credential)} couldn't be given to ${owner.name}. It is on your own list.`,
@@ -110,7 +119,7 @@ export function useGiveNewConnection({ orgID, isOpen }: Args) {
       });
       return;
     }
-    (onGiven ?? sayGiven)(connection, owner);
+    onGiven(credential, owner);
   }
 
   return giveIfNew;
@@ -126,7 +135,7 @@ function namedAccount({ username, title, provider }: CredentialsMetaResponse) {
 }
 
 function wasTheirs(credential: CredentialsMetaResponse, owner: ConnectOwner) {
-  const name = teamInSentence(owner.name, "the team");
+  const name = ownerInSentence(owner, "the");
   const it = namedAccount(credential) ? "it" : "this account";
   return {
     title: `${startSentence(name)} didn't get ${accountOf(credential)}`,
@@ -138,7 +147,7 @@ function couldBeTheirs(
   credential: CredentialsMetaResponse,
   owner: ConnectOwner,
 ) {
-  const name = teamInSentence(owner.name, "the team");
+  const name = ownerInSentence(owner, "the");
   return {
     title: STILL_YOURS,
     description: `We couldn't check whether you already had ${accountOf(credential)} connected, so ${name} didn't get it. It is on your own list.`,

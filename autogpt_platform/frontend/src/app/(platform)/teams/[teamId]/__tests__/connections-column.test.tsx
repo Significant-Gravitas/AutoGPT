@@ -20,7 +20,7 @@ import {
   serveTeamExperts,
   teamExpert,
 } from "./experts";
-import { GRACE, NADIA, serveTeam, signInAs, signOut } from "./place";
+import { GRACE, NADIA, NICHOLAS, serveTeam, signInAs, signOut } from "./place";
 
 vi.mock("next/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/navigation")>()),
@@ -98,6 +98,41 @@ describe("What a team has connected", () => {
     expect(screen.queryByText(/connect and remove these/)).toBeNull();
   });
 
+  it("keeps to what it knows when one expert's connections can't be read", async () => {
+    openTab({
+      connections: [GOOGLE, STRIPE],
+      uses: { [QUINN.id]: [GOOGLE.id] },
+    });
+    server.use(
+      http.get(
+        `*/api/orgs/:orgId/workspaces/:teamId/experts/${MARIA.id}/connections`,
+        () => HttpResponse.json({ detail: "Down" }, { status: 400 }),
+      ),
+    );
+    const design = await list("Design's connections");
+    await design.findByText("Signs in as design@acme.test · Quinn uses it");
+    expect(rows(design)).toEqual([
+      "GoogleSigns in as design@acme.test · Quinn uses it",
+      "StripeAcme payments · a key",
+    ]);
+
+    await userEvent.click(
+      design.getByRole("button", { name: "More for Google" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", {
+        name: "Remove for everyone in Design…",
+      }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Remove Google from Design?" }),
+    );
+    expect(dialog.getByText("Quinn stops using it")).toBeDefined();
+    expect(
+      dialog.getByText("It isn't known whether Maria uses it"),
+    ).toBeDefined();
+  });
+
   it("counts the experts once there are more than two", async () => {
     const experts = [MARIA, QUINN, teamExpert("Vera")];
     openTab({
@@ -163,6 +198,58 @@ describe("What a team has connected", () => {
     expect(
       design.getByText("Nothing in Design matches “nowhere”."),
     ).toBeDefined();
+  });
+
+  it("keeps the search while something is searched, however few are left", async () => {
+    let connections = Array.from({ length: 9 }, (_, index) =>
+      connection(`c-${index}`, `service_${index}`),
+    );
+    openTab({ connections });
+    server.use(
+      http.get("*/api/integrations/shared-credentials", () =>
+        HttpResponse.json(connections),
+      ),
+      http.delete("*/api/integrations/shared-credentials/:id", ({ params }) => {
+        connections = connections.filter(({ id }) => id !== params.id);
+        return HttpResponse.json({ deleted: true, revoked: null });
+      }),
+    );
+    const design = await list("Design's connections");
+    const search = design.getByRole("searchbox");
+    await userEvent.type(search, "service 3");
+    await userEvent.click(design.getByRole("button", { name: /^More for / }));
+    await userEvent.click(await screen.findByRole("menuitem"));
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Remove for everyone in Design",
+      }),
+    );
+    expect(
+      await design.findByText("Nothing in Design matches “service 3”."),
+    ).toBeDefined();
+    await userEvent.clear(design.getByRole("searchbox"));
+    expect(rows(design)).toHaveLength(8);
+  });
+
+  it("lets the organization's admins remove what is everyone's in General, whatever else it has", async () => {
+    signInAs(NICHOLAS);
+    openTab(
+      { experts: [], connections: [SLACK, STRIPE] },
+      { ...GENERAL, id: DESIGN.id },
+    );
+    const acme = await list("From Acme");
+    expect(
+      acme.getByRole("button", { name: "Connect for Acme" }),
+    ).toBeDefined();
+    await userEvent.click(acme.getByRole("button", { name: "More for Slack" }));
+    expect(
+      await screen.findByRole("menuitem", {
+        name: "Remove for everyone at Acme…",
+      }),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: "Connect for General" }),
+    ).toBeNull();
   });
 
   it("shows General the organization's alone", async () => {

@@ -28,7 +28,7 @@ from backend.api.features.experts.scheduling import (
     enforce_expert_run_budget,
     short_window_used_up,
 )
-from backend.api.features.experts.team_expert_models import TeamExpertRoutine
+from backend.api.features.experts.team_expert_models import LATEST, TeamExpertRoutine
 from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.copilot.active_turns import get_inflight_turn_limit
 from backend.copilot.constants import (
@@ -45,7 +45,7 @@ from backend.copilot.scheduled_chats.run_log import (
 from backend.copilot.turn_queue import count_inflight_turns
 from backend.copilot.unwatched_run import LastResult
 from backend.data.activity_event import ActivityEvent, create_activity_event
-from backend.data.db import query_raw_with_schema
+from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.data.expert_access import team_expert_at_work_where, team_expert_standing
 from backend.data.expert_spend import window_start
 from backend.util.cron import next_run
@@ -54,8 +54,6 @@ from backend.util.json import SafeJson
 
 logger = logging.getLogger(__name__)
 
-# A run missed while nothing asked still happens, once, unless it is older.
-LATEST = timedelta(hours=6)
 # However its times read, a routine runs no more often than this.
 SHORTEST_INTERVAL = timedelta(hours=1)
 # One that runs a single time and couldn't yet is tried again this often till then.
@@ -180,7 +178,8 @@ async def _claimed(row: prisma.models.ExpertRoutine, now: datetime) -> bool:
         # Its only run hasn't started until `start_team_routine_once` says so.
         data["nextRunAt"] = now + TRY_AGAIN
     else:
-        data["nextRunAt"], data["firedAt"] = None, now
+        await give_up_team_routine(row.id, row.runAt)
+        return False
     moved = await prisma.models.ExpertRoutine.prisma().update_many(
         where={
             "id": row.id,
@@ -219,6 +218,23 @@ async def start_team_routine_once(routine_id: str, run_at: datetime | None) -> b
         data={"firedAt": datetime.now(UTC), "nextRunAt": None},
     )
     return done > 0
+
+
+async def give_up_team_routine(routine_id: str, run_at: datetime | None) -> None:
+    """The run for *run_at* is left out for good: one that runs a single time is
+    switched off without having run, with nobody responsible for it any more, unless it
+    got another time meanwhile."""
+    if run_at is None:
+        return
+    await execute_raw_with_schema(
+        """
+        UPDATE {schema_prefix}"ExpertRoutine"
+        SET "enabledAt" = NULL, "nextRunAt" = NULL, "responsibleUserId" = NULL
+        WHERE "id" = $1 AND "firedAt" IS NULL AND "runAt" = $2::timestamp
+        """,
+        routine_id,
+        run_at.astimezone(UTC).replace(tzinfo=None).isoformat(),
+    )
 
 
 async def team_routine_not_started(routine_id: str, run_at: datetime | None) -> None:

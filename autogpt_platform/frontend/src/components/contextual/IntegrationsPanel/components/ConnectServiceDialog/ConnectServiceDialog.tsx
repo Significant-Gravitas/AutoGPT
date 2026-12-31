@@ -9,13 +9,16 @@ import {
 
 import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
-import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
 import { ListLoading, ListView } from "./components/ListView";
 import { DetailView } from "./components/DetailView/DetailView";
-import { ConnectOwnerProvider, type ConnectOwner } from "./owner/ConnectOwner";
+import {
+  ConnectOwnerProvider,
+  type AskWhose,
+  type ConnectOwner,
+} from "./owner/ConnectOwner";
 import { useConnectServiceDialog } from "./useConnectServiceDialog";
 import { useMeasuredHeight } from "./useMeasuredHeight";
 import { duration, ease } from "@/components/styles/motion";
@@ -31,10 +34,10 @@ interface Props {
   initialQuery?: string;
   preferMcp?: boolean;
   /** Asks whose the connection will be. Without it, it is the person's own. */
-  askWhose?: { orgID: string; preset: ConnectOwner | null };
+  askWhose?: AskWhose;
   /** After it was given to a team or the organization, in place of the
    *  dialog's own words. */
-  onGiven?: (connection: SharedCredentialMeta, owner: ConnectOwner) => void;
+  onGiven?: (credential: CredentialsMetaResponse, owner: ConnectOwner) => void;
 }
 
 const DEFAULT_TITLE = "Connect a service";
@@ -91,6 +94,7 @@ export function ConnectServiceDialog({
     handleSelect,
     handleBack,
     handleSuccess,
+    owner,
     setOwner,
   } = useConnectServiceDialog({
     open,
@@ -177,7 +181,13 @@ export function ConnectServiceDialog({
                     exit="exit"
                   >
                     {askWhose ? (
-                      <ConnectOwnerProvider {...askWhose} onChange={setOwner}>
+                      <ConnectOwnerProvider
+                        orgID={askWhose.orgID}
+                        owner={owner}
+                        setOwner={setOwner}
+                        isAskedFirst={askWhose.preset === null}
+                        isForOthers={askWhose.isForOthers ?? false}
+                      >
                         {detail}
                       </ConnectOwnerProvider>
                     ) : (

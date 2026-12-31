@@ -34,9 +34,9 @@ export function useTeamConnections({ orgID, teamID, experts }: Args) {
     serviceName(a).localeCompare(serviceName(b)),
   );
 
-  /** The names of the experts that use it; null while that isn't known. */
+  /** The names of the experts that use it; null while they are read. */
   function usersOf(connection: SharedCredentialMeta) {
-    if (used.some((query) => !query.data)) return null;
+    if (used.some((query) => !query.data && !query.isError)) return null;
     return experts
       .filter((_, index) =>
         used[index].data?.connections.some(({ id }) => id === connection.id),
@@ -48,6 +48,10 @@ export function useTeamConnections({ orgID, teamID, experts }: Args) {
     ofTeam: connections.filter(({ team_id }) => team_id === teamID),
     ofOrg: connections.filter(({ owner_type }) => owner_type === "ORG"),
     usersOf,
+    /** The names of the experts whose own connections couldn't be read. */
+    unknownUsers: experts
+      .filter((_, index) => used[index].isError && !used[index].data)
+      .map((expert) => expert.name),
     isLoading,
     isError: isError && !data,
     refetch: () => {

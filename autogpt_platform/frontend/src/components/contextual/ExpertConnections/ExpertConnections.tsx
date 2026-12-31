@@ -205,9 +205,9 @@ export function ExpertConnections(props: Props) {
         open={choice.isConnecting}
         onOpenChange={choice.setIsConnecting}
         initialProviderId={choice.wantedProvider}
-        askWhose={{ orgID, preset: asOwner }}
-        onGiven={(connection, owner) =>
-          void choice.handleConnected(connection, owner)
+        askWhose={{ orgID, preset: asOwner, isForOthers: true }}
+        onGiven={(credential, owner) =>
+          void choice.handleConnected(credential, owner)
         }
       />
     </div>

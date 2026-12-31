@@ -7,6 +7,7 @@ import {
   giveTeamExpertConnection,
   takeTeamExpertConnection,
 } from "@/app/api/__generated__/endpoints/experts/experts";
+import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -87,25 +88,25 @@ export function useExpertConnections({ orgID, team, expert }: Args) {
 
   // Connected from here, so it is for this expert too.
   async function handleConnected(
-    connection: SharedCredentialMeta,
+    credential: CredentialsMetaResponse,
     owner: ConnectOwner,
   ) {
     const isWithinReach =
       owner.kind === "organization" ||
       (owner.kind === "team" && owner.id === team.id);
     if (!isWithinReach) {
-      sayGiven(connection, owner);
+      sayGiven(credential, owner);
       return;
     }
     try {
-      await change(connection.id, true);
+      await change(credential.id, true);
       toast({
-        title: whatItHas(connection, owner),
+        title: whatItHas(credential, owner),
         description: `${expert.name} can use it.`,
         variant: "success",
       });
     } catch (error) {
-      sayGiven(connection, owner);
+      sayGiven(credential, owner);
       noteFailure(error);
     }
   }
