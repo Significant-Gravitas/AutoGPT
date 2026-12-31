@@ -111,7 +111,11 @@ function holdOwnList(read: () => unknown[]) {
       return HttpResponse.json(read());
     }),
   );
-  return { answer: () => answer() };
+  return {
+    answer: () => answer(),
+    /** Long enough after it for a form that went on to ask the server. */
+    settled: () => new Promise((resolve) => setTimeout(resolve, 1500)),
+  };
 }
 
 function openAnotherOrganization() {
@@ -337,6 +341,7 @@ describe("From pressing Connect to the team having it", () => {
       } finally {
         list.answer();
       }
+      if (organizations.length === 0) await list.settled();
       await waitFor(() => expect(madeIn).toEqual(organizations));
       if (organizations.length > 0)
         await waitFor(() =>

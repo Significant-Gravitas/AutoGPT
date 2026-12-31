@@ -190,6 +190,7 @@ export function useOAuthConnect({
       abortRef.current = null;
 
       await readyToMake();
+      if (isUnmountedRef.current) return;
       const exchanged = await postV1ExchangeOauthCodeForTokens(
         provider,
         {

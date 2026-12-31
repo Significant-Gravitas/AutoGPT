@@ -47,7 +47,7 @@ export function useMadeHere({ orgID, isOpen }: Args) {
 
 type Own = Pick<CredentialsMetaResponse, "id" | "provider">;
 
-// `made_new` left out means false.
+// `made_new` left out: the server didn't say, so it can't be told.
 type Connected = Own & Pick<ConnectedResponse, "made_new">;
 
 /** Whether it is on the person's own list. Null when that can't be read. */

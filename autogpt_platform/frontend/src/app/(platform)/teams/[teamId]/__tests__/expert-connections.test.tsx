@@ -155,7 +155,7 @@ describe("What a team's expert can use", () => {
         name: /Needs Google\. Nadia or Lee can connect it\.$/,
       }),
     ).toBeDefined();
-    const sheet = await openSheet(/Needs Google/, "What Quinn can use");
+    const sheet = await openSheet(/Needs Google\. /, "What Quinn can use");
     expect(
       sheet.getByText(
         "Quinn works with Design's and Acme's connections, never with yours.",
@@ -184,7 +184,7 @@ describe("What a team's expert can use", () => {
 
   it("says who waits, and switches one connection at a time", async () => {
     const switched = openTab();
-    const sheet = await openSheet(/Needs Google/, "What can Quinn use?");
+    const sheet = await openSheet(/Needs Google$/, "What can Quinn use?");
     expect(
       within(await sheet.findByRole("region", { name: "Google" })).getByText(
         "Design has none. Invoice chaser and Month-end pack wait for it.",
@@ -206,12 +206,14 @@ describe("What a team's expert can use", () => {
         [STRIPE.id, "off"],
       ]),
     );
+    // As the server has it by now, not only as it was pressed.
+    await waitFor(() => expect(stripe).toHaveProperty("disabled", false));
     expect(stripe.getAttribute("aria-checked")).toBe("false");
     // The switch says it; no message does.
     expect(toastSpy).not.toHaveBeenCalled();
     // Its workflow needs Stripe, which is there to be switched on again.
     expect(
-      within(sheet.getByRole("listitem", { name: "Stripe" })).getByText(
+      await within(sheet.getByRole("listitem", { name: "Stripe" })).findByText(
         "Quinn needs it",
       ),
     ).toBeDefined();
@@ -223,7 +225,7 @@ describe("What a team's expert can use", () => {
     openTab({
       routines: { "Weekly invoices": [STRIPE.id], "Monday notes": [] },
     });
-    const sheet = await openSheet(/Needs Google/, "What can Quinn use?");
+    const sheet = await openSheet(/Needs Google$/, "What can Quinn use?");
     expect(
       await sheet.findByText(
         "Turning one off changes Quinn only, routines included. Design keeps the connection. A routine doesn't get it back when it is turned on again.",
@@ -323,7 +325,7 @@ describe("What a team's expert can use", () => {
         () => HttpResponse.json({ detail: "Down" }, { status: 400 }),
       ),
     );
-    const sheet = await openSheet(/Needs Google/, "What can Quinn use?");
+    const sheet = await openSheet(/Needs Google$/, "What can Quinn use?");
     const slack = await sheet.findByRole("switch", {
       name: /^Quinn can use Slack, /,
     });
@@ -371,7 +373,7 @@ describe("What a team's expert can use", () => {
     });
     servePlanStopped();
     openTab();
-    const sheet = await openSheet(/Needs Google/, "What can Quinn use?");
+    const sheet = await openSheet(/Needs Google$/, "What can Quinn use?");
     const slack = await sheet.findByRole("switch", {
       name: /^Quinn can use Slack, /,
     });
@@ -389,7 +391,7 @@ describe("What a team's expert can use", () => {
   it("only turns off without any plan, too", async () => {
     servePlanStopped("none");
     openTab();
-    const sheet = await openSheet(/Needs Google/, "What can Quinn use?");
+    const sheet = await openSheet(/Needs Google$/, "What can Quinn use?");
     const slack = await sheet.findByRole("switch", {
       name: /^Quinn can use Slack, /,
     });
@@ -441,7 +443,7 @@ describe("What a team's expert can use", () => {
         return HttpResponse.json({ given: true, credential: given });
       }),
     );
-    const sheet = await openSheet(/Needs Hub/i, "What can Quinn use?");
+    const sheet = await openSheet(/Needs HubSpot$/, "What can Quinn use?");
     const missing = within(await sheet.findByRole("region", { name: /^Hub/i }));
     expect(
       missing.getByText("Design has none. Deals digest waits for it."),
@@ -486,6 +488,58 @@ describe("What a team's expert can use", () => {
     await waitFor(() =>
       expect(hubspot.getAttribute("aria-checked")).toBe("true"),
     );
+  });
+
+  it("says that the expert can use it when only the answer to that got lost", async () => {
+    const connecting = connectWhatIsMissing();
+    const path =
+      "*/api/orgs/:orgId/workspaces/:teamId/experts/:expertId/connections";
+    server.use(
+      http.post(path, () => {
+        server.use(
+          http.get(path, () =>
+            HttpResponse.json({
+              permissions: MANAGES,
+              connections: [{ id: "mine-1", provider: "hubspot" }],
+            }),
+          ),
+        );
+        return HttpResponse.json({ detail: "Bad gateway" }, { status: 502 });
+      }),
+    );
+    const { sheet } = await connecting;
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Design has HubSpot",
+          description: "Quinn can use it.",
+        }),
+      ),
+    );
+    expect(sheet.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a switch where it was put when the list can't be read again", async () => {
+    openTab();
+    const sheet = await openSheet(/Needs Google$/, "What can Quinn use?");
+    const slack = await sheet.findByRole("switch", {
+      name: /^Quinn can use Slack, /,
+    });
+    const stripe = sheet.getByRole("switch", {
+      name: /^Quinn can use Stripe, /,
+    });
+    server.use(
+      http.get(
+        "*/api/orgs/:orgId/workspaces/:teamId/experts/:expertId/connections",
+        () => HttpResponse.json({ detail: "Down" }, { status: 400 }),
+      ),
+    );
+    await userEvent.click(slack);
+    await waitFor(() => expect(slack).toHaveProperty("disabled", false));
+    expect(slack.getAttribute("aria-checked")).toBe("true");
+    await userEvent.click(stripe);
+    await waitFor(() => expect(stripe).toHaveProperty("disabled", false));
+    expect(stripe.getAttribute("aria-checked")).toBe("false");
   });
 
   it("says that the team has it when the expert couldn't be given it", async () => {
@@ -536,7 +590,7 @@ describe("What a team's expert can use", () => {
         () => HttpResponse.json({ detail: "Down" }, { status: 400 }),
       ),
     );
-    const sheet = await openSheet(/Needs Google/, "What can Quinn use?");
+    const sheet = await openSheet(/Needs Google$/, "What can Quinn use?");
     expect((await sheet.findByRole("alert")).textContent).toContain(
       "Couldn't load what Quinn can use.",
     );

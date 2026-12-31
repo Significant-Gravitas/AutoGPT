@@ -62,9 +62,10 @@ export function useTeamExpertsTab({ orgID, team }: Args) {
         needed: neededProviders(expert),
         connected: connected.map(({ provider }) => provider),
         adminNames: admins.map(firstName),
-        canChoose: permissions?.can_manage ?? false,
-        // Until it is known what there is, nobody is told whom to ask.
-        canConnect: canConnect || !areConnectionsKnown,
+        // Until it is known what there is and who can help, nobody is told whom
+        // to ask.
+        canChoose: permissions?.can_manage !== false || !members,
+        canConnect: canConnect || !members || !areConnectionsKnown,
       }),
     opened: experts?.find((expert) => expert.id === openedID) ?? null,
     openings,

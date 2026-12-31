@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import {
+  getListTeamExpertConnectionsQueryKey,
   giveTeamExpertConnection,
   listTeamExpertConnections,
   takeTeamExpertConnection,
@@ -34,6 +35,16 @@ function wasRefused(error: unknown) {
   return error instanceof ApiError && error.status >= 400 && error.status < 500;
 }
 
+type UsedList = Awaited<ReturnType<typeof listTeamExpertConnections>>;
+
+function without(list: UsedList, connectionID: string): UsedList {
+  if (list.status !== 200) return list;
+  const connections = list.data.connections.filter(
+    ({ id }) => id !== connectionID,
+  );
+  return { ...list, data: { ...list.data, connections } };
+}
+
 interface Args {
   orgID: string;
   team: TeamResponse;
@@ -44,6 +55,12 @@ interface Args {
 export function useExpertConnections({ orgID, team, expert, canChoose }: Args) {
   const queryClient = useQueryClient();
   const request = getTenantRequestInit(orgID, null);
+  // What is known to be saved is kept, also when reading it again fails.
+  const usedKey = getListTeamExpertConnectionsQueryKey(
+    orgID,
+    team.id,
+    expert.id,
+  );
   const connections = useTeamConnections({
     orgID,
     teamID: team.id,
@@ -63,22 +80,29 @@ export function useExpertConnections({ orgID, team, expert, canChoose }: Args) {
   const all = [...connections.ofTeam, ...connections.ofOrg];
 
   async function change(connectionID: string, isOn: boolean) {
-    await (isOn
-      ? giveTeamExpertConnection(
-          orgID,
-          team.id,
-          expert.id,
-          { credential_id: connectionID },
-          request,
-        )
-      : takeTeamExpertConnection(
-          orgID,
-          team.id,
-          expert.id,
-          connectionID,
-          request,
-        ));
-    await refreshTeamExperts(queryClient);
+    if (isOn) {
+      const list = await giveTeamExpertConnection(
+        orgID,
+        team.id,
+        expert.id,
+        { credential_id: connectionID },
+        request,
+      );
+      queryClient.setQueryData(usedKey, list);
+    } else {
+      await takeTeamExpertConnection(
+        orgID,
+        team.id,
+        expert.id,
+        connectionID,
+        request,
+      );
+      queryClient.setQueryData<UsedList>(
+        usedKey,
+        (list) => list && without(list, connectionID),
+      );
+    }
+    void refreshTeamExperts(queryClient);
   }
 
   // The server may have done it although its answer got lost. Null when that
@@ -91,7 +115,8 @@ export function useExpertConnections({ orgID, team, expert, canChoose }: Args) {
         expert.id,
         request,
       );
-      await refreshTeamExperts(queryClient);
+      queryClient.setQueryData(usedKey, response);
+      void refreshTeamExperts(queryClient);
       return response.status === 200
         ? response.data.connections.some(({ id }) => id === connectionID)
         : null;
@@ -140,15 +165,20 @@ export function useExpertConnections({ orgID, team, expert, canChoose }: Args) {
     setFailure(null);
     try {
       await change(credential.id, true);
-      toast({
-        title: whatItHas(credential, owner),
-        description: `${expert.name} can use it.`,
-        variant: "success",
-      });
     } catch (error) {
-      sayGiven(credential, owner);
-      noteFailure(error);
+      const isOnNow = wasRefused(error) ? false : await readIsOn(credential.id);
+      if (!isOnNow) {
+        sayGiven(credential, owner);
+        if (isOnNow === null) setFailure(CANT_TELL);
+        else noteFailure(error);
+        return;
+      }
     }
+    toast({
+      title: whatItHas(credential, owner),
+      description: `${expert.name} can use it.`,
+      variant: "success",
+    });
   }
 
   function isUsedByID(connectionID: string) {

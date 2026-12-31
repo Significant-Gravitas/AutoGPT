@@ -67,7 +67,10 @@ export function UsesAndNeeds({
           </Text>
         </span>
       ) : (
-        arrow
+        <>
+          <span className="sr-only">{title}</span>
+          {arrow}
+        </>
       )}
     </button>
   );

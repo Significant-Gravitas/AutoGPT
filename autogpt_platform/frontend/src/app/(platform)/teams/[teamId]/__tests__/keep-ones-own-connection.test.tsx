@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getGetV1ListProvidersMockHandler } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
 import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { openOAuthPopup } from "@/lib/oauth-popup";
 import { server } from "@/mocks/mock-server";
 import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 
@@ -327,36 +328,60 @@ describe("Connecting for a team with a sign-in", () => {
     },
   );
 
-  it("waits for what the person had before the sign-in is made a connection", async () => {
+  // The person comes back from the service while their own list isn't there yet.
+  async function comeBackBeforeTheList() {
     const other = account("made-here", "google", "design@acme.test");
-    const { given, ownIDs } = serveSignIn([], other, [other]);
+    const { given } = serveSignIn([], other, [other]);
     let list = () => {};
     const listed = new Promise<void>((resolve) => {
       list = resolve;
     });
+    let isMade = false;
     server.use(
       http.get("*/api/integrations/credentials", async () => {
         await listed;
-        return HttpResponse.json(ownIDs().length > 0 ? [other] : []);
+        return HttpResponse.json(isMade ? [other] : []);
+      }),
+      http.post("*/api/integrations/:provider/callback", () => {
+        isMade = true;
+        return HttpResponse.json({ ...other, made_new: true });
       }),
     );
+    const popup = vi.mocked(openOAuthPopup);
+    popup.mockClear();
+    const dialog = await openService("google", /^Google/);
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Sign in for Design" }),
+    );
+    await waitFor(() => expect(popup).toHaveBeenCalled());
+    await signedIn.now;
+    await aMoment();
+    return { given, list: () => list(), isMade: () => isMade };
+  }
+
+  const aMoment = () => new Promise((resolve) => setTimeout(resolve, 200));
+
+  it("waits for what the person had before the sign-in is made a connection", async () => {
+    const { given, list, isMade } = await comeBackBeforeTheList();
     try {
-      const dialog = await openService("google", /^Google/);
-      await userEvent.click(
-        await dialog.findByRole("button", { name: "Sign in for Design" }),
-      );
-      await waitFor(() =>
-        expect(
-          dialog
-            .getByRole("button", { name: "Change" })
-            .hasAttribute("disabled"),
-        ).toBe(true),
-      );
-      expect(ownIDs()).toEqual([]);
+      expect(isMade()).toBe(false);
     } finally {
       list();
     }
     await waitFor(() => expect(given).toEqual(["made-here"]));
+  });
+
+  it("makes nothing of a sign-in once the dialog was closed", async () => {
+    const { given, list, isMade } = await comeBackBeforeTheList();
+    try {
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    } finally {
+      list();
+    }
+    await aMoment();
+    expect(isMade()).toBe(false);
+    expect(given).toEqual([]);
   });
 
   it.each([
