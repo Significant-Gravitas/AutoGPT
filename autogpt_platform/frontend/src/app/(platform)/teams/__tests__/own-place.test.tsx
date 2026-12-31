@@ -549,7 +549,12 @@ describe("A team's address in your own place", () => {
     inOwnPlace({ organizations: [ACME] });
     teamIsIn(ACME.id);
     window.history.replaceState(null, "", `/teams/${DESIGN.id}?tab=members`);
-    render(<TeamPlacePage />);
+    render(
+      <>
+        <TeamPlacePage />
+        <Toaster />
+      </>,
+    );
 
     await userEvent.click(
       await screen.findByRole("button", {
@@ -561,6 +566,8 @@ describe("A team's address in your own place", () => {
     );
     // The page stays, so nothing waits for another one to open.
     expect(useOrgTeamStore.getState().leavingPath).toBeNull();
+    arrive();
+    expect(await screen.findByText("You're in Acme now")).toBeDefined();
   });
 
   it("keeps long names off the button", async () => {

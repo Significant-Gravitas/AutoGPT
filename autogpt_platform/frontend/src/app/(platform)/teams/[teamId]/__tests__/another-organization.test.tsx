@@ -3,12 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
+import { getGetV2ListWorkspacesQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { render, screen } from "@/tests/integrations/test-utils";
+import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL, ORG_ID, openCompany } from "../../__tests__/fixtures";
 import TeamPlacePage from "../page";
@@ -102,7 +104,12 @@ test("a team of another organization says where it is, and opens there on the sa
   route.search = "tab=members";
   inAcme();
   northwindLists(() => HttpResponse.json([MARKETING]));
-  render(<TeamPlacePage />);
+  render(
+    <>
+      <TeamPlacePage />
+      <Toaster />
+    </>,
+  );
 
   expect(
     await screen.findByRole("heading", {
@@ -124,6 +131,42 @@ test("a team of another organization says where it is, and opens there on the sa
     "/teams/team-marketing?tab=members",
   );
   expect(useOrgTeamStore.getState().activeOrgID).toBe(NORTHWIND);
+  // What the provider does once it is open.
+  act(() => useOrgTeamStore.setState({ isLoaded: true }));
+  expect(await screen.findByText("You're in Northwind now")).toBeDefined();
+});
+
+test("somebody added to the team since the list was read is told where it is, and never that it isn't available", async () => {
+  inAcme();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+  });
+  queryClient.setQueryData(getGetV2ListWorkspacesQueryKey(NORTHWIND), {
+    status: 200,
+    data: [{ ...GENERAL, org_id: NORTHWIND }],
+    headers: new Headers(),
+  });
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  northwindLists(() => HttpResponse.json([MARKETING]));
+  server.use(
+    http.get(`*/api/orgs/${NORTHWIND}/workspaces`, async () => {
+      asked.push("Northwind again");
+      await held;
+      return HttpResponse.json([MARKETING]);
+    }),
+  );
+  render(<TeamPlacePage />, { queryClient });
+
+  await waitFor(() => expect(asked).toContain("Northwind again"));
+  expect(screen.queryByText(NOT_AVAILABLE)).toBeNull();
+  answer();
+
+  expect(
+    await screen.findByRole("heading", {
+      name: "Marketing is a team in Northwind",
+    }),
+  ).toBeDefined();
 });
 
 // A private team they aren't in is in no list, whoever's it is.

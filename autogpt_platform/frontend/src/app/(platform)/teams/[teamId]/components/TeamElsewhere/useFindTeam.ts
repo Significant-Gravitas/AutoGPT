@@ -21,6 +21,8 @@ export function useFindTeam(teamID: string) {
         request: getTenantRequestInit(id, null),
         query: {
           select: okData,
+          // They may have been added to the team since the list was read.
+          staleTime: 0,
           // One they are no longer in answers the same every time.
           retry: (failures, error) => !isTeamNotThere(error) && failures < 1,
         },
@@ -41,7 +43,9 @@ export function useFindTeam(teamID: string) {
   return {
     found: team ? { team, org: others[index] } : null,
     isLooking:
-      !team && (isAskingAgain || answers.some(({ isLoading }) => isLoading)),
+      !team &&
+      (isAskingAgain ||
+        answers.some(({ isFetchedAfterMount }) => !isFetchedAfterMount)),
     // The team may be in one that couldn't answer.
     hasFailed: !team && failed.length > 0,
     retry: () => failed.forEach(({ refetch }) => void refetch()),
