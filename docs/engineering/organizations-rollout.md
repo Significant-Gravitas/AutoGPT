@@ -88,7 +88,7 @@ the account since, and turns off the team organizations they own that got it
 through the account and have no plan (one switched on by itself stays on), so nobody can create or use an organization that has no plan. Applying or canceling deletes the row, so a setup applies once and no
 address is kept after it. The applying code locks the account, then the row
 (`backend/data/org_customer_setup.py`), then the organization's plan, which
-Setting a plan by hand locks too: one set meanwhile stays, and the setup waits.
+setting a plan by hand locks too: one set meanwhile stays, and the setup waits.
 
 - **Proof of the address.** A setup applies only to the address an account
   signs in with and has proved is its own, the rule for an invitation that makes
@@ -159,19 +159,21 @@ Setting a plan by hand locks too: one set meanwhile stays, and the setup waits.
 For an account that needs something else, such as access without a plan or a
 change to a running plan:
 
-1. Turn organizations on for the buyer's account on **Admin → Organization
-   Access**, with a note such as the invoice. Only an account with its own grant
-   (or the installation override forced on, or the PostHog flag for that account)
-   can create a team organization or convert its personal one. Access inherited
-   through someone else's organization lets an invitee join, not start one;
+1. Turn organizations on for the buyer's account on **Admin → Team customers**,
+   under **No plan → Turn on without a plan**, with a reason such as the invoice.
+   Only an account with its own grant (or the installation override forced on, or
+   the PostHog flag for that account) can create a team organization or convert
+   its personal one. Access inherited through someone else's organization lets an
+   invitee join, not start one;
    `GET /api/orgs/default` says which with `can_create_organization`.
 2. The buyer creates the team organization.
-3. Find it with `GET /api/admin/org-plans/orgs?email=<buyer>` and set its plan with
-   `PUT /api/admin/org-plans/orgs/{org_id}`: `tier` (BASIC, PRO, MAX, BUSINESS or
-   ENTERPRISE), `seats`, `ends_at` (optional), `status` (`active` or `canceled`)
-   and a `note`.
-4. Add the credits the invoice bought with
-   `POST /api/admin/org-plans/orgs/{org_id}/credits` (`amount`, `reference`,
+3. Find it on the same page, under **Find a customer**
+   (`GET /api/admin/org-plans/orgs?email=<buyer>`), and set its plan in its record
+   with **More → Set only a plan…** (`PUT /api/admin/org-plans/orgs/{org_id}`):
+   `tier` (BASIC, PRO, MAX, BUSINESS or ENTERPRISE), `seats`, `ends_at`
+   (optional), `status` (`active` or `canceled`) and a `note`.
+4. Add the credits the invoice bought with **Add credits** in the record
+   (`POST /api/admin/org-plans/orgs/{org_id}/credits`: `amount`, `reference`,
    `note`). The reference, such as the invoice number, makes it safe to repeat:
    sending the same reference again adds nothing and answers `granted: false`.
    Runs in the organization spend its wallet, not the members' own.

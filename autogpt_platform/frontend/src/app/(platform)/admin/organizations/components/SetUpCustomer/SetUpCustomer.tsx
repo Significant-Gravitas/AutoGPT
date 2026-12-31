@@ -64,7 +64,7 @@ export function SetUpCustomer({
           state={getState("buyer")}
           summary={describeBuyer(
             check.checked ?? "",
-            check.account,
+            customer.account,
             customer.serverAccount,
           )}
           disabled={customer.isSending}
