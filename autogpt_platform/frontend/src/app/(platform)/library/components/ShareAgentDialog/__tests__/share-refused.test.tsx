@@ -438,7 +438,7 @@ describe("a workflow nobody can share", () => {
       await saysEveryoneHasIt();
       expect(screen.queryByText(/No longer has this workflow/)).toBeNull();
       expect(screen.getByRole("alert").textContent).toBe(
-        "We couldn't change who has this. Only an owner or admin of Acme can.",
+        "We couldn't change who has this. Only Acme's owner and admins can.",
       );
       expect(acme.stops).toEqual(["grant-sales"]);
     });
@@ -522,7 +522,7 @@ describe("a workflow nobody can share", () => {
 
       expect(
         await screen.findByText(
-          "This workflow can't be shared. It may have been deleted.",
+          "This workflow can't be shared. It may have been deleted or taken off the Marketplace.",
         ),
       ).toBeDefined();
       expect(screen.queryByText("From the Marketplace")).toBeNull();

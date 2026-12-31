@@ -9,6 +9,7 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   activeOrganizationName,
   cannotShareCopy,
+  organizationPossessive,
   shareRows,
   sortForSharing,
   teamsWithoutIt,
@@ -76,8 +77,8 @@ export function ShareBox({ agent, orgId }: Props) {
         />
         {!view.canSeeShares && failure ? (
           <Text variant="small" tone="error-strong" role="alert">
-            We couldn&apos;t change who has this. Only an owner or admin of{" "}
-            {organizationName} can.
+            We couldn&apos;t change who has this. Only{" "}
+            {organizationPossessive(organizationName)} owner and admins can.
           </Text>
         ) : null}
         {hasRows ? (
@@ -100,7 +101,8 @@ export function ShareBox({ agent, orgId }: Props) {
   if (view.kind === "gone") {
     return (
       <PlainNote>
-        This workflow can&apos;t be shared. It may have been deleted.
+        This workflow can&apos;t be shared. It may have been deleted or taken
+        off the Marketplace.
       </PlainNote>
     );
   }
