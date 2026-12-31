@@ -70,6 +70,8 @@ interface OrgTeamState {
   // The personal organization is missed by a screen that lists places, so the
   // provider asks the server for it, once however often it is missed.
   missesPersonalOrg: boolean;
+  // The server was asked for it and couldn't say, until it is asked again.
+  personalOrgFailed: boolean;
   // The organization the person just lost while it was open, until they have
   // been told.
   lostOrg: { name: string; isDeleted: boolean } | null;
@@ -179,6 +181,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   personalOrgID: null,
   awaitingPersonalOrg: false,
   missesPersonalOrg: false,
+  personalOrgFailed: false,
   lostOrg: null,
 
   setActiveOrg(orgID: string, leavingPath: string | null = null) {
@@ -245,6 +248,8 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   retryLookup() {
     set((state) => ({
       lookupRetries: state.lookupRetries + 1,
+      missesPersonalOrg: state.missesPersonalOrg || state.personalOrgFailed,
+      personalOrgFailed: false,
       isLoaded: state.activeOrgID !== null && state.isLoaded,
     }));
   },
@@ -307,7 +312,11 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   },
 
   setPersonalOrgID(orgID: string) {
-    const named = { personalOrgID: orgID, missesPersonalOrg: false };
+    const named = {
+      personalOrgID: orgID,
+      missesPersonalOrg: false,
+      personalOrgFailed: false,
+    };
     if (!get().awaitingPersonalOrg) {
       set(named);
       return;
@@ -317,11 +326,17 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   },
 
   missPersonalOrg() {
-    if (get().personalOrgID === null) set({ missesPersonalOrg: true });
+    if (get().personalOrgID === null) {
+      set({ missesPersonalOrg: true, personalOrgFailed: false });
+    }
   },
 
   stopAwaitingPersonalOrg() {
-    set({ awaitingPersonalOrg: false, missesPersonalOrg: false });
+    set({
+      awaitingPersonalOrg: false,
+      missesPersonalOrg: false,
+      personalOrgFailed: true,
+    });
   },
 
   // Signing out isn't a switch: switchCount stays, so the subtrees keyed on it
@@ -343,6 +358,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       personalOrgID: null,
       awaitingPersonalOrg: false,
       missesPersonalOrg: false,
+      personalOrgFailed: false,
       lostOrg: null,
     });
   },

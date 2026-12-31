@@ -154,8 +154,9 @@ describe("All teams outside a company", () => {
     expect(asked).toHaveLength(0);
   });
 
-  it("is not found in a personal organization", () => {
+  it("is not found in somebody else's personal organization", () => {
     openCompany(true);
+    useOrgTeamStore.setState({ personalOrgID: "org-own" });
     const asked = listTeams(() => [GENERAL]);
 
     expect(() => render(<AllTeamsPage />)).toThrow("NEXT_NOT_FOUND");
