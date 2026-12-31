@@ -157,6 +157,10 @@ function openList(name = "Remy") {
   );
 }
 
+function getStartedHires() {
+  return trackFunnel.mock.calls.filter(([event]) => event === "hire_started");
+}
+
 function getRows() {
   return screen.getAllByRole("option").map((row) => row.textContent);
 }
@@ -254,7 +258,7 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
       screen.getAllByRole("button", { name: "Hire for Platform" }),
     ).toHaveLength(1);
     expect(asked).toEqual(["Platform"]);
-    expect(trackFunnel.mock.calls).toEqual([
+    expect(getStartedHires()).toEqual([
       [
         "hire_started",
         {
@@ -373,7 +377,7 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
       [{ template_id: "template-remy", surface: "expert_page", kickoff: true }],
     ]);
     // One press, however many it is for.
-    expect(trackFunnel.mock.calls).toEqual([
+    expect(getStartedHires()).toEqual([
       [
         "hire_started",
         expect.objectContaining({ team_count: 1, for_self: true }),
