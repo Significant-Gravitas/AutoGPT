@@ -144,7 +144,12 @@ async def get_chat_transports(user_id: str) -> list[ChatTransportResponse]:
         ChatTransportResponse(
             auth_provider="xai",
             credential_id=credentials.id,
-            label="Grok",
+            # With more than one key, the name says which one xAI bills.
+            label=(
+                f"Grok ({credentials.title})"
+                if len(xai) > 1 and credentials.title
+                else "Grok"
+            ),
             available=True,
             default=False,
         )
@@ -289,7 +294,12 @@ def _automatic_default(
     ]
     if len(codex) == 1:
         return codex[0]
-    return user_connections[0] if len(user_connections) == 1 else None
+    # An xAI key is often saved for workflows, so it only becomes the default
+    # when it is the one connection there is.
+    others = [
+        transport for transport in user_connections if transport.auth_provider != "xai"
+    ] or user_connections
+    return others[0] if len(others) == 1 else None
 
 
 def _find_transport(

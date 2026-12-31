@@ -101,7 +101,6 @@ from backend.copilot.turn_tracing import (
     turn_transaction,
 )
 from backend.copilot.unwatched_run import UnwatchedRun, running_unwatched
-from backend.copilot.xai import is_usable_xai_credential
 from backend.data.acting_for import acting_for, set_acting_for
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
@@ -1293,8 +1292,8 @@ class CoPilotProcessor:
                     )
                 except Exception as error:
                     raise RuntimeError("xai_credential_unavailable") from error
-                if not is_usable_xai_credential(xai_key):
-                    raise RuntimeError("xai_credential_not_found")
+                # A deleted or expired key arrives as None or unusable: the
+                # engine says so in words and calls no model.
                 stream_fn = functools.partial(
                     stream_chat_completion_baseline, xai_credentials=xai_key
                 )

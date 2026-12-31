@@ -12,7 +12,7 @@ import logging
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType, SimpleNamespace
@@ -3523,9 +3523,7 @@ def _xai_session() -> ChatSession:
     return session
 
 
-async def _run_xai_turn(
-    credentials, refused_with: str | None = None
-) -> tuple[MagicMock, MagicMock]:
+async def _run_xai_turn(credentials) -> tuple[MagicMock, MagicMock]:
     """Run one xAI turn; returns the two engines."""
     manager = MagicMock()
     manager.get = AsyncMock(return_value=credentials)
@@ -3566,14 +3564,9 @@ async def _run_xai_turn(
             new=AsyncMock(),
         ),
     ):
-        with (
-            pytest.raises(RuntimeError, match=refused_with)
-            if refused_with
-            else nullcontext()
-        ):
-            await CoPilotProcessor()._execute_async(
-                _xai_entry(), threading.Event(), MagicMock(), _make_log()
-            )
+        await CoPilotProcessor()._execute_async(
+            _xai_entry(), threading.Event(), MagicMock(), _make_log()
+        )
 
     manager.get.assert_awaited_once_with("user-1", "cred-xai")
     # A lease would hold up every other chat and run on the same key.
@@ -3595,14 +3588,9 @@ async def test_xai_route_reads_the_users_key_and_runs_the_baseline_engine():
 
 
 @pytest.mark.asyncio
-async def test_xai_route_refuses_another_providers_key():
-    other = APIKeyCredentials(
-        id="cred-xai", provider="openai", api_key=SecretStr("sk"), title="k"
-    )
+async def test_xai_route_leaves_a_deleted_key_to_the_engine_to_report():
+    """The engine says it in words and calls no model (see xai_route_test)."""
+    baseline_stream, sdk_stream = await _run_xai_turn(None)
 
-    baseline_stream, sdk_stream = await _run_xai_turn(
-        other, refused_with="xai_credential_not_found"
-    )
-
-    baseline_stream.assert_not_called()
+    assert baseline_stream.call_args.kwargs["xai_credentials"] is None
     sdk_stream.assert_not_called()

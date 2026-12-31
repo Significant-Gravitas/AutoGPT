@@ -374,3 +374,10 @@ class TestCodexFailuresSpeakToThePerson:
         )
         assert failure is not None
         assert failure.message == "boom"
+
+
+def test_an_xai_429_is_requests_arriving_too_fast_not_a_spent_quota() -> None:
+    failure = classify(_api_error(RateLimitError, 429), auth_provider="xai")
+
+    assert failure is not None
+    assert failure.kind == ProviderFailureKind.TRANSIENT

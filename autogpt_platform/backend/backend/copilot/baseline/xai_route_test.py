@@ -9,7 +9,14 @@ import asyncio
 from collections.abc import AsyncIterator, Iterator
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
+from openai import (
+    APIStatusError,
+    BadRequestError,
+    PermissionDeniedError,
+    RateLimitError,
+)
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletionChunk
 from openai.types.chat.chat_completion_chunk import Choice, ChoiceDelta
@@ -171,3 +178,20 @@ async def test_without_a_key_the_turn_stops_before_any_model_is_called(
     assert error.code == "xai_credential_required"
     turn_io["call"].assert_not_awaited()
     turn_io["platform_client"].assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "cls, status, body, said",
+    [
+        (BadRequestError, 400, "Incorrect API key provided", "rejected your API key"),
+        (PermissionDeniedError, 403, "blocked", "isn't permitted"),
+        (RateLimitError, 429, "slow down", "rate limiting your API key"),
+    ],
+)
+def test_an_xai_refusal_is_said_in_words(
+    cls: type[APIStatusError], status: int, body: str, said: str
+) -> None:
+    request = httpx.Request("POST", "https://api.grok.com/v1/chat/completions")
+    error = cls("boom", response=httpx.Response(status, request=request), body=body)
+
+    assert said in service._humanize_baseline_error(error, "xai")

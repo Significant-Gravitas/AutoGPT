@@ -638,3 +638,30 @@ async def test_a_saved_xai_default_reaches_unattended_chats() -> None:
     route = await transports.resolve_default_chat_route(USER_ID)
 
     assert route == ("xai", "cred-xai")
+
+
+@pytest.mark.asyncio
+async def test_an_xai_key_leaves_the_self_host_default_where_it_was(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """A key saved for workflows must not leave new chats with nothing picked."""
+    _self_hosted_without_deployment(mocker)
+    _store(_microsoft_credentials(), _xai_key())
+
+    assert _default_of(await get_chat_transports(USER_ID)) == (
+        "microsoft_365_copilot",
+        _microsoft_credentials().id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_two_xai_keys_are_told_apart_by_their_names() -> None:
+    """The person picks which key xAI bills, so each one has to be nameable."""
+    _store(_xai_key(), _xai_key("cred-other").model_copy(update={"title": "Team"}))
+
+    offered = await get_chat_transports(USER_ID)
+
+    assert [t.label for t in offered if t.auth_provider == "xai"] == [
+        "Grok (My xAI key)",
+        "Grok (Team)",
+    ]

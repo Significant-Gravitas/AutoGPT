@@ -7,7 +7,13 @@ for the model, and nothing here may fall back to a model the platform pays for.
 
 from typing import TypeGuard
 
-from openai import AsyncOpenAI
+from openai import (
+    AsyncOpenAI,
+    AuthenticationError,
+    BadRequestError,
+    PermissionDeniedError,
+    RateLimitError,
+)
 
 from backend.copilot.config import CopilotLLMModel
 from backend.data.model import APIKeyCredentials, Credentials
@@ -28,6 +34,31 @@ def is_usable_xai_credential(
         and credentials.provider == ProviderName.XAI
         and not credentials.is_expired()
     )
+
+
+def xai_refused_key(exc: BaseException) -> bool:
+    """xAI answers a wrong or revoked key with a 400 that says so, not a 401."""
+    return (
+        isinstance(exc, BadRequestError)
+        and "incorrect api key" in str(exc.body).lower()
+    )
+
+
+def xai_error_message(exc: BaseException) -> str | None:
+    """A sentence for the refusals a person can act on."""
+    if xai_refused_key(exc) or isinstance(exc, AuthenticationError):
+        return (
+            "xAI rejected your API key. Connect a new one, or switch this "
+            "chat's connection."
+        )
+    if isinstance(exc, PermissionDeniedError):
+        return (
+            "xAI refused the request: your API key or team isn't permitted to "
+            "make it, or is blocked. Check it in the xAI console."
+        )
+    if isinstance(exc, RateLimitError):
+        return "xAI is rate limiting your API key. Wait a moment and try again."
+    return None
 
 
 def xai_client(credentials: APIKeyCredentials) -> AsyncOpenAI:

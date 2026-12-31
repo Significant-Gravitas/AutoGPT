@@ -28,7 +28,6 @@ from openai import (
     APIStatusError,
     APITimeoutError,
     AuthenticationError,
-    BadRequestError,
     InternalServerError,
     NotFoundError,
     PermissionDeniedError,
@@ -42,6 +41,7 @@ from backend.copilot.provider_failure_wording import (
     codex_message,
 )
 from backend.copilot.rate_limit import UserPaywalledError
+from backend.copilot.xai import xai_refused_key
 from backend.integrations.codex.http_client import quota_spent, usage_limit_resets_at
 from backend.integrations.codex.transport import (
     CodexCredentialBusyError,
@@ -238,12 +238,15 @@ def _kind_of(
         # that one, and retries the other.
         if auth_provider == "codex" and not quota_spent(exc.response.headers, exc.body):
             return ProviderFailureKind.TRANSIENT
+        # xAI's 429 is only ever requests arriving too fast.
+        if auth_provider == "xai":
+            return ProviderFailureKind.TRANSIENT
         return ProviderFailureKind.USAGE_LIMIT
     if isinstance(exc, NotFoundError):
         return ProviderFailureKind.MODEL_UNAVAILABLE
     if isinstance(exc, (APIConnectionError, APITimeoutError, InternalServerError)):
         return ProviderFailureKind.TRANSIENT
-    if auth_provider == "xai" and _xai_refused_key(exc):
+    if auth_provider == "xai" and xai_refused_key(exc):
         return ProviderFailureKind.INVALID_CREDENTIAL
     if isinstance(exc, APIStatusError):
         # Any other 5xx is worth another attempt; a 4xx we have not named
@@ -251,14 +254,6 @@ def _kind_of(
         # provider's, and must not be dressed up as a provider refusal.
         return ProviderFailureKind.TRANSIENT if exc.status_code >= 500 else None
     return None
-
-
-def _xai_refused_key(exc: BaseException) -> bool:
-    """xAI answers a wrong or revoked key with a 400 that says so, not a 401."""
-    return (
-        isinstance(exc, BadRequestError)
-        and "incorrect api key" in str(exc.body).lower()
-    )
 
 
 def _resets_at(exc: BaseException, auth_provider: str | None = None) -> int | None:

@@ -240,11 +240,16 @@ from backend.copilot.transcript import (
 )
 from backend.copilot.transcript_builder import TranscriptBuilder
 from backend.copilot.turn_ending import note_broke_off
-from backend.copilot.xai import XAI_CHAT_MODELS, is_usable_xai_credential, xai_client
+from backend.copilot.xai import (
+    XAI_CHAT_MODELS,
+    is_usable_xai_credential,
+    xai_client,
+    xai_error_message,
+)
 from backend.data.db_accessors import detached_context
 from backend.data.entitlement_limits import build_budget_ctx
 from backend.data.llm_registry.llm_models import LLMModel
-from backend.data.model import APIKeyCredentials
+from backend.data.model import APIKeyCredentials, Credentials
 from backend.util import json as util_json
 from backend.util.exceptions import NotFoundError
 from backend.util.llm.provider_billing import (
@@ -1899,6 +1904,8 @@ def _humanize_baseline_error(e: Exception, auth_provider: str | None = None) -> 
     operator's LLM backend (Ollama/vLLM/…) isn't running — say so, instead of
     surfacing a bare "Connection error.".
     """
+    if auth_provider == "xai" and (said := xai_error_message(e)):
+        return said
     if (
         isinstance(e, APIConnectionError)
         and auth_provider != "xai"
@@ -2193,7 +2200,7 @@ async def stream_chat_completion_baseline(
     organization_id: str | None = None,
     team_id: str | None = None,
     message_metadata: dict[str, Any] | None = None,
-    xai_credentials: APIKeyCredentials | None = None,
+    xai_credentials: Credentials | None = None,
     **_kwargs: Any,
 ) -> AsyncGenerator[StreamBaseResponse, None]:
     """Baseline LLM with tool calling via OpenAI-compatible API.
@@ -2229,13 +2236,14 @@ async def stream_chat_completion_baseline(
     xai_key: APIKeyCredentials | None = None
     if session.metadata.llm_auth_provider == "xai":
         if not is_usable_xai_credential(xai_credentials):
-            yield StreamError(
-                errorText=(
-                    "This chat runs on your xAI API key, which isn't available. "
-                    "Connect it again, or switch this chat's connection."
-                ),
-                code="xai_credential_required",
+            unavailable = (
+                "This chat runs on your xAI API key, which isn't available. "
+                "Connect it again, or switch this chat's connection."
             )
+            # Saved, so a reloaded chat still says why the turn did not run.
+            if append_error_marker(session, unavailable, retryable=False):
+                await upsert_chat_session(session)
+            yield StreamError(errorText=unavailable, code="xai_credential_required")
             return
         xai_key = xai_credentials
 
