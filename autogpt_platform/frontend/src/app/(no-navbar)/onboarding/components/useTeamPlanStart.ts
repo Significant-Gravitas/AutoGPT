@@ -13,6 +13,7 @@ export function useTeamPlanStart() {
 
   // Having joined, the company's plan may cover them, so this page gives way.
   function handleAnswered() {
+    void setParam(null);
     void queryClient.invalidateQueries({
       queryKey: getGetV2GetPersonalOrganizationContextQueryKey(),
     });

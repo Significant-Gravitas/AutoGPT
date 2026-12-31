@@ -17,7 +17,8 @@ import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations
 import { ANY_INVITATION, INVITATION_PARAM } from "./helpers";
 
 interface Args {
-  /** Leaves the page the sheet is on, which then keeps its address. */
+  /** Leaves the page the sheet is on, which then keeps its address, or closes
+   * the sheet by clearing that. */
   onDone?: () => void;
 }
 
@@ -38,6 +39,10 @@ export function useInvitationSheet({ onDone }: Args) {
     invitations.find(({ id }) => id === param) ??
     (isAnyWanted && invitations.length === 1 ? invitations[0] : null);
   const [isLeaving, setIsLeaving] = useState(false);
+  if (isLeaving && param === null) {
+    setIsLeaving(false);
+    setJoined(null);
+  }
   const isOpen =
     param !== null &&
     (!isLeaving || joined !== null) &&

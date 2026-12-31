@@ -338,7 +338,7 @@ describe("Choose your plan, in the personal organization of someone a company's 
             org_slug: "northwind",
             is_admin: false,
             is_billing_manager: false,
-            expires_at: new Date("2026-12-28T12:00:00Z"),
+            expires_at: new Date("2026-12-29T17:00:00Z"),
             created_at: new Date("2026-12-21T12:00:00Z"),
           },
         ]),
