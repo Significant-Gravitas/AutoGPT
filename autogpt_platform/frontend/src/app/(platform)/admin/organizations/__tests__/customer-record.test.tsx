@@ -303,8 +303,10 @@ describe("A customer's record", () => {
         { tier: "PRO", seats: 14, ends_at: null, status: "active", note: null },
       ]),
     );
-    expect(mockToast).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Acme has the Pro plan now." }),
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Acme has the Pro plan now." }),
+      ),
     );
   });
 
@@ -318,6 +320,66 @@ describe("A customer's record", () => {
       await record.findByText("Couldn't load this customer."),
     ).toBeDefined();
     expect(record.queryByRole("button", { name: "More" })).toBeNull();
+  });
+});
+
+describe("A record that can't be read again after a save", () => {
+  it("doesn't show the plan from before as what it is now, until a read works", async () => {
+    let isDown = false;
+    let plan = acme();
+    savingPlan({ body: acme() });
+    const record = await openAcme();
+    server.use(
+      http.get(ACME, () =>
+        isDown
+          ? HttpResponse.json({}, { status: 500 })
+          : HttpResponse.json(plan),
+      ),
+    );
+    await choose(record, "Cancel this plan…");
+    const dialog = await findDialog("Cancel Acme's plan?");
+    type(dialog, "Type Acme to cancel its plan", "Acme");
+    isDown = true;
+    plan = acme({ status: "canceled", in_effect: false });
+    press(dialog, "Cancel Acme's plan");
+
+    expect(
+      await record.findByText("We couldn't refresh this customer."),
+    ).toBeDefined();
+    expect(record.queryByText("In effect")).toBeNull();
+    for (const name of ["Change plan", "Add credits", "More"]) {
+      expect(record.queryByRole("button", { name })).toBeNull();
+    }
+    expect(facts(record)).toHaveLength(5);
+
+    isDown = false;
+    press(record, "Try again");
+    expect(await record.findByText("Not in effect")).toBeDefined();
+    expect(
+      record.getByRole("button", { name: "Start the plan again" }),
+    ).toBeDefined();
+    expect(record.queryByText("We couldn't refresh this customer.")).toBeNull();
+  });
+
+  it("keeps a dialog that is open, with what isn't known yet", async () => {
+    const record = await openAcme();
+    server.use(
+      http.post(`${ACME}/credits`, answers({ status: 0 }).handler),
+      http.get(ACME, () => HttpResponse.json({}, { status: 500 })),
+    );
+    press(record, "Add credits");
+    const dialog = await findDialog("Add credits to Acme");
+    type(dialog, "Credits ($)", "500");
+    type(dialog, "Invoice", "INV-1050");
+    press(dialog, "Add $500.00 to Acme");
+
+    await dialog.findByText(/^No answer came/);
+    await record.findByText("We couldn't refresh this customer.");
+    expect(dialog.getByLabelText("Invoice")).toHaveProperty(
+      "value",
+      "INV-1050",
+    );
+    expect(dialog.getByRole("button", { name: "Try again" })).toBeDefined();
   });
 });
 
@@ -535,6 +597,63 @@ describe("Adding credits", () => {
     expect(sent[1]).toEqual(sent[0]);
   });
 
+  it("still doesn't know after a refusal that says nothing of the invoice, until an answer does", async () => {
+    const { sent, dialog } = await openAdd(
+      { status: 0 },
+      { status: 401, body: { detail: "Not authenticated" } },
+      { body: { ...GRANT, granted: false } },
+    );
+    press(dialog, "Add $500.00 to Acme");
+    await dialog.findByText(/^No answer came/);
+    press(dialog, "Try again");
+
+    expect(
+      await dialog.findByText(
+        "No answer came, so it isn't known whether the $500.00 was added. Try again finds out: INV-1050 adds its credits once, so nothing is added twice. The last try was refused, which doesn't settle it: Not authenticated",
+      ),
+    ).toBeDefined();
+    for (const label of ["Credits ($)", "Invoice"]) {
+      expect(dialog.getByLabelText(label)).toHaveProperty("disabled", true);
+    }
+    press(dialog, "Try again");
+    expect(await dialog.findByText(/were already added/)).toBeDefined();
+    expect(sent).toEqual([sent[0], sent[0], sent[0]]);
+    expect(dialog.getByLabelText("Invoice")).toHaveProperty("disabled", false);
+  });
+
+  it("knows again once the server says that the invoice's credits are elsewhere", async () => {
+    const { dialog } = await openAdd(
+      { status: 0 },
+      {
+        status: 409,
+        body: {
+          detail:
+            "This payment reference was already used: its credits went to Pinecrest.",
+        },
+      },
+    );
+    press(dialog, "Add $500.00 to Acme");
+    await dialog.findByText(/^No answer came/);
+    press(dialog, "Try again");
+
+    expect(
+      await dialog.findByText(
+        "This invoice was already used: its credits went to Pinecrest.",
+      ),
+    ).toBeDefined();
+    expect(dialog.getByLabelText("Invoice")).toHaveProperty("disabled", false);
+  });
+
+  it("leaves the fields open when the first try is refused", async () => {
+    const { dialog } = await openAdd({
+      status: 401,
+      body: { detail: "Not authenticated" },
+    });
+    press(dialog, "Add $500.00 to Acme");
+    expect(await dialog.findByText("Not authenticated")).toBeDefined();
+    expect(dialog.getByLabelText("Invoice")).toHaveProperty("disabled", false);
+  });
+
   it("shows why the server refuses an invoice", async () => {
     const detail =
       "This payment reference was already used: its credits went to Pinecrest.";
@@ -710,8 +829,46 @@ describe("Taking a setup back", () => {
     setups = [SETUP];
     await takeBack(dialog);
 
-    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description: `Its plan is canceled and organizations are off. ${EMAIL} keeps organizations: another setup is waiting for them. $2,174.40 of credits are still in its balance.`,
+        }),
+      ),
+    );
     expect(steps).toEqual(["plan", "organization"]);
+  });
+
+  it("leaves the account's switch alone when it can't see every waiting setup", async () => {
+    const { steps } = serveSteps(() => status(FROM_SETUP));
+    const dialog = await openTakeBack();
+    await dialog.findByText(/^Turns organizations off for/);
+    let reads = 0;
+    server.use(
+      http.get("*/api/admin/org-customer-setups", () => {
+        reads += 1;
+        // One leaves the list during each pass, so another is on no page.
+        return HttpResponse.json({
+          setups: [{ ...SETUP, email: "sam@globex.test" }],
+          total: 2,
+          page: 1,
+          page_size: 50,
+        });
+      }),
+    );
+    await takeBack(dialog);
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description: expect.stringContaining(
+            `${EMAIL} keeps organizations: another setup may be waiting for them, as the list didn't load.`,
+          ),
+        }),
+      ),
+    );
+    expect(steps).toEqual(["plan", "organization"]);
+    expect(reads).toBeGreaterThan(1);
   });
 
   it.each([
