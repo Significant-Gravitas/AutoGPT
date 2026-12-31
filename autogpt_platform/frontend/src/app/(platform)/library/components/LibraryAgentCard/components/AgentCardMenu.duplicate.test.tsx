@@ -18,6 +18,8 @@ import {
 } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { ShareServer } from "../../ShareAgentDialog/__tests__/share-place";
 import { AgentCardMenu } from "./AgentCardMenu";
 
 const WORKFLOW = {
@@ -242,4 +244,54 @@ it("names no team for a copy in the person's own organization", async () => {
   fireEvent.click(await openMenu({ ...WORKFLOW, team_id: null }));
 
   await waitFor(() => expect(sent).toEqual([null]));
+});
+
+it("gives focus back to the card's dots after duplicating from the share box", async () => {
+  const user = userEvent.setup();
+  const place = new ShareServer();
+  place.listing = { failsWith: 404 };
+  place.versions = { failsWith: 404 };
+  place.listen();
+  render(
+    <AgentCardMenu
+      agent={{
+        ...WORKFLOW,
+        can_access_graph: false,
+        store_listing_version_id: "listing-version-1",
+      }}
+    />,
+  );
+  const dots = screen.getByRole("button", { name: "More actions" });
+
+  async function openForm() {
+    await user.click(dots);
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Share with a team" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Duplicate workflow" }),
+    );
+    const form = await screen.findByRole("dialog", {
+      name: "Duplicate workflow",
+    });
+    // Its button has gone, and focus stays in the dialog.
+    await waitFor(() =>
+      expect(form.contains(document.activeElement)).toBe(true),
+    );
+  }
+
+  await openForm();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(dots));
+
+  // Opened again, it begins with the box, and a copy that was made closes it.
+  const sent = noteCopies();
+  await openForm();
+  await user.click(
+    screen.getByRole("button", { name: "Duplicate to General" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(dots));
+  expect(sent).toEqual(["team-general"]);
 });

@@ -36,7 +36,7 @@ export function DuplicateWorkflowDialog({ isOpen, setIsOpen, ...form }: Props) {
 
 // Of its own, so that the team is worked out in an open dialog, not on every
 // card, and a company-wide pick goes with it.
-function DuplicateForm({
+export function DuplicateForm({
   workflowName,
   startTeamId,
   isDuplicating,

@@ -45,7 +45,8 @@ interface MarketplacesProps {
   isTeams: boolean;
   /** Its name, if the person may see that team. */
   teamName: string | null;
-  onDuplicate: () => void;
+  /** Left out where they can't. */
+  onDuplicate?: () => void;
 }
 
 /** An entry for somebody else's workflow, which only its maker could share. */
@@ -54,7 +55,8 @@ export function MarketplacesWorkflow({
   teamName,
   onDuplicate,
 }: MarketplacesProps) {
-  const whose = teamName ? `${teamName}'s` : "a team's";
+  const whose = !isTeams ? "your own" : teamName ? `${teamName}'s` : "a team's";
+  const forWhom = isTeams ? "another of your teams" : "one of your teams";
 
   return (
     <div className="flex flex-col gap-5">
@@ -62,18 +64,22 @@ export function MarketplacesWorkflow({
         From the Marketplace
       </Text>
       <PlainNote>
-        {isTeams
-          ? `It's ${whose} copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, duplicate it. A duplicate doesn't get updates from the Marketplace.`
-          : "It's your own copy of a Marketplace workflow, so it can't be shared. To give one of your teams its own copy, duplicate it. A duplicate doesn't get updates from the Marketplace."}
+        It&apos;s {whose} copy of a Marketplace workflow, so it can&apos;t be
+        shared.
+        {onDuplicate
+          ? ` To give ${forWhom} its own copy, duplicate it. A duplicate doesn't get updates from the Marketplace.`
+          : null}
       </PlainNote>
-      <Button
-        variant="secondary"
-        size="small"
-        onClick={onDuplicate}
-        className="self-end max-md:w-full"
-      >
-        Duplicate workflow
-      </Button>
+      {onDuplicate ? (
+        <Button
+          variant="secondary"
+          size="small"
+          onClick={onDuplicate}
+          className="self-end max-md:w-full"
+        >
+          Duplicate workflow
+        </Button>
+      ) : null}
     </div>
   );
 }

@@ -648,6 +648,32 @@ describe("a workflow nobody can share", () => {
     expect(sentTo).toEqual([GENERAL.id, GENERAL.id]);
   });
 
+  // A link opens a workflow of any organization of theirs, whichever is open.
+  it.each([
+    [
+      "the person's own",
+      FROM_MARKETPLACE,
+      "It's your own copy of a Marketplace workflow, so it can't be shared.",
+    ],
+    [
+      "one a team keeps",
+      { ...FROM_MARKETPLACE, owner_type: "TEAM", team_id: "elsewhere" },
+      "It's a team's copy of a Marketplace workflow, so it can't be shared.",
+    ],
+  ])(
+    "offers no copy of one in an organization that isn't open: %s",
+    async (_whose, agent, words) => {
+      acme.listing = { failsWith: 404 };
+      acme.versions = { failsWith: 404 };
+      openBox({ ...agent, organization_id: "org-2" } as LibraryAgent);
+
+      expect(await screen.findByText(words)).toBeDefined();
+      expect(
+        screen.queryByRole("button", { name: "Duplicate workflow" }),
+      ).toBeNull();
+    },
+  );
+
   it("knows one from the Marketplace by its listing too, as its own page has it", async () => {
     acme.listing = { failsWith: 404 };
     acme.versions = { failsWith: 404 };

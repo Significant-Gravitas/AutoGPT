@@ -30,8 +30,9 @@ import { useShareBox } from "./useShareBox";
 interface Props {
   agent: LibraryAgent;
   orgId: string;
-  /** For one that can't be shared: a copy for one of their teams instead. */
-  onDuplicate: () => void;
+  /** For one that can't be shared: a copy for one of their teams instead. Left
+   *  out where it can't be made. */
+  onDuplicate?: () => void;
 }
 
 /** Who has the workflow, and adding a team. What was just done stays said

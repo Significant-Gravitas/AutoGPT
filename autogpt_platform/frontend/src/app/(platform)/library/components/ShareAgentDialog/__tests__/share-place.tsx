@@ -236,6 +236,7 @@ export const WORKFLOW = {
   graph_version: 3,
   name: "Release notes draft",
   owner_type: "TEAM",
+  organization_id: "org-1",
   team_id: "platform",
   creator_name: "Unknown",
   can_access_graph: true,

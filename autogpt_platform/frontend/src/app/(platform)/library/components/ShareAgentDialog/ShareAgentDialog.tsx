@@ -7,7 +7,7 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 import { useEffect, useState } from "react";
 
 import { useDuplicateWorkflow } from "../../hooks/useDuplicateWorkflow";
-import { DuplicateWorkflowDialog } from "../LibraryAgentCard/components/DuplicateWorkflowDialog";
+import { DuplicateForm } from "../LibraryAgentCard/components/DuplicateWorkflowDialog";
 import { ShareBox } from "./components/ShareBox/ShareBox";
 
 interface Props {
@@ -20,7 +20,17 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
   const isEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const orgId = useOrgTeamStore((state) => state.activeOrgID);
 
-  const [isDuplicateOpen, setIsDuplicateOpen] = useState(false);
+  // Duplicating takes the box's place in one and the same dialog, so that
+  // closing it gives focus back to what opened the box.
+  const [isDuplicateShown, setIsDuplicateShown] = useState(false);
+  const [wasOpen, setWasOpen] = useState(isOpen);
+  if (isOpen !== wasOpen) {
+    setWasOpen(isOpen);
+    if (isOpen) setIsDuplicateShown(false);
+  }
+  // A link can open one of an organization that isn't open: the teams to pick
+  // from would be the open one's, and the server doesn't find it there.
+  const canDuplicate = agent.organization_id === orgId;
   // This box shows only where there are teams to pick from.
   const { duplicate, isDuplicating } = useDuplicateWorkflow({
     agent,
@@ -28,7 +38,7 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
   });
 
   async function handleDuplicate(request: RequestInit) {
-    if (await duplicate(request)) setIsDuplicateOpen(false);
+    if (await duplicate(request)) setIsOpen(false);
   }
 
   useEffect(() => {
@@ -38,30 +48,28 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
   if (!isEnabled || !orgId) return null;
 
   return (
-    <>
-      <Dialog
-        controlled={{ isOpen, set: setIsOpen }}
-        styling={{ maxWidth: "34rem" }}
-        title={`Share “${agent.name}”`}
-      >
-        <Dialog.Content>
+    <Dialog
+      controlled={{ isOpen, set: setIsOpen }}
+      styling={{ maxWidth: "34rem" }}
+      title={isDuplicateShown ? "Duplicate workflow" : `Share “${agent.name}”`}
+    >
+      <Dialog.Content>
+        {isDuplicateShown ? (
+          <DuplicateForm
+            workflowName={agent.name}
+            isDuplicating={isDuplicating}
+            onDuplicate={handleDuplicate}
+          />
+        ) : (
           <ShareBox
             agent={agent}
             orgId={orgId}
-            onDuplicate={() => {
-              setIsOpen(false);
-              setIsDuplicateOpen(true);
-            }}
+            onDuplicate={
+              canDuplicate ? () => setIsDuplicateShown(true) : undefined
+            }
           />
-        </Dialog.Content>
-      </Dialog>
-      <DuplicateWorkflowDialog
-        workflowName={agent.name}
-        isOpen={isDuplicateOpen}
-        setIsOpen={setIsDuplicateOpen}
-        isDuplicating={isDuplicating}
-        onDuplicate={handleDuplicate}
-      />
-    </>
+        )}
+      </Dialog.Content>
+    </Dialog>
   );
 }
