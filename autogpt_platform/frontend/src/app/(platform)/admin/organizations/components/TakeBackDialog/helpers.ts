@@ -11,7 +11,10 @@ const SOMETHING_ELSE = "something else needs them";
  * off for *org*, and why not if they aren't. */
 export function describeOwner(answer: OrgAccessTakenBack, org: OrgPlanSummary) {
   const { outcome, kept_because: reasons, status } = answer;
-  if (outcome === OrgAccessTakenBackOutcome.kept) {
+  const isKept = outcome === OrgAccessTakenBackOutcome.kept;
+  const onAgain = describeOnAgain(org, status, !isKept);
+  if (onAgain) return onAgain;
+  if (isKept) {
     const why = reasons.map((reason) => describeReason(reason, status, org));
     return `${describeOff(org)} ${status.email} keeps organizations: ${joinReasons(why)}.`;
   }
@@ -30,10 +33,34 @@ function joinReasons(reasons: string[]) {
 /** For an owner whose own access is off. One of theirs that is on by its own
  * switch counts as another way, as they are a member of it. */
 export function describeOwnerOff(status: OrgAccessStatus, org: OrgPlanSummary) {
+  const onAgain = describeOnAgain(org, status);
+  if (onAgain) return onAgain;
   const through = status.inherited_from.map(({ org_name }) => org_name);
   return through.length > 0
     ? `${describeOff(org)} ${status.email} still has them through ${joinNames(through)}.`
     : `Organizations are off for ${org.name} and for ${status.email}.`;
+}
+
+/** The status is read after the server has decided, so somebody can have come
+ * between. *wasOwnerOff* when the decision left the owner without access. */
+function describeOnAgain(
+  org: OrgPlanSummary,
+  status: OrgAccessStatus,
+  wasOwnerOff = true,
+) {
+  const isOrgOn = status.inherited_from.some(
+    ({ org_id }) => org_id === org.org_id,
+  );
+  const isOwnerOn = wasOwnerOff && status.grant !== null;
+  if (!isOrgOn && !isOwnerOn) return null;
+  const forWhom = [isOrgOn && org.name, isOwnerOn && status.email]
+    .filter(Boolean)
+    .join(" and for ");
+  const again = `Organizations were turned off for ${forWhom}, but somebody turned them on again meanwhile.`;
+  // The record shows the organization, and that page the account.
+  return isOrgOn
+    ? `${again} Its record shows how it is now.`
+    : `${describeOff(org)} ${again} Admin > Users shows how it is now.`;
 }
 
 export function describeOff({ name }: OrgPlanSummary) {
