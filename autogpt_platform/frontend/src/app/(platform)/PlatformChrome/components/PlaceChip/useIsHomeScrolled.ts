@@ -7,8 +7,8 @@ const SCROLLED_PX = 8;
 
 // Home scrolls in a box of its own, under a header that stays: everywhere else
 // the header leaves with the page.
-export function useIsHomeScrolled() {
-  const isHome = isCopilotPathname(usePathname());
+export function useIsHomeScrolled(isWatched: boolean) {
+  const isHome = isCopilotPathname(usePathname()) && isWatched;
   return useSyncExternalStore(
     isHome ? subscribe : ignore,
     isHome ? isHomeScrolled : never,

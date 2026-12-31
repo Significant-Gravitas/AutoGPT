@@ -262,9 +262,6 @@
   "src/app/(platform)/settings/organization/components/InvitationsSection/InvitationsSection.tsx": {
     "no-restyle": 4
   },
-  "src/app/(platform)/settings/organization/components/MembersSection/MembersSection.tsx": {
-    "no-restyle": 1
-  },
   "src/app/(platform)/settings/organization/components/OrgProfileSection/OrgProfileSection.tsx": {
     "no-restyle": 1
   },

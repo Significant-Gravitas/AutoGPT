@@ -9,7 +9,8 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 
 export function useOrganizationSettingsPage() {
   const { user } = useAuth();
-  const { activeOrgID, isLoaded: isOrgContextLoaded } = useOrgTeamStore();
+  const { activeOrgID, orgs, isLoaded: isOrgContextLoaded } = useOrgTeamStore();
+  const activeOrg = orgs.find((org) => org.id === activeOrgID);
 
   const orgQuery = useGetV2GetOrganizationDetails(activeOrgID ?? "", {
     query: {
@@ -39,7 +40,10 @@ export function useOrganizationSettingsPage() {
     isLoading:
       !isOrgContextLoaded || orgQuery.isLoading || membersQuery.isLoading,
     isError: orgQuery.isError || membersQuery.isError,
-    error: orgQuery.error ?? membersQuery.error,
+    errorMessage:
+      activeOrg && !activeOrg.isPersonal
+        ? `We couldn't load ${activeOrg.name}'s settings.`
+        : "Failed to load organization",
     refetchMembers: membersQuery.refetch,
     refetchOrg: orgQuery.refetch,
   };
