@@ -418,6 +418,28 @@ describe("a workflow nobody can share", () => {
       await saysEveryoneHasIt();
     });
 
+    it("doesn't say a team lost it when the server refused the stop, and then the list", async () => {
+      acme.grants = [grant("sales", { agent_graph_version: 1 })];
+      openBox();
+      await openTerms("Sales");
+      acme.stop = { failsWith: 403 };
+      acme.listing = { failsWith: 403 };
+      fireEvent.click(
+        await screen.findByRole("menuitem", {
+          name: "Stop sharing with Sales",
+        }),
+      );
+
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("region", { name: "Shared with" }),
+        ).toBeNull(),
+      );
+      await saysEveryoneHasIt();
+      expect(screen.queryByText(/No longer has this workflow/)).toBeNull();
+      expect(acme.stops).toEqual(["grant-sales"]);
+    });
+
     it("says so when it can't tell whether a team has it beside that", async () => {
       acme.listing = { failsWith: 500 };
       openBox();

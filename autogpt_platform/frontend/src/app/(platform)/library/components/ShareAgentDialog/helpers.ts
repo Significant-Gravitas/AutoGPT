@@ -79,7 +79,8 @@ export function whoMayShare(ownerType: string | null | undefined): string {
 // What the dialog shows beside the list of shares, from the server's answer:
 // the form only once the server says they may share.
 export type ShareView =
-  | { kind: "everyones" }
+  /** Whether the server let them read which teams it was shared with before. */
+  | { kind: "everyones"; canSeeShares: boolean }
   | { kind: "marketplace" }
   | { kind: "not-allowed" }
   | { kind: "loading" }
@@ -99,11 +100,13 @@ export function shareView(args: {
   if (args.isLoading) return { kind: "loading" };
   if (args.isMarketplaces) return { kind: "marketplace" };
   if (args.isNotAllowed)
-    return { kind: args.isEveryones ? "everyones" : "not-allowed" };
+    return args.isEveryones
+      ? { kind: "everyones", canSeeShares: false }
+      : { kind: "not-allowed" };
   if (args.isError || !args.listing) return { kind: "error" };
   // Only after its list: it can have been shared with a team before, and this
   // box is the only place to stop that.
-  if (args.isEveryones) return { kind: "everyones" };
+  if (args.isEveryones) return { kind: "everyones", canSeeShares: true };
   if (args.listing.may_share) return { kind: "form" };
   if (args.listing.team_to_join)
     return { kind: "join", team: args.listing.team_to_join };

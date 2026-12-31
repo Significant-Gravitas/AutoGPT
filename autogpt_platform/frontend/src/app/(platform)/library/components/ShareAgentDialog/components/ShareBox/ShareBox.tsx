@@ -54,9 +54,11 @@ export function ShareBox({ agent, orgId }: Props) {
     !rows.some(({ grant }) => grant.principal_id === failure.teamId);
 
   if (view.kind === "everyones") {
+    // Once refused, what this box remembers of a stop proves nothing.
+    const hasRows = view.canSeeShares && rows.length > 0;
     return (
       <div className="flex flex-col gap-5">
-        {rows.length > 0 ? (
+        {hasRows ? (
           <SharedWith
             owner={owner}
             rows={rows}
@@ -72,7 +74,7 @@ export function ShareBox({ agent, orgId }: Props) {
           organizationName={organizationName}
           hasShares={box.grants.length > 0}
         />
-        {rows.length > 0 ? (
+        {hasRows ? (
           <OwnConnections organizationName={organizationName} />
         ) : null}
       </div>
