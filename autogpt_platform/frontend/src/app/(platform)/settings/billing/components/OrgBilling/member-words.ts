@@ -12,7 +12,7 @@ import {
   NEEDS_A_NEW_PLAN,
   type PlanView,
 } from "./components/PlanCard/plan-words";
-import { memberSentence } from "./helpers";
+import { ITS_OWNER, memberSentence } from "./helpers";
 
 interface NoticeArgs {
   plan: OrgPlanResponse | undefined;
@@ -54,6 +54,7 @@ function endingSentence(
   { orgName, ownerName, now }: NoticeArgs,
 ) {
   const until = status.full_access_until;
+  const who = ownerName === ITS_OWNER ? ITS_OWNER : `${ownerName}, its owner,`;
   const hasGraceDays = until != null && new Date(until) > new Date(endsAt);
   return [
     `${orgName}'s plan ends on ${formatComingPlanDay(endsAt, now)}.`,
@@ -61,7 +62,7 @@ function endingSentence(
       ? `Everything works until ${formatComingPlanDay(until, now)}.`
       : null,
     "After that it's read-only until renewed. Nothing you make will be deleted.",
-    ownerName ? `${ownerName}, its owner, looks after the plan.` : null,
+    ownerName ? `${who} looks after the plan.` : null,
   ]
     .filter(Boolean)
     .join(" ");

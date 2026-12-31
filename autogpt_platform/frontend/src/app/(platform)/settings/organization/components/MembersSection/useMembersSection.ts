@@ -13,7 +13,11 @@ import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { useNowMinute } from "@/hooks/useNowMinute";
 import { msUntilPlanStatusChanges } from "@/services/org-team/plan-status";
-import { askedAs } from "@/components/contextual/PlanContact/owner-message";
+import { nameOnRecord } from "@/components/contextual/PlanContact/message";
+import {
+  askedAs,
+  THE_OWNER,
+} from "@/components/contextual/PlanContact/owner-message";
 
 import { flagsToRole } from "../../roleAccess";
 import {
@@ -94,7 +98,7 @@ export function useMembersSection({
   const isSearching = search.trim() !== "";
 
   const owner = members.find((member) => member.is_owner);
-  const ownerName = owner ? firstName(owner) : "the owner";
+  const ownerName = owner ? askedAs(owner) : THE_OWNER;
   const hasAdmins = members.some(
     (member) => member.is_admin && !member.is_owner,
   );
@@ -144,7 +148,6 @@ export function useMembersSection({
       waiting.length + expired.length + shownMembers.length === 0,
     isPlainMember,
     ownerName,
-    askedName: owner ? askedAs(owner) : "the owner",
     whoInvites: hasAdmins ? `${ownerName} and the admins` : ownerName,
     whomToAsk: hasAdmins ? `${ownerName} or an admin` : ownerName,
     askOwnerHref:
@@ -153,7 +156,7 @@ export function useMembersSection({
             plan,
             orgName: org.name,
             ownerEmail: owner.email,
-            ownerName,
+            ownerName: nameOnRecord(owner.name),
             senderName: personName(currentMember),
           })
         : null,

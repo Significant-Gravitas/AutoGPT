@@ -20,6 +20,11 @@ export function firstName(member: OrgMemberResponse) {
   return personName(member).split(/\s+/)[0];
 }
 
+// "the owner" at the start of a sentence. A name stays as it is written.
+export function atStart(words: string) {
+  return words.replace(/^the /, "The ");
+}
+
 const LONGEST_NAME_SAID = 24;
 
 // How a button, and what stands under a title with the full name, speaks of

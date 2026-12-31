@@ -1,5 +1,6 @@
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { formatPlanDay } from "@/services/org-team/plan-status";
+import { nameOnRecord } from "@/components/contextual/PlanContact/message";
 
 // Everything in the address is encoded, so it can't add a recipient or a text
 // to the link, except the @: some mail apps don't decode it.
@@ -51,7 +52,7 @@ export function handoverMail({
     to: newOwner.email,
     subject: `You own ${orgName} on AutoGPT now`,
     lines: [
-      newOwner.name ? `Hi ${newOwner.name},` : "Hi,",
+      greeting(nameOnRecord(newOwner.name) && (newOwner.name ?? "")),
       [
         `I've made you the owner of ${orgName} on AutoGPT. From now on you are the only one who can:`,
         ...only.filter((line) => line !== null),
@@ -65,9 +66,15 @@ export function handoverMail({
   };
 }
 
+// Without a name nobody is greeted by their address.
+function greeting(name: string) {
+  return name ? `Hi ${name},` : "Hi,";
+}
+
 interface LeaveMailArgs {
   orgName: string;
   ownerEmail: string;
+  // Empty where they have none on record.
   ownerName: string;
   senderName: string;
 }
@@ -83,7 +90,7 @@ export function leaveMail({
     to: ownerEmail,
     subject: `Please remove me from ${orgName}`,
     lines: [
-      `Hi ${ownerName}, please remove me from ${orgName} on AutoGPT. I know my chats, files, runs and experts there will be deleted.`,
+      `${greeting(ownerName)} please remove me from ${orgName} on AutoGPT. I know my chats, files, runs and experts there will be deleted.`,
       `Thanks, ${senderName}`,
     ],
   };
@@ -113,7 +120,7 @@ export function planMailHref({
       ? `${orgName}'s plan on AutoGPT ended${endedOn}`
       : `${orgName} has no plan on AutoGPT right now`,
     lines: [
-      `Hi ${ownerName},`,
+      greeting(ownerName),
       hasEnded
         ? `${orgName}'s plan on AutoGPT ended${endedOn}, so our workflows and chats are read-only. Could you renew it? The button is in Settings, under Billing.`
         : `${orgName} has no plan on AutoGPT right now, so chats and workflows can't start. Could you ask AutoGPT for one? The button is in Settings, under Billing.`,

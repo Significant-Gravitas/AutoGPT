@@ -11,6 +11,9 @@ export function orgSideSentence(orgName: string) {
   return `What ${who} has, where it went, and your own use.`;
 }
 
+// The owner, where they have no name on record.
+export const ITS_OWNER = "Its owner";
+
 export function memberSentence(orgName: string, ownerName: string | null) {
   const pays = `${orgName} pays for you here, so you don't need a plan of your own.`;
   return ownerName ? `${pays} ${ownerName} looks after the plan.` : pays;

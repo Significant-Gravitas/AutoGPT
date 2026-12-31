@@ -8,12 +8,12 @@ import { ASK_ABOUT_PLAN_URL } from "../plan";
 
 interface Props {
   plan: OrgPlanResponse;
-  askedName: string;
+  ownerName: string;
   // Set for a member, who asks the owner instead of AutoGPT.
   askOwnerHref: string | null;
 }
 
-export function PlanAction({ plan, askedName, askOwnerHref }: Props) {
+export function PlanAction({ plan, ownerName, askOwnerHref }: Props) {
   if (askOwnerHref)
     return (
       <Button
@@ -24,8 +24,8 @@ export function PlanAction({ plan, askedName, askOwnerHref }: Props) {
         className="w-full lg:w-fit"
       >
         {plan.state === "ended"
-          ? `Ask ${askedName} to renew`
-          : `Ask ${askedName}`}
+          ? `Ask ${ownerName} to renew`
+          : `Ask ${ownerName}`}
       </Button>
     );
   return (

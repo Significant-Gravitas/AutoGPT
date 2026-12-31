@@ -520,9 +520,30 @@ describe("A plan that stopped", () => {
       const section = await openMembers();
 
       const ask = await section.findByRole("link", { name: button });
-      expect(new URL(ask.getAttribute("href") ?? "").pathname).toBe(
-        "jane@acme.test",
-      );
+      const mail = new URL(ask.getAttribute("href") ?? "");
+      expect(mail.pathname).toBe("jane@acme.test");
+      expect(mail.searchParams.get("body")).toMatch(/^Hi,\r\n/);
+      expect(
+        section.getByText(/To leave Acme Inc, ask the owner\.$/),
+      ).toBeDefined();
+    },
+  );
+
+  it.each([
+    [[], "To invite someone or to leave Acme Inc, ask the owner."],
+    [
+      [ADMIN_MEMBER],
+      "To invite someone or to leave Acme Inc, ask the owner or an admin.",
+    ],
+  ])(
+    "names an owner without a name by role, whose row has the address",
+    async (admins, sentence) => {
+      const [owner, ...others] = membersViewedAs(PLAIN_MEMBER, admins);
+      mockOrg({ members: [{ ...owner, name: null }, ...others] });
+      const section = await openMembers();
+
+      expect(await section.findByText(sentence)).toBeDefined();
+      expect(section.getAllByText("jane@acme.test").length).toBeGreaterThan(0);
     },
   );
 

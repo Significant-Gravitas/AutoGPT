@@ -40,9 +40,11 @@ export function displayName(member: OrgMemberResponse) {
   return firstName(member.name) || member.email;
 }
 
-// "Ask {whom}", on every button and link.
+export const THE_OWNER = "the owner";
+
+// "Ask {whom}", on every button and link, and in a sentence beside one.
 export function askedAs(member: OrgMemberResponse) {
-  const role = member.is_owner ? "the owner" : "the billing manager";
+  const role = member.is_owner ? THE_OWNER : "the billing manager";
   return nameOnRecord(member.name) || role;
 }
 
@@ -66,7 +68,7 @@ export function writeToOwner({
   recipient,
   sender,
 }: Args): Message {
-  const name = firstName(recipient.name);
+  const name = nameOnRecord(recipient.name);
   const { subject, ask } = askAbout(plan, orgName);
   return {
     to: recipient.email,
@@ -74,7 +76,7 @@ export function writeToOwner({
     paragraphs: [
       name ? `Hi ${name},` : "Hi,",
       ask,
-      signOff(firstName(sender?.name)),
+      signOff(nameOnRecord(sender?.name)),
     ],
   };
 }

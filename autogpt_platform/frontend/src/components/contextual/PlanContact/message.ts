@@ -42,8 +42,9 @@ export function firstName(name: string | null | undefined) {
   return trimmed.split(/\s+/)[0];
 }
 
-// For a button. The server gives an address in place of a missing name, which
-// belongs in the sentence beside it.
+// Empty where somebody has none: the server gives their address in its place.
+// They are then spoken of by their role wherever the address can be reached,
+// and greeted without it.
 export function nameOnRecord(name: string | null | undefined) {
   const first = firstName(name);
   return first.includes("@") ? "" : first;

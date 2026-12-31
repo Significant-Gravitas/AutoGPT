@@ -7,10 +7,11 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { nameOnRecord } from "@/components/contextual/PlanContact/message";
+import { askedAs } from "@/components/contextual/PlanContact/owner-message";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
-import { firstName, memberRowId, personName, wordsFor } from "../../helpers";
+import { memberRowId, personName, wordsFor } from "../../helpers";
 import { leaveMail, mailtoHref } from "../../mail";
 import { DialogFoot } from "../DialogFoot";
 import { Outcomes } from "../Outcomes";
@@ -39,14 +40,11 @@ export function LeaveDialog({
   isOpen,
   onClose,
 }: Props) {
-  const ownerName = firstName(owner);
-  const askedName = nameOnRecord(owner.name)
-    ? wordsFor(owner).them
-    : "the owner";
+  const ownerName = askedAs(owner);
   const mail = leaveMail({
     orgName: org.name,
     ownerEmail: owner.email,
-    ownerName,
+    ownerName: nameOnRecord(owner.name),
     senderName: personName(leaver),
   });
 
@@ -84,7 +82,7 @@ export function LeaveDialog({
               href={mailtoHref(mail)}
               leadingIcon={Mail01Icon}
             >
-              Ask {askedName} to remove you
+              Ask {wordsFor(owner, ownerName).them} to remove you
             </Button>
             <Button variant="secondary" onClick={onClose}>
               {stayWords(org.name).button}

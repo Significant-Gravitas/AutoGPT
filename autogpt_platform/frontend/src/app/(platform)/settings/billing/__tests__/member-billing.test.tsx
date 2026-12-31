@@ -647,6 +647,24 @@ describe("The end of the plan, to those who can't renew it", () => {
     },
   );
 
+  it.each([
+    [
+      planForMember({ owner_name: "nicholas@acme.com" }),
+      "Acme pays for you here, so you don't need a plan of your own. Its owner looks after the plan.",
+    ],
+    [
+      planForMember({ state: "none", owner_name: "nicholas@acme.com" }),
+      "Its owner can ask AutoGPT for one.",
+    ],
+  ])(
+    "speaks of an owner without a name by their role",
+    async (plan, sentence) => {
+      openOrgBilling({ viewer: SAM, plan });
+      expect(await screen.findByText(sentence)).toBeDefined();
+      expect(screen.queryByText(/nicholas@acme\.com/)).toBeNull();
+    },
+  );
+
   it("isn't mentioned when it can't be read", async () => {
     const refused = vi.fn();
     openOrgBilling({

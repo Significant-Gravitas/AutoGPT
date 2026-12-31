@@ -612,7 +612,7 @@ describe("Leaving", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("asks an owner without a name by role, and names their address beside it", async () => {
+  it("speaks of an owner without a name by their role, and greets nobody by address", async () => {
     const [owner, ...others] = membersViewedAs(PLAIN_MEMBER);
     serveOrg([{ ...owner, name: null }, ...others]);
     render(<OrganizationSettingsPage />);
@@ -625,13 +625,22 @@ describe("Leaving", () => {
     );
 
     expect(
-      dialog.getByRole("link", { name: "Ask the owner to remove you" }),
+      dialog.getByText(
+        "You can't leave by yourself yet. The owner can remove you. When that happens:",
+      ),
     ).toBeDefined();
     expect(
       dialog.getByText(
-        "The button opens an email to jane@acme.test. Nothing is removed until jane@acme.test does it.",
+        "The button opens an email to the owner. Nothing is removed until the owner does it.",
       ),
     ).toBeDefined();
+    expect(
+      mailOf(dialog.getByRole("link", { name: "Ask the owner to remove you" })),
+    ).toEqual({
+      to: "jane@acme.test",
+      subject: "Please remove me from Acme Inc",
+      body: "Hi, please remove me from Acme Inc on AutoGPT. I know my chats, files, runs and experts there will be deleted.\n\nThanks, Bob",
+    });
   });
 
   it("leaves a long name out of the button and the mark", async () => {

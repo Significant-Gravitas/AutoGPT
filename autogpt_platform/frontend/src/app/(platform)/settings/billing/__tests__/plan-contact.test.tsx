@@ -520,9 +520,12 @@ describe("Asking the owner about the plan", () => {
       screen.getByRole("radio", { name: "nicholas@acme.com, owner" }),
     ).toBeDefined();
 
+    expect(sentEmail().body).toMatch(/^Hi,\n/);
+
     await user.click(
       screen.getByRole("radio", { name: "priya@acme.com, billing manager" }),
     );
+    expect(sentEmail().body).toMatch(/^Hi,\n/);
     expect(
       screen.getByRole("dialog", { name: "Ask the billing manager to renew" }),
     ).toBeDefined();

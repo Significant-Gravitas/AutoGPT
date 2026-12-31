@@ -16,7 +16,13 @@ import {
 } from "@/services/org-team/invitation-words";
 
 import { flagsToRole, getRole } from "../../../../roleAccess";
-import { endsSoon, formatDay, isExpired, joinNames } from "../../helpers";
+import {
+  atStart,
+  endsSoon,
+  formatDay,
+  isExpired,
+  joinNames,
+} from "../../helpers";
 import { canTakeInvitations, seatCount } from "../../plan";
 import type { Fact } from "../Facts";
 
@@ -119,7 +125,7 @@ export function whoManagesLine({
 }: WhoManagesArgs) {
   const orTakeBack = isExpired(invitation) ? "" : " or take it back";
   return flagsToRole(invitation) === "member"
-    ? `${whoInvites} can send it again${orTakeBack}.`
+    ? `${atStart(whoInvites)} can send it again${orTakeBack}.`
     : `Only ${ownerName} can send this again${orTakeBack}, because it gives a role.`;
 }
 

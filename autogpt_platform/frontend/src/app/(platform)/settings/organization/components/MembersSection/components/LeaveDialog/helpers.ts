@@ -14,6 +14,7 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import { flagsToRole } from "../../../../roleAccess";
 import {
   anyOfNames,
+  atStart,
   firstName,
   sentInvitationsLine,
   sortMembers,
@@ -40,10 +41,11 @@ export function whoCanRemove(
   const admins = sortMembers(members).filter(
     (member) => member.is_admin && !member.is_owner,
   );
-  if (admins.length === 0) return `${ownerName} can remove you.`;
+  const Owner = atStart(ownerName);
+  if (admins.length === 0) return `${Owner} can remove you.`;
   if (admins.length > NAMED_ADMINS)
-    return `${ownerName} or an admin can remove you.`;
-  return `${ownerName} or an admin (${anyOfNames(admins.map(firstName))}) can remove you.`;
+    return `${Owner} or an admin can remove you.`;
+  return `${Owner} or an admin (${anyOfNames(admins.map(firstName))}) can remove you.`;
 }
 
 // The same list as when somebody else removes them (`removalOutcomes`), said
