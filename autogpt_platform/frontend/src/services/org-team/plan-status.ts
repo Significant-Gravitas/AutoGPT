@@ -1,3 +1,4 @@
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 
 // Renewing a team plan is a sales conversation: sales invoices the company,
@@ -87,4 +88,27 @@ export function msUntilPlanStatusChanges(
 export function readOnlyReason(status: OrgPlanStatus) {
   const ended = status.ends_at ? ` on ${formatPlanDay(status.ends_at)}` : "";
   return `${status.org_name}'s plan ended${ended}. Workflows and chats are read-only until it's renewed.`;
+}
+
+// For words alone: in the grace days it has ended too, and everything still
+// works. What is switched off goes by `hasStopped`, or `useOrgWork`.
+export function hasPlanEnded({ state }: OrgPlanResponse) {
+  return state === "ended" || state === "grace";
+}
+
+export function hasNoPlan({ state }: OrgPlanResponse) {
+  return state === "none" || state === "canceled";
+}
+
+// Nothing runs on it any more, not even for a few grace days: the server refuses
+// work exactly then.
+export function hasStopped(plan: OrgPlanResponse) {
+  return plan.state === "ended" || hasNoPlan(plan);
+}
+
+// On a control that is off for it, for a pointer and a screen reader.
+export function offReason(plan: OrgPlanResponse, orgName: string) {
+  return plan.state === "ended"
+    ? `Read-only until ${orgName}'s plan is renewed`
+    : `Starts when ${orgName} has a plan`;
 }
