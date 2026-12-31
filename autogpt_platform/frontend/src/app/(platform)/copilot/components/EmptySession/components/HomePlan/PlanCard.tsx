@@ -6,6 +6,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { AskOwner } from "@/components/contextual/PlanContact/AskOwner";
 import { EmailAutoGPT } from "@/components/contextual/PlanContact/EmailAutoGPT";
+import { cn } from "@/lib/utils";
 import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 
@@ -95,9 +96,7 @@ function ContactButton({ notice }: Pick<Props, "notice">) {
       {hasAnswer ? null : (
         <Skeleton
           data-testid="plan-button-loading"
-          className={
-            canRenew ? "h-9 w-52 rounded-pill" : "h-9 w-32 rounded-pill"
-          }
+          className={cn("h-9 rounded-pill", canRenew ? "w-52" : "w-32")}
         />
       )}
       <Contact organizationID={organizationId} look="card" />

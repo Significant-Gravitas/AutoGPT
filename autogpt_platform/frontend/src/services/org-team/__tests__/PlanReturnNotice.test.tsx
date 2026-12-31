@@ -200,10 +200,13 @@ describe("what it asks for", () => {
   it("is nothing at all with payments off", async () => {
     server.use(getGetPlatformConfigMockHandler({ payment_enabled: false }));
     const configs = vi.fn();
-    server.events.on("response:mocked", ({ request }) => {
+    function countConfigs({ request }: { request: Request }) {
       if (request.url.includes("platform-config")) configs();
+    }
+    server.events.on("response:mocked", countConfigs);
+    onTestFinished(() => {
+      server.events.removeListener("response:mocked", countConfigs);
     });
-    onTestFinished(() => server.events.removeAllListeners());
     render(<PlanReturnNotice />);
     await waitFor(() => expect(configs).toHaveBeenCalled());
     await pass(10 * MINUTE);
