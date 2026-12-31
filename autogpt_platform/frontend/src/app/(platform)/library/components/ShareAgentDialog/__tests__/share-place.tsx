@@ -154,6 +154,8 @@ export class ShareServer {
   /** What it says beside the list, when they may not share. */
   standing: Record<string, unknown> = {};
   listing: Failure | null = null;
+  /** Holds the organization's members back until they're let go. */
+  holdMembers: Promise<void> | null = null;
   /** Holds the list back until it's let go. */
   holdListing: Promise<void> | null = null;
   share: Failure | "lost" | null = null;
@@ -172,7 +174,10 @@ export class ShareServer {
           this.requests.push(request.url);
       }),
       http.get(`${API}/orgs/org-1/workspaces`, () => reply(this.teams)),
-      http.get(`${API}/orgs/org-1/members`, () => reply(MEMBERS)),
+      http.get(`${API}/orgs/org-1/members`, async () => {
+        await this.holdMembers;
+        return reply(MEMBERS);
+      }),
       http.get(`${API}/orgs/org-1/workspaces/platform/members`, () =>
         reply(this.teamMembers),
       ),

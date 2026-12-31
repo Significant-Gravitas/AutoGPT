@@ -68,12 +68,11 @@ export function canShareWithATeam(state: OrgTeamScope): boolean {
 
 // A team's admins can share the team's workflows, and a person their own. An
 // organization owner or admin can share any workflow, once they're in the
-// team it lives in. The team's wording matches the server's refusal.
+// team it lives in. The team's wording matches the server's refusal. One that
+// belongs to the whole organization says that everyone has it instead.
 export function whoMayShare(ownerType: string | null | undefined): string {
   if (ownerType === OwnerType.TEAM)
     return "Only an admin of the team this workflow belongs to, or an organization owner or admin in that team, can share it.";
-  if (ownerType === OwnerType.ORG)
-    return "Only an organization owner or admin can share a workflow that belongs to the organization.";
   return "Only this workflow's owner, or an organization owner or admin, can share it.";
 }
 
@@ -99,9 +98,12 @@ export function shareView(args: {
 }): ShareView {
   if (args.isLoading) return { kind: "loading" };
   if (args.isMarketplaces) return { kind: "marketplace" };
-  if (args.isEveryones) return { kind: "everyones" };
-  if (args.isNotAllowed) return { kind: "not-allowed" };
+  if (args.isNotAllowed)
+    return { kind: args.isEveryones ? "everyones" : "not-allowed" };
   if (args.isError || !args.listing) return { kind: "error" };
+  // Only after its list: it can have been shared with a team before, and this
+  // box is the only place to stop that.
+  if (args.isEveryones) return { kind: "everyones" };
   if (args.listing.may_share) return { kind: "form" };
   if (args.listing.team_to_join)
     return { kind: "join", team: args.listing.team_to_join };

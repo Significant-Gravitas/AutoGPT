@@ -53,8 +53,28 @@ export function ShareBox({ agent, orgId }: Props) {
     failure?.action === "share" &&
     !rows.some(({ grant }) => grant.principal_id === failure.teamId);
 
-  if (view.kind === "everyones")
-    return <EveryonesWorkflow organizationName={organizationName} />;
+  if (view.kind === "everyones") {
+    return (
+      <div className="flex flex-col gap-5">
+        <EveryonesWorkflow organizationName={organizationName} />
+        {rows.length > 0 ? (
+          <>
+            <SharedWith
+              owner={owner}
+              rows={rows}
+              teams={teams}
+              versions={box.versions}
+              organizationName={organizationName}
+              mayShare={box.mayShare}
+              whoCanShareAgain={null}
+              actions={actions}
+            />
+            <OwnConnections organizationName={organizationName} />
+          </>
+        ) : null}
+      </div>
+    );
+  }
   if (view.kind === "marketplace") {
     const isTeams = agent.owner_type === OwnerType.TEAM;
     return (
@@ -73,11 +93,12 @@ export function ShareBox({ agent, orgId }: Props) {
         graphId={agent.graph_id}
         team={owner.team}
         orgMembers={box.members}
+        isLoadingOrgMembers={box.isLoadingMembers}
         makerId={owner.makerId}
         organizationName={organizationName}
       />
     ) : (
-      <PlainNote>{whoMayShare(agent.owner_type)}</PlainNote>
+      <PlainNote>{whoMayShare(box.ownerType)}</PlainNote>
     );
   }
   if (view.kind === "error") {
@@ -143,7 +164,7 @@ export function ShareBox({ agent, orgId }: Props) {
         <PlainNote>
           {cannotShareCopy({
             reason: view.reason,
-            ownerType: agent.owner_type,
+            ownerType: box.ownerType,
             hasShares: view.hasShares,
           })}
         </PlainNote>
