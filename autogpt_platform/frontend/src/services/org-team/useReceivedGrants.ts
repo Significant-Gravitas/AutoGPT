@@ -3,7 +3,7 @@
 import { useGetV2ListGrantsSharedWithMyTeams } from "@/app/api/__generated__/endpoints/grants/grants";
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
 
-import { opensSomething } from "../components/SharedWithTeamsSection/helpers";
+import { opensSomething } from "./grants";
 import { useForgetWhenRefused } from "./useForgetWhenRefused";
 
 interface Args {
@@ -25,6 +25,9 @@ export function useReceivedGrants({ orgId, isShown }: Args) {
 
   return {
     received: isShown && !isRefused ? opening : [],
+    /** While the first request runs. Not while a failed one is repeated,
+     *  which can take a while. */
+    isFirstAsked: query.isLoading && query.failureCount === 0,
     couldNotLoad: isShown && query.isError && !query.data && !isRefused,
     isRetrying: query.isFetching,
     retry: () => void query.refetch(),

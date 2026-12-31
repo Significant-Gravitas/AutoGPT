@@ -1,10 +1,17 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getGetV2ListGrantsSharedWithMyTeamsQueryKey } from "@/app/api/__generated__/endpoints/grants/grants";
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
 import { server } from "@/mocks/mock-server";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL, ORG_ID } from "../../__tests__/fixtures";
 import TeamPlacePage from "../page";
@@ -54,8 +61,24 @@ function answerReceived(...grants: ReceivedGrantResponse[]) {
   server.use(http.get(RECEIVED_URL, () => HttpResponse.json(grants)));
 }
 
-async function openWorkflows(name = "Made in Design") {
-  render(<TeamPlacePage />);
+const noRetries = () =>
+  new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+/** Once the server has answered for what was shared with the person's teams. */
+const sharesAre = (status: "success" | "error", queryClient: QueryClient) =>
+  waitFor(() =>
+    expect(
+      queryClient.getQueryState(
+        getGetV2ListGrantsSharedWithMyTeamsQueryKey(ORG_ID),
+      )?.status,
+    ).toBe(status),
+  );
+
+async function openWorkflows(
+  name = "Made in Design",
+  queryClient?: QueryClient,
+) {
+  render(<TeamPlacePage />, { queryClient });
   await userEvent.click(await screen.findByRole("tab", { name: "Workflows" }));
   return screen.findByRole("region", { name });
 }
@@ -160,7 +183,9 @@ describe("a team's Workflows tab", () => {
 
   it("counts what was made in the team, and leaves out an empty shared list", async () => {
     answerReceived(shared("For General", { principal_id: GENERAL.id }));
-    const made = await openWorkflows();
+    const queryClient = noRetries();
+    const made = await openWorkflows("Made in Design", queryClient);
+    await sharesAre("success", queryClient);
 
     expect(await within(made).findByText("Launch page checker")).toBeDefined();
     expect(made.textContent).toContain("Made in Design7");
@@ -171,6 +196,28 @@ describe("a team's Workflows tab", () => {
       within(made).getByRole("button", { name: "New workflow" }),
     ).toBeDefined();
     expect(screen.queryByText(/^Shared with/)).toBeNull();
+  });
+
+  it("shows the team's own workflows only once it knows what goes above them", async () => {
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      http.get(RECEIVED_URL, async () => {
+        await answered;
+        return HttpResponse.json([shared("Release notes draft")]);
+      }),
+    );
+    const queryClient = noRetries();
+    render(<TeamPlacePage />, { queryClient });
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Workflows" }),
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+    expect(screen.queryByText("Launch page checker")).toBeNull();
+
+    answer();
+    expect(await screen.findByText("Launch page checker")).toBeDefined();
+    expect(screen.getByText("Release notes draft")).toBeDefined();
   });
 
   it("leaves out a share that opens nothing any more", async () => {
@@ -239,17 +286,14 @@ describe("a team's Workflows tab", () => {
   });
 
   it("shows no shared list to somebody the server refuses", async () => {
-    let asked = 0;
     server.use(
-      http.get(RECEIVED_URL, () => {
-        asked++;
-        return HttpResponse.json({}, { status: 403 });
-      }),
+      http.get(RECEIVED_URL, () => HttpResponse.json({}, { status: 403 })),
     );
-    const made = await openWorkflows();
+    const queryClient = noRetries();
+    const made = await openWorkflows("Made in Design", queryClient);
+    await sharesAre("error", queryClient);
 
     expect(await within(made).findByText("Launch page checker")).toBeDefined();
-    expect(asked).toBeGreaterThan(0);
     expect(screen.queryByText(/^Shared with/)).toBeNull();
     expect(screen.queryByText(/couldn't load/)).toBeNull();
   });

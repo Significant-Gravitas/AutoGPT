@@ -1,11 +1,13 @@
 "use client";
 
-import { ReceivedWorkflows } from "@/app/(platform)/library/components/SharedWithTeamsSection/components/ReceivedWorkflows";
-import { TeamPageLine } from "@/app/(platform)/library/components/SharedWithTeamsSection/components/ShareLines";
-import { sharerNameIn } from "@/app/(platform)/library/components/SharedWithTeamsSection/helpers";
-import { useReceivedGrants } from "@/app/(platform)/library/hooks/useReceivedGrants";
+import { useId } from "react";
+
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
+import { ReceivedWorkflows } from "@/components/contextual/ReceivedWorkflows/ReceivedWorkflows";
+import { TeamPageLine } from "@/components/contextual/ReceivedWorkflows/ShareLines";
+import { sharerNameIn } from "@/services/org-team/grants";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { useReceivedGrants } from "@/services/org-team/useReceivedGrants";
 
 import { teamInSentence } from "../../../../helpers";
 import { CountedHeading } from "./CountedHeading";
@@ -18,6 +20,7 @@ interface Props {
 
 /** Other teams' workflows this team may use. Nothing while there are none. */
 export function SharedWithTeam({ orgID, teamID, teamName }: Props) {
+  const headingId = useId();
   const teams = useOrgTeamStore((s) => s.teams);
   const { received, couldNotLoad, isRetrying, retry } = useReceivedGrants({
     orgId: orgID,
@@ -31,12 +34,9 @@ export function SharedWithTeam({ orgID, teamID, teamName }: Props) {
   const name = teamInSentence(teamName);
 
   return (
-    <section
-      className="flex flex-col gap-3"
-      aria-labelledby="shared-with-team-heading"
-    >
+    <section className="flex flex-col gap-3" aria-labelledby={headingId}>
       <CountedHeading
-        id="shared-with-team-heading"
+        id={headingId}
         title={`Shared with ${name}`}
         count={grants.length}
       />
