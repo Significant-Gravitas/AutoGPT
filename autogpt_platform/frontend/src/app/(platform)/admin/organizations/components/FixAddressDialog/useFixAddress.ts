@@ -125,7 +125,7 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
       setStop(unanswered ? describeGone(setup, unanswered) : { why: message });
       return;
     }
-    setUnanswered(null);
+    // That says nothing of a try before that wasn't answered.
     if (REFUSALS.hasEnded.test(message)) {
       setStop(LAST_DAY_PASSED);
       return;
