@@ -2,8 +2,9 @@
 
 A wrong yes to one email is the same wrong yes to the next, so after some that are hard to
 undo the person is asked, whatever the judge says. After many more of any other kind they
-are too: that one stops a loop, and guards nothing else. Neither bounds what one workflow
-run does by itself.
+are too: that one stops a loop, and guards nothing else. A single click or look that types
+nothing isn't counted, where it is a light one (``deciding``), and neither count bounds what
+one workflow run does by itself.
 """
 
 import logging

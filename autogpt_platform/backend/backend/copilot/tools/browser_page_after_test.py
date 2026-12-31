@@ -159,6 +159,17 @@ async def test_a_button_that_got_another_name_meanwhile_is_not_clicked():
     assert chat.done == [("click", "@e1")]
 
 
+async def test_a_click_goes_on_where_the_look_before_it_cannot_be_kept():
+    chat = Browser()
+    with playing(chat):
+        await chat.open()
+        with patch.object(chat.redis, "setex", side_effect=OSError):
+            told = await chat.act("click", target="@e1")
+
+    assert chat.done == [("click", "@e1")]
+    assert told["current_url"] == chat.url
+
+
 async def test_what_acts_on_nothing_goes_on_where_the_page_changed():
     chat = Browser()
     with playing(chat):

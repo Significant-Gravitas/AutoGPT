@@ -72,7 +72,7 @@ In a chat set to **Auto**, an automatic check can decide which of Otto's actions
 | Something hard to undo, such as an email or a payment        | 10             |
 | Any other use of a service or a website outside the Platform | 50             |
 
-- **Counted per:** chat, each kind by itself. A click or a look that types nothing isn't counted, and one run of a workflow counts once, whatever its steps do.
+- **Counted per:** chat, each kind by itself. One run of a workflow counts once, whatever its steps do. A single click or look on a website isn't counted, unless something was typed there earlier in the chat or the click is hard to undo.
 - **What you see:** an approval card for the next action. Nothing is refused for good.
 - **Resets:** with your next message, or when you approve that card. Declining it doesn't start the count over.
 

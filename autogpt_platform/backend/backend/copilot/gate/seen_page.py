@@ -85,7 +85,7 @@ async def keep(
     focus: Control | None = None,
     scope: str = "",
     opened: str = "",
-) -> None:
+) -> SeenPage:
     """The page as the browser shows it now, with no address where it could not be read.
     ``refs`` is the browser tool's own map of what has a number, never read from the
     snapshot's text, which a page can write lines into. None where nobody looked again:
@@ -113,6 +113,7 @@ async def keep(
         logger.warning(f"Gate could not keep the page of {key}", exc_info=True)
         # The older page would lend its names to this one's buttons.
         await forget(key)
+    return page
 
 
 async def note_typing(key: str, *urls: str) -> None:

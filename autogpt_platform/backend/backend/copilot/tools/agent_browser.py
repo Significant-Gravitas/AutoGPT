@@ -254,16 +254,16 @@ async def _keep_page(
     refs: dict[str, Any] | None,
     act: Act | None = None,
     before: seen_page.SeenPage | None = None,
-) -> str:
-    """Keep for the gate what the browser shows once *act* was done on the page *before*,
-    and return its address. No *refs* where a call failed, so nobody looked again: it may
-    have typed something, moved the focus or gone to another page all the same."""
+) -> seen_page.SeenPage:
+    """Keep for the gate what the browser shows once *act* was done on the page *before*.
+    No *refs* where a call failed, so nobody looked again: it may have typed something,
+    moved the focus or gone to another page all the same."""
     _, url_out, _ = await _run(session_name, "get", "url", timeout=10)
     url, acts = url_out.strip(), [act] if act else []
     focus = focus_after(acts, before, url)
     if refs is None and before and focus != before.focus:
         focus = None
-    await seen_page.keep(
+    return await seen_page.keep(
         seen_page.chat_key(session_name),
         url,
         refs,
@@ -271,7 +271,6 @@ async def _keep_page(
         focus=focus,
         opened=before.opened if before and still_open(acts, before, url) else "",
     )
-    return url
 
 
 # ---------------------------------------------------------------------------
@@ -1105,15 +1104,15 @@ class BrowserActTool(BaseTool):
             )
 
         snapshot = await _snapshot(session_name)
-        current_url = await _keep_page(session_name, snapshot.refs, act, before)
+        page = await _keep_page(session_name, snapshot.refs, act, before)
 
         result = BrowserActResponse(
             message=f"Performed '{action}'" + (f" on '{target}'" if target else ""),
             action=action,
-            current_url=current_url,
+            current_url=page.url,
             snapshot=snapshot.text,
             session_id=session_name,
-        ).from_outside(snapshot.text, current_url)
+        ).from_outside(snapshot.text, page.url)
 
         # Persist browser state to cloud for cross-pod continuity
         if user_id:
@@ -1128,8 +1127,7 @@ async def _changed_since(
     """What a call gets that was decided on another page or another thing. It looks at the
     page once more: a button can get another name and keep its number."""
     look = await _snapshot(session_name)
-    await _keep_page(session_name, look.refs, before=before)
-    now = await seen_page.last(seen_page.chat_key(session_name))
+    now = await _keep_page(session_name, look.refs, before=before)
     if mark_of(act, now) == mark:
         return None
     return ErrorResponse(

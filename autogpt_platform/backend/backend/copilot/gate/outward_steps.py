@@ -23,7 +23,7 @@ from .arms.facts import EFFECT_TEXT, OUTSIDE
 from .arms.table import TIERS, Tier
 from .effects import SQL_QUERY, WEB_REQUESTS, Step, http_method, steps
 from .subject import Subject, display_name, workflow_subject
-from .told import Told, clipped, fitted, is_cut, quoted
+from .told import Told, clipped, fitted, is_cut, plain, quoted
 from .told_of import LEAST_DECLARED, LEAST_OF_A_REQUEST, LEAST_OF_SQL
 
 if TYPE_CHECKING:
@@ -191,12 +191,12 @@ def _inputs(step: Step) -> tuple[str, bool]:
 def _told_as_json(inputs: dict[str, Any]) -> str:
     """Without the keys that the web addresses in it carry."""
 
-    def plain(found: re.Match[str]) -> str:
+    def without_key(found: re.Match[str]) -> str:
         name = found[2]
         is_secret = _is_secret_key(name) or name.lower() == "key"
         return f"{found[1]}{name}={_REDACTED}" if is_secret else found[0]
 
-    return _IN_QUERY.sub(plain, json.dumps(inputs, ensure_ascii=False))
+    return _IN_QUERY.sub(without_key, json.dumps(inputs, ensure_ascii=False))
 
 
 def _without_secrets(inputs: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -216,9 +216,10 @@ def _short(value: Any) -> tuple[Any, bool]:
     if isinstance(value, list) and len(value) > _MOST_INPUTS:
         more = f"… and {len(value) - _MOST_INPUTS} more"
         return [*(_short(each)[0] for each in value[:_MOST_INPUTS]), more], True
-    text = json.dumps(value, ensure_ascii=False)
+    shown = plain(value)
+    text = json.dumps(shown, ensure_ascii=False)
     if len(text) <= _VALUE_CHARS:
-        return value, False
+        return shown, False
     return clipped(text, _VALUE_CHARS), True
 
 

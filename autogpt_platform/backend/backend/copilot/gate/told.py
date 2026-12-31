@@ -8,7 +8,7 @@ the gate to read opens a card.
 """
 
 import json
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -57,6 +57,17 @@ def clipped(text: str, most: int) -> str:
     turn or hide what stands beside them."""
     line = _on_one_line(text)
     return line if len(line) <= most else line[: most - 1] + "…"
+
+
+def plain(value: Any) -> Any:
+    """The same for every text in it, however deep it stands, and at its full length."""
+    if isinstance(value, str):
+        return _on_one_line(value)
+    if isinstance(value, list):
+        return [plain(each) for each in value]
+    if isinstance(value, dict):
+        return {plain(name): plain(each) for name, each in value.items()}
+    return value
 
 
 def is_cut(text: str, most: int) -> bool:

@@ -506,7 +506,8 @@ async def rule_on(
         )
     if over_ceiling is not None and (held_for_spend := await over_ceiling()):
         return held_for_spend
-    # No supervisor reads a scheduled run, so a judge rule falls back to the mode.
+    # Nobody checks what runs on a schedule, so a judge rule doesn't cover making one: the
+    # mode decides, and in Auto the tuned judge where it goes outside the platform.
     if rule == "judge" and subject is not None and subject.schedules:
         rule = None
     # A judge rule covers irreversible subjects too: the user chose the supervisor.

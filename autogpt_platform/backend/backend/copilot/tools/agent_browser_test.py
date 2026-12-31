@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 import pytest
 
 from backend.copilot.executor.processor import _CANCEL_GRACE_SECONDS
+from backend.copilot.gate.seen_page import SeenPage
 from backend.copilot.model import ChatSession
 from backend.data.workspace import WorkspaceFile
 from backend.util.request import BlockedHostError, UnresolvableHostError
@@ -76,7 +77,10 @@ def _reset_and_mock_state(monkeypatch):
         "backend.copilot.tools.agent_browser._fire_and_forget_save", MagicMock()
     )
     # ``browser_page_test`` has the tests of the page that is kept.
-    monkeypatch.setattr("backend.copilot.gate.seen_page.keep", AsyncMock())
+    monkeypatch.setattr(
+        "backend.copilot.gate.seen_page.keep",
+        AsyncMock(side_effect=lambda _, url, *__, **___: SeenPage(url=url)),
+    )
     monkeypatch.setattr(
         "backend.copilot.gate.seen_page.last", AsyncMock(return_value=None)
     )
