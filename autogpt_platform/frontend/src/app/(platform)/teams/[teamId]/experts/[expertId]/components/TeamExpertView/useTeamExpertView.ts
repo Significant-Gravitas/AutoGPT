@@ -30,14 +30,13 @@ export function useTeamExpertView({ orgID, teamID, expertID }: Args) {
   const teamQuery = useGetV2GetWorkspaceDetails(orgID, teamID, {
     query: { select: okData, retry },
   });
-  const error = expertQuery.error ?? teamQuery.error;
 
   return {
     expert: expertQuery.data?.expert ?? null,
     permissions: expertQuery.data?.permissions ?? null,
     team: teamQuery.data ?? null,
-    isHidden: isHidden(error),
-    isError: error !== null,
+    isHidden: isHidden(expertQuery.error) || isHidden(teamQuery.error),
+    isError: expertQuery.isError || teamQuery.isError,
     refetch: () =>
       void Promise.all([expertQuery.refetch(), teamQuery.refetch()]),
   };

@@ -17,7 +17,8 @@ interface Args {
 }
 
 /** The Overview's grey line: who brought the expert, for people who manage it;
- *  who to ask, for everybody else. Null until the names have loaded. */
+ *  who to ask, for everybody else. Null until the names have loaded; without
+ *  them the first still says when, and the second has nothing to say. */
 export function useOverviewLine({ expert, team, canManage }: Args) {
   const { user } = useAuth();
   const userID = user?.id ?? null;
@@ -31,9 +32,17 @@ export function useOverviewLine({ expert, team, canManage }: Args) {
     { query: { enabled: !canManage, select: okData } },
   );
 
-  if (!canManage) {
-    return teamMembers.data ? whoManages(team, teamMembers.data) : null;
+  function getLine() {
+    if (!canManage) {
+      return teamMembers.data ? whoManages(team, teamMembers.data) : null;
+    }
+    if (!isByReader && orgMembers.isPending) return null;
+    return describeArrival({ expert, userID, members: orgMembers.data ?? [] });
   }
-  if (!isByReader && orgMembers.isPending) return null;
-  return describeArrival({ expert, userID, members: orgMembers.data ?? [] });
+
+  return {
+    line: getLine(),
+    hasFailed: !canManage && teamMembers.isError && !teamMembers.data,
+    retry: () => void teamMembers.refetch(),
+  };
 }

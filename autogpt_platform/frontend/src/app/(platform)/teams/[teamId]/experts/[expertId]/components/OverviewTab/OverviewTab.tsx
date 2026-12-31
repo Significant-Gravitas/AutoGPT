@@ -3,7 +3,9 @@ import { useState } from "react";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { getBioLead } from "@/app/(platform)/experts/[expertId]/components/ExpertOverview/helpers";
+import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 
 import { useOverviewLine } from "./useOverviewLine";
 
@@ -15,7 +17,11 @@ interface Props {
 
 /** What the expert says of itself, and who brought it or who to ask. */
 export function OverviewTab({ expert, team, canManage }: Props) {
-  const line = useOverviewLine({ expert, team, canManage });
+  const { line, hasFailed, retry } = useOverviewLine({
+    expert,
+    team,
+    canManage,
+  });
 
   return (
     <div className="flex max-w-4xl flex-col gap-2">
@@ -24,6 +30,17 @@ export function OverviewTab({ expert, team, canManage }: Props) {
         <Text variant="small" tone="muted">
           {line}
         </Text>
+      ) : null}
+      {hasFailed ? (
+        <div role="alert" className="flex flex-wrap items-center gap-3">
+          <Text variant="small" tone="muted">
+            Couldn&apos;t load who manages {nameInSentence(team.name)}&apos;s
+            experts.
+          </Text>
+          <Button variant="secondary" size="small" onClick={retry}>
+            Try again
+          </Button>
+        </div>
       ) : null}
     </div>
   );

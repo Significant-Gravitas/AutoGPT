@@ -231,6 +231,36 @@ describe("A team's expert's page", () => {
     expect(screen.queryByText(/hired Maria/)).toBeNull();
   });
 
+  it("says that it couldn't read who manages the experts, and tries again", async () => {
+    let canAnswer = false;
+    server.use(
+      http.get("*/api/orgs/org-acme/workspaces/design/members", () =>
+        canAnswer
+          ? HttpResponse.json([member("nadia", "Nadia Rahman", true)])
+          : HttpResponse.json({ detail: "Busy" }, { status: 500 }),
+      ),
+    );
+    permissions = {
+      ...MANAGER,
+      access: "team_member",
+      can_manage: false,
+      can_stop: false,
+    };
+    renderPage();
+    const failure = await screen.findByRole("alert");
+    expect(failure.textContent).toContain(
+      "Couldn't load who manages Design's experts.",
+    );
+    canAnswer = true;
+    await userEvent.click(
+      within(failure).getByRole("button", { name: "Try again" }),
+    );
+    expect(
+      await screen.findByText("Nadia Rahman manages Design's experts."),
+    ).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("keeps the tab in the address, and lists the workflows", async () => {
     const urls = vi.fn<OnUrlUpdateFunction>();
     renderPage(urls);
@@ -320,6 +350,15 @@ describe("A team's expert's page", () => {
     expect(screen.queryByText(/not ready yet/)).toBeNull();
   });
 
+  it("keeps the budget from an owner outside the team", async () => {
+    permissions = { ...MANAGER, access: "view", can_manage: false };
+    renderPage();
+    expect(
+      await screen.findByRole("link", { name: "Back to Design" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Maria budget" })).toBeNull();
+  });
+
   it.each([404, 403])(
     "isn't found when the server answers %i",
     async (code) => {
@@ -328,6 +367,17 @@ describe("A team's expert's page", () => {
       expect(await screen.findByText("Not found")).toBeDefined();
     },
   );
+
+  it("isn't found when the team is hidden, though the expert only failed", async () => {
+    status = 500;
+    server.use(
+      http.get(TEAM_URL, () =>
+        HttpResponse.json({ detail: "Team not found" }, { status: 404 }),
+      ),
+    );
+    renderPage();
+    expect(await screen.findByText("Not found")).toBeDefined();
+  });
 
   it("says that it couldn't load, and tries again", async () => {
     status = 500;

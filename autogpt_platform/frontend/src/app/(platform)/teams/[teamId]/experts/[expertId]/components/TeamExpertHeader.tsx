@@ -35,7 +35,8 @@ interface Props {
 export function TeamExpertHeader({ expert, team, permissions }: Props) {
   const cover = getExpertCover(expert);
   const topic = expert.categories[0];
-  const isChatOff = permissions.access !== "view" && !permissions.can_chat;
+  const isInTeam = permissions.access !== "view";
+  const isChatOff = isInTeam && !permissions.can_chat;
 
   return (
     <header className="relative flex flex-col sm:grid sm:grid-cols-1">
@@ -89,7 +90,7 @@ export function TeamExpertHeader({ expert, team, permissions }: Props) {
           </Text>
         ) : null}
       </div>
-      {expert.budgets ? (
+      {isInTeam && expert.budgets ? (
         <TeamBudgetCard
           name={expert.name}
           weekly={expert.budgets.weekly}
