@@ -51974,9 +51974,9 @@
       "UsedOfALimit": {
         "properties": {
           "used": {
-            "type": "integer",
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
             "title": "Used",
-            "description": "In credits. A part of one counts as a whole, and a reset or a resume begins at zero again."
+            "description": "In credits. A part of one counts as a whole, and a reset or a resume begins at zero again. Null when it can't be read now."
           },
           "from_zero_at": {
             "type": "string",
