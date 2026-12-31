@@ -216,7 +216,7 @@ describe("The owner opens a person", () => {
     }
   });
 
-  it("leaves a long address out of the buttons for somebody without a name", async () => {
+  it("names a long address once, and says they after that", async () => {
     const email = "maximiliana.featherstonehaugh@acme.test";
     mockOrg({
       members: [OWNER_MEMBER, { ...PLAIN_MEMBER, name: null, email }],
@@ -236,8 +236,50 @@ describe("The owner opens a person", () => {
     const dialog = within(
       await screen.findByRole("dialog", { name: `Remove ${email}?` }),
     );
+    expect(dialog.getAllByText(new RegExp(email))).toHaveLength(1);
+    expect(
+      dialog.getByText(
+        "They lose access to Acme Inc right away. This can't be undone.",
+      ),
+    ).toBeDefined();
+    expect(
+      dialog.getAllByRole("listitem").map((line) => line.textContent),
+    ).toEqual([
+      "Their chats and filesDeleted",
+      "Their runs, schedules, triggers and templatesDeleted",
+      "Their own expertsDeleted",
+      "Their own connections and API keysAnything built on the keys stops working.Deleted",
+      "Workflows only they can openTheir Marketplace listings go too.Deleted",
+      "Workflows other people here useHanded to you or a teammateKept",
+    ]);
+    expect(
+      dialog.getByText(
+        "This frees their seat. They keep their own AutoGPT account and aren't told by email.",
+      ),
+    ).toBeDefined();
     expect(dialog.getByRole("button", { name: "Keep them" })).toBeDefined();
     expect(dialog.getByRole("button", { name: "Remove them" })).toBeDefined();
+  });
+
+  it.each([
+    [PLAIN_MEMBER, "They are a member, like you."],
+    [BILLING_MEMBER, "They look after seats, credits and what things cost."],
+    [OWNER_MEMBER, /^They own Acme Inc\. Ask about roles/],
+  ])("says they to a member too", async (member, sentence) => {
+    const long = {
+      ...member,
+      user_id: "user-long",
+      name: null,
+      email: "maximiliana.featherstonehaugh@acme.test",
+    };
+    const [owner, viewer] = membersViewedAs(PLAIN_MEMBER);
+    mockOrg({
+      members: member.is_owner ? [long, viewer] : [owner, long, viewer],
+    });
+    render(<OrganizationSettingsPage />);
+    const panel = await open("maximiliana");
+    expect(panel.getByText(sentence)).toBeDefined();
+    expect(panel.getByRole("link", { name: "Email them" })).toBeDefined();
   });
 
   it("keeps the old role when told to", async () => {

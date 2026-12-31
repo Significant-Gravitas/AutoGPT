@@ -8,7 +8,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
 import { getRole } from "../../../../../roleAccess";
-import { memberRoleLabel, nameOnButton } from "../../../helpers";
+import { memberRoleLabel, wordsFor } from "../../../helpers";
 import { RoleChoices } from "../../RoleChoices";
 import { OWNER_DESCRIPTION } from "../helpers";
 import { useManagePerson } from "./useManagePerson";
@@ -37,7 +37,7 @@ export function ManagePerson({
     member,
     onRoleSaved,
   });
-  const name = nameOnButton(member);
+  const { them } = wordsFor(member);
   const isPlain = role === "member" && !member.is_owner;
 
   return (
@@ -75,7 +75,7 @@ export function ManagePerson({
       {chosen !== role ? (
         <div className="flex flex-col gap-2 border-t border-separator pt-4">
           <Button className="w-full" loading={isSaving} onClick={handleSave}>
-            Make {name} {getRole(chosen).withArticle}
+            Make {them} {getRole(chosen).withArticle}
           </Button>
           <Button
             variant="secondary"
@@ -102,7 +102,7 @@ export function ManagePerson({
               tone="inherit"
               className="text-left whitespace-normal"
             >
-              Remove {name} from {org.name}
+              Remove {them} from {org.name}
             </Text>
           </Button>
         </div>
