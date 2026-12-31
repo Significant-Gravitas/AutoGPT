@@ -139,8 +139,8 @@ describe("The tab No plan", () => {
     );
     await openNoPlan();
 
-    const rows = await screen.findAllByTestId("no-plan-row");
-    expect(await screen.findByRole("tab", { name: "No plan 2" })).toBeDefined();
+    await screen.findByRole("tab", { name: "No plan 2" });
+    const rows = screen.getAllByTestId("no-plan-row");
     expect(rows).toHaveLength(2);
     const [kai, mira] = rows.map((row) => within(row));
     expect(kai.getByText("Kai Moreno")).toBeDefined();
