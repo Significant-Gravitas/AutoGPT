@@ -37,6 +37,7 @@ describe("connectedIntegrationsFromCredentials", () => {
       {
         credentialId: "google-Personal Gmail",
         provider: "google",
+        serviceId: "google",
         providerName: "Google",
         name: "Personal Gmail",
         username: "me@example.com",
@@ -45,6 +46,7 @@ describe("connectedIntegrationsFromCredentials", () => {
       {
         credentialId: "google-Work Gmail",
         provider: "google",
+        serviceId: "google",
         providerName: "Google",
         name: "Work Gmail",
         username: "work@example.com",
@@ -150,6 +152,53 @@ describe("filterIntegrationMentions", () => {
     expect(
       filterIntegrationMentions(integrations, "_maps").map((m) => m.provider),
     ).toEqual(["google_maps"]);
+  });
+
+  it("matches common search aliases and punctuation-free service names", () => {
+    const live = connectedIntegrationsFromCredentials([
+      credential("microsoft", {
+        id: "msft-1",
+        title: "Work Mail",
+        service: "microsoft",
+      }),
+      credential("mcp", {
+        id: "hl-1",
+        type: "oauth2",
+        title: "Agency CRM",
+        service: "highlevel",
+        service_name: "HighLevel",
+      }),
+      credential("quickbooks", {
+        id: "qb-1",
+        title: "Acme Books",
+        service: "quickbooks",
+      }),
+      credential("sam_gov", {
+        id: "sam-1",
+        title: "Federal Contracts",
+        service: "sam_gov",
+      }),
+    ]);
+
+    expect(
+      filterIntegrationMentions(live, "outlook").map((m) => m.credentialId),
+    ).toEqual(["msft-1"]);
+
+    for (const query of ["gohighlevel", "go high level", "leadconnector"]) {
+      expect(
+        filterIntegrationMentions(live, query).map((m) => m.credentialId),
+      ).toEqual(["hl-1"]);
+    }
+
+    for (const query of ["qbo", "intuit", "quickbooks online"]) {
+      expect(
+        filterIntegrationMentions(live, query).map((m) => m.credentialId),
+      ).toEqual(["qb-1"]);
+    }
+
+    expect(
+      filterIntegrationMentions(live, "samgov").map((m) => m.credentialId),
+    ).toEqual(["sam-1"]);
   });
 });
 

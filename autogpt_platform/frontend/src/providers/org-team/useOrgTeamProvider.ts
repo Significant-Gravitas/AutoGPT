@@ -13,6 +13,7 @@ import {
   useOrgTeamStore,
 } from "@/services/org-team/store";
 import { useEffect, useRef, useState } from "react";
+import { useLostOrganizationMessage } from "./useLostOrganizationMessage";
 import { useMemberTeams } from "./useMemberTeams";
 import { usePageChange } from "./usePageChange";
 import { useResetOnScopeSwitch } from "./useResetOnScopeSwitch";
@@ -285,6 +286,7 @@ export function useOrgTeamProvider() {
   });
   useResetOnScopeSwitch();
   usePageChange();
+  useLostOrganizationMessage();
 
   return {
     showWorkspaceError:
