@@ -1,6 +1,7 @@
 import { useOrgTeamStore } from "@/services/org-team/store";
-import type { ChatDestination, ChatPlace } from "../../chatPlace";
+import { findWorkPlace } from "@/components/contextual/TeamPicker/workPlace";
 import { sortTeams } from "@/services/org-team/team-order";
+import type { ChatDestination } from "../../chatPlace";
 
 // The organization a chat goes to, the person's teams in it, and where in it
 // the chat goes. Null outside a team organization, where there is nothing to
@@ -17,10 +18,13 @@ export function useChatPlaces({ organizationID, teamID }: ChatDestination) {
     teams.filter((team) => team.orgId === organization.id),
     listedTeamIDs ?? [],
   );
-  const team = ownTeams.find((candidate) => candidate.id === teamID) ?? null;
-  const place: ChatPlace | null =
-    team || teamID === null
-      ? { name: team?.name ?? organization.name, team }
-      : null;
+  const place =
+    teamID === undefined
+      ? null
+      : findWorkPlace(
+          { orgs: [organization], teams: ownTeams },
+          organization.id,
+          teamID,
+        );
   return { organizationName: organization.name, teams: ownTeams, place };
 }
