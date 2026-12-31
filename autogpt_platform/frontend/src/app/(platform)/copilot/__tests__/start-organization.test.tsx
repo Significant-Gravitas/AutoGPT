@@ -33,6 +33,7 @@ import {
 } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
 
+import HomePage from "../../home/page";
 import { CopilotPage } from "../CopilotPage";
 
 const router = vi.hoisted(() => ({
@@ -376,6 +377,39 @@ describe("starting an organization with the plan that waits", () => {
     ]);
     expect(useOrgTeamStore.getState().activeOrgID).toBe("org-new");
   });
+
+  it.each([
+    ["with the plan", true, "Your team plan is ready"],
+    ["without payments", false, "Create organization"],
+  ])(
+    "is done with the dialog once it is created %s, though the address still asks for it",
+    async (_, payment_enabled, name) => {
+      server.use(getGetPlatformConfigMockHandler({ payment_enabled }));
+      if (!payment_enabled) context = NOTHING;
+      mockCreating();
+      render(
+        <NuqsTestingAdapter
+          hasMemory
+          searchParams={START_ORGANIZATION_HREF.split("?")[1]}
+        >
+          <HomePage />
+        </NuqsTestingAdapter>,
+      );
+      const dialog = await screen.findByRole("dialog", { name });
+      await userEvent.type(nameField(dialog), "Acme");
+      // The plan goes with its organization.
+      context = NOTHING;
+      await press(dialog, "Create Acme");
+
+      await waitFor(() =>
+        expect(useOrgTeamStore.getState().activeOrgID).toBe("org-new"),
+      );
+      // Home is built anew for the organization, and asks what waits.
+      expect(await screen.findByText("Turn on notifications")).toBeDefined();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(sent).toHaveLength(1);
+    },
+  );
 
   it("leaves out the last day of a plan that runs on", async () => {
     context = { ...READY, team_plan_terms: { ...TERMS, ends_at: null } };

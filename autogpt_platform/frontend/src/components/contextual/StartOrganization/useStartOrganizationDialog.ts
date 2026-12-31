@@ -89,6 +89,12 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     setSent(isCreating ? { plan, view } : null);
   }
 
+  // Before the organization opens: what holds the dialog open, such as Home's
+  // address, can outlast the page that is left.
+  function handleCreated() {
+    onOpenChange(false);
+  }
+
   function handleClose() {
     if (!isBusy) onOpenChange(false);
   }
@@ -111,6 +117,7 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     handleBusyChange,
     handleCheckAgain: () => void refetch(),
     handlePlanRefused,
+    handleCreated,
     handleClose,
     handleViewInvitation,
   };
