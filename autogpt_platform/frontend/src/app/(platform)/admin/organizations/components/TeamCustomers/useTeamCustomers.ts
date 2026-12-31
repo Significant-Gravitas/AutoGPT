@@ -14,6 +14,7 @@ import {
 import { useTakeParam } from "../../useTakeParam";
 import { getAdminUsersHref } from "../../../users/helpers";
 import { lookUpUser } from "../../../users/useAdminUserLookup";
+import { findUser } from "../AddressCheck/checkAddress";
 import type { CustomerJob } from "../CustomerRecord/components/CustomerDialogs";
 import type { TabID } from "../CustomerList/helpers";
 import { describeSaved } from "../CustomerSetups/helpers";
@@ -75,6 +76,18 @@ export function useTeamCustomers() {
       setPanel({ kind: "set-up" });
       return;
     }
+    const email = await loadEmail(userID);
+    // Not over what staff opened while it loaded.
+    setPanel((current) => current ?? { kind: "set-up", email });
+  }
+
+  async function searchFor(userID: string) {
+    const email = await loadEmail(userID);
+    // Not over what staff typed while it loaded.
+    setSearch((current) => current || (email ?? ""));
+  }
+
+  async function loadEmail(userID: string) {
     const user = await lookUpUser({ kind: "id", value: userID }).catch(
       () => null,
     );
@@ -85,21 +98,20 @@ export function useTeamCustomers() {
         variant: "destructive",
       });
     }
-    // Not over what staff opened while it loaded.
-    setPanel((current) => current ?? { kind: "set-up", email: user?.email });
+    return user?.email;
   }
 
   // Admin > Users sends staff here to set an account up, by its id.
   useTakeParam(SET_UP_QUERY_PARAM, (userID) => void openSetUpFor(userID));
 
-  // And to an account's organizations, by its address.
-  useTakeParam(ACCOUNT_QUERY_PARAM, setSearch);
+  // And to an account's organizations.
+  useTakeParam(ACCOUNT_QUERY_PARAM, (userID) => void searchFor(userID));
 
   // By the account's id: the address of a page is kept in histories and logs,
   // so a customer's email address stays out of it.
   async function openAccount(email: string) {
     try {
-      const user = await lookUpUser({ kind: "email", value: email });
+      const user = await findUser(email);
       if (user) {
         router.push(getAdminUsersHref(user.id));
         return;
