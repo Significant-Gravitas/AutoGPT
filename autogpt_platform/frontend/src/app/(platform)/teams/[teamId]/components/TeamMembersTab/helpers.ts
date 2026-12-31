@@ -55,9 +55,11 @@ export function describeMember({
     .join(" · ");
 }
 
-/** Whom a member asks for a change: up to two of the team's admins. */
-export function whomToAsk(members: TeamMemberResponse[]) {
+/** Whom a member asks for a change: up to two of the team's admins, or the
+ *  organization's when the team has none. */
+export function whomToAsk(members: TeamMemberResponse[], orgName: string) {
   const admins = members.filter((member) => member.is_admin).map(firstName);
+  if (!admins.length) return `an admin of ${orgName}`;
   return admins.length === 1 || admins.length === 2
     ? joinNames(admins, "or")
     : "a team admin";
@@ -68,8 +70,10 @@ export function describeInvitation(
   teamName: string,
   now: number,
 ) {
-  const left = Math.ceil(
-    (new Date(invitation.expires_at).getTime() - now) / DAY,
+  // Rounded, as `now` is up to a minute behind: a new one has 7 days, not 8.
+  const left = Math.max(
+    1,
+    Math.round((new Date(invitation.expires_at).getTime() - now) / DAY),
   );
   const days = `${left} ${left === 1 ? "day" : "days"}`;
   return `${invitation.email} is invited, with ${days} left. They join ${teamName} when they accept.`;

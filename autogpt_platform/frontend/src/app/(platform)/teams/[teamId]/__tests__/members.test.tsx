@@ -12,6 +12,7 @@ import {
   vi,
 } from "vitest";
 
+import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Toaster } from "@/components/molecules/Toast/toaster";
@@ -35,6 +36,7 @@ import {
   NADIA,
   NICHOLAS,
   PRIYA,
+  orgMember,
   serveTeam,
   signInAs,
   signOut,
@@ -107,9 +109,10 @@ async function rows() {
 
 async function openPerson(name: string) {
   await userEvent.click(
-    await screen.findByRole("button", { name: new RegExp(name) }),
+    // Their initials come first.
+    await screen.findByRole("button", { name: new RegExp(`^[A-Z]+${name}`) }),
   );
-  return within(await screen.findByRole("dialog", { name: new RegExp(name) }));
+  return within(await screen.findByRole("dialog", { name }));
 }
 
 function isOff(button: HTMLElement) {
@@ -193,6 +196,15 @@ describe("The members of a team", () => {
         "To add someone or change the team, ask a team admin.",
       ),
     ).toBeDefined();
+
+    members = [teamMember(GRACE)];
+    await userEvent.click(screen.getByRole("tab", { name: "Chats" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Members" }));
+    expect(
+      await screen.findByText(
+        "To add someone or change the team, ask an admin of Acme.",
+      ),
+    ).toBeDefined();
   });
 
   it("tells the owner who is invited into this team", async () => {
@@ -252,6 +264,25 @@ describe("The members of a team", () => {
     await userEvent.clear(search);
     await userEvent.click(screen.getByRole("button", { name: "Show all 24" }));
     expect(await rows()).toHaveLength(24);
+  });
+
+  it("says a new invitation has seven days, whatever the second", async () => {
+    vi.setSystemTime(new Date("2026-12-23T15:00:40Z"));
+    await openMembers({
+      invitations: [
+        {
+          id: "i1",
+          email: "mei@acme.test",
+          is_admin: false,
+          is_billing_manager: false,
+          created_at: new Date("2026-12-23T15:00:30Z"),
+          expires_at: new Date("2026-12-30T15:00:30Z"),
+          team_ids: [DESIGN.id],
+        },
+      ],
+    });
+
+    expect(await screen.findByText(/with 7 days left/)).toBeDefined();
   });
 
   it("keeps the search somebody is using when ten members are left", async () => {
@@ -363,6 +394,21 @@ describe("Adding people", () => {
     expect(dialog.getByText("Couldn't add")).toBeDefined();
     expect(dialog.getAllByRole("checkbox")).toHaveLength(1);
 
+    server.use(
+      getGetV2ListOrganizationMembersMockHandler([
+        orgMember(PRIYA),
+        orgMember({ id: "user-omar", name: "Omar", email: "omar@acme.test" }),
+      ]),
+    );
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    onTestFinished(() => focusManager.setFocused(undefined));
+    await userEvent.click(
+      await dialog.findByRole("checkbox", { name: "Omar" }),
+    );
+    expect(dialog.getByRole("button", { name: "Add 2 people" })).toBeDefined();
+    await userEvent.click(dialog.getByRole("checkbox", { name: "Omar" }));
+
     isRefusing = false;
     await userEvent.click(dialog.getByRole("button", { name: "Try again" }));
 
@@ -406,6 +452,7 @@ describe("Adding people", () => {
     );
 
     members = [...members, teamMember(PRIYA)];
+    onTestFinished(() => focusManager.setFocused(undefined));
     focusManager.setFocused(false);
     focusManager.setFocused(true);
 
