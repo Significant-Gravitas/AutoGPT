@@ -138,6 +138,11 @@ class StripeWebhooksManager(BaseWebhooksManager):
             )
         return payload, event_type
 
+    @classmethod
+    def event_id(cls, payload: dict) -> str | None:
+        # https://docs.stripe.com/webhooks#handle-duplicate-events
+        return payload.get("id")
+
     async def _register_webhook(
         self,
         credentials: Credentials,
