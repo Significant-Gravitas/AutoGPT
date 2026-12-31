@@ -37617,6 +37617,11 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Routine Id"
           },
+          "needs_a_new_time": {
+            "type": "boolean",
+            "title": "Needs A New Time",
+            "default": false
+          },
           "paused_by_a_person": {
             "type": "boolean",
             "title": "Paused By A Person",
@@ -48960,6 +48965,14 @@
             ],
             "title": "Version",
             "description": "The routine's version that was agreed to. It is refused with 409 if the routine has changed since."
+          },
+          "run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Run At",
+            "description": "A new time for one that runs once, which it needs once its own has passed. Refused for one that repeats."
           }
         },
         "type": "object",
