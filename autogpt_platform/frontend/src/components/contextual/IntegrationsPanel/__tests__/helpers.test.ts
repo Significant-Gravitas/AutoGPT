@@ -75,6 +75,14 @@ describe("formatProviderName", () => {
 
   test("keeps the brand's own spelling for MCP servers whose names don't title-case", () => {
     expect(formatProviderName("mcp_cal_com")).toBe("Cal.com");
+    expect(formatProviderName("mcp_7shifts")).toBe("7shifts");
+    expect(formatProviderName("mcp_efax")).toBe("eFax");
+    expect(formatProviderName("mcp_ergo_next")).toBe("ERGO NEXT Insurance");
+    expect(formatProviderName("mcp_highergov")).toBe("HigherGov");
+    expect(formatProviderName("mcp_limble")).toBe("Limble CMMS");
+    expect(formatProviderName("mcp_momentum_ams")).toBe("Momentum AMS");
+    expect(formatProviderName("mcp_point_of_rental")).toBe("Point of Rental");
+    expect(formatProviderName("mcp_wordpress")).toBe("WordPress");
     expect(formatProviderName("mcp_godaddy")).toBe("GoDaddy");
     expect(formatProviderName("mcp_highlevel")).toBe("HighLevel");
     expect(formatProviderName("mcp_recruit_crm")).toBe("Recruit CRM");

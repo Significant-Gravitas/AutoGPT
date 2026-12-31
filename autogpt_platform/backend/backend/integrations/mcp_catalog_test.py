@@ -579,6 +579,58 @@ def test_services_without_open_client_registration_take_a_pasted_token(name):
     assert entry.mcp_server.oauth_scopes is None
 
 
+@pytest.mark.parametrize(
+    "name, url, method",
+    [
+        ("mcp_7shifts", "https://developers.7shifts.com/mcp", "bearer"),
+        ("mcp_cisco_meraki", "https://mcp.meraki.com/mcp", "bearer"),
+        ("mcp_efax", "https://mcp.efax.com/mcp", "bearer"),
+        ("mcp_highergov", "https://www.highergov.com/mcp", "bearer"),
+        # Limble's other documented form is two headers of its own. Basic, with the
+        # Client ID and Secret as the pair, is the one this client can send.
+        ("mcp_limble", "https://mcp.limblecmms.com/mcp", "basic"),
+        ("mcp_momentum_ams", "https://mcp.momentumamp.com/mcp", "bearer"),
+        ("mcp_point_of_rental", "https://mcp.pointofrental.com/mcp", "bearer"),
+        ("mcp_stax", "https://docs.staxpayments.com/mcp", "bearer"),
+    ],
+)
+def test_services_that_take_a_key_ask_for_it_at_their_hosted_url(name, url, method):
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None and entry.name == name
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == [method]
+
+
+@pytest.mark.parametrize(
+    "name, path, method",
+    [
+        ("mcp_odoo", "/mcp", "bearer"),
+        ("mcp_wordpress", "/wp-json/mcp/mcp-adapter-default-server", "basic"),
+    ],
+)
+def test_services_on_the_customers_own_address_say_what_to_enter(name, path, method):
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert entry.mcp_server.connection_mode == "custom"
+    assert entry.mcp_server.server_url_options == []
+    assert entry.mcp_server.auth_methods == [method]
+    assert f"address followed by {path}" in entry.mcp_server.setup_instructions
+
+
+@pytest.mark.parametrize("name", ["mcp_limble", "mcp_wordpress"])
+def test_a_basic_key_is_described_as_the_encoded_pair(name):
+    # A pasted "user:password" pair is refused, so the setup text has to say so.
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert "paste the Base64 of" in entry.mcp_server.setup_instructions.replace(
+        "Paste", "paste"
+    )
+
+
+def test_ergo_next_quotes_without_an_account():
+    entry = get_mcp_catalog_entry_for_url("https://quote-mcp.nextinsurance.com/mcp")
+    assert entry is not None and entry.name == "mcp_ergo_next"
+    assert entry.mcp_server.auth_methods == ["none"]
+
+
 def test_slack_signs_in_through_the_platforms_registered_slack_app():
     entry = get_mcp_catalog_entry_for_url("https://mcp.slack.com/mcp")
     assert entry is not None and entry.name == "mcp_slack"
