@@ -45,9 +45,11 @@ export function TeamPlanStart({ plan, onAnswered }: Props) {
         <Card size="page">
           <div className="flex flex-col gap-5">
             <div className="flex flex-col gap-1">
-              <Text variant="small" tone="muted" className="break-words">
-                Set up by AutoGPT for {user?.email}
-              </Text>
+              {user?.email ? (
+                <Text variant="small" tone="muted" className="break-words">
+                  Set up by AutoGPT for {user.email}
+                </Text>
+              ) : null}
               <Text variant="h3" as="h1" className="text-balance">
                 Your team plan is ready
               </Text>

@@ -10,7 +10,8 @@ interface Props {
   /** Null when it couldn't be read. */
   terms: WaitingPlanTerms | null;
   isLoading: boolean;
-  /** The page and the paywall also say what credits come with it. */
+  /** The page and the paywall also say what credits come with it. The dialog
+   * names no dollar amount: above its button that would read as a price. */
   hasCredits?: boolean;
 }
 

@@ -112,7 +112,7 @@ vi.mock("@/components/molecules/Dialog/Dialog", () => ({
 import { PaywallGate } from "../PaywallGate";
 import { TEAM_PLAN_REFRESH_MS } from "../useWaitingTeamPlan";
 
-const TEAM_PLAN = /Your team plan is ready$/;
+const TEAM_PLAN = "Your team plan is ready";
 const PERSONAL_ORG = {
   id: "personal-org",
   name: "Pat's Org",
@@ -229,8 +229,8 @@ describe("Choose your plan, in the personal organization of someone a company's 
       await screen.findByRole("dialog", { name: TEAM_PLAN }),
     ).toBeDefined();
     expect(
-      screen.getByText("Set up by AutoGPT for pat@acme.test"),
-    ).toBeDefined();
+      screen.getAllByText("Set up by AutoGPT for pat@acme.test"),
+    ).not.toHaveLength(0);
     // Nothing to buy beside it.
     expect(screen.queryByText("Choose your plan")).toBeNull();
     expect(screen.queryByRole("button", { name: "Start Pro" })).toBeNull();
@@ -239,9 +239,9 @@ describe("Choose your plan, in the personal organization of someone a company's 
       screen.getByText("AutoGPT set this name. You can rename it afterwards."),
     ).toBeDefined();
     expect(screen.getByRole("button", { name: "Create Acme" })).toBeDefined();
-    expect(
-      screen.getByRole("button", { name: "See personal plans" }),
-    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Log out" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "See personal plans" }));
+    expect(router.replace).toHaveBeenCalledWith("/settings/billing");
   });
 
   it("creates the organization of a plan whose name has no Latin letters", async () => {
@@ -414,6 +414,14 @@ describe("Choose your plan, in the personal organization of someone a company's 
         await screen.findByRole("button", { name: "Create Globex" }),
       ).toBeDefined();
       expect(screen.getByText(/^We couldn't create it\./)).toBeDefined();
+
+      // It isn't said of the next plan.
+      covering(null, true, "Initech");
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+      expect(
+        await screen.findByRole("button", { name: "Create Initech" }),
+      ).toBeDefined();
+      expect(screen.queryByText(/^We couldn't create it\./)).toBeNull();
     });
 
     it("follows the plan on a page that shows no invitation, though the address names one", async () => {
@@ -432,6 +440,19 @@ describe("Choose your plan, in the personal organization of someone a company's 
       await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
       expect(
         await screen.findByRole("button", { name: "Create Globex" }),
+      ).toBeDefined();
+    });
+
+    it("stays when the address names an invitation that doesn't wait", async () => {
+      page.path = "/home";
+      covering(null);
+      render(
+        <NuqsTestingAdapter searchParams="?invitation=inv-of-last-year">
+          <PaywallGate>protected</PaywallGate>
+        </NuqsTestingAdapter>,
+      );
+      expect(
+        await screen.findByRole("dialog", { name: "Choose your plan" }),
       ).toBeDefined();
     });
 

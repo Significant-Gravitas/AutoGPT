@@ -16,7 +16,8 @@ export function PaywallInvitations({ hasTeamPlan, isDisabled }: Props) {
   const router = useRouter();
   const { invitations } = useWaitingInvitations();
   if (invitations.length === 0) return null;
-  const payer = invitations.length === 1 ? invitations[0].org_name : "Each";
+  const payer =
+    invitations.length === 1 ? invitations[0].org_name : "Each organization";
   return (
     <div className="flex w-full flex-col gap-3 text-left">
       <InvitationList

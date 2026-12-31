@@ -96,15 +96,16 @@ function LockedName({ name, error }: { name: string; error?: string }) {
 }
 
 // In the flow, not over what follows, so a long sentence can wrap. The button
-// stays in view below a long form, so what it says may be out of view.
+// stays in view below a long form, so what it says may be out of view, or
+// behind that button: the margin is the button's height.
 function FieldError({ id, children }: { id?: string; children?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (children) ref.current?.scrollIntoView({ block: "center" });
+    if (children) ref.current?.scrollIntoView({ block: "nearest" });
   }, [children]);
 
   return (
-    <div ref={ref} id={id} role="alert" className="empty:hidden">
+    <div ref={ref} id={id} role="alert" className="scroll-my-28 empty:hidden">
       {children ? (
         <Text variant="small" weight="medium" tone="error">
           {children}

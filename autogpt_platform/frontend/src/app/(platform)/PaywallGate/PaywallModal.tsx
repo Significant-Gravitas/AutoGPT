@@ -4,11 +4,11 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { cn } from "@/lib/utils";
-import { useIsAnsweringInvitation } from "@/components/contextual/InvitationSheet/useIsAnsweringInvitation";
 import { TeamPlanForm } from "@/components/contextual/StartOrganization/components/TeamPlanForm";
 import { SubscriptionPlans } from "@/components/organisms/SubscriptionPlans/SubscriptionPlans";
 import { TrialCardContent } from "@/components/organisms/TrialCard/TrialCard";
 import { PaymentRecoveryCard } from "@/components/organisms/UsageExperience/PaymentRecoveryCard";
+import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { HOME_PATH } from "@/services/org-team/useOrganizationNavigation";
 import { usePaymentRecovery } from "@/services/usageExperience/usePaymentRecovery";
 import { usePathname } from "next/navigation";
@@ -21,6 +21,7 @@ import { PaywallInvitations } from "./components/PaywallInvitations";
 import { PaywallTeamPlanTitle } from "./components/PaywallTeamPlanTitle";
 import { PaywallPlanChoices } from "./components/PaywallPlanChoices";
 import { PaywallHeader } from "./components/PaywallHeader";
+import { useIsInvitationOpen } from "./useIsInvitationOpen";
 import { usePaywallModal } from "./usePaywallModal";
 import { useWaitingTeamPlan } from "./useWaitingTeamPlan";
 
@@ -32,9 +33,9 @@ function getMaxWidth(hasTrialOffer: boolean, hasTeamPlan: boolean) {
 // An invitation is answered over Home. Joining may end the need for a plan;
 // when the sheet closes without that, the paywall is back.
 export function PaywallModal() {
-  const isAnswering = useIsAnsweringInvitation();
+  const isInvitationOpen = useIsInvitationOpen();
   const pathname = usePathname();
-  return isAnswering && pathname === HOME_PATH ? null : <Paywall />;
+  return isInvitationOpen && pathname === HOME_PATH ? null : <Paywall />;
 }
 
 function Paywall() {
@@ -61,6 +62,7 @@ function Paywall() {
   } = usePaywallModal();
   // The gate only opens this modal for accounts without a plan.
   const recovery = usePaymentRecovery("NO_TIER");
+  const { user } = useAuth();
   const waitingTeamPlan = useWaitingTeamPlan();
   const [isCreating, setIsCreating] = useState(false);
   const teamPlan = recovery.paymentFailed ? null : waitingTeamPlan;
@@ -70,7 +72,7 @@ function Paywall() {
       variant="compact"
       title={
         teamPlan ? (
-          <PaywallTeamPlanTitle />
+          <PaywallTeamPlanTitle email={user?.email} />
         ) : recovery.paymentFailed ? (
           "Your plan"
         ) : (
@@ -112,6 +114,11 @@ function Paywall() {
             </>
           ) : teamPlan ? (
             <>
+              {user?.email ? (
+                <span className="sr-only">
+                  Set up by AutoGPT for {user.email}
+                </span>
+              ) : null}
               <PaywallInvitations hasTeamPlan isDisabled={isCreating} />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
               <TeamPlanForm plan={teamPlan} onBusyChange={setIsCreating} />

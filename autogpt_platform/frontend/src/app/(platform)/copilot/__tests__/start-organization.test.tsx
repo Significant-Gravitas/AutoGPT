@@ -383,9 +383,9 @@ describe("starting an organization with the plan that waits", () => {
     ["without payments", false, "Create organization"],
   ])(
     "is done with the dialog once it is created %s, though the address still asks for it",
-    async (_, payment_enabled, name) => {
-      server.use(getGetPlatformConfigMockHandler({ payment_enabled }));
-      if (!payment_enabled) context = NOTHING;
+    async (_, isEnabled, name) => {
+      isPaymentEnabled = isEnabled;
+      if (!isEnabled) context = NOTHING;
       mockCreating();
       render(
         <NuqsTestingAdapter
