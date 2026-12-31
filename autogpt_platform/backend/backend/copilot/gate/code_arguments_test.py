@@ -13,12 +13,12 @@ from backend.blocks.heygen.avatar_video import CreateHeyGenAvatarVideoBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
 from backend.copilot.gate import check_action
 from backend.copilot.gate.code_arguments import code_and_others
-from backend.copilot.gate.declined_harness_test import playing
-from backend.copilot.gate.plain_words_harness_test import (
+from backend.copilot.gate.code_summary_harness_test import (
     WORDS,
     ExplainedChat,
     explain_cards,
 )
+from backend.copilot.gate.declined_harness_test import playing
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import Subject, block_subject, mcp_subject
 from backend.copilot.sdk.computer_use_approval import Computer, Place, computer_subject

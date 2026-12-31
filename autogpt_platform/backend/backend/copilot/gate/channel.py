@@ -18,8 +18,8 @@ from backend.data.db_accessors import review_db
 from backend.util.clients import get_scheduler_client
 
 from . import chat_rules, held
+from .code_summary import PlainWords
 from .decision_events import record_answer
-from .plain_words import PlainWords
 from .review import payload_headline
 
 logger = logging.getLogger(__name__)

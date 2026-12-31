@@ -1,6 +1,6 @@
 """What the models are shown that say in plain words what a call's code does
-(``plain_words``): the code, the files that it runs, and where it runs, each in a block of
-its own. Nothing of the chat, so that only the code itself can try to steer them.
+(``code_summary``): the code, the files that it runs, and where it runs, each in a block
+of its own. Nothing of the chat, so that only the code itself can try to steer them.
 
 Anyone can have named a file, so a name stands between quotation marks that it cannot end.
 """

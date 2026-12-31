@@ -1,5 +1,5 @@
 """The chat that the tests of what a card says in plain words play in
-(``plain_words_test``, ``code_arguments_test``).
+(``code_summary_test``, ``code_arguments_test``).
 
 As in ``deciding_harness_test``, the gate is the real one. Faked are the models: what the
 judge says, and what each writes for the card.
@@ -9,8 +9,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 from backend.copilot import gate
+from backend.copilot.gate.code_summary import PROMPT, PlainWords
 from backend.copilot.gate.deciding_harness_test import TunedChat
-from backend.copilot.gate.plain_words import PROMPT, PlainWords
 
 _IN_PLAIN_WORDS = gate._in_plain_words
 SONNET, HAIKU = "sonnet", "haiku"
@@ -55,7 +55,7 @@ def explain_cards(mocker: Any) -> AsyncMock:
     reply costs goes to the mock that this returns."""
     mocker.patch("backend.copilot.gate._in_plain_words", _IN_PLAIN_WORDS)
     return mocker.patch(
-        "backend.copilot.gate.plain_words.persist_and_record_usage", AsyncMock()
+        "backend.copilot.gate.code_summary.persist_and_record_usage", AsyncMock()
     )
 
 

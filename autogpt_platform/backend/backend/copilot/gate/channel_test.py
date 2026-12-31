@@ -9,8 +9,8 @@ from backend.copilot.bot.adapters.discord import config as discord_config
 from backend.copilot.gate.channel import card_for
 from backend.copilot.gate.check_words import CUT_SHORT, CardWords, card_words
 from backend.copilot.gate.classifier import Judgement
+from backend.copilot.gate.code_summary import LINE_CHARS, PlainWords, Summary
 from backend.copilot.gate.executed_files import RunFiles
-from backend.copilot.gate.plain_words import LINE_CHARS, PlainWords, Summary
 from backend.copilot.gate.review import review_payload
 from backend.copilot.gate.tuned_answer import TunedAnswer
 

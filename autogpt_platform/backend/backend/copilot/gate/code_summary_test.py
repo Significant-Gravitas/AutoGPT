@@ -13,13 +13,10 @@ from prisma.enums import ReviewStatus
 
 from backend.blocks.desktop._common import SHARED_PATH, WORKSPACE_PATH
 from backend.copilot.context import LocalPCExecutorMarker, turn_sandbox
-from backend.copilot.gate import plain_words
+from backend.copilot.gate import code_summary
 from backend.copilot.gate.channel import card_for
-from backend.copilot.gate.decision_events import record_answer
-from backend.copilot.gate.declined_harness_test import playing
-from backend.copilot.gate.executed_files import RunFiles
-from backend.copilot.gate.plain_words import summarized
-from backend.copilot.gate.plain_words_harness_test import (
+from backend.copilot.gate.code_summary import summarized
+from backend.copilot.gate.code_summary_harness_test import (
     DELETE,
     HAIKU,
     SAID,
@@ -30,6 +27,9 @@ from backend.copilot.gate.plain_words_harness_test import (
     refuses,
     reply,
 )
+from backend.copilot.gate.decision_events import record_answer
+from backend.copilot.gate.declined_harness_test import playing
+from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.token_tracking import persist_and_record_usage
 from backend.util.llm.prompt_refusal_test import (
     openai_sdk_error,
@@ -133,7 +133,7 @@ async def test_the_words_go_nowhere_but_on_the_card():
     for elsewhere in (json.dumps(told), json.dumps(event)):
         assert "folder old" not in elsewhere
     assert (event["plain_words"], event["plain_words_second_look"]) == ("said", False)
-    assert event["plain_words_version"] == plain_words.VERSION
+    assert event["plain_words_version"] == code_summary.VERSION
     assert event["code_chars"] == len(DELETE)
 
 
@@ -225,7 +225,7 @@ async def test_what_each_reply_costs_is_logged(cost_log):
 async def test_what_a_card_costs_counts_as_the_persons_use(mocker):
     """The platform takes on no provider's charge for a person's run."""
     mocker.patch(
-        f"{_GATE}.plain_words.persist_and_record_usage", persist_and_record_usage
+        f"{_GATE}.code_summary.persist_and_record_usage", persist_and_record_usage
     )
     tracking = "backend.copilot.token_tracking"
     logged = mocker.patch(f"{tracking}._schedule_cost_log")
@@ -253,18 +253,18 @@ async def test_in_a_teams_chat_it_counts_for_the_team(cost_log):
 
 async def test_a_reply_too_late_for_the_card_is_paid_for_all_the_same(cost_log, mocker):
     """The provider writes the whole of it, so a turn on credits waits for its cost."""
-    turn_waits_for = mocker.patch(f"{_GATE}.plain_words.wait_for_cost")
+    turn_waits_for = mocker.patch(f"{_GATE}.code_summary.wait_for_cost")
     chat, late = ExplainedChat(), _LateReply()
     chat.written[SONNET] = late.comes
-    with patch.object(plain_words, "TIMEOUT_S", 0.05):
+    with patch.object(code_summary, "TIMEOUT_S", 0.05):
         card = await _card(chat)
     assert (card["plain_words_missing"], cost_log.await_count) == ("timeout", 0)
     [asked] = [
         call.kwargs["timeout_seconds"]
         for call in chat.sonnet_says.await_args_list
-        if call.kwargs["messages"][0]["content"] == plain_words.PROMPT
+        if call.kwargs["messages"][0]["content"] == code_summary.PROMPT
     ]
-    assert asked > plain_words.SECOND_LOOK_S
+    assert asked > code_summary.SECOND_LOOK_S
 
     late.now.set()
     [call] = turn_waits_for.call_args_list
@@ -274,7 +274,7 @@ async def test_a_reply_too_late_for_the_card_is_paid_for_all_the_same(cost_log, 
 
 
 async def test_so_is_one_that_a_stopped_turn_no_longer_waits_for(cost_log, mocker):
-    turn_waits_for = mocker.patch(f"{_GATE}.plain_words.wait_for_cost")
+    turn_waits_for = mocker.patch(f"{_GATE}.code_summary.wait_for_cost")
     chat, late = ExplainedChat(), _LateReply()
     chat.written = {SONNET: "", HAIKU: late.comes}
     opening = asyncio.create_task(_card(chat))
@@ -357,7 +357,7 @@ async def test_without_words_the_card_is_as_it_was_and_says_so(written, why):
 
 async def test_a_fault_of_ours_does_not_keep_the_card_from_opening():
     chat = ExplainedChat()
-    with patch.object(plain_words, "summarized", AsyncMock(side_effect=KeyError("x"))):
+    with patch.object(code_summary, "summarized", AsyncMock(side_effect=KeyError("x"))):
         card = await _card(chat)
 
     assert card["reason"]
@@ -371,7 +371,7 @@ async def test_a_model_that_does_not_answer_holds_the_card_up_only_so_long():
     chat = ExplainedChat()
     chat.written[SONNET] = _never_answers
     in_all = patch(f"{_GATE}._PLAIN_WORDS_S", 60)
-    with in_all, patch.object(plain_words, "TIMEOUT_S", 0.05):
+    with in_all, patch.object(code_summary, "TIMEOUT_S", 0.05):
         async with asyncio.timeout(20):
             card = await _card(chat)
 
@@ -538,5 +538,5 @@ def test_a_title_there_ends_in_one_mark(title):
 def test_the_prompt_is_as_it_was_measured():
     """Another has to be measured again, on code with words in it that are after the
     summary too."""
-    measured = hashlib.sha256(plain_words.MEASURED.encode()).hexdigest()[:12]
+    measured = hashlib.sha256(code_summary.MEASURED.encode()).hexdigest()[:12]
     assert measured == "cc76554a1766"

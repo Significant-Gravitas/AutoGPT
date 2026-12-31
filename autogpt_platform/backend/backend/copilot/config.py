@@ -365,7 +365,7 @@ class ChatConfig(BaseSettings):
         default="anthropic/claude-sonnet-5-5",
         description="Model of the gate's tuned judge's second stage, on the "
         "gate's own model client. It also says on a card, in plain words, what a "
-        "command does (``copilot/gate/plain_words.py``).",
+        "command does (``copilot/gate/code_summary.py``).",
     )
     gate_second_look_model: str = Field(
         default="anthropic/claude-haiku-5-5",

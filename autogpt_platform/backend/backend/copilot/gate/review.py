@@ -33,8 +33,8 @@ from backend.data.db_accessors import review_db
 from .check_words import CUT_SHORT, CardWords
 from .classifier import DecidedBy, Judgement
 from .code_arguments import names_of_code
+from .code_summary import Missing, PlainWords, Summary
 from .headline import Headline, headline_for
-from .plain_words import Missing, PlainWords, Summary
 from .policy import DEFAULT_MODE, PARKABLE, effect_for, is_irreversible
 from .references import Reference, listed_ids, resolve_references
 

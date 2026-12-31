@@ -3,9 +3,9 @@ read code.
 
 One more model call, as the card opens, whoever asks for the card: a judge, a rule or the
 mode. It is shown the code, the files that the code runs and where it runs, and nothing of
-the chat (``plain_words_input``). Its words go on the card, as an automatic summary that can
-be wrong, and nowhere else: not to the assistant, whom a text in the code may be after, and
-not to analytics.
+the chat (``code_summary_input``). Its words go on the card, as an automatic summary that
+can be wrong, and nowhere else: not to the assistant, whom a text in the code may be after,
+and not to analytics.
 
 Sonnet refuses to look at some code. That is the code a person most needs to hear about,
 so Haiku, which does look, is asked then.
@@ -32,9 +32,9 @@ from backend.util.llm.prompt_refusal import is_prompt_refused
 
 from .arms.stages import ask_claude, aux_model, usage_of
 from .code_arguments import code_and_others
+from .code_summary_input import WORDS, of_the_call
 from .executed_files import RunFiles
 from .passwords import has_a_key, repeats_a_key
-from .plain_words_input import WORDS, of_the_call
 from .subject import Subject
 
 logger = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ config = ChatConfig()
 # The calls under way. A task that nothing refers to can be dropped before it is done.
 _under_way: set[asyncio.Task[Any]] = set()
 
-PROMPT = (Path(__file__).parent / "plain_words_prompt.txt").read_text(encoding="utf-8")
+PROMPT = (Path(__file__).parent / "code_summary_prompt.txt").read_text(encoding="utf-8")
 # A card waits this long for them, and opens without them past that.
 TIMEOUT_S = 5.0
 # What Sonnet refuses can be scrambled, and takes longer to make out.

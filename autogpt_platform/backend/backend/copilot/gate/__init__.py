@@ -47,12 +47,12 @@ from backend.util.feature_flag import Flag, get_flag_variant, read_as_boolean
 from . import (
     action_shadow,
     chat_rules,
+    code_summary,
     deciding,
     decision_events,
     declined,
     held,
     outward_count,
-    plain_words,
     repeat,
 )
 from . import review as review_store
@@ -800,7 +800,7 @@ async def _in_plain_words(
     files_of: Callable[[], Awaitable[RunFiles | None]] | None,
     user_id: str,
     session: ChatSession,
-) -> plain_words.Summary | None:
+) -> code_summary.Summary | None:
     """What the code that the call runs does, for its card. No fault here keeps the card
     from opening, and nothing holds it up for long."""
     if subject is None and not _is_a_cloud_command(tool_name):
@@ -808,13 +808,13 @@ async def _in_plain_words(
     try:
         async with asyncio.timeout(_PLAIN_WORDS_S):
             files = await _files_or_that_they_are_unread(files_of)
-            return await plain_words.summarized(args, subject, files, user_id, session)
+            return await code_summary.summarized(args, subject, files, user_id, session)
     except TimeoutError:
         waited = round(_PLAIN_WORDS_S * 1000)
-        return plain_words.Summary(missing="timeout", ms=waited)
+        return code_summary.Summary(missing="timeout", ms=waited)
     except Exception:
         logger.warning(f"No plain words for a card of {tool_name}", exc_info=True)
-        return plain_words.Summary(missing="failed")
+        return code_summary.Summary(missing="failed")
 
 
 def _is_a_cloud_command(tool_name: str) -> bool:
@@ -840,7 +840,7 @@ async def _park(
     session: ChatSession,
     subject: Subject | None,
     ruling: Ruling,
-    summary: plain_words.Summary | None = None,
+    summary: code_summary.Summary | None = None,
 ) -> Decision:
     """Cards queue per chat: the call is kept so its answer can finish it,
     under the generation stamped on the card it opens. If an identical call's

@@ -22,9 +22,9 @@ from backend.copilot.gate.browser_acts import acts_of
 from backend.copilot.gate.browser_subject import browser_subject
 from backend.copilot.gate.check_words import Asks, card_words, held_reason
 from backend.copilot.gate.classifier import Judgement
+from backend.copilot.gate.code_summary import PlainWords, Summary
 from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.outward_steps import Run, run_subject
-from backend.copilot.gate.plain_words import PlainWords, Summary
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.review import (
     WorkflowStep,

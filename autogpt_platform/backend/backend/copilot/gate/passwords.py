@@ -1,8 +1,8 @@
 """The keys and passwords that stand in the code of a call, as far as they can be told.
 
-What a card says of that code in plain words (``plain_words``) goes to a linked channel too,
-which everybody there reads and which shows no code. So a summary that repeats a key is
-dropped.
+What a card says of that code in plain words (``code_summary``) goes to a linked channel
+too, which everybody there reads and which shows no code. So a summary that repeats a key
+is dropped.
 """
 
 import re

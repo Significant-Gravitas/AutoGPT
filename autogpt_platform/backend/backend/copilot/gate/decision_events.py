@@ -23,8 +23,8 @@ from backend.util.posthog_events import PostHogEvent
 from .action_shadow import RUBRIC_VERSION, ModeVerdict, subject_kind
 from .chat_rules import ChatRule
 from .classifier import Judgement
-from .plain_words import VERSION as PLAIN_WORDS_VERSION
-from .plain_words import Summary
+from .code_summary import VERSION as PLAIN_WORDS_VERSION
+from .code_summary import Summary
 from .policy import POLICY_VERSION, AutopilotMode, Effect
 from .review import GATE_NODE_PREFIX, GateReviewPayload
 from .shadow_arms import arm_version
