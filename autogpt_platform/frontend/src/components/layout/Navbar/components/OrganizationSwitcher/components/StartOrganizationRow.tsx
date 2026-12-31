@@ -1,31 +1,30 @@
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { StartOrganizationDialog } from "@/components/contextual/StartOrganization/StartOrganizationDialog";
 import { useStartOffer } from "@/components/contextual/StartOrganization/useStartOffer";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
-import { useState } from "react";
 import { PlaceRow } from "./PlaceRow";
 
+interface Props {
+  /** Opens the dialog. Whoever lists the row holds it, as the row can go while
+   *  somebody types. */
+  onStart: () => void;
+}
+
 /** The way to an organization of one's own. */
-export function StartOrganizationRow() {
-  const [isOpen, setIsOpen] = useState(false);
+export function StartOrganizationRow({ onStart }: Props) {
   const offer = useStartOffer();
+  if (!offer) return null;
 
   return (
-    <>
-      {offer ? (
-        <PlaceRow
-          picture={
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-dashed border-border-strong">
-              <Icon icon={PlusSignIcon} size={16} tone="body" />
-            </span>
-          }
-          name={offer.name}
-          line={offer.line}
-          onClick={() => setIsOpen(true)}
-          data-testid="start-organization-row"
-        />
-      ) : null}
-      <StartOrganizationDialog open={isOpen} onOpenChange={setIsOpen} />
-    </>
+    <PlaceRow
+      picture={
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-dashed border-border-strong">
+          <Icon icon={PlusSignIcon} size={16} tone="body" />
+        </span>
+      }
+      name={offer.name}
+      line={offer.line}
+      onClick={onStart}
+      data-testid="start-organization-row"
+    />
   );
 }

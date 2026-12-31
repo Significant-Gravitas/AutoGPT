@@ -1,24 +1,21 @@
 import { ArrowRight01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
-import { useState } from "react";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import { StartOrganizationDialog } from "@/components/contextual/StartOrganization/StartOrganizationDialog";
 import type { StartOffer } from "@/components/contextual/StartOrganization/useStartOffer";
 
 interface Props {
   offer: StartOffer;
+  onStart: () => void;
 }
 
 /** The way into an organization for somebody in none. */
-export function AskRow({ offer }: Props) {
-  const [isOpen, setIsOpen] = useState(false);
-
+export function AskRow({ offer, onStart }: Props) {
   return (
     <li>
       <button
         type="button"
-        onClick={() => setIsOpen(true)}
+        onClick={onStart}
         className="flex w-full items-center gap-3 rounded-2xl p-4 text-left transition-colors outline-none hover:bg-surface-hover focus-visible:ring-1 focus-visible:ring-focus focus-visible:ring-inset"
       >
         <span className="flex size-10 shrink-0 items-center justify-center rounded-full border border-dashed border-border-strong">
@@ -41,7 +38,6 @@ export function AskRow({ offer }: Props) {
           className="shrink-0"
         />
       </button>
-      <StartOrganizationDialog open={isOpen} onOpenChange={setIsOpen} />
     </li>
   );
 }

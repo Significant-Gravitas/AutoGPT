@@ -97,7 +97,7 @@ async function switchFrom(path: string, name: RegExp) {
   window.history.replaceState(null, "", path);
   render(
     <>
-      <SwitchToList person={{ name: "Sam Okafor" }} onSwitch={() => {}} />
+      <SwitchToList person={{ name: "Sam Okafor" }} onSwitch={() => {}} onStart={() => {}} />
       <Toaster />
     </>,
   );

@@ -6,6 +6,7 @@ import {
 import { environment } from "@/services/environment";
 import * as React from "react";
 import { useIsPlaceChipShown } from "@/app/(platform)/PlatformChrome/components/PlaceChip/useHasPlaceChip";
+import { StartOrganizationDialog } from "@/components/contextual/StartOrganization/StartOrganizationDialog";
 import { cn } from "@/lib/utils";
 import { useWaitingNews } from "../OrganizationSwitcher/useWaitingNews";
 import { MenuItemGroup } from "../../helpers";
@@ -46,6 +47,7 @@ export function AccountMenu({
 }: Props) {
   const popupId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
+  const [isStarting, setIsStarting] = React.useState(false);
   const isPhone = useOptionalSidebar()?.isMobile ?? false;
   const { isOn, isAlone, listState } = useOrganizationPlaces();
   const news = useWaitingNews();
@@ -64,8 +66,14 @@ export function AccountMenu({
     avatarSrc,
   };
 
+  // The dialog is part of the menu, and goes with it.
+  function handleOpenChange(open: boolean) {
+    setIsOpen(open);
+    if (!open) setIsStarting(false);
+  }
+
   return (
-    <Popover open={isOpen} onOpenChange={setIsOpen}>
+    <Popover open={isOpen} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <AccountMenuButton
           person={{ name: userName, handle: userHandle, avatarSrc }}
@@ -103,11 +111,21 @@ export function AccountMenu({
           ) : (
             <AccountMenuPlaces
               person={person}
-              onSwitch={() => setIsOpen(false)}
+              onSwitch={() => handleOpenChange(false)}
+              onStart={() => setIsStarting(true)}
             />
           )}
           {isAloneOnPhone ? (
-            <AccountMenuAloneRows onPick={() => setIsOpen(false)} />
+            <AccountMenuAloneRows
+              onPick={() => handleOpenChange(false)}
+              onStart={() => setIsStarting(true)}
+            />
+          ) : null}
+          {isOn ? (
+            <StartOrganizationDialog
+              open={isStarting}
+              onOpenChange={setIsStarting}
+            />
           ) : null}
 
           {menuItemGroups.map((group, groupIndex) => {

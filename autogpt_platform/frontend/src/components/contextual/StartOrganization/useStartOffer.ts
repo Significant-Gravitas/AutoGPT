@@ -20,7 +20,7 @@ export interface StartOffer {
  */
 export function useStartOffer(): StartOffer | null {
   const { isPaymentEnabled, isResolved, isError } = usePlatformPayment();
-  const { plan, isLoading } = useWaitingPlan();
+  const { plan, isUnknown, isLoading } = useWaitingPlan();
   const { invitations, isLoading: isLoadingInvitations } =
     useWaitingInvitations();
   const canCreate = useCanCreateOrganization();
@@ -36,7 +36,7 @@ export function useStartOffer(): StartOffer | null {
       line: PLAN_READY,
     };
   }
-  if (isLoadingInvitations || invitations.length > 0) return null;
+  if (isUnknown || isLoadingInvitations || invitations.length > 0) return null;
   return {
     kind: "ask",
     name: "Ask for a team plan",

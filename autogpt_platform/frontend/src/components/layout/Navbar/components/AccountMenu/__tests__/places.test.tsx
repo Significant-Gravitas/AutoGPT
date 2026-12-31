@@ -6,6 +6,7 @@ import {
   getGetV2GetPersonalOrganizationContextResponseMock,
   getGetV2ListOrganizationMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2ListPendingInvitationsForCurrentUserQueryKey } from "@/app/api/__generated__/endpoints/invitations/invitations";
 import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
@@ -165,7 +166,10 @@ function iAmInvited(...invitations: UserInvitationResponse[]) {
   );
 }
 
-function mayCreate(can_create_organization: boolean, isPlanReady = false) {
+function mayCreate(
+  can_create_organization: boolean,
+  isPlanReady: boolean | null = false,
+) {
   server.use(
     getGetV2GetPersonalOrganizationContextMockHandler(
       getGetV2GetPersonalOrganizationContextResponseMock({
@@ -577,6 +581,96 @@ test.each([
   await userEvent.click(await screen.findByTestId("start-organization-row"));
 
   expect(await screen.findByRole("dialog", { name })).toBeDefined();
+});
+
+test("an organization created from the menu opens, and its dialog is gone", async () => {
+  mayCreate(true, true);
+  let created = 0;
+  server.use(
+    http.post("*/api/orgs", () => {
+      created += 1;
+      return HttpResponse.json({
+        id: "org-labs",
+        name: "Acme Labs",
+        slug: "acme-labs",
+        is_personal: false,
+        member_count: 1,
+      });
+    }),
+  );
+  inPlaces(ACME, [OWN, ACME]);
+  await openMenu();
+  await userEvent.click(await screen.findByTestId("start-organization-row"));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Your team plan is ready",
+  });
+  await userEvent.type(
+    within(dialog).getByLabelText("Organization name"),
+    "Acme Labs",
+  );
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Create Acme Labs" }),
+  );
+
+  await waitFor(() =>
+    expect(useOrgTeamStore.getState().activeOrgID).toBe("org-labs"),
+  );
+  await waitFor(() =>
+    expect(screen.queryByLabelText("Organization name")).toBeNull(),
+  );
+  expect(created).toBe(1);
+});
+
+test("a plan that couldn't be read isn't taken for none", async () => {
+  mayCreate(true, null);
+  inPlaces(ACME, [OWN, ACME]);
+  await openMenu();
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  expect(screen.queryByTestId("start-organization-row")).toBeNull();
+
+  mayCreate(true);
+  await queryClient.invalidateQueries({
+    queryKey: getGetV2GetPersonalOrganizationContextQueryKey(),
+  });
+
+  expect(words([await screen.findByTestId("start-organization-row")])).toEqual([
+    ASK,
+  ]);
+});
+
+test("the button doesn't speak of a plan that the menu doesn't show", async () => {
+  server.use(getGetPlatformConfigMockHandler({ payment_enabled: false }));
+  mayCreate(true, true);
+  inPlaces(ACME, [OWN, ACME]);
+  await openMenu();
+
+  expect(words([await screen.findByTestId("start-organization-row")])).toEqual([
+    "Create organization",
+  ]);
+  expect(
+    screen.queryByRole("button", { name: /Your team plan is ready\.$/ }),
+  ).toBeNull();
+});
+
+test("the dialog stays while its row goes, here for an invitation that arrives", async () => {
+  mayCreate(true);
+  inPlaces(OWN, [OWN]);
+  await openMenu();
+  await userEvent.click(await screen.findByTestId("start-organization-row"));
+  const company = await screen.findByLabelText<HTMLInputElement>("Company name");
+  await userEvent.type(company, "Acme Labs");
+
+  iAmInvited(BRIGHTBOOKS);
+  await queryClient.invalidateQueries({
+    queryKey: getGetV2ListPendingInvitationsForCurrentUserQueryKey(),
+  });
+
+  await waitFor(() =>
+    expect(screen.queryByTestId("start-organization-row")).toBeNull(),
+  );
+  expect(screen.getByLabelText<HTMLInputElement>("Company name").value).toBe(
+    "Acme Labs",
+  );
 });
 
 test("the invited aren't told to ask for a plan, but hear of one that is ready", async () => {

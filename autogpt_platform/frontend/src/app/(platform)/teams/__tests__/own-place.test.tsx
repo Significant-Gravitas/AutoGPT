@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getGetV2ListPendingInvitationsForCurrentUserQueryKey } from "@/app/api/__generated__/endpoints/invitations/invitations";
 import {
   getGetV2ListPendingInvitationsForCurrentUserMockHandler,
   getPostV2DeclineInvitationByIdMockHandler,
@@ -365,6 +366,30 @@ describe("All teams in your own place", () => {
     expect(
       await screen.findByRole("dialog", { name: "Create organization" }),
     ).toBeDefined();
+  });
+
+  it("keeps the dialog open while the row that opened it goes", async () => {
+    inOwnPlace({ canCreate: true });
+    const queryClient = asksAgainAtOnce();
+    render(<AllTeamsPage />, { queryClient });
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Ask for a team plan/ }),
+    );
+    const company = await screen.findByLabelText<HTMLInputElement>("Company name");
+    await userEvent.type(company, "Acme Labs");
+
+    server.use(
+      getGetV2ListPendingInvitationsForCurrentUserMockHandler([INVITATION]),
+    );
+    await queryClient.invalidateQueries({
+      queryKey: getGetV2ListPendingInvitationsForCurrentUserQueryKey(),
+    });
+
+    expect(await screen.findByText("Acme invited you")).toBeDefined();
+    expect(screen.queryByText("Ask for a team plan")).toBeNull();
+    expect(screen.getByLabelText<HTMLInputElement>("Company name").value).toBe(
+      "Acme Labs",
+    );
   });
 
   it("has a team plan that waits after the invitations and before the organizations", async () => {

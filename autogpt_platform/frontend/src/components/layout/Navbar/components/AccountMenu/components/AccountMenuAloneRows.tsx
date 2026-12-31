@@ -5,11 +5,13 @@ import { InvitationRows } from "../../OrganizationSwitcher/components/Invitation
 
 interface Props {
   onPick: () => void;
+  /** Opens the dialog that starts an organization. */
+  onStart: () => void;
 }
 
 /** The ways into an organization for somebody in none, on a phone: with no
  *  chip there, only the menu has them. */
-export function AccountMenuAloneRows({ onPick }: Props) {
+export function AccountMenuAloneRows({ onPick, onStart }: Props) {
   const { invitations } = useWaitingInvitations();
   const offer = useStartOffer();
   if (invitations.length === 0 && !offer) return null;
@@ -18,7 +20,7 @@ export function AccountMenuAloneRows({ onPick }: Props) {
       <div className="mx-3 my-1 h-px bg-surface-active" />
       <div className="px-2 py-1">
         <InvitationRows onPick={onPick} />
-        <StartOrganizationRow />
+        <StartOrganizationRow onStart={onStart} />
       </div>
     </>
   );

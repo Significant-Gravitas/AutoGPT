@@ -1,9 +1,7 @@
 import { Building03Icon } from "@hugeicons/core-free-icons";
-import { useState } from "react";
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { StartOrganizationDialog } from "@/components/contextual/StartOrganization/StartOrganizationDialog";
 import { PLAN_READY } from "@/components/contextual/StartOrganization/useStartOffer";
 
 import { PlaceOnCard } from "./PlaceOnCard";
@@ -11,13 +9,12 @@ import { PlaceOnCard } from "./PlaceOnCard";
 interface Props {
   /** Nothing else on the card comes before it. */
   isFirstStep: boolean;
+  onStart: () => void;
 }
 
 /** The team plan that waits for the person, which starts with their
  *  organization. */
-export function PlanRow({ isFirstStep }: Props) {
-  const [isOpen, setIsOpen] = useState(false);
-
+export function PlanRow({ isFirstStep, onStart }: Props) {
   return (
     <PlaceOnCard
       picture={
@@ -31,11 +28,10 @@ export function PlanRow({ isFirstStep }: Props) {
         variant={isFirstStep ? "primary" : "secondary"}
         size="small"
         className="max-md:w-full"
-        onClick={() => setIsOpen(true)}
+        onClick={onStart}
       >
         Create organization
       </Button>
-      <StartOrganizationDialog open={isOpen} onOpenChange={setIsOpen} />
     </PlaceOnCard>
   );
 }

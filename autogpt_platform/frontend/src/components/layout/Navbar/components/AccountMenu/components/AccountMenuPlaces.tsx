@@ -18,10 +18,12 @@ interface Props {
   person: Person;
   /** Something was picked: the menu closes. */
   onSwitch: () => void;
+  /** Opens the dialog that starts an organization. */
+  onStart: () => void;
 }
 
 /** The top of the menu: where the person is, then where else they can go. */
-export function AccountMenuPlaces({ person, onSwitch }: Props) {
+export function AccountMenuPlaces({ person, onSwitch, onStart }: Props) {
   const { isAlone, active, organizations, isInOwnPlace, isInOrganization } =
     useOrganizationPlaces();
 
@@ -41,11 +43,11 @@ export function AccountMenuPlaces({ person, onSwitch }: Props) {
         <OwnCard person={person} org={active} isKnown={isInOwnPlace} />
       )}
       {isAlone ? (
-        <StartOrganizationRow />
+        <StartOrganizationRow onStart={onStart} />
       ) : (
         <>
           <div className="mx-1 my-1 h-px bg-surface-active" />
-          <SwitchToList person={person} onSwitch={onSwitch} />
+          <SwitchToList person={person} onSwitch={onSwitch} onStart={onStart} />
         </>
       )}
     </div>

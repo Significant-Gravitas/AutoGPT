@@ -28,6 +28,8 @@ interface Args {
    * explained; otherwise the reason stands under the name. */
   onPlanRefused: (name: string) => Promise<boolean>;
   onBusyChange?: (isBusy: boolean) => void;
+  /** It is there, and opens next. */
+  onCreated: () => void;
 }
 
 /** Names an organization, creates it and opens it. */
@@ -37,6 +39,7 @@ export function useNewOrganization({
   isForPlan,
   onPlanRefused,
   onBusyChange,
+  onCreated,
 }: Args) {
   const { openOrganization } = useOrganizationNavigation();
   const create = usePostV2CreateOrganization();
@@ -84,6 +87,7 @@ export function useNewOrganization({
       const org = await send(values);
       const { orgs, setOrgs } = useOrgTeamStore.getState();
       setOrgs([...orgs, normalizeOrg(org)]);
+      onCreated();
       await openOrganization(org.id);
     } catch (error) {
       const isExplained =

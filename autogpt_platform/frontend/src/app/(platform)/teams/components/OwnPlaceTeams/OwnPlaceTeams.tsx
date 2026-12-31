@@ -1,7 +1,10 @@
+import { useState } from "react";
+
 import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
+import { StartOrganizationDialog } from "@/components/contextual/StartOrganization/StartOrganizationDialog";
 
 import { AskRow } from "./components/AskRow";
 import { InvitationRow } from "./components/InvitationRow";
@@ -21,6 +24,8 @@ export function OwnPlaceTeams() {
     isLoading,
     isEmpty,
   } = useOwnPlaceTeams();
+  // Held here, as each row that opens it can go while somebody types.
+  const [isStarting, setIsStarting] = useState(false);
 
   return (
     <main className="mx-auto flex w-full max-w-[1180px] flex-col gap-5 px-4 pt-4 pb-16 sm:px-8 md:px-12 md:pt-10">
@@ -58,7 +63,7 @@ export function OwnPlaceTeams() {
           {invitations.map((invitation) => (
             <InvitationRow key={invitation.id} invitation={invitation} />
           ))}
-          {hasPlan ? <PlanRow isFirstStep={invitations.length === 0} /> : null}
+          {hasPlan ? <PlanRow isFirstStep={invitations.length === 0} onStart={() => setIsStarting(true)} /> : null}
           {organizations.map((org) => (
             <OrganizationRow
               key={org.id}
@@ -67,9 +72,10 @@ export function OwnPlaceTeams() {
               isFirstStep={invitations.length === 0 && !hasPlan}
             />
           ))}
-          {ask ? <AskRow offer={ask} /> : null}
+          {ask ? <AskRow offer={ask} onStart={() => setIsStarting(true)} /> : null}
         </ul>
       )}
+      <StartOrganizationDialog open={isStarting} onOpenChange={setIsStarting} />
     </main>
   );
 }

@@ -174,7 +174,7 @@ function App() {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   return (
     <>
-      <AccountMenuPlaces person={{}} onSwitch={() => {}} />
+      <AccountMenuPlaces person={{}} onSwitch={() => {}} onStart={() => {}} />
       <ul aria-label="Workflows">
         {agents.map((agent) => (
           <li key={agent.id}>{agent.name}</li>

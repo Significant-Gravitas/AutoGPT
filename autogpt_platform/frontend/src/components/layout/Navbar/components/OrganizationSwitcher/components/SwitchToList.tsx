@@ -18,11 +18,13 @@ interface Props {
   person: Person;
   /** A place was picked: what holds the list closes. */
   onSwitch: () => void;
+  /** Opens the dialog that starts an organization. */
+  onStart: () => void;
 }
 
 /** Every place to switch to: those the person is invited to, the other
  *  organizations, then their own. */
-export function SwitchToList({ person, onSwitch }: Props) {
+export function SwitchToList({ person, onSwitch, onStart }: Props) {
   const labelID = useId();
   const { switchToOrganization, switchToOwnPlace } = useSwitchPlace();
   const { organizations, ownPlace, active, listState } =
@@ -87,7 +89,7 @@ export function SwitchToList({ person, onSwitch }: Props) {
               onClick={() => handleSwitch(switchToOwnPlace, ownPlace)}
             />
           ) : null}
-          <StartOrganizationRow />
+          <StartOrganizationRow onStart={onStart} />
         </div>
       ) : null}
     </div>
