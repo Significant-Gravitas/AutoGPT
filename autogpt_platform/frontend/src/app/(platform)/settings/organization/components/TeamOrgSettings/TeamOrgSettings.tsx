@@ -37,9 +37,8 @@ export function TeamOrgSettings({
   onOrgChanged,
   onMembersChanged,
 }: Props) {
-  const { activeTab, canSeeInvitations, handleTabChange } = useTeamOrgSettings({
-    isAdmin,
-  });
+  const { activeTab, canSeeInvitations, hasSpendTab, handleTabChange } =
+    useTeamOrgSettings({ isAdmin });
 
   return (
     <TabsLine value={activeTab} onValueChange={handleTabChange}>
@@ -51,7 +50,9 @@ export function TeamOrgSettings({
             <TabsLineTrigger value="invitations">Invitations</TabsLineTrigger>
           ) : null}
           <TabsLineTrigger value="teams">Teams</TabsLineTrigger>
-          <TabsLineTrigger value="billing">Spend</TabsLineTrigger>
+          {hasSpendTab ? (
+            <TabsLineTrigger value="billing">Spend</TabsLineTrigger>
+          ) : null}
         </TabsLineList>
       </div>
 
@@ -108,9 +109,11 @@ export function TeamOrgSettings({
         />
       </TabsLineContent>
 
-      <TabsLineContent value="billing">
-        <TeamSpendSection orgId={org.id} />
-      </TabsLineContent>
+      {hasSpendTab ? (
+        <TabsLineContent value="billing">
+          <TeamSpendSection orgId={org.id} />
+        </TabsLineContent>
+      ) : null}
     </TabsLine>
   );
 }

@@ -1,10 +1,10 @@
 import { Text } from "@/components/atoms/Text/Text";
-import { activityName, isRunActive, type Transaction } from "../helpers";
+import { isRunActive, type Transaction } from "../helpers";
 import { TransactionAmount } from "./TransactionAmount";
 
-type Props = { transaction: Transaction };
+type Props = { transaction: Transaction; name: string };
 
-export function ReceiptBreakdown({ transaction }: Props) {
+export function ReceiptBreakdown({ transaction, name }: Props) {
   const usage =
     transaction.activity_type !== "other" &&
     transaction.transaction_type === "USAGE";
@@ -30,10 +30,7 @@ export function ReceiptBreakdown({ transaction }: Props) {
           )}
         </>
       ) : (
-        <BreakdownLine
-          label={activityName(transaction)}
-          amount={transaction.amount}
-        />
+        <BreakdownLine label={name} amount={transaction.amount} />
       )}
       <dt className="mt-1 border-t border-border-base pt-3">
         <Text variant="body" weight="medium" as="span">
