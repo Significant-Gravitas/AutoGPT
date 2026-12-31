@@ -828,8 +828,8 @@ def test_read_only_sign_ins_request_no_write_scope():
 
 
 def test_servicem8_sign_in_leaves_out_the_scope_it_refuses():
-    # Its resource lists mcp and mcp_client, but its authorization server
-    # refuses a sign-in that asks for mcp_client.
+    # Its resource lists mcp and mcp_client, but its authorization server won't
+    # register a client that asks for mcp_client, so sign-in can't start.
     entry = get_mcp_catalog_entry_for_url("https://api.servicem8.com/mcp")
     assert entry is not None and entry.name == "mcp_servicem8"
     assert entry.mcp_server.oauth_scopes == ["mcp"]
