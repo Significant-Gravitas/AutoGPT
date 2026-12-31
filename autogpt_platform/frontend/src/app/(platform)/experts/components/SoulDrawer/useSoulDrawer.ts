@@ -5,7 +5,7 @@ import { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdat
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
 import { useQueryClient } from "@tanstack/react-query";
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 
 interface Args {
   expert: Expert | null;
@@ -25,6 +25,15 @@ export function useSoulDrawer({ expert, onClose }: Args) {
     expert ? soulFromExpert(expert) : EMPTY_SOUL,
   );
   const { mutateAsync: updateSoul, isPending } = useUpdateExpertSoul();
+  // Each opening is a drawer of its own: one that was closed while it saved must
+  // not close the next.
+  const isCurrent = useRef(true);
+  useEffect(() => {
+    isCurrent.current = true;
+    return () => {
+      isCurrent.current = false;
+    };
+  }, []);
 
   function updateField(field: keyof ExpertSoulUpdate, value: string) {
     setSoul((current) => ({ ...current, [field]: value }));
@@ -43,11 +52,13 @@ export function useSoulDrawer({ expert, onClose }: Args) {
         }),
       ]);
       toast({ title: "Soul saved", variant: "success" });
-      onClose();
+      if (isCurrent.current) onClose();
     } catch {
       toast({
         title: "Couldn't save Soul",
-        description: "Your edits are still here. Please try again.",
+        description: isCurrent.current
+          ? "Your edits are still here. Please try again."
+          : "Please try again.",
         variant: "destructive",
       });
     }

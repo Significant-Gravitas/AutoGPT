@@ -786,6 +786,43 @@ describe("TeamPage", () => {
     );
   });
 
+  test("leaves a Soul open that was opened while an earlier save went on", async () => {
+    const user = userEvent.setup();
+    let answer = () => {};
+    server.use(
+      getListExpertsMockHandler([hiredMaria]),
+      getUpdateExpertSoulMockHandler(async () => {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return hiredMaria;
+      }),
+    );
+    onTestFinished(() => answer());
+
+    render(<TeamPage />);
+
+    await user.click(await screen.findByRole("button", { name: "Edit Soul" }));
+    await user.click(screen.getByRole("button", { name: "Save Soul" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(await screen.findByRole("button", { name: "Edit Soul" }));
+    const voiceInput = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+      name: "Voice",
+    });
+    await user.clear(voiceInput);
+    await user.type(voiceInput, "Crisp.");
+
+    answer();
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Soul saved" }),
+      ),
+    );
+    expect(
+      screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Voice" }).value,
+    ).toBe("Crisp.");
+  });
+
   test("preserves Soul edits and shows feedback when saving fails", async () => {
     const user = userEvent.setup();
     server.use(
