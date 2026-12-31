@@ -149,9 +149,12 @@ const REFUSED_AS_REMOVED: ExpectedResponse = {
   url: /\/api\//,
   header: REFUSED_AS_REMOVED_MARK,
 };
-// What the organization's read-only banner, Run and Otto's chat input say.
+// What the organization's read-only banner and Run say.
 const PLAN_ENDED_REASON =
   /'s plan ended on .+\. Workflows and chats are read-only until it's renewed\./;
+// What Home's message box says then, under a card that gives the reason.
+const PLAN_ENDED_IN_CHAT_INPUT =
+  "New chats start again when the plan is renewed";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 interface TeamOrgs {
@@ -614,7 +617,7 @@ test.describe("organizations journey: a plan that ends", () => {
   test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
   test.use({ flagOverrides: ORGANIZATIONS_ON });
 
-  test("once staff end its plan, a member still opens the organization's workflow, but Run and Otto's chat input say why they're off and the server refuses the run; once staff extend the plan, the member runs it", async ({
+  test("once staff end its plan, a member still opens the organization's workflow, but Home's card and Run say why nothing new starts, Otto's chat input is off, and the server refuses the run; once staff extend the plan, the member runs it", async ({
     page,
     journeyUser: _owner,
     teamOrgs,
@@ -652,10 +655,21 @@ test.describe("organizations journey: a plan that ends", () => {
               input.getAttribute("placeholder") ??
               input.getAttribute("data-placeholder"),
           ),
-        { message: "Otto's chat input should say why it takes nothing new" },
+        { message: "Otto's chat input should say when it works again" },
       )
-      .toMatch(PLAN_ENDED_REASON);
+      .toBe(PLAN_ENDED_IN_CHAT_INPUT);
     await expect(chatInput).toBeDisabled();
+    const card = member.page.getByRole("region", {
+      name: `${team.name}'s plan ended`,
+    });
+    await expect(
+      card.getByText(`${team.name} is read-only for now.`),
+      "a card on Home should say why",
+    ).toBeVisible();
+    await expect(
+      card.getByRole("link", { name: /^Ask .+ to renew$/ }),
+      "a member can ask the owner to renew",
+    ).toBeVisible();
 
     // Opened from the Library, as a person does: the app keeps the
     // organization it has open, so the page asks for the workflow in it.

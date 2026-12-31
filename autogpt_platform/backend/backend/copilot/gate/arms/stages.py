@@ -19,7 +19,7 @@ from backend.util.llm.providers import call_provider_openai_compat_sync
 from backend.util.settings import Settings
 
 from .prompt import ArmCall, Prompt, render
-from .rubric import JEV_QUESTIONS, JEV_RUBRIC, LLM_RUBRIC, VOUCHED
+from .rubric import JEV_QUESTIONS, JEV_RUBRIC, VOUCHED
 from .table import Answer, answer_for, parse_answer, parse_reason
 from .verdict import LlmFailure
 
@@ -159,19 +159,19 @@ def _served_model(result: JevCallResult) -> str | None:
     return served if isinstance(served, str) and served else result.model
 
 
-async def llm_retried(prompt: str) -> SecondStage:
+async def llm_retried(prompt: str, rubric: str) -> SecondStage:
     """Sonnet's answer, asked again once when the first try fails, with the
     usage of both tries. A refusal stands: asked again, it is the same."""
-    first = await llm(prompt)
+    first = await llm(prompt, rubric)
     if first.answer is not None or first.failure == "refusal":
         return first
-    again = await llm(prompt)
+    again = await llm(prompt, rubric)
     return again.model_copy(
         update={"usage": _added(first.usage, again.usage), "calls": 2}
     )
 
 
-async def llm(prompt: str) -> SecondStage:
+async def llm(prompt: str, rubric: str) -> SecondStage:
     """Sonnet's tier and authorization on the whole rubric."""
     # Deferred, and private: copilot.service imports the tool registry, whose
     # BaseTool imports the gate.
@@ -182,7 +182,7 @@ async def llm(prompt: str) -> SecondStage:
             client=_get_aux_client(),
             model=_aux_model(),
             messages=[
-                {"role": "system", "content": LLM_RUBRIC},
+                {"role": "system", "content": rubric},
                 {"role": "user", "content": prompt},
             ],
             max_tokens=LLM_MAX_TOKENS,
