@@ -3,21 +3,27 @@ through the real app and Postgres: what the work there needs, or everything our 
 can use while nothing there uses the service yet."""
 
 from collections.abc import AsyncIterator, Iterator
+from typing import Any
 
 import httpx
 import pytest
 import pytest_asyncio
 from prisma.enums import OwnerType, ResourceVisibility
+from prisma.models import AgentGraph
 from pydantic import BaseModel
 
 from backend.api.features.integrations import sign_in_scopes
 from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks import get_block_definition, get_blocks
+from backend.blocks._base import Block
+from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.google.calendar import GoogleCalendarReadEventsBlock
 from backend.blocks.google.gmail import GmailReadBlock, GmailSendBlock
 from backend.blocks.stripe_link.mpp import StripeLinkMPPPayBlock
+from backend.data import graph as graph_db
 from backend.data.db import prisma
 from backend.integrations.oauth.google import GoogleOAuthHandler
+from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -93,6 +99,7 @@ async def scene(accounts: Accounts) -> AsyncIterator[Scene]:
         squad=squad,
         other_squad=other_squad,
     )
+    await prisma.agentpreset.delete_many(where={"organizationId": org_id})
 
 
 async def test_asks_for_everything_until_something_uses_the_service(
@@ -100,7 +107,7 @@ async def test_asks_for_everything_until_something_uses_the_service(
 ) -> None:
     assert await _google(api, scene) == (ALL_OF_GOOGLE, False)
 
-    await _workflow(scene, [GmailReadBlock().id])
+    await _workflow(scene, GmailReadBlock)
 
     assert await _google(api, scene) == (READ, True)
     # Another service isn't narrowed by it.
@@ -110,18 +117,13 @@ async def test_asks_for_everything_until_something_uses_the_service(
 async def test_counts_only_the_work_that_is_the_teams(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
-    read, send, calendar = (
-        GmailReadBlock().id,
-        GmailSendBlock().id,
-        GoogleCalendarReadEventsBlock().id,
-    )
-    await _workflow(scene, [read])
+    await _workflow(scene, GmailReadBlock)
     # Neither another team's, nor one that is gone, nor a colleague's own.
-    await _workflow(scene, [send], team_id=scene.other_squad)
-    await _workflow(scene, [send], deleted=True)
-    await _workflow(scene, [send], owner=scene.member)
+    await _workflow(scene, GmailSendBlock, team_id=scene.other_squad)
+    await _workflow(scene, GmailSendBlock, deleted=True)
+    await _workflow(scene, GmailSendBlock, owner=scene.member)
     # Kept for the whole organization.
-    await _workflow(scene, [calendar], team_id=None)
+    await _workflow(scene, GoogleCalendarReadEventsBlock, team_id=None)
 
     assert await _google(api, scene) == (READ, True)
     # Every team may use the organization's own, whoever connects it.
@@ -134,25 +136,72 @@ async def test_counts_only_the_work_that_is_the_teams(
 async def test_counts_what_the_teams_experts_do(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
-    await _workflow(scene, [GmailReadBlock().id])
-    entry = await _workflow(scene, [GmailSendBlock().id], archived=True)
-    expert = await prisma.expert.create(
+    await _workflow(scene, GmailReadBlock)
+    entry = await _workflow(scene, GmailSendBlock, archived=True)
+    expert_id = await _expert(scene, entry)
+
+    assert await _google(api, scene) == (READ | SEND, True)
+
+    # Once they are fired, their work doesn't count.
+    await prisma.expert.update(where={"id": expert_id}, data={"isArchived": True})
+    assert await _google(api, scene) == (READ, True)
+
+
+async def test_counts_the_workflows_they_run(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """At any depth, and though the library has no entry for them."""
+    grandchild = await _graph(scene, [_node(GoogleCalendarReadEventsBlock)])
+    child = await _graph(scene, [_node(GmailSendBlock), _runs(grandchild)])
+    entry = await _entry(
+        scene, await _graph(scene, [_node(GmailReadBlock), _runs(child)])
+    )
+
+    assert await _google(api, scene) == (READ | SEND | CALENDAR, True)
+
+    await _expert(scene, entry)
+    assert await _scopes_of_its_workflow(api, scene) == {
+        "google": sorted(READ | SEND | CALENDAR)
+    }
+
+
+async def test_asks_for_everything_where_it_cant_read_all_they_run(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    child = await _graph(scene, [_node(GmailSendBlock)])
+    entry = await _entry(
+        scene, await _graph(scene, [_node(GmailReadBlock), _runs(child)])
+    )
+    await _expert(scene, entry)
+    monkeypatch.setattr(graph_db, "MAX_SUB_GRAPHS", 0)
+
+    assert await _google(api, scene) == (ALL_OF_GOOGLE, True)
+    assert await _scopes_of_its_workflow(api, scene) is None
+
+
+async def test_counts_an_older_version_that_a_saved_input_runs(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    older = await _graph(scene, [_node(GmailSendBlock)])
+    newer = await _graph(scene, [_node(GmailReadBlock)], newer_than=older)
+    await _entry(scene, newer)
+    assert await _google(api, scene) == (READ, True)
+
+    preset = await prisma.agentpreset.create(
         data={
-            "name": "Quinn",
-            "role": "Bookkeeper",
-            "identity": "You are Quinn.",
-            "ownerType": OwnerType.TEAM,
-            "visibility": ResourceVisibility.TEAM,
+            "name": "Mondays",
+            "description": "",
+            "userId": scene.member.user_id,
+            "agentGraphId": older.id,
+            "agentGraphVersion": older.version,
             "organizationId": scene.org_id,
             "teamId": scene.squad,
-            "Workflows": {"create": [{"libraryAgentId": entry}]},
         }
     )
 
     assert await _google(api, scene) == (READ | SEND, True)
 
-    # Once they are fired, their work doesn't count.
-    await prisma.expert.update(where={"id": expert.id}, data={"isArchived": True})
+    await prisma.agentpreset.update(where={"id": preset.id}, data={"isDeleted": True})
     assert await _google(api, scene) == (READ, True)
 
 
@@ -180,7 +229,7 @@ async def test_only_who_may_connect_there_asks(
 async def test_lists_only_services_a_step_needs_something_of(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
-    await _workflow(scene, [StripeLinkMPPPayBlock().id])
+    await _workflow(scene, StripeLinkMPPPayBlock)
 
     asked = await _asked(api, scene)
 
@@ -192,44 +241,125 @@ async def test_lists_only_services_a_step_needs_something_of(
     assert "agent_mail" not in asked
 
 
+class Node(BaseModel):
+    block_id: str
+    input: dict[str, Any] = {}
+
+
+def _node(block: type[Block]) -> Node:
+    return Node(block_id=block().id)
+
+
+def _runs(graph: AgentGraph) -> Node:
+    return Node(
+        block_id=AgentExecutorBlock().id,
+        input={"graph_id": graph.id, "graph_version": graph.version},
+    )
+
+
+async def _graph(
+    scene: Scene,
+    nodes: list[Node],
+    *,
+    team_id: str | None = "",
+    owner: Account | None = None,
+    newer_than: AgentGraph | None = None,
+) -> AgentGraph:
+    """A workflow in Squad, or in *team_id*; the team's own unless it is *owner*'s."""
+    place = scene.squad if team_id == "" else team_id
+    version = (
+        {"id": newer_than.id, "version": newer_than.version + 1} if newer_than else {}
+    )
+    return await prisma.agentgraph.create(
+        data={
+            **version,
+            "userId": owner.user_id if owner else None,
+            "ownerType": _owner_type(owner, place),
+            "name": "Weekly brief",
+            "description": "",
+            "organizationId": scene.org_id,
+            "teamId": place,
+            "Nodes": {
+                "create": [
+                    {
+                        "agentBlockId": node.block_id,
+                        "constantInput": SafeJson(node.input),
+                    }
+                    for node in nodes
+                ]
+            },
+        }
+    )
+
+
+async def _entry(
+    scene: Scene, graph: AgentGraph, *, deleted: bool = False, archived: bool = False
+) -> str:
+    entry = await prisma.libraryagent.create(
+        data={
+            "userId": graph.userId,
+            "ownerType": graph.ownerType,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "organizationId": scene.org_id,
+            "teamId": graph.teamId,
+            "isDeleted": deleted,
+            "isArchived": archived,
+        }
+    )
+    return entry.id
+
+
+def _owner_type(owner: Account | None, team_id: str | None) -> OwnerType:
+    if owner:
+        return OwnerType.USER
+    return OwnerType.TEAM if team_id else OwnerType.ORG
+
+
 async def _workflow(
     scene: Scene,
-    block_ids: list[str],
+    block: type[Block],
     *,
     team_id: str | None = "",
     owner: Account | None = None,
     deleted: bool = False,
     archived: bool = False,
 ) -> str:
-    """The entry of a workflow kept in Squad, or in *team_id*; the team's own unless
-    it is *owner*'s."""
-    place = scene.squad if team_id == "" else team_id
-    user_id = owner.user_id if owner else None
-    owner_type = OwnerType.USER if owner else OwnerType.TEAM if place else OwnerType.ORG
-    graph = await prisma.agentgraph.create(
+    """The library's entry of a workflow with one step."""
+    graph = await _graph(scene, [_node(block)], team_id=team_id, owner=owner)
+    return await _entry(scene, graph, deleted=deleted, archived=archived)
+
+
+async def _expert(scene: Scene, entry_id: str) -> str:
+    """One of Squad's experts, with that workflow."""
+    expert = await prisma.expert.create(
         data={
-            "userId": user_id,
-            "ownerType": owner_type,
-            "name": "Weekly brief",
-            "description": "",
+            "name": "Quinn",
+            "role": "Bookkeeper",
+            "identity": "You are Quinn.",
+            "ownerType": OwnerType.TEAM,
+            "visibility": ResourceVisibility.TEAM,
             "organizationId": scene.org_id,
-            "teamId": place,
-            "Nodes": {"create": [{"agentBlockId": id} for id in block_ids]},
+            "teamId": scene.squad,
+            "Workflows": {"create": [{"libraryAgentId": entry_id}]},
         }
     )
-    entry = await prisma.libraryagent.create(
-        data={
-            "userId": user_id,
-            "ownerType": owner_type,
-            "agentGraphId": graph.id,
-            "agentGraphVersion": graph.version,
-            "organizationId": scene.org_id,
-            "teamId": place,
-            "isDeleted": deleted,
-            "isArchived": archived,
-        }
-    )
-    return entry.id
+    return expert.id
+
+
+async def _scopes_of_its_workflow(
+    api: httpx.AsyncClient, scene: Scene
+) -> dict[str, list[str]] | None:
+    """As the team's one expert is listed, and read by itself."""
+    experts = f"/api/orgs/{scene.org_id}/workspaces/{scene.squad}/experts"
+    headers = scene.lead.headers(scene.org_id, scene.general)
+    listed = await api.get(experts, headers=headers)
+    assert listed.status_code == 200, listed.text
+    [expert] = listed.json()["experts"]
+    read = await api.get(f"{experts}/{expert['id']}", headers=headers)
+    [workflow] = expert["workflows"]
+    assert read.json()["expert"]["workflows"] == [workflow]
+    return workflow["integration_scopes"]
 
 
 async def _ask(

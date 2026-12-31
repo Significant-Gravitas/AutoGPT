@@ -127,7 +127,12 @@ async def list_shared_credentials(
 
 
 # Before the route below, which would take its last word for an id.
-@router.get("/shared-credentials/sign-in-scopes", summary="List Shared Sign In Scopes")
+@router.get(
+    "/shared-credentials/sign-in-scopes",
+    summary="List Shared Sign In Scopes",
+    # As the sign-in it is asked for.
+    dependencies=[Depends(enforce_payment_paywall)],
+)
 async def list_shared_sign_in_scopes(
     ctx: Annotated[RequestContext, Security(get_request_context)],
     team_id: Annotated[

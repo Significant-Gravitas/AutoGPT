@@ -110,7 +110,6 @@ from backend.api.features.experts.visibility import (
 from backend.api.features.experts.workflow_chain import (
     build_workflow_chain,
     integration_providers,
-    integration_scopes,
 )
 from backend.api.features.library import db as library_db
 from backend.api.features.library import model as library_model
@@ -274,7 +273,6 @@ def _to_workflow_ref(row: prisma.models.ExpertWorkflow) -> ExpertWorkflowRef:
         schedule_id=row.scheduleId,
         chain=build_workflow_chain(nodes),
         integration_providers=integration_providers(nodes),
-        integration_scopes=integration_scopes(nodes),
     )
 
 

@@ -35602,13 +35602,18 @@
             "title": "Integration Providers"
           },
           "integration_scopes": {
-            "additionalProperties": {
-              "items": { "type": "string" },
-              "type": "array"
-            },
-            "type": "object",
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": { "type": "string" },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              { "type": "null" }
+            ],
             "title": "Integration Scopes",
-            "description": "By provider, what a sign-in there has to allow for every step of the workflow. A provider is left out when any connection to it will do."
+            "description": "By provider, what a sign-in there has to allow for every step of the workflow and of the workflows it runs. A provider is left out when any connection to it will do. Null when it wasn't read, which says nothing about what is needed: only a team's experts have it."
           }
         },
         "type": "object",
