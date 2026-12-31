@@ -20,9 +20,9 @@ from ._api import SEARCH_USD, SerpApiClient, load_example_payload
 from ._config import serpapi
 
 ENGINE_PATTERN = re.compile(r"^[a-z0-9_]+$")
-# Parameters the block sets itself, and async, which returns before the search
-# has finished.
-RESERVED_PARAMS = frozenset({"api_key", "output", "engine", "async"})
+# Parameters the block sets itself, async, which returns before the search has
+# finished, and json_restrictor, which can leave out the search's status.
+RESERVED_PARAMS = frozenset({"api_key", "output", "engine", "async", "json_restrictor"})
 
 MOCK_RESPONSE = load_example_payload("google_news")
 

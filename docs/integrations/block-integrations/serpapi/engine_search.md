@@ -19,7 +19,7 @@ Runs a search on any SerpApi engine, such as Google News, Shopping, Jobs, Schola
 <!-- MANUAL: how_it_works -->
 The block runs one search on the SerpApi `engine` you name and outputs the engine's whole JSON response, plus the `search_id` SerpApi gives the search. The `query` is sent as `q`; engines that name their query differently, such as YouTube's `search_query`, take it in `parameters` along with any other engine parameter. The parameters and response fields of each engine are listed at [serpapi.com/search-api](https://serpapi.com/search-api).
 
-The block sets `engine`, `api_key` and `output` itself and ignores them in `parameters`, as it does `async`, since it returns only finished searches.
+The block sets `engine`, `api_key` and `output` itself and ignores them in `parameters`, as it does `async`, since it returns only finished searches, and `json_restrictor`, since it returns the full JSON.
 <!-- END MANUAL -->
 
 ### Inputs

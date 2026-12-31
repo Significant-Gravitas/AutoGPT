@@ -39,6 +39,7 @@ async def test_parameters_cannot_override_what_the_block_sets(
             "output": "html",
             "engine": "bing",
             "async": "true",
+            "json_restrictor": "organic_results",
             "q": "overridden",
         },
     )
@@ -47,6 +48,7 @@ async def test_parameters_cannot_override_what_the_block_sets(
     assert sent["api_key"] == CREDENTIALS.api_key.get_secret_value()
     assert (sent["output"], sent["engine"], sent["q"]) == ("json", "google_news", "ai")
     assert "async" not in sent
+    assert "json_restrictor" not in sent
 
 
 async def test_empty_query_leaves_q_to_the_parameters(serpapi_server: FakeSerpApi):
