@@ -49319,6 +49319,13 @@
       "TeamExpertDetail": {
         "properties": {
           "expert": { "$ref": "#/components/schemas/TeamExpert" },
+          "limits_used": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TeamExpertLimitsUsed" },
+              { "type": "null" }
+            ],
+            "description": "Null, as its limits are, for someone who only looks at the team."
+          },
           "permissions": {
             "$ref": "#/components/schemas/TeamExpertPermissions"
           },
@@ -49332,6 +49339,17 @@
         "type": "object",
         "required": ["expert", "permissions"],
         "title": "TeamExpertDetail"
+      },
+      "TeamExpertLimitsUsed": {
+        "properties": {
+          "weekly": { "$ref": "#/components/schemas/UsedOfALimit" },
+          "daily": { "$ref": "#/components/schemas/UsedOfALimit" },
+          "five_hour": { "$ref": "#/components/schemas/UsedOfALimit" }
+        },
+        "type": "object",
+        "required": ["weekly", "daily", "five_hour"],
+        "title": "TeamExpertLimitsUsed",
+        "description": "What the expert has used in the time each limit counts in, whether it has that\nlimit or not. The approval threshold counts in the one its `approval_window`\nnames."
       },
       "TeamExpertList": {
         "properties": {
@@ -51946,6 +51964,24 @@
         "required": ["percent_used", "resets_at"],
         "title": "UsageWindowPublic",
         "description": "Public view of a usage window — only the percentage and reset time.\n\nHides the raw spend and the cap so clients cannot derive per-turn cost\nor reverse-engineer platform margins.  ``percent_used`` is capped at 100."
+      },
+      "UsedOfALimit": {
+        "properties": {
+          "used": {
+            "type": "integer",
+            "title": "Used",
+            "description": "In credits. A part of one counts as a whole, and a reset or a resume begins at zero again."
+          },
+          "from_zero_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "From Zero At",
+            "description": "When it next begins at zero by itself."
+          }
+        },
+        "type": "object",
+        "required": ["used", "from_zero_at"],
+        "title": "UsedOfALimit"
       },
       "UserAgentCostRollup": {
         "properties": {

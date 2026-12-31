@@ -10,7 +10,7 @@ import {
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
-import { refreshTeamOrgs } from "../../../organizations/components/TeamPlans/helpers";
+import { refreshOrganizations } from "../../../organizations/refresh";
 import {
   describeOwnedTurnedOn,
   describeWaitingSetup,
@@ -33,7 +33,7 @@ export function useOrgAccessControl(userId: string) {
     void queryClient.invalidateQueries({
       queryKey: getGetAdminListOrganizationAccessQueryKey().slice(0, 1),
     });
-    refreshTeamOrgs(queryClient);
+    refreshOrganizations(queryClient);
   }
 
   async function run<T>(action: () => Promise<T>, failure: string) {
