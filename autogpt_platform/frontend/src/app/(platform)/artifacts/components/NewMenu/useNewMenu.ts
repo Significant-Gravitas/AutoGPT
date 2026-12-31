@@ -1,4 +1,5 @@
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import type { ChangeEvent } from "react";
@@ -11,6 +12,7 @@ export function useNewMenu(selectedFolderId: string | null) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const { organizationId, teamId, isReady } = useFilesScope();
+  const { offReason } = useOrgWork(organizationId);
   const { createFolder, isCreating } = useArtifactsFolders();
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -67,7 +69,9 @@ export function useNewMenu(selectedFolderId: string | null) {
     // Until it is known whose files the page is open on, what is added could
     // land outside the team the page is about to name.
     canAdd: isReady,
-    canUpload: isReady && !upload.isPending,
+    // The server takes no file without a plan, but a folder all the same.
+    uploadOffReason: offReason,
+    canUpload: isReady && !upload.isPending && offReason === null,
     openFilePicker,
     handleFilesSelected,
     isCreateOpen,

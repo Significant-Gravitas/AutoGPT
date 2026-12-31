@@ -27,6 +27,7 @@ import {
 } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL } from "../../__tests__/fixtures";
+import { renderPage } from "../../__tests__/render-page";
 import TeamPlacePage from "../page";
 import {
   DESIGN_MEMBERS,
@@ -542,7 +543,7 @@ describe("Adding people", () => {
 
   it("opens from the first tab too", async () => {
     serveTeam();
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     expect(await openAddPeople()).toBeDefined();
     expect(

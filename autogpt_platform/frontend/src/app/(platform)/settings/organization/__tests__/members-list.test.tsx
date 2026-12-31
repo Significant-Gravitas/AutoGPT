@@ -35,6 +35,7 @@ import {
   PLAIN_MEMBER,
   TEAM_ORG,
   TEAM_PLAN,
+  invitedTo,
   membersViewedAs,
   mockOrg,
   seedActiveOrg,
@@ -76,9 +77,11 @@ function invitation(
   };
 }
 
-const LEO = invitation("leo@acme.test", "2026-12-24T16:00:00Z", {
-  team_ids: [MARKETING_TEAM.id, ENGINEERING_TEAM.id],
-});
+const LEO = invitation(
+  "leo@acme.test",
+  "2026-12-24T16:00:00Z",
+  invitedTo(MARKETING_TEAM, ENGINEERING_TEAM),
+);
 const MEI = invitation("mei@acme.test", "2026-12-28T16:00:00Z", {
   created_at: new Date("2026-12-23T09:00:00Z"),
 });
@@ -582,24 +585,63 @@ describe("Who sees what", () => {
     expect(asked).not.toHaveBeenCalled();
   });
 
-  it("a billing manager reads the count and the seats, and no invitations", async () => {
+  it("a billing manager reads who is invited, and to which teams", async () => {
     mockOrg({
       members: membersViewedAs(BILLING_MEMBER),
       plan: { ...TEAM_PLAN, seats: 4, seats_in_use: 4 },
     });
-    const asked = listInvitations();
+    server.use(
+      // The server leaves out private teams they aren't in.
+      getGetV2ListWorkspacesMockHandler([DEFAULT_TEAM, MARKETING_TEAM]),
+      getGetV2ListPendingInvitationsMockHandler([
+        { ...MEI, ...invitedTo(MARKETING_TEAM) },
+        {
+          ...LEO,
+          ...invitedTo(MARKETING_TEAM, { id: "team-private", name: "Board" }),
+        },
+        LAPSED,
+      ]),
+    );
     const section = await openMembers();
 
     expect(
       await section.findByRole("heading", { name: "2 members, 2 invited" }),
     ).toBeDefined();
+    await section.findByText("Invited today, to join General and Marketing");
+    expect(rowsOf(section, "Invited")).toEqual([
+      "leo@acme.testInvited Thu, Dec 17, to join General, Marketing and BoardMemberEnds today",
+      "mei@acme.testInvited today, to join General and MarketingMember4 days left",
+    ]);
+    expect(rowsOf(section, "Expired")).toHaveLength(1);
     const more = section.getByRole("link", { name: "Ask for more seats" });
     expect(more.parentElement?.textContent).toBe(
-      "That takes all 4 of your seats. Ask for more seats",
+      "That takes all 4 of your seats. One comes back tomorrow if an invitation isn't accepted. Ask for more seats",
     );
     expect(section.queryByRole("button", { name: "Invite" })).toBeNull();
-    expect(asked).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["an admin", ADMIN_MEMBER],
+    ["a billing manager", BILLING_MEMBER],
+  ])(
+    "%s reads the other teams when one was deleted since",
+    async (_, viewer) => {
+      mockOrg({ members: membersViewedAs(viewer) });
+      const { team_ids, teams } = invitedTo(MARKETING_TEAM);
+      server.use(
+        getGetV2ListWorkspacesMockHandler([DEFAULT_TEAM, MARKETING_TEAM]),
+        getGetV2ListPendingInvitationsMockHandler([
+          { ...MEI, team_ids: [...team_ids, "team-deleted"], teams },
+        ]),
+      );
+      const section = await openMembers();
+      expect(
+        await section.findByText(
+          "Invited today, to join General and Marketing",
+        ),
+      ).toBeDefined();
+    },
+  );
 
   it("an admin sees the invitations and may invite", async () => {
     mockOrg({ members: membersViewedAs(ADMIN_MEMBER) });

@@ -54,5 +54,5 @@ export function useOrganizationSwitch(
     });
   }
 
-  return { isSending, error, turn };
+  return { isSending, error, turn, forgetError: () => setError(null) };
 }

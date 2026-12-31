@@ -375,7 +375,7 @@ describe("/admin/users", () => {
       within(control)
         .getByRole("link", { name: "Open in Team customers" })
         .getAttribute("href"),
-    ).toBe(`/admin/organizations?account=${encodeURIComponent(ALEX.email)}`);
+    ).toBe(`/admin/organizations?account=${ALEX.id}`);
   });
 
   it("offers no ban or impersonation until the signed-in admin is known", async () => {
@@ -423,10 +423,30 @@ async function chooseOption(combobox: RegExp, option: RegExp) {
 
 function mockUserRoutes(user: typeof ALEX) {
   server.use(
-    http.get("*/api/auth/admin/list-users", ({ request }) => {
-      const asked = new URL(request.url).searchParams.get("filterValue");
-      return HttpResponse.json({ users: asked === user.email ? [user] : [] });
-    }),
+    http.post(
+      "*/api/admin/org-customer-setups/check-address",
+      async ({ request }) => {
+        const { email } = (await request.json()) as { email: string };
+        return HttpResponse.json({
+          account:
+            email === user.email
+              ? {
+                  id: user.id,
+                  name: user.name,
+                  created_at: user.createdAt,
+                  sign_in_methods: ["credential"],
+                  last_signed_in_at: null,
+                  is_verified: user.emailVerified,
+                  is_banned: false,
+                  is_closed: false,
+                  has_access: false,
+                  organizations: [],
+                }
+              : null,
+          waiting_setup_id: null,
+        });
+      },
+    ),
     http.get("*/api/admin/org-plans/orgs", () => HttpResponse.json([])),
     http.get("*/api/auth/admin/get-user", ({ request }) =>
       new URL(request.url).searchParams.get("id") === user.id

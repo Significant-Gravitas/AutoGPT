@@ -1,7 +1,6 @@
 "use client";
 
 import { useGetAdminGetATeamOrganizationSPlan } from "@/app/api/__generated__/endpoints/admin/admin";
-import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { okData } from "@/app/api/helpers";
 import { Badge } from "@/components/atoms/Badge/Badge";
 import { Button } from "@/components/atoms/Button/Button";
@@ -22,8 +21,6 @@ interface Props {
   orgID: string;
   /** Known from a list or a receipt before the rest has loaded. */
   name: string;
-  /** Undefined while they load, or when they don't. */
-  setups: PendingCustomerSetup[] | undefined;
   /** A dialog to open with it. */
   initialJob?: CustomerJob;
   /** The invoice of a setup that was given just now. */
@@ -36,7 +33,6 @@ interface Props {
 export function CustomerRecord({
   orgID,
   name,
-  setups,
   initialJob,
   invoice,
   onSetUp,
@@ -54,6 +50,12 @@ export function CustomerRecord({
   // What is here may be from before a save, until a read works again.
   const isOld = !!org && (query.isError || query.failureCount > 0);
   const notInEffect = org ? describeNotInEffect(org) : null;
+
+  function openJob(next: CustomerJob) {
+    // They went on after all, and what opens may turn them off again.
+    if (org?.access_enabled) toggle.forgetError();
+    setJob(next);
+  }
 
   return (
     <>
@@ -130,7 +132,7 @@ export function CustomerRecord({
                 org={org}
                 isTurning={toggle.isSending}
                 onTurnOn={() => toggle.turn(true)}
-                onJob={setJob}
+                onJob={openJob}
                 onSetUp={onSetUp}
               />
             )}
@@ -156,7 +158,6 @@ export function CustomerRecord({
         <CustomerDialogs
           org={org}
           job={job}
-          setups={setups}
           invoice={invoice}
           onJob={setJob}
           onClose={() => setJob(null)}

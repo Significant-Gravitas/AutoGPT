@@ -36,11 +36,13 @@ export enum Key {
   TEAM_PLAN_BAR_DISMISSED = "team-plan-bar-dismissed",
   BUILDER_MOBILE_WARNING_SUPPRESSED = "builder-mobile-warning-suppressed",
   CREATE_SURFACE_TEAMS = "create-surface-teams",
+  NEW_WORK_TEAM_NAMES = "new-work-team-names",
   HOME_PLAN_STRIP_CLOSED = "home-plan-strip-closed",
   HOME_SUGGESTED_TASKS_COLLAPSED = "home.suggestedTasks.collapsed",
   GITHUB_STAR_PROMPT_COUNT = "github-star-prompt-count",
   NPS_CHECK = "nps-check",
   RECENT_CHATS_COLLAPSED_GROUPS = "recent-chats.collapsedGroups",
+  ORG_OWNERS_LAST_SEEN = "org-owners-last-seen",
 }
 
 export const storage = createSafeStorage<Key>("local");

@@ -7,6 +7,7 @@ import {
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { okData } from "@/app/api/helpers";
 import { useQuery } from "@tanstack/react-query";
+import { loadWhole } from "../../loadWhole";
 
 // The most setups the server gives in one answer.
 const PAGE_SIZE = 50;
@@ -15,7 +16,7 @@ const PAGE_SIZE = 50;
 export function useWaitingSetups() {
   const query = useQuery({
     queryKey: [...getGetAdminListWaitingCustomerSetupsQueryKey(), "all"],
-    queryFn: async ({ signal }) => (await loadWaitingSetups(signal)).setups,
+    queryFn: loadAll,
     staleTime: 0,
   });
 
@@ -29,32 +30,20 @@ export function useWaitingSetups() {
   };
 }
 
-/** The waiting setups as they are now, and whether that is every one of them. */
-export async function loadWaitingSetups(signal?: AbortSignal) {
-  const loaded = await loadPages(signal);
-  // One that left the list meanwhile moved another onto a page read before.
-  return loaded.isWhole ? loaded : loadPages(signal);
-}
-
-async function loadPages(signal?: AbortSignal) {
-  // By id: a setup saved meanwhile moves the last of a page onto the next.
-  const setups = new Map<string, PendingCustomerSetup>();
-  const totals = new Set<number>();
-  for (let page = 1; ; page += 1) {
-    const answer = okData(
-      await getAdminListWaitingCustomerSetups(
-        { page, page_size: PAGE_SIZE },
-        { signal },
-      ),
-    );
-    if (!answer) throw new Error("The waiting setups didn't load");
-    totals.add(answer.total);
-    answer.setups.forEach((setup) => setups.set(setup.id, setup));
-    if (answer.setups.length === 0 || page * PAGE_SIZE >= answer.total) {
-      return {
-        setups: [...setups.values()],
-        isWhole: totals.size === 1 && totals.has(setups.size),
-      };
-    }
-  }
+async function loadAll({ signal }: { signal: AbortSignal }) {
+  const { rows } = await loadWhole({
+    pageSize: PAGE_SIZE,
+    getID: (setup: PendingCustomerSetup) => setup.id,
+    loadPage: async (page) => {
+      const answer = okData(
+        await getAdminListWaitingCustomerSetups(
+          { page, page_size: PAGE_SIZE },
+          { signal },
+        ),
+      );
+      if (!answer) throw new Error("The waiting setups didn't load");
+      return { rows: answer.setups, total: answer.total };
+    },
+  });
+  return rows;
 }

@@ -1,6 +1,5 @@
 import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
 
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -14,21 +13,26 @@ interface Props {
   isInTeam: boolean;
 }
 
-/** Back to where the page was opened from: the team's page says so in the
- *  link. Somebody from outside the team doesn't see it on Experts. */
+/** Experts, or the team for somebody from outside it: they don't see its experts
+ *  there. */
+export function getWayBack(team: TeamResponse | null, isInTeam: boolean) {
+  return team !== null && !isInTeam
+    ? { team, href: getTeamExpertsHref(team.id) }
+    : { team: null, href: "/experts" };
+}
+
 export function BackLink({ team, isInTeam }: Props) {
   const labels = useExpertsLabels();
-  const isFromTeam = useSearchParams().get("from") === "team";
-  const isToTeam = team !== null && (isFromTeam || !isInTeam);
+  const back = getWayBack(team, isInTeam);
 
   return (
     <Link
-      href={isToTeam ? getTeamExpertsHref(team.id) : "/experts"}
+      href={back.href}
       className="group inline-flex items-center gap-1 text-foreground-tertiary hover:text-foreground-emphasis"
     >
       <Icon icon={ArrowLeft02Icon} size={14} />
       <Text variant="body" as="span" tone="inherit">
-        Back to {isToTeam ? nameInSentence(team.name) : labels.name}
+        Back to {back.team ? nameInSentence(back.team.name) : labels.name}
       </Text>
     </Link>
   );

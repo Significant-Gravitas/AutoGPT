@@ -59,7 +59,12 @@ export function TurnOnDialog({ initialEmail, onSetUp, onClose }: Props) {
             disabled={on.isSending}
           />
           {check.isFailed ? (
-            <CheckFailed onRetry={check.check} disabled={on.isSending} />
+            <CheckFailed
+              onRetry={check.isRefused ? undefined : check.check}
+              disabled={on.isSending}
+            >
+              {check.failure}
+            </CheckFailed>
           ) : null}
           {check.isKnown && !check.account ? <NoAccount /> : null}
           {user && check.account ? (
@@ -69,6 +74,15 @@ export function TurnOnDialog({ initialEmail, onSetUp, onClose }: Props) {
                 <Text variant="body" tone="secondary" className="break-words">
                   {`Organizations are on for ${user.email} already.`}
                 </Text>
+              ) : on.isStatusFailed ? (
+                <CheckFailed
+                  onRetry={on.loadStatusAgain}
+                  disabled={on.isSending}
+                >
+                  {
+                    "Couldn't load whether organizations are on for them already."
+                  }
+                </CheckFailed>
               ) : (
                 <WhatTheyGet account={check.account} />
               )}
