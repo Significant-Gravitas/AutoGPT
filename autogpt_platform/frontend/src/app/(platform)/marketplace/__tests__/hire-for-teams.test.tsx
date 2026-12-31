@@ -243,6 +243,8 @@ afterEach(() => {
 
 describe("Hiring for teams, from a card in the Marketplace", () => {
   it("hires for the team the person works in, with one press", async () => {
+    // Design comes first and has experts, but isn't the one hired for.
+    hired = { Design: ["template-noor"] };
     renderList();
     const [button] = await screen.findAllByRole("button", {
       name: "Hire for Platform",
@@ -300,6 +302,23 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
 
     await userEvent.type(screen.getByRole("combobox"), "xyz");
     expect(screen.getByText("No team of yours matches “xyz”.")).toBeDefined();
+  });
+
+  it("keeps the message until its button can be reached", async () => {
+    renderList();
+    const [button] = await screen.findAllByRole("button", {
+      name: "Hire for Platform",
+    });
+    const clock = stopClock();
+    fireEvent.click(button);
+    await clock.settle(
+      () => screen.queryByText("Remy joined Platform") !== null,
+    );
+    await clock.step(9_000);
+    expect(screen.getByRole("link", { name: "See experts" })).toBeDefined();
+    await clock.step(2_000);
+    await clock.step(1_000);
+    expect(screen.queryByText("Remy joined Platform")).toBeNull();
   });
 
   it("asks once for each team, and again only for the one that failed", async () => {

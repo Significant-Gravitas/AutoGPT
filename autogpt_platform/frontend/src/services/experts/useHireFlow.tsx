@@ -23,7 +23,7 @@ import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-exp
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
-import { SeeExpertsButton } from "./SeeExpertsButton";
+import { SeeExpertsButton, TIME_TO_PRESS_MS } from "./SeeExpertsButton";
 import { getCopilotExpertHref } from "@/services/org-team/builder";
 
 function celebrate(result: HireResult, labels: ExpertsLabels) {
@@ -34,6 +34,7 @@ function celebrate(result: HireResult, labels: ExpertsLabels) {
         ? "Their skills and workflows are installing."
         : undefined,
     variant: "success",
+    duration: TIME_TO_PRESS_MS,
     action: <SeeExpertsButton label={labels.seeHired} />,
   });
 }

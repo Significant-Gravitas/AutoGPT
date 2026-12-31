@@ -12,7 +12,10 @@ import { readActiveLimit } from "@/services/experts/expert-limit";
 import { trackFunnel } from "@/services/experts/experts-analytics";
 import { useExpertsLabels } from "@/services/experts/experts-label";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
-import { SeeExpertsButton } from "@/services/experts/SeeExpertsButton";
+import {
+  SeeExpertsButton,
+  TIME_TO_PRESS_MS,
+} from "@/services/experts/SeeExpertsButton";
 import {
   pinnedResourceRequest,
   usePrivateResourceScope,
@@ -153,8 +156,7 @@ function endHire({ expertName, outcomes, seeExperts, onRetry }: EndHireArgs) {
     title,
     description: detail,
     variant: isGood ? "success" : "destructive",
-    // Time to read it and press the button.
-    duration: retry ? 10_000 : undefined,
+    duration: TIME_TO_PRESS_MS,
     action: retry ? (
       <Button variant="secondary" size="small" onClick={() => onRetry(retry)}>
         Try again
