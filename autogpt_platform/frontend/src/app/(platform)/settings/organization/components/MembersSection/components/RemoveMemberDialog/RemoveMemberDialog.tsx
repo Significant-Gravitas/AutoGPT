@@ -137,7 +137,7 @@ function OnlyTeamAdmin({
   return (
     <Alert variant="warning">
       <AlertTitle>
-        <span className="[overflow-wrap:anywhere]">
+        <span className="block leading-snug [overflow-wrap:anywhere]">
           {firstName(member)} is the only team admin of {teamNames}
         </span>
       </AlertTitle>
