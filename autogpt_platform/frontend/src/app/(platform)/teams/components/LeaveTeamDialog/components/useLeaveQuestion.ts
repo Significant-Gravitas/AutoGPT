@@ -15,10 +15,12 @@ import {
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
+import { firstName } from "../../../people";
 import { useOwnExpertsHere } from "../../../useOwnExpertsHere";
 import { useRefreshTeams } from "../../../useRefreshTeams";
 import { useTeamChats } from "../../../useTeamChats";
 import { useTeamFileCount } from "../../../useTeamFileCount";
+import { useTeamRights } from "../../../useTeamRights";
 import { line } from "../../FateList/fates";
 import { describeChats, describeExperts, describeFiles } from "../helpers";
 
@@ -31,6 +33,7 @@ interface Args {
 
 export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
   const refreshTeams = useRefreshTeams(orgID);
+  const { userID, owner, isLoading: isOwnerLoading } = useTeamRights(orgID);
   const place = { orgID, teamID: team.id };
   const chats = useTeamChats(place);
   const files = useTeamFileCount(place);
@@ -120,7 +123,9 @@ export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
       chats.isLoading ||
       files.isLoading ||
       own.isLoading ||
+      isOwnerLoading ||
       !hasExpertsLoaded,
+    heir: owner && owner.user_id !== userID ? firstName(owner) : null,
     isLeaving,
     leave,
   };
