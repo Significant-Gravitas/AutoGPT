@@ -8,11 +8,6 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
-import { ConnectionRow } from "@/components/contextual/SharedConnections/ConnectionRow";
-import {
-  accountLine,
-  connectionName,
-} from "@/components/contextual/SharedConnections/helpers";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -21,12 +16,15 @@ import {
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
 
+import { ConnectionRow } from "./ConnectionRow";
+import { accountLine } from "./helpers";
+
 const FIRST_SHOWN = 8;
 
 interface Props {
   connections: SharedCredentialMeta[];
   // Whose they are, as a sentence says it.
-  teamName: string;
+  ownerName: string;
   detailOf: (connection: SharedCredentialMeta) => string;
   // Null for somebody who may not remove them.
   removeLabel: string | null;
@@ -35,7 +33,7 @@ interface Props {
 
 export function ConnectionList({
   connections,
-  teamName,
+  ownerName,
   detailOf,
   removeLabel,
   onRemove,
@@ -63,7 +61,7 @@ export function ConnectionList({
       ) : null}
       {shown.length === 0 ? (
         <Text variant="body" tone="secondary">
-          Nothing in {teamName} matches “{search.trim()}”.
+          Nothing in {ownerName} matches “{search.trim()}”.
         </Text>
       ) : (
         <div className="rounded-2xl bg-surface smooth-shadow-ring-sm">

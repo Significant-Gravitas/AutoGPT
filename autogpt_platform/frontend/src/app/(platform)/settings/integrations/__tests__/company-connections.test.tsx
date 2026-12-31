@@ -1,0 +1,233 @@
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { getGetV2ListChatConnectionsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import {
+  getGetV1ListCredentialsMockHandler,
+  getGetV1ListProvidersMockHandler,
+} from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
+import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import {
+  GOOGLE,
+  SLACK,
+  STRIPE,
+} from "@/app/(platform)/teams/[teamId]/__tests__/experts";
+import {
+  ELENA,
+  GRACE,
+  LEE,
+  NADIA,
+  NICHOLAS,
+  serveTeam,
+  signInAs,
+  signOut,
+  teamMember,
+} from "@/app/(platform)/teams/[teamId]/__tests__/place";
+import {
+  DESIGN,
+  GENERAL,
+  OPS,
+  SECRET,
+} from "@/app/(platform)/teams/__tests__/fixtures";
+import { server } from "@/mocks/mock-server";
+import { render, screen, within } from "@/tests/integrations/test-utils";
+
+import SettingsIntegrationsPage from "../page";
+
+const LEGAL: TeamResponse = { ...SECRET, name: "Legal", is_member: true };
+
+interface Served {
+  teams?: TeamResponse[];
+  areExpertsClosed?: boolean;
+}
+
+function openPage({
+  teams = [GENERAL, DESIGN, LEGAL, OPS],
+  areExpertsClosed = false,
+}: Served = {}) {
+  serveTeam();
+  server.use(
+    getGetV1ListCredentialsMockHandler([
+      {
+        id: "mine-1",
+        provider: "google",
+        service: "google",
+        type: "oauth2",
+        title: NICHOLAS.email,
+        username: NICHOLAS.email,
+        scopes: null,
+      },
+      {
+        id: "mine-2",
+        provider: "github",
+        service: "github",
+        type: "api_key",
+        title: "acme-release-bot",
+        username: null,
+        scopes: null,
+      },
+    ]),
+    getGetV1ListProvidersMockHandler([
+      {
+        name: "hubspot",
+        service: "hubspot",
+        description: "CRM",
+        supported_auth_types: ["api_key"],
+      },
+    ]),
+    getGetV2ListChatConnectionsMockHandler200(),
+    http.get("*/api/integrations/:provider/credentials", () =>
+      HttpResponse.json([]),
+    ),
+    getGetV2ListWorkspacesMockHandler(teams),
+    http.get("*/api/orgs/:orgId/workspaces/:teamId/members", () =>
+      HttpResponse.json([
+        teamMember(NADIA, { is_admin: true }),
+        teamMember(GRACE),
+        teamMember(LEE),
+      ]),
+    ),
+    http.get("*/api/integrations/shared-credentials", ({ request }) => {
+      const teamID = new URL(request.url).searchParams.get("team_id");
+      return HttpResponse.json(
+        teamID === DESIGN.id ? [STRIPE, GOOGLE, SLACK] : [SLACK],
+      );
+    }),
+    http.get("*/api/orgs/:orgId/workspaces/:teamId/experts", () =>
+      areExpertsClosed
+        ? HttpResponse.json({ detail: "Not here yet" }, { status: 403 })
+        : HttpResponse.json({
+            experts: [],
+            permissions: {
+              access: "team_member",
+              can_manage: false,
+              can_stop: false,
+              can_chat: false,
+            },
+          }),
+    ),
+  );
+  render(<SettingsIntegrationsPage />);
+}
+
+const section = async (name: string) =>
+  within(await screen.findByRole("region", { name }));
+
+describe("Whose each connection is", () => {
+  afterEach(signOut);
+
+  it("says that one's own are one's own, and what each is", async () => {
+    signInAs(NICHOLAS);
+    openPage();
+    expect(
+      await screen.findByText(
+        "Only you can use these, and your own experts. A team's experts never do.",
+      ),
+    ).toBeDefined();
+    expect(await screen.findByText("Signs in as you")).toBeDefined();
+    expect(screen.getByText("A key")).toBeDefined();
+  });
+
+  it("lists the organization's, for its owner to change", async () => {
+    signInAs(NICHOLAS);
+    openPage();
+    const acme = await section("Acme's");
+    expect(
+      (await acme.findByRole("listitem", { name: "Slack" })).textContent,
+    ).toContain("Acme workspace · a key");
+    expect(
+      await acme.findByRole("button", { name: "Connect for Acme" }),
+    ).toBeDefined();
+    expect(acme.queryByText(/connect and remove these/)).toBeNull();
+
+    await userEvent.click(acme.getByRole("button", { name: "More for Slack" }));
+    await userEvent.click(
+      await screen.findByRole("menuitem", {
+        name: "Remove for everyone at Acme…",
+      }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "Remove Slack from Acme?" }),
+    ).toBeDefined();
+  });
+
+  it("tells a member who changes the organization's", async () => {
+    signInAs(GRACE);
+    openPage();
+    const acme = await section("Acme's");
+    expect(
+      await acme.findByText("Nicholas and Elena connect and remove these."),
+    ).toBeDefined();
+    expect(acme.queryByRole("button")).toBeNull();
+  });
+
+  it("leads to each of the person's teams, with what it has", async () => {
+    signInAs(ELENA);
+    openPage();
+    const teams = await section("Team connections");
+    const design = await teams.findByRole("link", {
+      name: /^.*Design.*Google, Stripe/,
+    });
+    expect(design.getAttribute("href")).toBe("/teams/team-design?tab=experts");
+    expect(
+      await teams.findByRole("link", { name: /Legal.*Nothing connected yet/ }),
+    ).toBeDefined();
+    expect(teams.getAllByRole("link")).toHaveLength(2);
+  });
+
+  it("leaves the teams out while their experts are closed for the account", async () => {
+    signInAs(ELENA);
+    openPage({ areExpertsClosed: true });
+    await (await section("Acme's")).findByRole("listitem", { name: "Slack" });
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByRole("region", { name: "Team connections" }),
+      ).toBeNull(),
+    );
+  });
+
+  it("asks whose a new one is, and starts with the person", async () => {
+    signInAs(NADIA);
+    openPage({ teams: [GENERAL, { ...DESIGN, is_team_admin: true }] });
+    await userEvent.click(
+      (await screen.findAllByRole("button", { name: /connect.*service/i }))[0],
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+    await userEvent.click(
+      await dialog.findByRole("button", { name: /^HubSpot/ }),
+    );
+    const teams = within(
+      await dialog.findByRole("radiogroup", { name: "Which team?" }),
+    );
+    expect(
+      teams
+        .getByRole("radio", { name: /^Just you/ })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(teams.getByRole("radio", { name: /Design/ })).toBeDefined();
+    expect(dialog.getByRole("button", { name: "Save API key" })).toBeDefined();
+  });
+
+  it("doesn't ask somebody who can connect for nobody else", async () => {
+    signInAs(GRACE);
+    openPage({ teams: [GENERAL, DESIGN] });
+    await userEvent.click(
+      (await screen.findAllByRole("button", { name: /connect.*service/i }))[0],
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+    await userEvent.click(
+      await dialog.findByRole("button", { name: /^HubSpot/ }),
+    );
+    expect(
+      await dialog.findByText("Only you will be able to use it."),
+    ).toBeDefined();
+    expect(
+      await dialog.findByText(
+        /A team's admins connect for the team: Nadia Rahman for Design\./,
+      ),
+    ).toBeDefined();
+    expect(dialog.queryByRole("radiogroup")).toBeNull();
+  });
+});

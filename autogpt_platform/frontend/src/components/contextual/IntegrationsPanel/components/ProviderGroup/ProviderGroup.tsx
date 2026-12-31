@@ -15,6 +15,7 @@ import { CredentialRow } from "../CredentialRow/CredentialRow";
 interface GivingChoice {
   give: (id: string) => void;
   whyItStays: (id: string) => string | null;
+  lineOf: (id: string) => string | undefined;
 }
 
 interface Props {
@@ -69,6 +70,7 @@ export function ProviderGroup({
                 isDeleting={isDeletingId?.(credential.id) ?? false}
                 onGive={giving ? () => giving.give(credential.id) : undefined}
                 whyItStays={giving?.whyItStays(credential.id)}
+                line={giving?.lineOf(credential.id)}
               />
             ))}
           </div>

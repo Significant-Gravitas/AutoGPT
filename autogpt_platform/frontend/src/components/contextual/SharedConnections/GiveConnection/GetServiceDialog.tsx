@@ -11,8 +11,7 @@ import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 
 import { ConnectionRow } from "../ConnectionRow";
-import { accountLine } from "../helpers";
-import { accountName, isSignIn, type OwnConnection } from "./helpers";
+import { accountName, isSignIn, ownLine, type OwnConnection } from "./helpers";
 
 interface Props {
   provider: string;
@@ -78,13 +77,7 @@ export function GetServiceDialog({
                   key={connection.id}
                   connection={connection}
                   title={accountName(connection)}
-                  detail={
-                    connection.username &&
-                    connection.username.toLowerCase() ===
-                      user?.email?.toLowerCase()
-                      ? "Signs in as you"
-                      : accountLine(connection)
-                  }
+                  detail={ownLine(connection, user?.email)}
                 >
                   <Button
                     variant="secondary"

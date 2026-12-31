@@ -49,6 +49,20 @@ export function actsAs(connection: OwnConnection, email: string | undefined) {
     : "you";
 }
 
+/** The grey line of one's own connection, under its name: "Signs in as you",
+ *  "A key". */
+export function ownLine(connection: OwnConnection, email: string | undefined) {
+  switch (connection.type) {
+    case "oauth2":
+    case "device_code":
+      return `Signs in as ${actsAs(connection, email)}`;
+    case "user_password":
+      return "A username and password";
+    default:
+      return "A key";
+  }
+}
+
 /** What others can do with a sign-in, for the services people know best. */
 export function whatTheyCanDo(connection: OwnConnection, isTheirs: boolean) {
   const [your, contacts] = isTheirs
