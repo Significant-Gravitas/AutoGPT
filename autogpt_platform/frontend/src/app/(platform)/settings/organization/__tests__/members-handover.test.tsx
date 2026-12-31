@@ -669,6 +669,11 @@ describe("Leaving", () => {
       ["1", "2", "3", "4"].map((id) => ({ ...ADMIN_MEMBER, user_id: id })),
       "Olivia or an admin can remove you.",
     ],
+    [[{ ...ADMIN_MEMBER, name: null }], "Olivia or an admin can remove you."],
+    [
+      [{ ...ADMIN_MEMBER, name: null }, ADMIN_BILLING_MEMBER],
+      "Olivia or an admin (Abby) can remove you.",
+    ],
   ])("doesn't list no admins, or many", async (admins, sentence) => {
     serveOrg(membersViewedAs(PLAIN_MEMBER, admins));
     render(<OrganizationSettingsPage />);

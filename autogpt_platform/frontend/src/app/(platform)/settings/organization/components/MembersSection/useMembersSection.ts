@@ -21,7 +21,6 @@ import {
 
 import { flagsToRole } from "../../roleAccess";
 import {
-  firstName,
   invitedTeamNames,
   matchesSearch,
   personName,

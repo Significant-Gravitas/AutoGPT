@@ -10,12 +10,12 @@ import {
 
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import { nameOnRecord } from "@/components/contextual/PlanContact/message";
 
 import { flagsToRole } from "../../../../roleAccess";
 import {
   anyOfNames,
   atStart,
-  firstName,
   sentInvitationsLine,
   sortMembers,
 } from "../../helpers";
@@ -43,9 +43,12 @@ export function whoCanRemove(
   );
   const Owner = atStart(ownerName);
   if (admins.length === 0) return `${Owner} can remove you.`;
-  if (admins.length > NAMED_ADMINS)
+  const names = admins
+    .map((admin) => nameOnRecord(admin.name))
+    .filter((name) => name !== "");
+  if (names.length === 0 || admins.length > NAMED_ADMINS)
     return `${Owner} or an admin can remove you.`;
-  return `${Owner} or an admin (${anyOfNames(admins.map(firstName))}) can remove you.`;
+  return `${Owner} or an admin (${anyOfNames(names)}) can remove you.`;
 }
 
 // The same list as when somebody else removes them (`removalOutcomes`), said

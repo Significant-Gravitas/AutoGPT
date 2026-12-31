@@ -4,22 +4,15 @@ import { Button } from "@/components/atoms/Button/Button";
 import { hasPlanEnded } from "@/services/org-team/plan-status";
 
 import { AskOwnerDialog } from "./components/AskOwnerDialog";
+import { LOOKS, type PlanContactLook } from "./looks";
 import { nameOnRecord } from "./message";
-import { askedAs } from "./owner-message";
+import { askedAs, THE_OWNER } from "./owner-message";
 import { useAskOwner } from "./useAskOwner";
 
 interface Props {
   organizationID?: string | null;
-  // Prominent in the card of a plan that has stopped, where it is the one
-  // thing to do; a link at the end of a sentence.
-  look?: "button" | "prominent" | "link";
+  look?: PlanContactLook;
 }
-
-const LOOKS = {
-  button: { variant: "secondary", size: "small", className: "shrink-0" },
-  prominent: { variant: "primary", size: "small", className: "max-sm:w-full" },
-  link: { variant: "link", size: "inline-xs", className: "whitespace-nowrap" },
-} as const;
 
 export function AskOwner({ organizationID, look = "button" }: Props) {
   const {
@@ -37,12 +30,14 @@ export function AskOwner({ organizationID, look = "button" }: Props) {
 
   const owner = recipients[0]
     ? askedAs(recipients[0])
-    : nameOnRecord(plan.owner_name) || "the owner";
+    : nameOnRecord(plan.owner_name) || THE_OWNER;
+  const { hasIcon, ...style } = LOOKS[look];
   return (
     <>
       <Button
-        {...LOOKS[look]}
-        leadingIcon={look === "link" ? undefined : Mail01Icon}
+        {...style}
+        type="button"
+        leadingIcon={hasIcon ? Mail01Icon : undefined}
         onClick={askOwner}
       >
         {hasPlanEnded(plan) ? `Ask ${owner} to renew` : `Ask ${owner}`}
