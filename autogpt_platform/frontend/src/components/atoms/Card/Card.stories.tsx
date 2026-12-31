@@ -29,9 +29,34 @@ type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
 
-export const Outlined: Story = { args: { variant: "outlined" } };
+/** Brings no padding: what is inside sets its own. */
+export const Outlined: Story = {
+  args: {
+    variant: "outlined",
+    children: (
+      <div className="p-4">
+        <Text variant="body">Everything about one thing.</Text>
+      </div>
+    ),
+  },
+};
 
-export const Panel: Story = { args: { variant: "panel" } };
+/** Brings no padding, so that rows can run to its edges. */
+export const Panel: Story = {
+  args: {
+    variant: "panel",
+    children: (
+      <div className="divide-y divide-separator">
+        <Text variant="body" className="block px-4 py-3">
+          One way to get help
+        </Text>
+        <Text variant="body" className="block px-4 py-3">
+          Another way to get help
+        </Text>
+      </div>
+    ),
+  },
+};
 
 export const Roomy: Story = { args: { size: "roomy" } };
 

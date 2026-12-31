@@ -8,7 +8,8 @@ import { isCanceled } from "../../plan";
 import { normalizeAddress } from "../AddressCheck/checkAddress";
 import { getRenewedEnd } from "../PlanDialogs/helpers";
 
-/** How long before its last day the server lists a plan as ending. */
+/** How long before its last day the server lists a plan as ending
+ * (LISTED_AS_ENDING_DAYS in org_plan_list.py). */
 const ENDING_DAYS = 30;
 
 /** An organization as a row of the list. */
@@ -62,11 +63,20 @@ export function fromSummary(org: OrgPlanSummary, address: string): Customer {
   };
 }
 
+/** Whether the server's search for *address* has it: that goes by the owner,
+ * over organizations with a plan. */
+export function isFoundByOwner(org: OrgPlanSummary, address: string) {
+  const owner = normalizeAddress(org.owner_email ?? "");
+  return org.plan !== null && owner.includes(address);
+}
+
 function getState({ plan }: OrgPlanSummary): Customer["state"] {
   if (!plan) return "no_plan";
   if (isCanceled(plan)) return ListedOrgPlanState.canceled;
   if (!plan.in_effect) return ListedOrgPlanState.ended;
-  const isEnding = plan.ends_at && -countDaysPast(plan.ends_at) < ENDING_DAYS;
+  if (!plan.ends_at) return ListedOrgPlanState.active;
+  if (new Date(plan.ends_at) <= new Date()) return ListedOrgPlanState.grace;
+  const isEnding = -countDaysPast(plan.ends_at) < ENDING_DAYS;
   return isEnding ? ListedOrgPlanState.ending : ListedOrgPlanState.active;
 }
 
@@ -86,7 +96,7 @@ export function describeCustomer({ state, endsAt, worksUntil }: Customer) {
     case ListedOrgPlanState.grace:
       return worksUntil
         ? `Ended, works until ${formatShort(worksUntil)}`
-        : "Ended";
+        : "Ended, still works";
     case ListedOrgPlanState.ended:
       return "Ended, read-only";
     case ListedOrgPlanState.canceled:
@@ -111,7 +121,7 @@ function formatShort(endsAt: Date) {
 }
 
 export function canRenew({ state, endsAt }: Customer) {
-  if (state === "no_plan" || state === ListedOrgPlanState.active) return false;
+  if (state === "no_plan") return false;
   return getRenewedEnd({ ends_at: endsAt, status: state }) !== null;
 }
 

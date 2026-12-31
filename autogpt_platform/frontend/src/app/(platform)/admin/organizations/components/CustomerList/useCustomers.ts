@@ -11,12 +11,13 @@ import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { isRefusal } from "../../failures";
 import { checkAddress, normalizeAddress } from "../AddressCheck/checkAddress";
-import { fromListed, fromSummary } from "./customers";
+import { fromListed, fromSummary, isFoundByOwner } from "./customers";
 import { ROWS_AT_A_TIME, type TabID } from "./helpers";
 
 const PATH = getPostAdminListTeamOrganizationsWithAPlanUrl();
-const SEARCH_DEBOUNCE_MS = 300;
-const ADDRESS = /^\S+@\S+\.\S+$/;
+const ADDRESS = /^\S+@\S+\.\S{2,}$/;
+// "mia@acme.co" may still become "mia@acme.com".
+const ADDRESS_SETTLES_MS = 700;
 
 /** What each tab asks for; the others hold no customers. */
 const ASKS: Partial<Record<TabID, OrgPlanSearch>> = {
@@ -35,12 +36,12 @@ const ASKS: Partial<Record<TabID, OrgPlanSearch>> = {
 interface Args {
   tab: TabID;
   search: string;
+  /** What is typed isn't searched for yet. */
+  isTyping: boolean;
 }
 
 /** The organizations that have a plan, as far as they are loaded. */
-export function useCustomers({ tab, search }: Args) {
-  const typed = search.trim();
-  const sought = useDebouncedValue(typed, SEARCH_DEBOUNCE_MS);
+export function useCustomers({ tab, search: sought, isTyping }: Args) {
   const ask = ASKS[tab];
   // Of all of them, whatever is searched for.
   const countsQuery = useQuery({
@@ -65,8 +66,10 @@ export function useCustomers({ tab, search }: Args) {
   });
   // The search goes by the owner. An address can also be a member's, or its
   // organization can have no plan.
-  const address =
+  const typed =
     tab === "all" && ADDRESS.test(sought) ? normalizeAddress(sought) : null;
+  const isSettled = useDebouncedValue(typed, ADDRESS_SETTLES_MS) === typed;
+  const address = isSettled ? typed : null;
   const accountQuery = useQuery({
     queryKey: [PATH, "of-account", address],
     queryFn: () => findOrganizations(address!),
@@ -78,28 +81,44 @@ export function useCustomers({ tab, search }: Args) {
   const listed = pages.flatMap((page) => page.plans).map(fromListed);
   // By id: one that was added meanwhile moves the last of a page onto the next.
   const customers = [...new Map(listed.map((one) => [one.id, one])).values()];
+  const isLastLoaded = !query.hasNextPage;
   const others = (accountQuery.data ?? [])
     .filter((org) => !customers.some(({ id }) => id === org.org_id))
+    // The search has those on a page that is still to come, and counts them.
+    .filter((org) => isLastLoaded || !isFoundByOwner(org, address ?? ""))
     .map((org) => fromSummary(org, address ?? ""));
+  const totals = new Set(pages.map(({ total }) => total));
+  // One that was renewed or left meanwhile moved another onto a page that was
+  // loaded before.
+  const isIncomplete =
+    ask !== undefined &&
+    pages.length > 1 &&
+    isLastLoaded &&
+    (totals.size > 1 || !totals.has(customers.length));
   const counts = countsQuery.data;
   const isLoading =
     ask !== undefined &&
-    (typed !== sought || query.isLoading || accountQuery.isLoading);
+    (isTyping || !isSettled || query.isLoading || accountQuery.isLoading);
 
   return {
     customers,
     others,
     /** How many match, loaded or not. */
     total: (pages.at(-1)?.total ?? 0) + others.length,
-    isWhole: !isLoading && !query.hasNextPage,
+    isWhole: !isLoading && isLastLoaded,
+    isIncomplete,
+    /** The address that was typed, when no account signs in with it. */
+    nobody: accountQuery.data === null ? address : null,
     isLoading,
     isLoadingMore: query.isFetchingNextPage,
-    isError: query.isError || accountQuery.isError,
+    // The tabs without customers share what "All" has loaded, failed or not.
+    isError: ask !== undefined && (query.isError || accountQuery.isError),
+    didCountsFail: ask !== undefined && countsQuery.isError,
     loadMore: () => {
       if (query.hasNextPage) void query.fetchNextPage();
     },
     retry: () => {
-      if (query.isError) void query.refetch();
+      if (query.isError || isIncomplete) void query.refetch();
       if (accountQuery.isError) void accountQuery.refetch();
       if (countsQuery.isError) void countsQuery.refetch();
     },
@@ -120,12 +139,13 @@ async function load(ask: OrgPlanSearch) {
   return answer;
 }
 
+/** Null when no account signs in with *address*. */
 async function findOrganizations(address: string) {
   try {
-    return (await checkAddress(address))?.organizations ?? [];
+    return (await checkAddress(address))?.organizations ?? null;
   } catch (error) {
     // Not an address that an account can have.
-    if (isRefusal(error) && error.status === 422) return [];
+    if (isRefusal(error) && error.status === 422) return null;
     throw error;
   }
 }

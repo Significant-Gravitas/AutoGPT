@@ -20,7 +20,7 @@ export function PlanEndingStrip({
 }: EndingStrip) {
   return (
     <section
-      aria-label="Plan"
+      aria-label="Plan ending"
       className="flex items-start gap-3 text-left"
       data-testid="plan-ending-strip"
     >

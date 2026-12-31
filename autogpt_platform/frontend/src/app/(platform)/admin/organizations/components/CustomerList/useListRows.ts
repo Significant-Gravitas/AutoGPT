@@ -1,10 +1,13 @@
 "use client";
 
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { getSetupName } from "../CustomerSetups/states";
 import { type ListRow, mergeByLastDay, toSetupRows } from "./customers";
 import { matchesSearch, putFirst, sortSetups, type TabID } from "./helpers";
 import { useCustomers } from "./useCustomers";
+
+const SEARCH_DEBOUNCE_MS = 300;
 
 interface Args {
   /** Undefined until they load. */
@@ -18,13 +21,20 @@ interface Args {
 
 /** The rows of the open tab, but for "No plan", and how many each tab has. */
 export function useListRows({ setups, tab, search, limit, newSetupID }: Args) {
-  const customers = useCustomers({ tab, search });
+  const typed = search.trim();
+  // For the setups too, so that they never stand beside another search's rows.
+  const sought = useDebouncedValue(typed, SEARCH_DEBOUNCE_MS);
+  const customers = useCustomers({
+    tab,
+    search: sought,
+    isTyping: typed !== sought,
+  });
   const sorted = sortSetups(setups ?? []);
   const { counts } = customers;
 
   function find(all: PendingCustomerSetup[]) {
     const found = all.filter((setup) =>
-      matchesSearch(search, getSetupName(setup), setup.email),
+      matchesSearch(sought, getSetupName(setup), setup.email),
     );
     return putFirst(found, newSetupID);
   }
