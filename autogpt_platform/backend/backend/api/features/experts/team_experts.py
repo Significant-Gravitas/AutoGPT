@@ -29,6 +29,7 @@ from backend.api.features.experts.spend_approval import (
     approval_window,
 )
 from backend.api.features.experts.team_expert_models import (
+    PauseOfTeamExpert,
     TeamExpert,
     TeamExpertBudgetUpdate,
     TeamExpertDetail,
@@ -78,7 +79,7 @@ async def list_team_experts(
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
     services = await _connected_services(standing, rows)
-    pauses = await asyncio.gather(*(pause_of(row) for row in rows))
+    pauses = await asyncio.gather(*(_pause_for(standing, row) for row in rows))
     waiting = await _need_someone_responsible(standing, rows)
     return TeamExpertList(
         experts=[
@@ -118,7 +119,7 @@ async def get_team_expert(
         needs_someone_responsible=bool(
             await _need_someone_responsible(standing, [row])
         ),
-        pause=await pause_of(row),
+        pause=await _pause_for(standing, row),
     )
     # What is used and whether it waits for approval are of the same moment.
     now = expert_spend.spend_now()
@@ -325,6 +326,13 @@ async def _chat_refusal(user_id: str, expert_id: str, *, chats: bool) -> str | N
         "Approvals aren't on for your account yet, so you can't chat with it. Chat "
         "with Otto or one of your own experts instead."
     )
+
+
+async def _pause_for(
+    standing: TeamExpertStanding, row: prisma.models.Expert
+) -> PauseOfTeamExpert | None:
+    """Not read for somebody who isn't told."""
+    return None if standing.only_looks else await pause_of(row)
 
 
 async def _limits_used(expert_id: str, now: datetime) -> TeamExpertLimitsUsed:
