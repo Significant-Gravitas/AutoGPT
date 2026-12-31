@@ -234,16 +234,16 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
           {offReason ? (
             <OffMenuItem label="Duplicate workflow" reason={offReason} />
           ) : (
-          <DropdownMenuItem
-            onClick={(e) => {
-              e.stopPropagation();
-              if (asksForTeam) setShowDuplicateDialog(true);
-              else handleDuplicateAgent(tenantRequest);
-            }}
-            disabled={isDuplicatingAgent}
-          >
-            Duplicate workflow
-          </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={(e) => {
+                e.stopPropagation();
+                if (asksForTeam) setShowDuplicateDialog(true);
+                else handleDuplicateAgent(tenantRequest);
+              }}
+              disabled={isDuplicatingAgent}
+            >
+              Duplicate workflow
+            </DropdownMenuItem>
           )}
           {showOrgSettings && canShare && (
             <>

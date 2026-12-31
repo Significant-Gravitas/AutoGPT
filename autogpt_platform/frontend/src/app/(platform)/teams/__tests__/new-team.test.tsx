@@ -441,10 +441,16 @@ describe("New team", () => {
 
   it("returns to the name when somebody else took it meanwhile", async () => {
     server.use(
-      http.post(TEAMS_PATH, () => {
-        hiring = { ...DESIGN, id: HIRING, name: "Hiring" };
-        return HttpResponse.json({ detail: "no" }, { status: 500 });
-      }),
+      http.post(TEAMS_PATH, () =>
+        HttpResponse.json(
+          {
+            detail:
+              "Another team in this organization is already called Hiring.",
+            code: "team_name_taken",
+          },
+          { status: 400 },
+        ),
+      ),
     );
     const dialog = await openNewTeam();
     await goToPeople(dialog);
@@ -452,7 +458,9 @@ describe("New team", () => {
     await userEvent.click(dialog.getByRole("button", { name: "Create team" }));
 
     expect(
-      await dialog.findByText("Another team is called Hiring."),
+      await dialog.findByText(
+        "Another team in this organization is already called Hiring.",
+      ),
     ).toBeDefined();
     expect(dialog.getByLabelText<HTMLInputElement>("Name").value).toBe(
       "Hiring",
