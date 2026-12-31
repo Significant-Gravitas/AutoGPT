@@ -5,7 +5,11 @@ import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 
-import { planLineSentence, type PlanLinePlace } from "./plan-line-words";
+import {
+  planLineSentence,
+  speaksOfChats,
+  type PlanLinePlace,
+} from "./plan-line-words";
 import { PlanLink } from "./PlanLink";
 import { useChatWork } from "./useChatWork";
 
@@ -28,8 +32,12 @@ export function PlanLine({
   className,
 }: Props) {
   const { stoppedPlan: plan, orgName } = useOrgWork(organizationID);
-  const { startsWithoutPlan: doChatsWork } = useChatWork(organizationID);
-  if (!plan) return null;
+  const { startsWithoutPlan: doChatsWork, isLoading } = useChatWork(
+    organizationID,
+    { enabled: speaksOfChats(place) },
+  );
+  // Without a plan, the sentence depends on what the person's chats run on.
+  if (!plan || isLoading) return null;
 
   const sentence = planLineSentence({ plan, orgName, place, doChatsWork });
   const link = (

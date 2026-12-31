@@ -3,7 +3,7 @@ import { CreditCardIcon } from "@hugeicons/core-free-icons";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { Text } from "@/components/atoms/Text/Text";
 
-import { flagsToRole } from "../../../../OrgRoleSelect/roleAccess";
+import { flagsToRole } from "../../../../../roleAccess";
 import { ActionRow } from "../../ActionRow";
 import { ownRole } from "../helpers";
 

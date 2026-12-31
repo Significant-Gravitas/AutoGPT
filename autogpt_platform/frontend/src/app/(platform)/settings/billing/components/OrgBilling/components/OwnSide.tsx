@@ -23,15 +23,17 @@ export function OwnSide({ billing }: Props) {
         <PlanSection billing={billing} />
       )}
       {hasAllowance(plan) ? <AllowanceCard /> : null}
-      {looksAfterPlan ? null : (
-        <SpendPart spend={billing.spend} title="What your work used">
-          {managesTeams ? <SpendCard orgName={orgName} /> : null}
-          <WorkCard orgName={orgName} />
+      <SpendPart spend={billing.spend} title="What your work used">
+        {!looksAfterPlan && managesTeams ? (
+          <SpendCard orgName={orgName} />
+        ) : null}
+        <WorkCard orgName={orgName} />
+        {looksAfterPlan ? null : (
           <ChargesCard
             scrollsIntoView={billing.opensAtCharges && !isPlanLoading}
           />
-        </SpendPart>
-      )}
+        )}
+      </SpendPart>
       <ClosingLine>{OWN_SIDE_CLOSING}</ClosingLine>
     </div>
   );

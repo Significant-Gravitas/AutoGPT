@@ -168,6 +168,7 @@ function ChatHostView({
           controls, while there are none. */}
         <OrgPlanBanner
           organizationId={sessionOrganizationId}
+          isOnHome={!sessionId}
           className="mx-4 mt-3 peer-empty:mt-4 max-lg:peer-empty:mt-16"
         />
         <ConversationOrganization organizationId={sessionOrganizationId} />
