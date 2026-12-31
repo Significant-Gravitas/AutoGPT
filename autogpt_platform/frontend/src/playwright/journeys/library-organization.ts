@@ -359,7 +359,9 @@ export async function createFolderInDialog(
   await pickColor(page, dialog, folder.color);
   const icon = await pickIcon(dialog, 0);
   const created = page.waitForResponse(isCall("POST", "/api/library/folders"));
-  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "Create folder", exact: true })
+    .click();
   const response = await created;
   expect(response.status(), "creating the folder").toBe(201);
   expect(

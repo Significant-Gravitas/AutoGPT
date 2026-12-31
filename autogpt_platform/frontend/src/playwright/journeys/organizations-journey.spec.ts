@@ -726,7 +726,7 @@ test.describe("organizations journey: making one", () => {
   test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
   test.use({ flagOverrides: ORGANIZATIONS_ON });
 
-  test("Create organization in the account menu opens a dialog to make one", async ({
+  test("the last row of the account menu opens the dialog that starts an organization, or asks for a team plan where one is needed", async ({
     page,
     journeyUser,
     orgAccess,
@@ -734,11 +734,24 @@ test.describe("organizations journey: making one", () => {
     await orgAccess.grant(journeyUser);
     await openLibrary(page);
     const menu = await openOrgMenu(page);
-    await menu.getByRole("button", { name: "Create organization" }).click();
+    const row = menu.getByTestId("start-organization-row");
+    // Where payments are on, an organization starts with a team plan, and
+    // nobody has set one up for this person.
+    const isPlanNeeded = await paymentsOn(page);
+    await expect(row).toContainText(
+      isPlanNeeded ? "Ask for a team plan" : "Create organization",
+      { timeout: 15_000 },
+    );
+    await row.click({ timeout: 15_000 });
     await expect(
-      page.getByRole("dialog", { name: "Create organization", exact: true }),
-      "Create organization should open a dialog to make one",
-    ).toBeVisible();
+      page.getByRole("dialog", {
+        name: isPlanNeeded
+          ? "No team plan is set up for you yet"
+          : "Create organization",
+        exact: true,
+      }),
+      "the row should open the dialog it speaks of",
+    ).toBeVisible({ timeout: 15_000 });
   });
 });
 
@@ -1115,7 +1128,7 @@ test.describe("organizations journey: making one while organizations are off", (
     await expect(
       menu
         .locator("[data-org-id]")
-        .or(menu.getByRole("button", { name: "Create organization" })),
+        .or(menu.getByTestId("start-organization-row")),
       "the account menu should offer no organizations while the flag is off",
     ).toHaveCount(0);
     await closeMenus(page);

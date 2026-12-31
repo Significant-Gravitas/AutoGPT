@@ -6,6 +6,7 @@ import { getInvitationHref } from "@/components/contextual/InvitationSheet/helpe
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
 
+import { needsPlan } from "./helpers";
 import { useWaitingPlan, type WaitingPlan } from "./useWaitingPlan";
 
 type Refusal = { kind: "no-plan"; name: string } | { kind: "changed" };
@@ -57,13 +58,12 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     if (refusal?.kind === "changed") return "changed";
     if (refusal?.kind === "no-plan") return "ask";
     if (!payment.isResolved) return null;
-    // Not known counts as on: nothing is then created without its plan.
-    const needsPlan = payment.isPaymentEnabled || payment.isError;
-    if (plan || !needsPlan) {
+    const isPlanNeeded = needsPlan(payment);
+    if (plan || !isPlanNeeded) {
       // A waiting invitation comes before any form, so it has to be known. One
       // that can't be read holds nobody up.
       if (areInvitationsLoading) return null;
-      return needsPlan ? "ready" : "plain";
+      return isPlanNeeded ? "ready" : "plain";
     }
     if (!isAsked) return null;
     return isUnknown ? "unknown" : "ask";
