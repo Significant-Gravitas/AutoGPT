@@ -33,7 +33,7 @@ export function TeamOrgSettings({
   isAdmin,
   onOrgChanged,
 }: Props) {
-  const { activeTab, setTab } = useTeamOrgSettings();
+  const { activeTab, hasSpendTab, setTab } = useTeamOrgSettings();
 
   return (
     <div className="flex flex-col gap-6">
@@ -49,7 +49,9 @@ export function TeamOrgSettings({
           <TabsLineList className="w-max min-w-full">
             <TabsLineTrigger value="members">Members</TabsLineTrigger>
             <TabsLineTrigger value="teams">Teams</TabsLineTrigger>
-            <TabsLineTrigger value="billing">Spend</TabsLineTrigger>
+            {hasSpendTab ? (
+              <TabsLineTrigger value="billing">Spend</TabsLineTrigger>
+            ) : null}
           </TabsLineList>
         </div>
 
@@ -78,9 +80,11 @@ export function TeamOrgSettings({
           />
         </TabsLineContent>
 
-        <TabsLineContent value="billing">
-          <TeamSpendSection orgId={org.id} />
-        </TabsLineContent>
+        {hasSpendTab ? (
+          <TabsLineContent value="billing">
+            <TeamSpendSection orgId={org.id} />
+          </TabsLineContent>
+        ) : null}
       </TabsLine>
     </div>
   );

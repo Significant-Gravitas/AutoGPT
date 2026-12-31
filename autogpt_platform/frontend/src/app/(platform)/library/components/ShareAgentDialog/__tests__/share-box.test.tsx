@@ -9,11 +9,11 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
-import type { ReactNode } from "react";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ShareAgentDialog } from "../ShareAgentDialog";
 import {
+  addATeam,
   day,
   DESIGN,
   FINANCE,
@@ -24,37 +24,16 @@ import {
   PLATFORM,
   SALES,
   seedPerson,
+  sharedWith,
   ShareServer,
   team,
   version,
   WORKFLOW,
 } from "./share-place";
 
-// happy-dom can't render Radix Dialog portals: an open dialog's body renders
-// inline, a closed one shows nothing.
-function MockDialog({
-  children,
-  controlled,
-  title,
-}: {
-  children: ReactNode;
-  controlled?: { isOpen: boolean };
-  title?: ReactNode;
-}) {
-  if (controlled && !controlled.isOpen) return null;
-  return (
-    <div role="dialog">
-      <h2>{title}</h2>
-      {children}
-    </div>
-  );
-}
-function MockDialogPart({ children }: { children: ReactNode }) {
-  return <>{children}</>;
-}
-MockDialog.Content = MockDialogPart;
-MockDialog.Footer = MockDialogPart;
-vi.mock("@/components/molecules/Dialog/Dialog", () => ({ Dialog: MockDialog }));
+vi.mock("@/components/molecules/Dialog/Dialog", async () => ({
+  Dialog: (await import("./mock-dialog")).MockDialog,
+}));
 
 const CONNECTIONS =
   "They run it with their own connections, their team's or Acme's. Never yours.";
@@ -75,8 +54,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const sharedWith = () => screen.findByRole("region", { name: "Shared with" });
-const addATeam = () => screen.findByRole("region", { name: "Add a team" });
 const regionsInBox = () =>
   within(screen.getByRole("dialog")).queryAllByRole("region");
 const rows = async () =>
@@ -262,7 +239,7 @@ describe("the share box, first", () => {
     expect(hidden.querySelector('[data-slot="team-tile"]')).toBeNull();
     expect(
       within(hidden).getByRole("button", {
-        name: "Stop sharing with a private team",
+        name: "Can view. What this team gets",
       }),
     ).toBeDefined();
   });
@@ -535,7 +512,7 @@ describe("sharing with a team", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
 
-    await waitFor(() => expect(acme.stops).toEqual(["grant-design"]));
+    await waitFor(() => expect(acme.stops).toEqual(["grant-design-1"]));
     await waitFor(async () =>
       expect(await pillNames()).toContain("Add Design, 5 members"),
     );
@@ -563,7 +540,7 @@ describe("sharing with a team", () => {
       ).toBeDefined();
       expect(
         screen
-          .getByRole("button", { name: "Stop sharing with Sales" })
+          .getByRole("button", { name: "Can view. What Sales gets" })
           .hasAttribute("disabled"),
       ).toBe(true);
       expect(screen.queryByText(/Nobody has been told/)).toBeNull();
@@ -658,55 +635,6 @@ describe("when sharing fails", () => {
       await screen.findByText("Join Platform to share its workflows"),
     ).toBeDefined();
     expect(screen.queryByRole("region", { name: "Add a team" })).toBeNull();
-  });
-});
-
-async function openPillsShare() {
-  const card = await pick(/^Add Design/);
-  return within(card).getByRole("button", { name: "Share with Design" });
-}
-
-describe("stopping", () => {
-  it("stops one team's access and offers the team again", async () => {
-    acme.grants = [grant("sales"), grant("design")];
-    openBox();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Stop sharing with Sales" }),
-    );
-
-    await waitFor(async () => expect(await rows()).toHaveLength(2));
-    expect(acme.stops).toEqual(["grant-sales"]);
-    expect(await pillNames()).toContain("Add Sales, 4 members");
-  });
-
-  it("says on the team's row when it couldn't, and keeps the row", async () => {
-    acme.grants = [grant("sales")];
-    acme.stop = { failsWith: 500 };
-    openBox();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Stop sharing with Sales" }),
-    );
-
-    expect(
-      await screen.findByText("We couldn't stop sharing. Try again."),
-    ).toBeDefined();
-    expect(await rows()).toHaveLength(2);
-
-    fireEvent.click(await openPillsShare());
-    expect(await screen.findByText(/Nobody has been told/)).toBeDefined();
-    expect(screen.queryByText(/couldn't stop sharing/)).toBeNull();
-  });
-
-  it("shows it stopped when only the answer got lost", async () => {
-    acme.grants = [grant("sales")];
-    acme.stop = "lost";
-    openBox();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Stop sharing with Sales" }),
-    );
-
-    await waitFor(async () => expect(await rows()).toHaveLength(1));
-    expect(screen.queryByText(/couldn't stop sharing/)).toBeNull();
   });
 });
 

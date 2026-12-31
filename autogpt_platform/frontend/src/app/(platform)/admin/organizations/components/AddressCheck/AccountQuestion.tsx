@@ -4,9 +4,15 @@ import { Text } from "@/components/atoms/Text/Text";
 interface Props {
   disabled?: boolean;
   onConfirm: () => void;
+  /** Left out where the address is settled already. */
+  onChangeAddress?: () => void;
 }
 
-export function AccountQuestion({ disabled, onConfirm }: Props) {
+export function AccountQuestion({
+  disabled,
+  onConfirm,
+  onChangeAddress,
+}: Props) {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1">
@@ -19,7 +25,7 @@ export function AccountQuestion({ disabled, onConfirm }: Props) {
           }
         </Text>
       </div>
-      <div>
+      <div className="flex flex-wrap gap-2">
         <Button
           type="button"
           variant="secondary"
@@ -29,6 +35,16 @@ export function AccountQuestion({ disabled, onConfirm }: Props) {
         >
           {"Yes, it's theirs"}
         </Button>
+        {onChangeAddress ? (
+          <Button
+            type="button"
+            size="small"
+            disabled={disabled}
+            onClick={onChangeAddress}
+          >
+            Change the address
+          </Button>
+        ) : null}
       </div>
     </div>
   );

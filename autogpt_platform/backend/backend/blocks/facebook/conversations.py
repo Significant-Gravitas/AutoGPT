@@ -234,7 +234,7 @@ class FacebookGetNewConversationsBlock(Block):
     async def get_conversations(
         credentials: FacebookCredentials, data: Input
     ) -> Batch[MessengerConversation]:
-        page = await open_page(credentials.access_token, data.page)
+        page = await open_page(credentials, data.page)
         checkpoint = read_checkpoint(
             data.checkpoint, f"conversations:{page.id}", data.first_check_hours
         )
