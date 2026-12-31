@@ -65,6 +65,7 @@ const PROVIDER_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
   shipstation: "ShipStation",
   sam_gov: "SAM.gov",
   twitter: "X",
+  wordpress: "WordPress",
   xai: "xAI",
   zerobounce: "ZeroBounce",
 };
@@ -114,7 +115,6 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_superme", "SuperMe"],
   ["mcp_tiktok_ads", "TikTok for Business"],
   ["mcp_wisk", "WISK"],
-  ["mcp_wordpress", "WordPress"],
   ["mcp_zoominfo", "ZoomInfo"],
 ]);
 

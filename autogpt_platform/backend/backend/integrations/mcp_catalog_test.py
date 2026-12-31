@@ -609,7 +609,7 @@ def test_services_that_take_a_key_ask_for_it_at_their_hosted_url(name, url, meth
 def test_services_on_the_customers_own_address_say_what_to_enter(name, path, method):
     entry = next(e for e in get_mcp_catalog() if e.name == name)
     assert entry.mcp_server.connection_mode == "custom"
-    assert entry.mcp_server.server_url_options == []
+    assert entry.mcp_server.server_url is None
     assert entry.mcp_server.auth_methods == [method]
     assert f"address followed by {path}" in entry.mcp_server.setup_instructions
 
@@ -618,9 +618,7 @@ def test_services_on_the_customers_own_address_say_what_to_enter(name, path, met
 def test_a_basic_key_is_described_as_the_encoded_pair(name):
     # A pasted "user:password" pair is refused, so the setup text has to say so.
     entry = next(e for e in get_mcp_catalog() if e.name == name)
-    assert "paste the Base64 of" in entry.mcp_server.setup_instructions.replace(
-        "Paste", "paste"
-    )
+    assert "paste the base64 of" in entry.mcp_server.setup_instructions.lower()
 
 
 def test_ergo_next_quotes_without_an_account():

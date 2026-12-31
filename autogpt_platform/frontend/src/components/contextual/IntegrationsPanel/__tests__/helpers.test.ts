@@ -81,6 +81,7 @@ describe("formatProviderName", () => {
     expect(formatProviderName("mcp_highergov")).toBe("HigherGov");
     expect(formatProviderName("mcp_limble")).toBe("Limble CMMS");
     expect(formatProviderName("mcp_wordpress")).toBe("WordPress");
+    expect(formatProviderName("wordpress")).toBe("WordPress");
     expect(formatProviderName("mcp_godaddy")).toBe("GoDaddy");
     expect(formatProviderName("mcp_highlevel")).toBe("HighLevel");
     expect(formatProviderName("mcp_recruit_crm")).toBe("Recruit CRM");
