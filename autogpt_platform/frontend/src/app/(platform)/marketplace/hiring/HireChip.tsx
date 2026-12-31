@@ -5,7 +5,7 @@ import { JUST_YOU } from "@/services/experts/hire-target";
 import type { Team } from "@/services/org-team/store";
 import { SquareLock01Icon } from "@hugeicons/core-free-icons";
 import { OwnPicture } from "./OwnPicture";
-import type { HiringTeam } from "./useHireFor";
+import type { HiringTeam } from "./useHiringTeams";
 
 /** What the field's chip says for one who is ticked. */
 export function describeChip(id: string, hiringTeams: HiringTeam[]) {

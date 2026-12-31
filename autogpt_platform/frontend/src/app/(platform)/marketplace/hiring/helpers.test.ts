@@ -7,12 +7,14 @@ import {
   hireLabel,
   type HireOutcome,
 } from "./helpers";
-import type { HireTargets, HiringTeam } from "./useHireFor";
+import type { HireTargets } from "./useHireFor";
+import type { HiringTeam } from "./useHiringTeams";
 
 function team(name: string, over: Partial<HiringTeam> = {}): HiringTeam {
   return {
     mayHire: true,
     hasExpert: false,
+    isLoading: false,
     canChat: false,
     ...over,
     team: {

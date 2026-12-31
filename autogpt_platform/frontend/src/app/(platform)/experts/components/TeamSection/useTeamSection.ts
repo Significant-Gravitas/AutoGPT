@@ -10,6 +10,7 @@ import { useState } from "react";
 export function useTeamSection(company: Org | null) {
   const allTeams = useOrgTeamStore((state) => state.teams);
   const listedTeamIDs = useOrgTeamStore((state) => state.listedTeamIDs);
+  const areTeamsLoaded = useOrgTeamStore((state) => state.isLoaded);
   const chooseTarget = useHireTargetStore((state) => state.choose);
   const [pickedID, setPickedID] = useState<string | null>(null);
 
@@ -34,9 +35,11 @@ export function useTeamSection(company: Org | null) {
   return {
     ...rest,
     isError,
-    /** Its experts are on their way, or didn't load: nobody can say yet whether
-     *  one of them is searched for. */
-    isUnknown: team !== null && !isClosed && experts === null,
+    /** The teams or this one's experts are on their way, or didn't load: nobody
+     *  can say yet whether one of them is searched for. */
+    isUnknown:
+      company !== null &&
+      (!areTeamsLoaded || (team !== null && !isClosed && experts === null)),
     experts: experts ?? [],
     teams,
     // The heading comes with the first answer and then stays, since it is

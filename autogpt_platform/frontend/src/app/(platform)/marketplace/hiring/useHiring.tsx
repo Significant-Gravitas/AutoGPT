@@ -15,7 +15,8 @@ import { useHireExpert } from "@/services/experts/scoped-mutations";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { describeOutcome, type HireOutcome } from "./helpers";
-import { type HireTargets, type HiringTeam, useHireFor } from "./useHireFor";
+import { type HireTargets, useHireFor } from "./useHireFor";
+import type { HiringTeam } from "./useHiringTeams";
 
 interface Args {
   expert: { id: string; name: string };
@@ -66,9 +67,9 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
       surface: "expert_page",
     });
     try {
-      await hireOwn({
-        data: { template_id: expert.id, surface: "expert_page" },
-      });
+      // The person stays here. Without a surface the server starts the
+      // expert, which the chat does that a hire for them alone opens.
+      await hireOwn({ data: { template_id: expert.id } });
       return { targets, status: "joined", failures: [] };
     } catch {
       return { targets, status: "failed", failures: [] };
@@ -102,6 +103,7 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
     /** True once nobody is left to hire for: the list may close. */
     hire: async () => {
       const { targets } = hireFor;
+      if (hireFor.isUndecided) return false;
       if (targets.teams.length > 0) return hireForAll(targets);
       if (targets.isYou) hireForYou();
       return true;

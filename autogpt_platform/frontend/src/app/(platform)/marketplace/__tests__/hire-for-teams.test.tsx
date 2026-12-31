@@ -16,6 +16,7 @@ import { useHireTargetStore } from "@/services/experts/hire-target";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -25,7 +26,15 @@ import {
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { ExpertsSection } from "../components/ExpertsSection/ExpertsSection";
 import { ExpertPage } from "../experts/[expertId]/components/ExpertPage";
 import MarketplaceLayout from "../layout";
@@ -293,8 +302,8 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
   it("hires for the person and a team together", async () => {
     const own = vi.fn();
     server.use(
-      getHireExpertMockHandler(() => {
-        own();
+      getHireExpertMockHandler(async ({ request }) => {
+        own(await request.json());
         return {} as never;
       }),
     );
@@ -309,8 +318,94 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     expect(
       await screen.findByText("You and Platform each have a Remy now."),
     ).toBeDefined();
-    expect(own).toHaveBeenCalledOnce();
+    // Named no surface, the server starts the person's own expert: they stay
+    // here, and don't open its chat.
+    expect(own.mock.calls).toEqual([[{ template_id: "template-remy" }]]);
+    expect(push).not.toHaveBeenCalled();
     expect(asked).toEqual(["Platform"]);
+  });
+
+  it("hires for whoever is known once one team is slow to answer", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    let answer = () => {};
+    server.use(
+      http.get("*/api/orgs/org-acme/workspaces/Platform/experts", async () => {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return HttpResponse.json({
+          experts: [],
+          permissions: { can_manage: true, can_chat: false },
+        });
+      }),
+    );
+    onTestFinished(() => answer());
+    renderList();
+    const [plain] = await screen.findAllByRole("button", { name: "Hire" });
+    expect(plain.hasAttribute("disabled")).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+
+    // The team the person works in stays the choice, and waits.
+    const [waiting] = await screen.findAllByRole("button", {
+      name: "Hire for Platform",
+    });
+    expect(waiting.hasAttribute("disabled")).toBe(true);
+
+    await openList();
+    await tick("Design");
+    const panel = screen.getByRole("dialog");
+    expect(
+      within(panel).getByRole("button", { name: /2 teams/ }),
+    ).toHaveProperty("disabled", true);
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Remove Platform" }),
+    );
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Hire for Design" }),
+    );
+    expect(await screen.findByText("Remy joined Design")).toBeDefined();
+    expect(asked).toEqual(["Design"]);
+  });
+
+  it("never turns a chosen team that didn't load into the person", async () => {
+    useHireTargetStore
+      .getState()
+      .choose({ orgID: "org-acme", ids: ["Platform"] });
+    server.use(
+      http.get(EXPERTS_URL, () =>
+        HttpResponse.json({ detail: "Down" }, { status: 500 }),
+      ),
+    );
+    renderList();
+    await screen.findByRole("button", {
+      name: "Choose who to hire Remy for",
+    });
+    const [nobody] = screen.getAllByRole("button", { name: "Hire" });
+    expect(nobody.hasAttribute("disabled")).toBe(true);
+
+    await openList();
+    await tick("Just you");
+    await waitFor(() => expect(nobody.hasAttribute("disabled")).toBe(false));
+  });
+
+  it("leaves out a team whose experts were closed meanwhile", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(<ExpertsSection />, { queryClient });
+    await screen.findAllByRole("button", { name: "Hire for Platform" });
+    server.use(
+      http.get("*/api/orgs/org-acme/workspaces/Platform/experts", () =>
+        HttpResponse.json({ detail: "Closed" }, { status: 403 }),
+      ),
+    );
+    await act(() => queryClient.invalidateQueries());
+    expect(await screen.findAllByRole("button", { name: "Hire" })).toHaveLength(
+      2,
+    );
+    await openList();
+    expect(getRows().join()).not.toContain("Platform");
   });
 
   it("keeps the ticks for the other experts", async () => {
@@ -417,7 +512,7 @@ describe("Hiring for teams, on an expert's own page", () => {
     const field = await screen.findByRole("combobox", { name: "Hire for" });
     expect(
       screen.getByText(
-        "Hiring Remy costs nothing extra. Remy's work draws on Acme's balance, capped at $10 a week for each team. The limit can be changed after hiring.",
+        "Hiring Remy costs nothing extra. Remy's work draws on Acme's balance, capped at $10 a week for each team. A team that had Remy before keeps its old limit. The limit can be changed after hiring.",
       ),
     ).toBeDefined();
     expect(

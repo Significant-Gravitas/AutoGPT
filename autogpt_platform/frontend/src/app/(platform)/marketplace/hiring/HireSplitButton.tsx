@@ -20,7 +20,7 @@ export function HireSplitButton({
   hiring,
   isHiring,
 }: Props) {
-  const { targets, isNobody, isReadOnly } = hiring.hireFor;
+  const { targets, isNobody, isReadOnly, isUndecided } = hiring.hireFor;
   return (
     <SplitButton
       variant="secondary"
@@ -31,7 +31,7 @@ export function HireSplitButton({
       }
       loading={isHiring}
       disabled={isReadOnly}
-      primaryDisabled={isNobody}
+      primaryDisabled={isNobody || isUndecided}
       onPrimaryClick={() => void hiring.hire()}
       menuAriaLabel={`Choose who to hire ${expertName} for`}
       renderMenu={(arrow) => (

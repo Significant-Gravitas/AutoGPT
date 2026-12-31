@@ -1,25 +1,8 @@
-import { getListTeamExpertsQueryOptions } from "@/app/api/__generated__/endpoints/experts/experts";
-import { okData } from "@/app/api/helpers";
-import {
-  getLastUsedTeam,
-  getTenantRequestInit,
-} from "@/components/contextual/TeamPicker/helpers";
+import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { JUST_YOU, useHireTargetStore } from "@/services/experts/hire-target";
-import { retryUnlessClosed } from "@/services/experts/team-experts-closed";
-import { type Team, useOrgTeamStore } from "@/services/org-team/store";
-import { sortTeams } from "@/services/org-team/team-order";
 import { useCompany } from "@/services/org-team/useCompany";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
-import { useQueries, useQueryClient } from "@tanstack/react-query";
-
-const TEAM_EXPERTS_STALE_MS = 60_000;
-
-export interface HiringTeam {
-  team: Team;
-  mayHire: boolean;
-  hasExpert: boolean;
-  canChat: boolean;
-}
+import { type HiringTeam, useHiringTeams } from "./useHiringTeams";
 
 export function isFree({ mayHire, hasExpert }: HiringTeam) {
   return mayHire && !hasExpert;
@@ -41,70 +24,45 @@ interface Args {
  *  for somebody who may hire for no team, that is the person alone. */
 export function useHireFor({ templateID, isYours }: Args) {
   const company = useCompany();
-  const allTeams = useOrgTeamStore((state) => state.teams);
-  const listedTeamIDs = useOrgTeamStore((state) => state.listedTeamIDs);
-  const isLoaded = useOrgTeamStore((state) => state.isLoaded);
+  const { hiringTeams, isPending, unansweredIDs } = useHiringTeams(
+    company,
+    templateID,
+  );
   const chosen = useHireTargetStore((state) => state.chosen);
   const choose = useHireTargetStore((state) => state.choose);
   const { isReadOnly } = useOrgPlanStatus();
-
-  const teams = company
-    ? sortTeams(
-        allTeams.filter((team) => team.orgId === company.id && !team.isDefault),
-        listedTeamIDs ?? [],
-      )
-    : [];
-  const queryClient = useQueryClient();
-  const answers = useQueries({
-    queries: teams.map((team) =>
-      getListTeamExpertsQueryOptions(team.orgId, team.id, {
-        query: {
-          select: okData,
-          staleTime: TEAM_EXPERTS_STALE_MS,
-          retry: retryUnlessClosed(queryClient),
-        },
-        request: getTenantRequestInit(team.orgId, null),
-      }),
-    ),
-  });
-
-  // A team whose experts are closed to this account, or didn't load, is left
-  // out: nothing is known about hiring for it.
-  const hiringTeams = teams.flatMap((team, index): HiringTeam[] => {
-    const answer = answers[index]?.data;
-    if (!answer) return [];
-    return [
-      {
-        team,
-        mayHire: answer.permissions.can_manage,
-        canChat: answer.permissions.can_chat ?? false,
-        hasExpert: answer.experts.some(
-          (expert) => expert.source_template_id === templateID,
-        ),
-      },
-    ];
-  });
-  // A team that failed is tried again, but holds nobody up meanwhile.
-  const isPending =
-    company !== null &&
-    (!isLoaded ||
-      answers.some((answer) => answer.isPending && answer.failureCount === 0));
-  const canPickTeams = !isPending && hiringTeams.some(({ mayHire }) => mayHire);
+  const mayHireForTeams = hiringTeams.some(({ mayHire }) => mayHire);
 
   const wanted = getWanted();
-  const free = hiringTeams.filter(isFree);
+  const free = hiringTeams.filter(
+    (option) => isFree(option) || option.isLoading,
+  );
   const targets: HireTargets = {
     isYou: !isYours && wanted.includes(JUST_YOU),
     // In the order they were ticked in.
     teams: wanted.flatMap((id) => free.filter(({ team }) => team.id === id)),
   };
 
+  const isUndecided = targets.teams.some(({ isLoading }) => isLoading);
+  const canPickTeams =
+    company !== null &&
+    !isPending &&
+    (mayHireForTeams || wanted.some((id) => unansweredIDs.includes(id)));
+
   function getWanted() {
-    if (!company || !canPickTeams) return [JUST_YOU];
-    if (chosen?.orgID === company.id) return chosen.ids;
+    if (!company) return [JUST_YOU];
+    // A chosen team that hasn't answered never turns into a hire for the
+    // person alone.
+    if (chosen?.orgID === company.id) {
+      return mayHireForTeams ||
+        chosen.ids.some((id) => unansweredIDs.includes(id))
+        ? chosen.ids
+        : [JUST_YOU];
+    }
     const last = getLastUsedTeam(company.id);
     const isHiring = hiringTeams.some(
-      ({ team, mayHire }) => mayHire && team.id === last,
+      ({ team, mayHire, isLoading }) =>
+        (mayHire || isLoading) && team.id === last,
     );
     return last && isHiring ? [last] : [JUST_YOU];
   }
@@ -116,6 +74,8 @@ export function useHireFor({ templateID, isYours }: Args) {
     canPickTeams,
     /** Not known yet who the hire is for: nothing may be hired meanwhile. */
     isPending,
+    /** One of the teams it is for hasn't answered yet. */
+    isUndecided,
     /** The company's plan has ended: nobody can be hired. */
     isReadOnly,
     targets,

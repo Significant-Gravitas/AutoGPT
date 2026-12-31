@@ -338,13 +338,20 @@ describe("The Experts page in a company", () => {
     expect(screen.queryByText(/^Hire one|not possible yet/)).toBeNull();
   });
 
-  it("speaks of all experts when a search finds nobody and no team is shown", async () => {
+  it("speaks of all experts once it is known that no team is shown", async () => {
     render(<ExpertsPage />);
     await screen.findByRole("button", { name: "Alex actions" });
+    act(() => useOrgTeamStore.setState({ isLoaded: false }));
     await userEvent.type(
       screen.getByRole("textbox", { name: "Search experts" }),
       "nobody",
     );
+    expect(
+      await screen.findByText(
+        "None of your own experts match that search or filter.",
+      ),
+    ).toBeDefined();
+    act(() => useOrgTeamStore.setState({ isLoaded: true }));
     expect(
       await screen.findByText("No experts match that search or filter."),
     ).toBeDefined();

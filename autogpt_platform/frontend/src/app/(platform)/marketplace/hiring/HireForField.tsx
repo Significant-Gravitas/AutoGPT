@@ -18,7 +18,8 @@ import { whoManages } from "@/services/experts/team-managers";
 import type { Org } from "@/services/org-team/store";
 import { describeChip } from "./HireChip";
 import { OwnPicture } from "./OwnPicture";
-import { type HireFor, type HiringTeam, isFree } from "./useHireFor";
+import { type HireFor, isFree } from "./useHireFor";
+import type { HiringTeam } from "./useHiringTeams";
 
 interface Props {
   expertName: string;
@@ -106,9 +107,9 @@ interface RowProps {
 
 // Asks who manages the team itself, so only an open list asks.
 function HiringTeamRow({ expertName, company, option }: RowProps) {
-  const { team, mayHire, hasExpert } = option;
+  const { team, mayHire, hasExpert, isLoading } = option;
   const { data: members } = useGetV2ListWorkspaceMembers(company.id, team.id, {
-    query: { enabled: !mayHire && !hasExpert, select: okData },
+    query: { enabled: !mayHire && !hasExpert && !isLoading, select: okData },
   });
 
   function getDetail() {

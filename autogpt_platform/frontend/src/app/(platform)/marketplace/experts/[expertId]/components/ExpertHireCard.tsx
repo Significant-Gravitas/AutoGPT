@@ -26,7 +26,7 @@ export function ExpertHireCard({ expert, firstName, actions }: Props) {
   const cap = weeklyBudget ? creditsToUsdLabel(weeklyBudget) : null;
   const drawsOn =
     company && targets.teams.length > 0
-      ? `${firstName}'s work draws on ${company.name}'s balance${cap ? `, capped at ${cap} a week for each team` : ""}. The limit can be changed after hiring.`
+      ? `${firstName}'s work draws on ${company.name}'s balance${cap ? `, capped at ${cap} a week for each team` : ""}. A team that had ${firstName} before keeps its old limit. The limit can be changed after hiring.`
       : `${words.drawsOn(firstName)}${cap ? `, capped at ${cap} a week${words.changeLimitLater}` : "."}`;
 
   return (

@@ -61,13 +61,13 @@ interface ButtonProps {
 }
 
 export function HireButton({ hiring, isHiring, onHire }: ButtonProps) {
-  const { targets, isNobody, isReadOnly } = hiring.hireFor;
+  const { targets, isNobody, isReadOnly, isUndecided } = hiring.hireFor;
   return (
     <Button
       variant="primary"
       size="small"
       className="w-full"
-      loading={isHiring}
+      loading={isHiring || isUndecided}
       disabled={isNobody || isReadOnly}
       onClick={onHire}
     >
