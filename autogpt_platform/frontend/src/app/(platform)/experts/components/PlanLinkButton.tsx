@@ -5,11 +5,18 @@ interface Props {
   variant: "primary" | "secondary";
   /** The company's plan has ended: greyed, and leads nowhere. */
   isReadOnly: boolean;
+  onClick?: () => void;
   children: string;
 }
 
 /** A link to something that needs the company's plan. */
-export function PlanLinkButton({ href, variant, isReadOnly, children }: Props) {
+export function PlanLinkButton({
+  href,
+  variant,
+  isReadOnly,
+  onClick,
+  children,
+}: Props) {
   if (isReadOnly) {
     return (
       <Button variant={variant} size="small" disabled>
@@ -18,7 +25,13 @@ export function PlanLinkButton({ href, variant, isReadOnly, children }: Props) {
     );
   }
   return (
-    <Button as="NextLink" href={href} variant={variant} size="small">
+    <Button
+      as="NextLink"
+      href={href}
+      variant={variant}
+      size="small"
+      onClick={onClick}
+    >
       {children}
     </Button>
   );

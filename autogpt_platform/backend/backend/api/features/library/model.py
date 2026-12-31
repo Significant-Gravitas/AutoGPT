@@ -255,7 +255,8 @@ class LibraryAgentRef(pydantic.BaseModel):
     of graph ids into display names and links.
     """
 
-    id: str
+    # None for a teammate's own, which only they may open: it names the workflow.
+    id: str | None
     graph_id: str
     name: str
     organization_id: str | None = None
