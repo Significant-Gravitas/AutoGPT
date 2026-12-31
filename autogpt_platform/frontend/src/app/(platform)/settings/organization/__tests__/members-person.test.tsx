@@ -732,7 +732,6 @@ describe("Your own row", () => {
       "To delete Acme Inc, email AutoGPT.",
     );
     expect(email.getAttribute("href")).toBe("/settings/billing?email=delete");
-    expect(panel.queryByText(/hand/i)).toBeNull();
   });
 
   it("doesn't send the owner to AutoGPT where payments are off", async () => {

@@ -4,7 +4,7 @@ import { Badge } from "@/components/atoms/Badge/Badge";
 
 import { IconRow } from "./IconRow";
 
-const BADGES = { deleted: "error", kept: "success" } as const;
+const BADGES = { deleted: "error", kept: "success", moved: "info" } as const;
 
 export interface Outcome {
   icon: IconSvgElement;

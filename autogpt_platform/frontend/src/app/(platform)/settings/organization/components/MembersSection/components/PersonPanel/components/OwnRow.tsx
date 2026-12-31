@@ -14,6 +14,7 @@ interface Props {
   member: OrgMemberResponse;
   ownerName: string;
   hasBilling: boolean;
+  isAlone: boolean;
   onLeave: () => void;
 }
 
@@ -22,6 +23,7 @@ export function OwnRow({
   member,
   ownerName,
   hasBilling,
+  isAlone,
   onLeave,
 }: Props) {
   const role = flagsToRole(member);
@@ -32,11 +34,12 @@ export function OwnRow({
         <Text variant="body" weight="medium">
           {member.is_owner ? `You own ${orgName}` : own.title}
         </Text>
-        {!member.is_owner ? (
-          <Text variant="small" tone="muted">
-            {own.detail} Only {ownerName} can change your role.
-          </Text>
-        ) : hasBilling ? (
+        <Text variant="small" tone="muted">
+          {member.is_owner
+            ? `To hand it over, open the person who should take over.${isAlone ? " Invite someone first." : ""}`
+            : `${own.detail} Only ${ownerName} can change your role.`}
+        </Text>
+        {member.is_owner && hasBilling ? (
           <Text variant="small" tone="muted">
             To delete {orgName},{" "}
             <InlineLink href={ASK_TO_DELETE_URL}>email AutoGPT</InlineLink>.
