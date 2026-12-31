@@ -353,12 +353,39 @@ describe("A team's expert's page", () => {
     },
   );
 
-  it("says so when the expert has no limits", async () => {
+  it("says of each limit that there is none", async () => {
+    expert = {
+      ...MARIA,
+      budgets: {
+        weekly: null,
+        daily: null,
+        five_hour: null,
+        approval_threshold: null,
+      },
+    };
+    search.value = "?tab=limits";
+    renderPage();
+    const limits = await screen.findByRole("region", { name: "Limits" });
+    expect(
+      within(limits)
+        .getAllByRole("definition")
+        .map((value) => value.textContent),
+    ).toEqual(["No limit", "No limit", "No limit", "Never"]);
+    expect(
+      within(screen.getByRole("region", { name: "Maria budget" })).getByText(
+        "No limit",
+      ),
+    ).toBeDefined();
+  });
+
+  it("doesn't take limits it wasn't sent for none", async () => {
     expert = { ...MARIA, budgets: null };
     search.value = "?tab=limits";
     renderPage();
     const limits = await screen.findByRole("region", { name: "Limits" });
-    expect(within(limits).getByText("No limits set")).toBeDefined();
+    expect(
+      within(limits).getByText("Couldn't load Maria's limits."),
+    ).toBeDefined();
   });
 
   it("opens the Overview for a tab that isn't there", async () => {

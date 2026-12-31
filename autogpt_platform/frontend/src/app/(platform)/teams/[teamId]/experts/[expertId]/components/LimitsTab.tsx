@@ -34,8 +34,9 @@ export function LimitsTab({ expert, team }: Props) {
           </Text>
         </>
       ) : (
+        // Everyone in the team is sent them, also where all are empty.
         <Text variant="body" tone="secondary">
-          No limits set
+          Couldn&apos;t load {expert.name}&apos;s limits.
         </Text>
       )}
     </section>
