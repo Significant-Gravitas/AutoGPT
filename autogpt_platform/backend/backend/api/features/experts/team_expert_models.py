@@ -29,7 +29,7 @@ from backend.api.features.experts.models import (
     RaisedExpertProfile,
     strip_expert_name,
 )
-from backend.api.features.experts.spend_approval import threshold_of
+from backend.api.features.experts.spend_approval import approval_window, threshold_of
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.expert_access import ExpertAccess, TeamExpertStanding
 from backend.data.shared_credentials import SharedCredential
@@ -112,6 +112,11 @@ class TeamExpertBudgets(BaseModel):
         description="After how many credits its paid work waits until someone who "
         "manages the team's experts approves more; null is never. The web app has no "
         "field for it yet."
+    )
+    approval_window: Literal["week", "day"] = Field(
+        default="week",
+        description="What `approval_threshold` counts in, for every expert of this "
+        "installation: the calendar week, or the day, in UTC.",
     )
 
 
@@ -214,6 +219,7 @@ class TeamExpert(BaseModel):
                     daily=expert.daily_budget,
                     five_hour=expert.five_hour_budget,
                     approval_threshold=threshold_of(row),
+                    approval_window=approval_window(),
                 )
             ),
             connected_providers=connected_providers,
