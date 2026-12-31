@@ -56,6 +56,7 @@ export function ChangePlanDialog({ org, onCancelPlan, onClose }: Props) {
   const next = getNextPlan();
   const changes = plan && next ? getChanges(org.name, plan, next) : [];
   const [only] = changes.length === 1 ? changes : [];
+  const isNameShort = nameInTitle(org.name) === org.name;
   const it = fitsButton(org.name) ? ` ${org.name}` : "";
   const tooFew = next && describeTooFewSeats(org, next.seats);
   // The warning says it already when fewer seats is all that changes.
@@ -93,22 +94,33 @@ export function ChangePlanDialog({ org, onCancelPlan, onClose }: Props) {
             status: OrgPlanInputStatus.active,
             note: null,
           },
-      `Changed ${possessive(org.name)} plan.`,
+      plan
+        ? `Changed ${possessive(org.name)} plan.`
+        : `${org.name} has the ${getPlanName(next.tier)} plan now.`,
     );
+  }
+
+  function getActionLabel() {
+    if (only) return only.action;
+    if (!plan) {
+      return isNameShort ? `Set ${possessive(org.name)} plan` : "Set the plan";
+    }
+    return changes.length > 1
+      ? `Save ${changes.length} changes${it && ` to${it}`}`
+      : "Save changes";
   }
 
   return (
     <StaffDialog
-      title={`Change ${possessive(nameInTitle(org.name))} plan`}
+      title={
+        plan
+          ? `Change ${possessive(nameInTitle(org.name))} plan`
+          : `Set a plan for ${nameInTitle(org.name)}`
+      }
       maxWidth="38rem"
       error={saving.error}
-      keepLabel={only?.keep ?? "Keep it"}
-      actionLabel={
-        only?.action ??
-        (changes.length > 1
-          ? `Save ${changes.length} changes${it && ` to${it}`}`
-          : "Save changes")
-      }
+      keepLabel={only?.keep ?? (plan ? "Keep it" : "Cancel")}
+      actionLabel={getActionLabel()}
       isOff={!next || (plan !== null && changes.length === 0)}
       isSending={saving.isSending}
       onAction={save}
@@ -129,6 +141,11 @@ export function ChangePlanDialog({ org, onCancelPlan, onClose }: Props) {
       }
     >
       <OrganizationHead org={org} />
+      {plan ? null : (
+        <Text variant="body" tone="secondary" className="break-words">
+          {`Use this only when “Set up their plan” can't put a setup on ${org.name}, because somebody other than its owner created it. It sets the plan alone: no credits are added, and there is no message for the buyer.`}
+        </Text>
+      )}
       <div className="flex flex-col">
         <NowAfterHeader />
         <div className="flex flex-col divide-y divide-separator">

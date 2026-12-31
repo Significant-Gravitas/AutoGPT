@@ -34,7 +34,7 @@ import {
   readAbandonedPlan,
   type AbandonedPlan,
 } from "./components/CheckoutAbandonedPrompt/helpers";
-import { PlanContact } from "./components/PlanContact/PlanContact";
+import { OrgBilling } from "./components/OrgBilling/OrgBilling";
 import { SubscriptionTab } from "./components/SubscriptionTab/SubscriptionTab";
 import { billingTabURL, isBillingTab, type BillingTab } from "./helpers";
 import { useTopupCheckoutReturn } from "./useTopupCheckoutReturn";
@@ -126,32 +126,39 @@ function SettingsBillingPage() {
     [trialStatus],
   );
 
+  const abandonedPrompt = abandonedCheckout ? (
+    <CheckoutAbandonedPrompt plan={abandonedCheckout.plan} />
+  ) : null;
+
+  if (planScope === "team")
+    return (
+      <>
+        <OrgBilling />
+        {abandonedPrompt}
+      </>
+    );
+
   return (
     <div className="mx-auto flex w-full max-w-[900px] flex-col gap-5 px-4 pb-8 sm:px-6">
-      <header className="flex items-start justify-between gap-4 max-md:flex-col max-md:gap-3">
-        <div className="space-y-1">
-          <div className="flex items-center gap-1">
-            <Text variant="h3" tracking="tight" as="h1">
-              Billing &amp; usage
-            </Text>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              shape="soft"
-              leadingIcon={InformationCircleIcon}
-              aria-label="How usage and credits work"
-              tone="muted"
-              onClick={() => setIsExplainerOpen(true)}
-            />
-          </div>
-          <Text variant="body" tone="secondary">
-            {planScope === "team"
-              ? "Your organization's plan and credits, and your usage."
-              : "Everything you need to manage your plan."}
+      <header className="space-y-1">
+        <div className="flex items-center gap-1">
+          <Text variant="h3" tracking="tight" as="h1">
+            Billing &amp; usage
           </Text>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            shape="soft"
+            leadingIcon={InformationCircleIcon}
+            aria-label="How usage and credits work"
+            tone="muted"
+            onClick={() => setIsExplainerOpen(true)}
+          />
         </div>
-        {planScope === "team" ? <PlanContact /> : null}
+        <Text variant="body" tone="secondary">
+          Everything you need to manage your plan.
+        </Text>
       </header>
 
       {planScope === "unknown" ? (
@@ -184,9 +191,7 @@ function SettingsBillingPage() {
         onOpenChange={setIsExplainerOpen}
         showBillingLink={false}
       />
-      {abandonedCheckout ? (
-        <CheckoutAbandonedPrompt plan={abandonedCheckout.plan} />
-      ) : null}
+      {abandonedPrompt}
     </div>
   );
 }

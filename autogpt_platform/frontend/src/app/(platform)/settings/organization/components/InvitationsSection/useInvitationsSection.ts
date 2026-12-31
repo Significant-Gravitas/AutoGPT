@@ -1,6 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
+import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
@@ -17,6 +18,7 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
+import { refreshPeople } from "../../refreshPeople";
 import { ORG_ROLE_VALUES, roleToFlags } from "../OrgRoleSelect/roleAccess";
 import {
   getSeatRefusal,
@@ -39,6 +41,7 @@ interface Args {
 }
 
 export function useInvitationsSection({ orgId, isAdmin }: Args) {
+  const queryClient = useQueryClient();
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [resendingId, setResendingId] = useState<string | null>(null);
   const [seatRefusal, setSeatRefusal] = useState<string | null>(null);
@@ -122,7 +125,7 @@ export function useInvitationsSection({ orgId, isAdmin }: Args) {
     }
     showSent(sentInvitation(response.data as InvitationCreateResponse, false));
     form.reset();
-    invitationsQuery.refetch();
+    void refreshPeople(queryClient, orgId);
   }
 
   function showSent(invitation: SentInvitation) {
@@ -160,7 +163,7 @@ export function useInvitationsSection({ orgId, isAdmin }: Args) {
       if (sent?.email === invitation.email) setSent(null);
       // Revoking frees the seat the invitation held.
       setSeatRefusal(null);
-      invitationsQuery.refetch();
+      void refreshPeople(queryClient, orgId);
     } catch {
       return;
     } finally {
@@ -177,7 +180,7 @@ export function useInvitationsSection({ orgId, isAdmin }: Args) {
         invitationId: invitation.id,
       });
       showSent(sentInvitation(response.data as InvitationCreateResponse, true));
-      invitationsQuery.refetch();
+      void refreshPeople(queryClient, orgId);
     } catch {
       return;
     } finally {
