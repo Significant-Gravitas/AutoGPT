@@ -619,6 +619,37 @@ describe("the line under the button", () => {
     ).toBeDefined();
   });
 
+  it("says so when another tab saw it first, while this one was loading", async () => {
+    setLastUsedTeam("org-1", "team-a");
+    noteTeamName(MY_NOTE, "team-a", "Growth");
+    seedTeams([]);
+    useOrgTeamStore.setState({ isLoaded: false });
+    render(<Harness />);
+    noteTeamLeft(MY_NOTE, "team-a");
+    window.localStorage.setItem(
+      "create-surface-teams",
+      JSON.stringify({ "org-1:copilot": "org-home" }),
+    );
+    act(() => seedTeams([GENERAL]));
+
+    expect(
+      await screen.findByText(/^You are no longer in Growth/),
+    ).toBeDefined();
+  });
+
+  it("asks again for the teams when the list is there without General", async () => {
+    seedTeams([TEAM_A]);
+    render(<Harness />);
+
+    expect(await screen.findByText("Couldn't load your teams.")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Save workflow" }),
+    ).toHaveProperty("disabled", true);
+    const retries = useOrgTeamStore.getState().teamRetries;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(useOrgTeamStore.getState().teamRetries).toBe(retries + 1);
+  });
+
   it("says nothing of a team left once another is picked", async () => {
     setLastUsedTeam("org-1", "team-a");
     seedTeams([GENERAL, TEAM_A, TEAM_B]);
