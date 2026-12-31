@@ -120,6 +120,22 @@ async def test_a_setup_that_gives_nothing_any_more_doesnt_keep_it(
     assert left.accessRevoked is True
 
 
+async def test_an_ended_setup_for_an_address_they_havent_proved_is_left_alone(
+    shop: Shop,
+) -> None:
+    """It isn't theirs, so nothing is decided about it."""
+    buyer, org_id = await _customer(shop)
+    setup = await _another_setup(shop, buyer)
+    await prisma.authuser.update(where={"id": buyer}, data={"emailVerified": False})
+    long_ago = datetime.now(UTC) - timedelta(days=400)
+    await prisma.orgcustomersetup.update(where={"id": setup}, data={"endsAt": long_ago})
+
+    assert (await _take_back(shop, buyer, org_id))["outcome"] == "turned_off"
+
+    left = await prisma.orgcustomersetup.find_unique_or_raise(where={"id": setup})
+    assert left.accessRevoked is False
+
+
 async def test_a_setup_that_becomes_theirs_meanwhile_is_left_alone(
     shop: Shop, monkeypatch: pytest.MonkeyPatch
 ) -> None:

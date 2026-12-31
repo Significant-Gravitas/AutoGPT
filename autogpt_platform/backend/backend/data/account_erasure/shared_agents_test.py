@@ -54,6 +54,8 @@ def db(monkeypatch):
     leave = AsyncMock(return_value=2)
     ensure = AsyncMock(return_value="profile-of-placeholder")
     clear = MagicMock()
+    # The placeholder has a profile.
+    profiles.prisma.return_value.count = AsyncMock(return_value=1)
     monkeypatch.setattr(shared_agents, "transaction", transaction)
     monkeypatch.setattr(shared_agents, "StoreListing", listings)
     monkeypatch.setattr(shared_agents, "Profile", profiles)
