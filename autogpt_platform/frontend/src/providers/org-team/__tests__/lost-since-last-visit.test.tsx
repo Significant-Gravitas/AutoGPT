@@ -414,7 +414,9 @@ describe("the organization this browser had open the last time", () => {
   it.each(["authenticated", "admin"])(
     "has its name though it opened before the list had it, for somebody just invited (%s)",
     async (role) => {
-      useAuthStore.setState(({ user }) => ({ user: user && { ...user, role } }));
+      useAuthStore.setState(({ user }) => ({
+        user: user && { ...user, role },
+      }));
       organizationsAre(true);
       await openTheApp();
       act(() => {
