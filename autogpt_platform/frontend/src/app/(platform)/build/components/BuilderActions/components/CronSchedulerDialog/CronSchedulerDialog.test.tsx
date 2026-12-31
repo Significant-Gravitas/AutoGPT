@@ -67,6 +67,8 @@ function team(id: string, name: string, isDefault = false) {
 }
 
 describe("CronSchedulerDialog team picker", () => {
+  const { user: previousUser } = useAuthStore.getState();
+
   beforeEach(() => {
     // A team organization with teams, working in Growth, so the dialog would
     // offer a team choice unless it leaves it out.
@@ -94,6 +96,7 @@ describe("CronSchedulerDialog team picker", () => {
   });
 
   afterEach(() => {
+    useAuthStore.setState({ user: previousUser });
     delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
     window.localStorage.clear();
   });

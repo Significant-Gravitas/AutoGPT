@@ -11,6 +11,8 @@ Every write raises NotFoundError for a team or an expert the caller may not
 see, and NotAuthorizedError when they may see it and their role refuses.
 """
 
+import asyncio
+
 import prisma.models
 from prisma.types import ExpertUpdateManyMutationInput
 
@@ -29,6 +31,7 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertList,
     TeamExpertPermissions,
 )
+from backend.api.features.experts.team_expert_pause import pause_of
 from backend.api.features.experts.team_expert_writes import (
     EXPERT_NOT_FOUND,
     TEAM_NOT_FOUND,
@@ -68,6 +71,7 @@ async def list_team_experts(
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
     services = await _connected_services(standing, rows)
+    pauses = await asyncio.gather(*(pause_of(row) for row in rows))
     waiting = await _need_someone_responsible(standing, rows)
     return TeamExpertList(
         experts=[
@@ -76,8 +80,9 @@ async def list_team_experts(
                 standing,
                 services.get(row.id, []),
                 needs_someone_responsible=row.id in waiting,
+                pause=pause,
             )
-            for row in rows
+            for row, pause in zip(rows, pauses)
         ],
         permissions=await permissions_of(user_id, standing),
     )
@@ -106,6 +111,7 @@ async def get_team_expert(
         needs_someone_responsible=bool(
             await _need_someone_responsible(standing, [row])
         ),
+        pause=await pause_of(row),
     )
     return TeamExpertDetail(
         expert=expert,
