@@ -11,9 +11,11 @@ export type PlanLinePlace =
   // Under the switches for what an expert may use.
   | "switches";
 
-// Whether the line there says that chats are off.
-export function speaksOfChats(place: PlanLinePlace) {
-  return place !== "connect" && place !== "switches";
+// Whether the line there depends on what the reader's chats run on. By a
+// Connect and under the switches it says nothing of chats, and in a chat that is
+// off it is known.
+export function dependsOnConnection(place: PlanLinePlace) {
+  return !["connect", "switches", "chat"].includes(place);
 }
 
 interface Args {
