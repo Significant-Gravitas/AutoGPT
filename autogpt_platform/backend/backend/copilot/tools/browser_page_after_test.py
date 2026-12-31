@@ -1,11 +1,14 @@
 """What is known of the browser's page after a call that failed, after a screenshot, and
 where the page changed by itself."""
 
+from unittest.mock import patch
+
 import pytest
 from prisma.enums import ReviewStatus
 
 from backend.copilot.gate import seen_page
 from backend.copilot.gate.declined_harness_test import playing
+from backend.copilot.tools.agent_browser import BrowserActTool
 from backend.copilot.tools.browser_page_test import _PAID, Browser, _held
 
 
@@ -20,6 +23,24 @@ async def test_typing_that_failed_may_have_typed_all_the_same():
 
     assert "Text was typed on this site earlier in this chat" in prompt
     assert chat.done == [("type", "@e2", "Ana"), ("click", "@e1")]
+
+
+async def test_typing_that_could_not_be_noted_is_known_after_the_next_look():
+    chat = Browser()
+    with playing(chat):
+        await chat.open()
+        with patch.object(chat.redis, "setex", side_effect=OSError), patch.object(
+            chat.redis, "pipeline", side_effect=OSError
+        ):
+            await BrowserActTool()._execute(
+                "user-1", chat.session(), action="fill", target="@e2", value="Ana"
+            )
+        await chat.picture()
+        await chat.act("click", target="@e1")
+        _, prompt = chat.sonnet_read
+
+    assert "Text was typed on this site earlier in this chat" in prompt
+    assert chat.done == [("fill", "@e2", "Ana"), ("click", "@e1")]
 
 
 async def test_after_a_click_that_failed_a_button_keeps_its_name_where_the_browser_is():

@@ -1,6 +1,8 @@
 """What is kept of the page Otto's browser showed: what it calls each button, what has the
 focus, and on which sites something was typed."""
 
+import asyncio
+import contextlib
 import logging
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -162,12 +164,26 @@ async def test_a_page_that_cannot_be_kept_leaves_no_older_one(redis):
     assert (await _page()).holds_typed_text
 
 
-async def test_nor_does_one_on_which_the_typing_could_not_be_noted(redis):
+@pytest.mark.parametrize("why", [OSError, asyncio.CancelledError])
+async def test_typing_that_could_not_be_noted_is_noted_with_the_next_page(redis, why):
     await seen_page.keep("chat:1", _SHOP, _REFS)
+    with patch.object(redis, "pipeline", side_effect=why):
+        with contextlib.suppress(asyncio.CancelledError):
+            await seen_page.keep("chat:1", _SHOP, _REFS, typed_at=(_SHOP,))
     with patch.object(redis, "pipeline", side_effect=OSError):
-        await seen_page.keep("chat:1", _SHOP, _REFS, typed_at=(_SHOP,))
+        # Nor does this one get through.
+        await seen_page.keep("chat:1", _SHOP, _REFS)
+        assert await seen_page.last("chat:1") is None
 
-    assert await seen_page.last("chat:1") is None
+    await seen_page.keep("chat:2", _SHOP, _REFS)
+    await seen_page.keep("chat:1", _SHOP, _REFS)
+
+    assert (await _page()).holds_typed_text
+    assert not (await _page("chat:2")).holds_typed_text
+    # Once is enough.
+    redis.hashes.clear()
+    await seen_page.keep("chat:1", _SHOP, _REFS)
+    assert not (await _page()).holds_typed_text
 
 
 @pytest.mark.parametrize("kept", [None, '{"adress": "my secret"}', "no json"])

@@ -27,6 +27,9 @@ _TYPED_SECONDS = 30 * 24 * 60 * 60
 _ANYWHERE = "?"
 _MOST_CONTROLS = 600
 _LABEL_CHARS = 200
+# By browser, the sites on which something was typed that isn't noted yet. What a write that
+# failed has left here goes with the next one.
+_not_noted: dict[str, set[str]] = {}
 
 
 class Control(BaseModel):
@@ -93,14 +96,17 @@ async def keep(
         controls = _controls(refs)
     page = SeenPage(url=url, controls=controls, scope=scope, focus=focus)
     kept = page.model_dump_json(exclude={"typed_on"})
+    for typed in typed_at:
+        _not_noted.setdefault(key, set()).add(_site(typed) or _ANYWHERE)
     try:
         redis = await get_redis_async()
-        if typed_at:
+        if sites := _not_noted.get(key):
             async with redis.pipeline(transaction=True) as pipe:
-                for typed in typed_at:
-                    pipe.hset(_TYPED + key, _site(typed) or _ANYWHERE, "1")
+                for site in sites:
+                    pipe.hset(_TYPED + key, site, "1")
                 pipe.expire(_TYPED + key, _TYPED_SECONDS)
                 await pipe.execute()
+            _not_noted.pop(key, None)
         await redis.setex(_PAGE + key, _PAGE_SECONDS, kept)
     except Exception:
         logger.warning(f"Gate could not keep the page of {key}", exc_info=True)
