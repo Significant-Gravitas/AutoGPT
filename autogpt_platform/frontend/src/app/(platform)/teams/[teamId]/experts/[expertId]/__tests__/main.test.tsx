@@ -8,6 +8,7 @@ import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -498,6 +499,18 @@ describe("A team's expert's page", () => {
       },
     ]);
     await waitFor(() => expect(screen.queryByLabelText("Voice")).toBeNull());
+  });
+
+  it("opens the Soul anew while the last one still slides away", async () => {
+    expert = { ...MARIA, identity: "You find pages that should rank." };
+    renderPage();
+    const edit = await screen.findByRole("button", { name: "Edit Soul" });
+    await userEvent.click(edit);
+    await userEvent.type(await screen.findByLabelText("Voice"), "Crisp.");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(edit);
+    // Not the form that was closed: its save would close this one.
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Voice").value).toBe("");
   });
 
   it("keeps the edits of a Soul that couldn't be saved", async () => {

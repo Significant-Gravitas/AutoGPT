@@ -101,12 +101,20 @@ function Shown({ expert, permissions, team }: ShownProps) {
   const isInTeam = permissions.access !== "view";
   const back = getWayBack(team, isInTeam);
   const [isSoulOpen, setIsSoulOpen] = useState(false);
+  const [soulKey, setSoulKey] = useState(0);
+
+  // Each opening is a panel of its own, also while the last one slides away.
+  function openSoul() {
+    setSoulKey((key) => key + 1);
+    setIsSoulOpen(true);
+  }
+
   const overview = (
     <OverviewTab
       expert={expert}
       team={team}
       canManage={permissions.can_manage}
-      onReadSoul={() => setIsSoulOpen(true)}
+      onReadSoul={openSoul}
     />
   );
 
@@ -118,7 +126,7 @@ function Shown({ expert, permissions, team }: ShownProps) {
           expert={expert}
           team={team}
           permissions={permissions}
-          onEditSoul={() => setIsSoulOpen(!isSoulOpen)}
+          onEditSoul={isSoulOpen ? () => setIsSoulOpen(false) : openSoul}
           onFired={() => router.push(back.href)}
         />
         {isInTeam ? (
@@ -162,6 +170,7 @@ function Shown({ expert, permissions, team }: ShownProps) {
         )}
       </div>
       <TeamSoulDrawer
+        key={soulKey}
         expert={isSoulOpen ? expert : null}
         canEdit={permissions.can_manage}
         onClose={() => setIsSoulOpen(false)}
