@@ -109,7 +109,7 @@ const MANY = [
 function SearchableList() {
   const [picked, setPicked] = useState("design");
   return (
-    <div className="w-96">
+    <div className="w-full max-w-96">
       <TeamChoiceList
         label="Which team?"
         choices={MANY.map(toChoice)}
