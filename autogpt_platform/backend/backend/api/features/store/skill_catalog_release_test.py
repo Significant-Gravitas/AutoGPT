@@ -99,7 +99,11 @@ def test_an_image_names_the_commit_it_was_built_from(
     assert bundled_catalog().revision == (revision or built_from)
 
 
-def _committed_catalog(root: Path) -> Path:
+def test_the_bundled_catalog_loads():
+    assert load_release(BUNDLED_CATALOG).packages
+
+
+def _committed_catalog(root: Path, repo: Path | None = None) -> Path:
     write_catalog(root, {"demo": {}})
     (root / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
     identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"]
@@ -108,7 +112,7 @@ def _committed_catalog(root: Path) -> Path:
         ["add", "."],
         [*identity, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "catalog"],
     ):
-        subprocess.run(["git", *command], cwd=root, check=True)
+        subprocess.run(["git", *command], cwd=repo or root, check=True)
     return root
 
 
@@ -156,6 +160,16 @@ def test_a_local_publish_of_a_folder_outside_git_is_marked_local(
     )
 
     assert resolve_catalog(tmp_path).revision == "local"
+
+
+def test_a_local_publish_ignores_changes_outside_the_catalog(
+    nothing_configured: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    root = _committed_catalog(tmp_path / "catalog", repo=tmp_path)
+    (tmp_path / "elsewhere.md").write_text("changed\n", encoding="utf-8")
+    monkeypatch.setenv("SKILLS_CATALOG_PATH", str(root))
+
+    assert re.fullmatch(r"[0-9a-f]{40}", resolve_catalog(tmp_path).revision)
 
 
 def test_a_local_publish_refuses_a_checkout_git_cannot_read(
