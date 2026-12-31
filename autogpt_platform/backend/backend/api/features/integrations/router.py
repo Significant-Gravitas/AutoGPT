@@ -15,6 +15,7 @@ from typing import (
     cast,
     get_args,
 )
+from uuid import uuid4
 
 from autogpt_libs.auth import (
     RequestContext,
@@ -1413,6 +1414,8 @@ async def create_credentials(
     credentials: Credentials,
 ) -> CredentialsMetaResponse:
     check_new_credentials(provider, credentials)
+    # The server makes the id, as for a team's connection.
+    credentials = credentials.model_copy(update={"id": str(uuid4())})
     try:
         await creds_manager.create(user_id, credentials)
     except InvalidInputError as e:
