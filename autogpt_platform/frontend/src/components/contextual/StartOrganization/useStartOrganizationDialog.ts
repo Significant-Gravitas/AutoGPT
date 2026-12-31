@@ -9,6 +9,12 @@ import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations
 import { useWaitingPlan, type WaitingPlan } from "./useWaitingPlan";
 
 type Refusal = { kind: "no-plan"; name: string } | { kind: "changed" };
+type View = "ready" | "plain" | "ask" | "changed" | "unknown";
+
+interface Sent {
+  view: View | null;
+  plan: WaitingPlan | null;
+}
 
 interface Args {
   open: boolean;
@@ -18,11 +24,13 @@ interface Args {
 export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   const router = useRouter();
   const payment = usePlatformPayment();
-  const { plan, isUnknown, isFetching, refetch, isOn } = useWaitingPlan();
+  const { isUnknown, isFetching, refetch, isOn, ...waiting } = useWaitingPlan();
   const { invitations, isLoading: areInvitationsLoading } =
     useWaitingInvitations();
   const [isAsked, setIsAsked] = useState(false);
-  const [isBusy, setIsBusy] = useState(false);
+  // While an organization is being created, its form stays the one that was
+  // sent, whatever is read about the plan meanwhile.
+  const [sent, setSent] = useState<Sent | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
 
   // AutoGPT may have set a plan up, changed it or taken it back since it was
@@ -40,8 +48,12 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     };
   }, [open, isOn, refetch]);
 
-  function currentView() {
+  const isBusy = sent !== null;
+  const plan = sent ? sent.plan : waiting.plan;
+
+  function currentView(): View | null {
     if (!isOn) return null;
+    if (sent) return sent.view;
     if (refusal?.kind === "changed") return "changed";
     if (refusal?.kind === "no-plan") return "ask";
     if (!payment.isResolved) return null;
@@ -59,7 +71,7 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
 
   // Closing, the dialog keeps what it last showed.
   const view = open ? currentView() : null;
-  const [shown, setShown] = useState<ReturnType<typeof currentView>>(null);
+  const [shown, setShown] = useState<View | null>(null);
   if (view !== null && shown !== view) setShown(view);
 
   /** Answers whether the plan explains it. If the same one still waits, or that
@@ -70,6 +82,10 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     if (data.plan && isSamePlan(data.plan, plan)) return false;
     setRefusal(data.plan ? { kind: "changed" } : { kind: "no-plan", name });
     return true;
+  }
+
+  function handleBusyChange(isCreating: boolean) {
+    setSent(isCreating ? { plan, view } : null);
   }
 
   function handleClose() {
@@ -91,7 +107,7 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     isRefused: refusal?.kind === "no-plan",
     typedName: refusal?.kind === "no-plan" ? refusal.name : "",
     isCheckingAgain: isFetching,
-    setIsBusy,
+    handleBusyChange,
     handleCheckAgain: () => void refetch(),
     handlePlanRefused,
     handleClose,

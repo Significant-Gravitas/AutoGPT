@@ -45,7 +45,7 @@ export function StartOrganizationDialog({ open, onOpenChange }: Props) {
             isLoadingPlan={dialog.isLoadingPlan}
             invitations={invitations}
             onViewInvitation={dialog.handleViewInvitation}
-            onBusyChange={dialog.setIsBusy}
+            onBusyChange={dialog.handleBusyChange}
             onPlanRefused={dialog.handlePlanRefused}
             onNotNow={dialog.handleClose}
           />

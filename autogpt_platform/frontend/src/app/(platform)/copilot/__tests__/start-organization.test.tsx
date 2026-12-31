@@ -22,6 +22,7 @@ import { START_ORGANIZATION_HREF } from "@/components/contextual/StartOrganizati
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   normalizeWhitespace,
   render,
@@ -151,6 +152,18 @@ function mockCreating(
       );
     }),
   );
+}
+
+/** Holds the answer to creating back, until the test lets it come. */
+function holdCreating() {
+  let finish = () => {};
+  const creating = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  onTestFinished(() => finish());
+  // It returns nothing, so that `mockCreating` answers.
+  server.use(http.post("/api/proxy/api/orgs", () => creating));
+  return finish;
 }
 
 function refusal(status: number, detail: string) {
@@ -586,17 +599,8 @@ describe("starting an organization with the plan that waits", () => {
 
   it("stays with the organization that is being created", async () => {
     invitations = [NORTHWIND];
-    let finish = () => {};
-    const creating = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    onTestFinished(() => finish());
-    server.use(
-      http.post("/api/proxy/api/orgs", async () => {
-        await creating;
-        return refusal(500, "Down");
-      }),
-    );
+    mockCreating(() => refusal(500, "Down"));
+    const finish = holdCreating();
     const dialog = await openDialog("One invitation is waiting for you");
     await userEvent.type(nameField(dialog), "Acme");
     await press(dialog, "Create Acme");
@@ -614,6 +618,44 @@ describe("starting an organization with the plan that waits", () => {
     finish();
     await waitFor(() => expect(view.hasAttribute("disabled")).toBe(false));
   });
+
+  it.each([
+    ["a new text", { ...READY, team_plan_about: "Acme sells anvils." }],
+    ["no plan", NOTHING],
+  ])(
+    "keeps the form while it creates, though %s was read meanwhile",
+    async (_, later) => {
+      mockCreating();
+      const finish = holdCreating();
+      const queryClient = new QueryClient();
+      openHome(START_ORGANIZATION_HREF, queryClient);
+      const dialog = await screen.findByRole("dialog", {
+        name: "Your team plan is ready",
+      });
+      await userEvent.type(nameField(dialog), "Acme");
+      await press(dialog, "Create Acme");
+
+      context = later;
+      await act(async () => {
+        await queryClient.refetchQueries();
+        // The page hears of the answer a moment after it came.
+        await new Promise((resolve) => setTimeout(resolve));
+      });
+      expect(
+        screen.getByRole("dialog", { name: "Your team plan is ready" }),
+      ).toBe(dialog);
+      expect(nameField(dialog).value).toBe("Acme");
+      const submit = within(dialog).getByRole("button", {
+        name: "Create Acme",
+      });
+      expect(submit.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(submit);
+
+      finish();
+      await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
+      expect(sent).toHaveLength(1);
+    },
+  );
 
   it("ties each field to what is wrong with it", async () => {
     const dialog = await openDialog("Your team plan is ready");
