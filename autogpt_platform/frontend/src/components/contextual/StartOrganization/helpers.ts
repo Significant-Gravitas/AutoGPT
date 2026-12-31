@@ -25,7 +25,7 @@ export const newOrganizationSchema = z.object({
 export type NewOrganizationValues = z.infer<typeof newOrganizationSchema>;
 
 /** What the plan gives, a row for each fact there is. */
-export function planFacts(terms: WaitingPlanTerms, hasCredits: boolean) {
+export function planFacts(terms: WaitingPlanTerms) {
   const facts = [
     { name: "Plan", value: `${PLAN_LABEL[terms.tier] ?? "Team"} plan` },
     { name: "Seats", value: `${terms.seats}, one is yours` },
@@ -33,18 +33,7 @@ export function planFacts(terms: WaitingPlanTerms, hasCredits: boolean) {
   if (terms.ends_at) {
     facts.push({ name: "Last day", value: formatPlanDay(terms.ends_at) });
   }
-  if (hasCredits && terms.credits > 0) {
-    facts.push({ name: "Credits", value: formatCredits(terms.credits) });
-  }
   return facts;
-}
-
-// 100 credits are a dollar.
-function formatCredits(credits: number) {
-  return (credits / 100).toLocaleString("en-US", {
-    style: "currency",
-    currency: "USD",
-  });
 }
 
 const LONGEST_NAME_ON_A_BUTTON = 24;
@@ -97,10 +86,14 @@ export function isPlanRefusal(error: unknown) {
 export const COULD_NOT_CREATE =
   "We couldn't create it. Check your connection and try again.";
 
-/** With the server's own reason where it gives one the person can act on. */
+/** With the server's own reason where it gives one the person can act on. An
+ * address isn't: they never see the one made for them. */
 export function creationError(error: unknown) {
   const isTheirs =
-    error instanceof ApiError && error.status >= 400 && error.status < 500;
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    !isSlugTaken(error);
   return isTheirs && error.message
     ? `We couldn't create it. ${error.message}`
     : COULD_NOT_CREATE;
@@ -116,9 +109,10 @@ interface PlanAsk {
 
 /** The email that asks AutoGPT for a team plan, already written. */
 export function planAskMessage({ company, people, email }: PlanAsk) {
+  const count = Number(people);
   const facts = [
     company.trim() && `Company: ${company.trim()}.`,
-    people.trim() && `People: ${people.trim()}.`,
+    Number.isInteger(count) && count >= 1 && `People: ${count}.`,
     `My account: ${email}.`,
   ];
   return `Hello, I'd like a team plan on AutoGPT. ${facts.filter(Boolean).join(" ")}`;
