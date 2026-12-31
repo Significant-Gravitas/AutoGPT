@@ -45,11 +45,17 @@ export function TurnAccountOffDialog({ userID, email, onClose }: Props) {
         const after = okData(await mutateAsync({ userId: userID }));
         // Read after the switch, so somebody can have come between.
         const isOnAgain = !!after?.grant;
+        const stillWaiting = describeWaitingSetup(after);
         toast({
           ...(isOnAgain
             ? {
                 title: `Organizations were turned off for ${email}, but somebody turned them on again meanwhile.`,
-                description: <AccountStandsNow userID={userID} />,
+                description: (
+                  <>
+                    <AccountStandsNow userID={userID} />
+                    {stillWaiting ? ` ${stillWaiting}` : null}
+                  </>
+                ),
                 duration: LINK_MESSAGE_MS,
               }
             : describeTurnedOff(email, after)),

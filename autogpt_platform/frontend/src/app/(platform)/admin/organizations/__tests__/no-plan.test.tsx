@@ -344,36 +344,49 @@ describe("Turning an account off", () => {
 });
 
 describe("An account that is off and has organizations another way", () => {
-  it("is said to be on again when somebody turned it on meanwhile", async () => {
-    serve(() => [MIRA]);
-    server.use(
-      http.get(`${ACCESS}/users/mira`, () => HttpResponse.json(status())),
-      http.delete(`${ACCESS}/users/mira`, () =>
-        HttpResponse.json(status([], { grant: MIRA, has_access: true })),
-      ),
-    );
-    await openNoPlan();
-    press(within(await screen.findByTestId("no-plan-row")), "Turn off");
-    const dialog = await findDialog("Turn organizations off for this account?");
-    await dialog.findByText("They own no team organization that is on.");
-    press(dialog, "Turn off");
+  it.each([
+    [false, "Admin > Users shows how it is now."],
+    [
+      true,
+      "Admin > Users shows how it is now. A customer setup is still waiting for this address and starts once they verify it. To stop it too, cancel it under Waiting in Team customers.",
+    ],
+  ])(
+    "is said to be on again when somebody turned it on meanwhile (a setup waits: %s)",
+    async (setup_keeps_waiting, text) => {
+      serve(() => [MIRA]);
+      server.use(
+        http.get(`${ACCESS}/users/mira`, () => HttpResponse.json(status())),
+        http.delete(`${ACCESS}/users/mira`, () =>
+          HttpResponse.json(
+            status([], { grant: MIRA, has_access: true, setup_keeps_waiting }),
+          ),
+        ),
+      );
+      await openNoPlan();
+      press(within(await screen.findByTestId("no-plan-row")), "Turn off");
+      const dialog = await findDialog(
+        "Turn organizations off for this account?",
+      );
+      await dialog.findByText("They own no team organization that is on.");
+      press(dialog, "Turn off");
 
-    await waitFor(() =>
-      expect(mockToast).toHaveBeenCalledWith(
-        expect.objectContaining({
-          title: `Organizations were turned off for ${MIRA.email}, but somebody turned them on again meanwhile.`,
-          duration: 10_000,
-          variant: "success",
-        }),
-      ),
-    );
-    const { description } = mockToast.mock.lastCall?.[0];
-    const message = render(<p>{description}</p>).container;
-    expect(message.textContent).toBe("Admin > Users shows how it is now.");
-    expect(within(message).getByRole("link").getAttribute("href")).toBe(
-      "/admin/users?user=mira",
-    );
-  });
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(
+          expect.objectContaining({
+            title: `Organizations were turned off for ${MIRA.email}, but somebody turned them on again meanwhile.`,
+            duration: 10_000,
+            variant: "success",
+          }),
+        ),
+      );
+      const { description } = mockToast.mock.lastCall?.[0];
+      const message = render(<p>{description}</p>).container;
+      expect(message.textContent).toBe(text);
+      expect(within(message).getByRole("link").getAttribute("href")).toBe(
+        "/admin/users?user=mira",
+      );
+    },
+  );
 
   function through(...names: string[]) {
     return names.map((org_name) => ({
