@@ -5,7 +5,6 @@ import { Text } from "@/components/atoms/Text/Text";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { CustomerList } from "../CustomerList/CustomerList";
 import { CustomerRecord } from "../CustomerRecord/CustomerRecord";
-import { FindCustomer } from "../FindCustomer/FindCustomer";
 import { Receipt } from "../Receipt/Receipt";
 import { SetupDialog } from "../SetupDialog";
 import { SetUpCustomer } from "../SetUpCustomer/SetUpCustomer";
@@ -31,8 +30,7 @@ export function TeamCustomers() {
             Team customers
           </Text>
           <Text variant="body" tone="secondary">
-            Set up a company that bought a team plan, or see who is still
-            waiting.
+            Every company with a team plan, or about to get one.
           </Text>
         </div>
         <Button
@@ -50,16 +48,16 @@ export function TeamCustomers() {
         onRetry={customers.retry}
         tab={customers.tab}
         onTabChange={customers.setTab}
+        search={customers.search}
+        onSearchChange={customers.setSearch}
         onOpen={(setup) => customers.show(setup.id)}
         newSetupID={customers.receipt?.result.pending?.id}
         onFix={customers.fix}
         onSetUp={customers.setUp}
         onTurnOn={customers.askToTurnOn}
         onTurnOff={customers.askToTurnOff}
-      />
-      <FindCustomer
-        onOpen={customers.openCustomer}
-        onFound={customers.openFound}
+        onOpenCustomer={customers.openCustomer}
+        onRenew={(customer) => customers.openCustomer(customer, "renew")}
       />
       {customers.settingUp ? (
         <SetUpCustomer
@@ -91,9 +89,9 @@ export function TeamCustomers() {
       ) : null}
       {customer ? (
         <CustomerRecord
-          key={customer.org.org_id}
-          orgID={customer.org.org_id}
-          name={customer.org.name}
+          key={customer.organization.id}
+          orgID={customer.organization.id}
+          name={customer.organization.name}
           initialJob={customer.job}
           invoice={customer.invoice}
           setups={customers.setups}
