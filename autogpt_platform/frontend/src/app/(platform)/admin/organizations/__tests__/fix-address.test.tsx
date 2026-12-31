@@ -371,7 +371,12 @@ describe("Fix the address", () => {
 
   it("leads to the new address when the setup is gone after a move that wasn't answered", async () => {
     accounts({ email: NEW, id: "user-9" });
-    const sent = moving({ status: 0 }, { status: 404, body: { detail: GONE } });
+    const sent = moving(
+      { status: 0 },
+      // Signed out meanwhile, which settles nothing.
+      { status: 401, body: { detail: "Not authenticated" } },
+      { status: 404, body: { detail: GONE } },
+    );
     const dialog = await openFixAddress(SETUP, () =>
       sent.length > 0 ? [OTHER] : [SETUP, OTHER],
     );
@@ -382,6 +387,8 @@ describe("Fix the address", () => {
     press(dialog, "Yes, it's theirs");
     press(dialog, "Move it");
     await dialog.findByText(/^No answer came/);
+    press(dialog, "Try again");
+    await dialog.findByText("Not authenticated");
     press(dialog, "Try again");
 
     const gone = await findDialog("Fix the address");
