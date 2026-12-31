@@ -7,7 +7,6 @@ import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { MembersSkeleton } from "./components/MembersSection/components/MembersSkeleton";
-import { MyInvitationsSection } from "./components/MyInvitationsSection/MyInvitationsSection";
 import { TeamOrgSettings } from "./components/TeamOrgSettings/TeamOrgSettings";
 import { useLeaveInOwnPlace } from "./useLeaveInOwnPlace";
 import { useOrganizationSettingsPage } from "./useOrganizationSettingsPage";
@@ -90,7 +89,6 @@ function OrganizationSettingsPageContent() {
           Manage {org.name}
         </Text>
       </div>
-      <MyInvitationsSection />
       <TeamOrgSettings
         org={org}
         members={members}

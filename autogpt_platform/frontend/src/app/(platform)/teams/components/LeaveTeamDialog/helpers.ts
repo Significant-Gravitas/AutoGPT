@@ -1,6 +1,8 @@
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 
 import { joinNames } from "../../people";
+import { TEAM_FILE_LIMIT } from "../../useTeamFileCount";
+import { type CountedFate, line } from "../FateList/fates";
 
 /** "2 chats, with Otto", "5 chats, with Otto and 2 others". `names`: whom each
  *  chat is with, the newest first. */
@@ -14,16 +16,33 @@ export function describeChats(total: number, names: string[]) {
 }
 
 export function describeFiles(count: number, isMore: boolean) {
-  if (isMore) return "100 or more files you made or added here";
+  if (isMore) return `${TEAM_FILE_LIMIT} or more files you made or added here`;
   if (!count) return "No files here";
   return `${count} ${count === 1 ? "file" : "files"} you made or added here`;
 }
 
-/** "Alex, Quinn and Casey", or two of them and how many more. */
-export function nameExperts(names: string[]) {
-  return names.length > 3
-    ? `${names[0]}, ${names[1]} and ${names.length - 2} others`
-    : joinNames(names);
+/** "Alex, Quinn and Casey, your own experts here", or two of them and how many
+ *  more. `mayHaveFired`: some they fired may be here too. */
+export function describeExperts(
+  names: string[],
+  mayHaveFired: boolean,
+): CountedFate {
+  if (!names.length) {
+    return mayHaveFired
+      ? line("Any experts you fired here", true)
+      : line("No experts of your own here", false);
+  }
+  const named =
+    names.length > 3
+      ? `${names[0]}, ${names[1]} and ${names.length - 2} others`
+      : joinNames(names);
+  return {
+    ...line(
+      `${named}, your own ${names.length === 1 ? "expert" : "experts"} here`,
+      true,
+    ),
+    detail: mayHaveFired ? "And any you fired here" : undefined,
+  };
 }
 
 /** Who could be the next team admin: whoever has been in the team longest
