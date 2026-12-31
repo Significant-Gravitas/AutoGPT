@@ -11,6 +11,10 @@ from backend.copilot.autopilot_mode import DEFAULT_MODE as DEFAULT_MODE
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.copilot.autopilot_mode import strictest_mode as strictest_mode
 
+# A chat driven from these runs in Auto, and its cards are answered in the channel, by the
+# account that linked it. Anyone there can write to it.
+LINKED_CHAT_PLATFORMS = frozenset({"discord", "slack", "teams", "telegram"})
+
 
 class Effect(str, Enum):
     READ = "read"
@@ -216,7 +220,7 @@ _EFFECTS: dict[str, Effect] = {
 # decides for some call: this table, an effect, what can be parked, or a step
 # of ``check_action``. ``policy_test.py`` fails a change to this table until
 # the version moves with it.
-POLICY_VERSION = 5
+POLICY_VERSION = 6
 
 _MODE_VERDICTS: dict[AutopilotMode, dict[Effect, Verdict]] = {
     # Work in the chat's own sandbox never asks; the supervisor still holds a
@@ -230,8 +234,9 @@ _MODE_VERDICTS: dict[AutopilotMode, dict[Effect, Verdict]] = {
         Effect.EXTERNAL_JUDGED: Verdict.ASK,
         Effect.EXTERNAL: Verdict.ASK,
     },
-    # An outward act asks until the user's rule on it says otherwise; one cheap
-    # to get wrong goes to the supervisor instead.
+    # An outward act asks until the user's rule on it says otherwise, or goes to the
+    # tuned judge where that decides for them (``deciding.outward_judgement``); one cheap
+    # to get wrong goes to the supervisor.
     "auto": {
         Effect.READ: Verdict.RUN,
         Effect.WORKSPACE: Verdict.RUN,

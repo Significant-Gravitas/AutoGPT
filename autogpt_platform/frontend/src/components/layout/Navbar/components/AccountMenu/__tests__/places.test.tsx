@@ -182,7 +182,7 @@ function mayCreate(can_create_organization: boolean, isPlanReady = false) {
 async function openMenu({ isPhone = false } = {}) {
   if (isPhone) window.innerWidth = 390;
   queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+    defaultOptions: { queries: { retry: false, retryDelay: 0 } },
   });
   render(
     <SidebarProvider>
@@ -910,6 +910,22 @@ test("on a phone the menu has the invitation of somebody on their own, who has n
   expect(screen.queryByTestId("start-organization-row")).toBeNull();
 });
 
+// A menu longer than the screen would put "Log out" out of reach.
+test.each([
+  ["on a phone, for somebody on their own", OWN, [OWN], true],
+  ["on a computer, in an organization", ACME, [OWN, ACME], false],
+])("the menu scrolls when it is long, %s", async (_, active, orgs, isPhone) => {
+  inPlaces(active, orgs);
+  const menu = await openMenu({ isPhone });
+
+  expect([...menu.classList]).toEqual(
+    expect.arrayContaining([
+      "max-h-[var(--radix-popover-content-available-height)]",
+      "overflow-y-auto",
+    ]),
+  );
+});
+
 test("on a phone with a chip, the menu leaves the invitation and the dot to it", async () => {
   iAmInvited(BRIGHTBOOKS);
   inPlaces(ACME, [OWN, ACME]);
@@ -918,7 +934,7 @@ test("on a phone with a chip, the menu leaves the invitation and the dot to it",
   await within(menu).findByRole("link", { name: "Your settings" });
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   expect(screen.queryByTestId("invitation-row")).toBeNull();
-  expect(screen.queryByRole("button", { name: /is waiting/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /An invitation is waiting\.$/ })).toBeNull();
 });
 
 test.each([
@@ -939,6 +955,21 @@ test.each([
   },
 );
 
+test("on a phone the dot comes with the invitation's row, once the places have loaded", async () => {
+  iAmInvited(BRIGHTBOOKS);
+  useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
+  await openMenu({ isPhone: true });
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  const dot = { name: /An invitation is waiting\.$/ };
+  expect(screen.queryByTestId("invitation-row")).toBeNull();
+  expect(screen.queryByRole("button", dot)).toBeNull();
+
+  act(() => inPlaces(OWN, [OWN]));
+
+  expect(screen.getByTestId("invitation-row")).toBeDefined();
+  expect(screen.getByRole("button", dot)).toBeDefined();
+});
+
 test("on a phone in an open chat, which has no chip, the menu has the invitation and its dot", async () => {
   Object.assign(page, { pathname: "/home", search: "sessionId=chat-1" });
   iAmInvited(BRIGHTBOOKS);
@@ -947,7 +978,7 @@ test("on a phone in an open chat, which has no chip, the menu has the invitation
 
   expect(await screen.findByTestId("invitation-row")).toBeDefined();
   expect(
-    screen.getByRole("button", { name: /An invitation is waiting/ }),
+    screen.getByRole("button", { name: /An invitation is waiting\.$/ }),
   ).toBeDefined();
 });
 
@@ -962,7 +993,7 @@ test("invitations that couldn't be read leave the button and the menu as they ar
 
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   expect(screen.queryByTestId("invitation-row")).toBeNull();
-  expect(screen.queryByRole("button", { name: /is waiting/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /An invitation is waiting\.$/ })).toBeNull();
 });
 
 test("organizations that start alike have different letters on the button", async () => {
