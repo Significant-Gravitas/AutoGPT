@@ -5,10 +5,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { AUTOPILOT_HEX } from "@/components/molecules/ExpertAvatar/colors";
-import {
-  useExpertWords,
-  useExpertsLabels,
-} from "@/services/experts/experts-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import {
   TabsLine,
   TabsLineContent,
@@ -50,7 +47,6 @@ export default function AutopilotPage() {
   const { schedules, workflows, skills, isLoading, isError, refetch } =
     useAutopilotPage();
   const expertsLabels = useExpertsLabels();
-  const words = useExpertWords();
 
   if (isLoading) {
     return (
@@ -68,7 +64,7 @@ export default function AutopilotPage() {
         <BackToTeamLink />
         <ErrorCard
           context={AUTOPILOT_NAME}
-          hint={words.loadFailed}
+          hint={expertsLabels.loadFailed}
           onRetry={() => refetch()}
         />
       </main>
@@ -81,7 +77,7 @@ export default function AutopilotPage() {
       <AutopilotHeader />
 
       <Text variant="body" tone="muted">
-        {words.ottoAlwaysThere}
+        {expertsLabels.ottoAlwaysThere}
       </Text>
 
       <TabsLine variant="compact" value={activeTab} onValueChange={onTabChange}>

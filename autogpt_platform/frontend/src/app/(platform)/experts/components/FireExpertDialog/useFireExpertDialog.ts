@@ -5,7 +5,7 @@ import { useGetExpertDetachPreview } from "@/services/experts/scoped-queries";
 import { okData } from "@/app/api/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
-import { useExpertWords } from "@/services/experts/experts-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -25,7 +25,7 @@ export function useFireExpertDialog({
   onFired,
 }: Args) {
   const queryClient = useQueryClient();
-  const words = useExpertWords();
+  const words = useExpertsLabels();
 
   const previewQuery = useGetExpertDetachPreview(expertId, {
     query: { enabled: open, select: (res) => okData(res) ?? null },

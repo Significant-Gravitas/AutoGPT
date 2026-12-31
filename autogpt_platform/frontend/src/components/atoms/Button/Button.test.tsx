@@ -322,10 +322,12 @@ describe("Button quiet tones, row and inline sizes, and shape", () => {
 
   it("fades only the variants that fade when disabled", () => {
     renderButton({ variant: "primary", disabled: true, children: "Primary" });
+    renderButton({ variant: "icon", disabled: true, children: "Icon" });
     renderButton({ variant: "link", disabled: true, children: "Link" });
-    expect(
-      screen.getByRole("button", { name: "Primary" }).className,
-    ).not.toMatch(/disabled:opacity/);
+    for (const name of ["Primary", "Icon"])
+      expect(screen.getByRole("button", { name }).className).not.toMatch(
+        /disabled:opacity/,
+      );
     expect(screen.getByRole("button", { name: "Link" }).className).toContain(
       "disabled:opacity-50",
     );

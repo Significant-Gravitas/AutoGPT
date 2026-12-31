@@ -1077,6 +1077,11 @@ class CreditTransactionItem(UserCreditTransaction):
         description="The team the charged work was in; none at the organization's home",
     )
     team_name: str | None = None
+    team_is_private: bool = Field(
+        default=False,
+        description="Whether that team is private. Its name is null for a reader who "
+        "can't see it.",
+    )
     details_hidden: bool = Field(
         default=False,
         description="Whether what the charge was for is withheld from this reader",
