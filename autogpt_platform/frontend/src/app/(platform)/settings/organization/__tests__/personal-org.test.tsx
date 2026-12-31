@@ -149,6 +149,20 @@ describe("Personal organization settings", () => {
     });
   });
 
+  it("names the last day an invitation is open, as its email does", async () => {
+    mockPersonalOrg({
+      myInvitations: [
+        {
+          ...PENDING_INVITATION_FROM_OTHER_ORG,
+          expires_at: new Date("2099-01-08T16:00:00Z"),
+        },
+      ],
+    });
+    render(<OrganizationSettingsPage />);
+    const section = await screen.findByTestId("my-invitations-section");
+    expect(within(section).getByText("Open until Wed, Jan 7")).toBeDefined();
+  });
+
   it("lets an invitee accept from their list, and takes them into the organization", async () => {
     let acceptedId = "";
     mockPersonalOrg({ myInvitations: [PENDING_INVITATION_FROM_OTHER_ORG] });
