@@ -21,11 +21,11 @@ export function describeRoutine({
   orgName,
   readerTimezone,
 }: Args) {
-  const { enabled, stopped_by } = routine;
+  const { enabled, stopped_by, ran_at } = routine;
   const isStopped = enabled && Boolean(stopped_by);
   return {
     times: describeTimes(routine, readerTimezone),
-    state: isStopped ? "Not running" : enabled ? "On" : "Off",
+    state: isStopped ? "Not running" : ran_at ? "Done" : enabled ? "On" : "Off",
     isStopped,
     /** After the times, in the row. */
     note: isStopped
@@ -79,20 +79,24 @@ function sayWhyStopped(
 }
 
 interface TileArgs {
-  routines: Pick<TeamExpertRoutine, "enabled" | "stopped_by">[];
+  routines: Pick<TeamExpertRoutine, "enabled" | "stopped_by" | "ran_at">[];
   expertName: string;
   isPaused: boolean;
 }
 
-/** The Overview's figure: how many are on and would run. */
+/** The Overview's figure: how many are on and would run. One that ran its
+ *  single time is done, and neither on nor off. The line under it is the first
+ *  that applies. */
 export function describeRoutineTile({
   routines,
   expertName,
   isPaused,
 }: TileArgs) {
-  const enabled = routines.filter((routine) => routine.enabled);
+  const done = routines.filter(({ ran_at }) => ran_at).length;
+  const enabled = routines.filter(({ enabled, ran_at }) => enabled && !ran_at);
   const stopped = enabled.filter(({ stopped_by }) => stopped_by).length;
-  const off = routines.length - enabled.length;
+  const on = enabled.length - stopped;
+  const off = routines.length - enabled.length - done;
 
   function getDetail() {
     if (isPaused) return `Nothing runs while ${expertName} is paused`;
@@ -100,12 +104,15 @@ export function describeRoutineTile({
     if (stopped > 0) {
       return stopped === 1 ? "1 isn't running" : `${stopped} aren't running`;
     }
-    if (off === 0) return "All are on";
-    return off === 1 ? "1 is switched off" : `${off} are switched off`;
+    if (off > 0) {
+      return off === 1 ? "1 is switched off" : `${off} are switched off`;
+    }
+    if (done > 0) return done === 1 ? "1 is done" : `${done} are done`;
+    return "All are on";
   }
 
   return {
-    value: `${enabled.length - stopped} on`,
+    value: on === 0 && routines.length > 0 ? "None on" : `${on} on`,
     detail: getDetail(),
     isWarning: stopped > 0 && !isPaused,
   };
