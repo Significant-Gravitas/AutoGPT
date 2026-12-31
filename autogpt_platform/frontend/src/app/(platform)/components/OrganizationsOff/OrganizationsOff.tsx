@@ -8,6 +8,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { ImpersonationState } from "@/lib/impersonation";
 import { useSignOutAndReturn } from "@/lib/auth/hooks/useSignOutAndReturn";
 
 import { ClosedDoor } from "../ClosedDoor/ClosedDoor";
@@ -51,26 +52,30 @@ export function OrganizationsOff({ page }: Props) {
           Go to Home
         </Button>
       }
+      // Staff acting as somebody else are signed in as themselves: their own
+      // address says nothing here, and signing out would end their session.
       foot={
-        <>
-          {user?.email ? (
-            <Text
-              variant="small"
-              tone="secondary"
-              className="min-w-0 break-words"
+        ImpersonationState.get() ? null : (
+          <>
+            {user?.email ? (
+              <Text
+                variant="small"
+                tone="secondary"
+                className="min-w-0 break-words"
+              >
+                Signed in as {user.email}.
+              </Text>
+            ) : null}
+            <Button
+              variant="link"
+              size="inline-xs"
+              loading={isSigningOut}
+              onClick={() => void signOutAndReturn()}
             >
-              Signed in as {user.email}.
-            </Text>
-          ) : null}
-          <Button
-            variant="link"
-            size="inline-xs"
-            loading={isSigningOut}
-            onClick={() => void signOutAndReturn()}
-          >
-            Not you? Sign out
-          </Button>
-        </>
+              Not you? Sign out
+            </Button>
+          </>
+        )
       }
     />
   );

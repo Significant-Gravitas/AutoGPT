@@ -16,7 +16,7 @@ interface Props {
   sentence: ReactNode;
   action: ReactNode;
   /** The small line at the end: whom the page speaks to, and a way on. */
-  foot: ReactNode;
+  foot?: ReactNode;
 }
 
 /** What stands in for a page that can't open here: why, and what to do. */
@@ -42,9 +42,11 @@ export function ClosedDoor({
         </Text>
       </div>
       {action}
-      <div className="flex w-full flex-wrap items-baseline justify-center gap-x-2 gap-y-1 border-t border-separator pt-4">
-        {foot}
-      </div>
+      {foot ? (
+        <div className="flex w-full flex-wrap items-baseline justify-center gap-x-2 gap-y-1 border-t border-separator pt-4">
+          {foot}
+        </div>
+      ) : null}
     </Block>
   );
 }

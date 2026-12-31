@@ -15,6 +15,7 @@ import { useOrganizationPlaces } from "@/components/layout/Navbar/components/Org
 import { useSwitchPlace } from "@/components/layout/Navbar/components/OrganizationSwitcher/useSwitchPlace";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { ImpersonationState } from "@/lib/impersonation";
 import type { Org } from "@/services/org-team/store";
 
 import { OwnPlaceTeams } from "../../../components/OwnPlaceTeams/OwnPlaceTeams";
@@ -62,6 +63,8 @@ interface FoundTeamProps {
 
 function FoundTeam({ team, org, within }: FoundTeamProps) {
   const { user } = useAuth();
+  // Staff acting as somebody else are signed in as themselves.
+  const email = ImpersonationState.get() ? null : user?.email;
   const { active, isInOrganization } = useOrganizationPlaces();
   const { switchToOrganization } = useSwitchPlace();
   const [isOpening, setIsOpening] = useState(false);
@@ -104,8 +107,8 @@ function FoundTeam({ team, org, within }: FoundTeamProps) {
               tone="secondary"
               className="min-w-0 break-words"
             >
-              {user?.email
-                ? `Signed in as ${user.email}, in ${place}.`
+              {email
+                ? `Signed in as ${email}, in ${place}.`
                 : `You're in ${place}.`}
             </Text>
             <Link href="/home" variant="secondary">

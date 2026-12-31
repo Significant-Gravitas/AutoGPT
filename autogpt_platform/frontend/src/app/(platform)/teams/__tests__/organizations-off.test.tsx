@@ -13,6 +13,7 @@ import {
 import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { ImpersonationState } from "@/lib/impersonation";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { server } from "@/mocks/mock-server";
 import { FeatureFlagProvider } from "@/services/feature-flags/feature-flag-provider";
@@ -162,6 +163,17 @@ describe.each(PAGES)(
         await screen.findByRole("heading", { level: 1, name: title }),
       ).toBeDefined();
       expect(screen.queryByText(NOT_LOADED)).toBeNull();
+      expect(flagReads).toBe(readsBefore + 1);
+    });
+
+    it("names nobody, and offers no sign-out, while staff act as somebody else", async () => {
+      vi.spyOn(ImpersonationState, "get").mockReturnValue("user-mei");
+      open(Page);
+
+      await screen.findByRole("heading", { level: 1, name: title });
+      expect(screen.getByRole("link", { name: "Go to Home" })).toBeDefined();
+      expect(screen.queryByText(/Signed in as|@example\.com/)).toBeNull();
+      expect(screen.queryByRole("button", { name: /Sign out/ })).toBeNull();
     });
   },
 );
