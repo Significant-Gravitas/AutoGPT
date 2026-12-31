@@ -12,7 +12,12 @@ import { ApprovalQueue } from "../ApprovalQueue/ApprovalQueue";
 import { isGateReview, toApprovalItem } from "../ApprovalQueue/helpers";
 import { useCopilotPendingReviews } from "./useCopilotPendingReviews";
 
-type Props = { organizationId: string | null; teamId: string | null } & (
+type Props = {
+  organizationId: string | null;
+  teamId: string | null;
+  // The chat's message box says already that the plan has stopped.
+  hasPlanLine?: boolean;
+} & (
   | { runs: RunReviewTarget[] }
   | {
       chatSessionId: string;
@@ -31,6 +36,7 @@ type Props = { organizationId: string | null; teamId: string | null } & (
  */
 export function CopilotPendingReviews(props: Props) {
   const { onSend, onBackendTurn } = useCopilotChatActions();
+  const { hasPlanLine = false } = props;
   const runs = "runs" in props ? props.runs : null;
   const expertName = "expertName" in props ? props.expertName : null;
   const expert = ("expert" in props ? props.expert : null) ?? null;
@@ -109,6 +115,7 @@ export function CopilotPendingReviews(props: Props) {
         reviews={heldReviews}
         answered={answeredReviews}
         expertName={expertName}
+        hasPlanLine={hasPlanLine}
         expert={
           expert
             ? {
@@ -126,6 +133,7 @@ export function CopilotPendingReviews(props: Props) {
         <PendingReviewsList
           reviews={otherReviews}
           onReviewComplete={handleReviewComplete}
+          hasPlanLine={hasPlanLine}
         />
       )}
     </div>

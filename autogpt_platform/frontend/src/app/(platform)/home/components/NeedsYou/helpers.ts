@@ -6,6 +6,7 @@ import {
   isHeldRead,
 } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
+import type { StoppedOrg } from "@/services/org-team/useOrgsWork";
 import type { AttentionListRow } from "./useHeldReview";
 
 // A passage this short is shown whole on the row, so it can be released from there.
@@ -71,4 +72,32 @@ export function reviewTally(rows: AttentionListRow[]) {
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   return [...counts].map(([label, n]) => `${n} ${label}`).join(" · ");
+}
+
+// The organization whose plan an item's answer needs, null for one that only
+// opens something: reading never stops.
+export function planOwnerOf({ kind, review, team_expert }: HomeAttentionItem) {
+  if (team_expert) return team_expert.organization_id;
+  return kind === "approval" ? (review?.organization_id ?? null) : null;
+}
+
+// What can be answered first, then what waits for a plan, by organization, each
+// in the order it came. An answer already given waits for nothing.
+export function splitByPlan(
+  rows: AttentionListRow[],
+  stoppedOrgs: StoppedOrg[],
+) {
+  function waitsFor({ item, receipt }: AttentionListRow) {
+    const owner = receipt ? null : planOwnerOf(item);
+    return stoppedOrgs.find((org) => org.organizationID === owner);
+  }
+  return {
+    working: rows.filter((row) => !waitsFor(row)),
+    waiting: stoppedOrgs
+      .map((org) => ({
+        ...org,
+        rows: rows.filter((row) => waitsFor(row) === org),
+      }))
+      .filter((org) => org.rows.length > 0),
+  };
 }

@@ -168,6 +168,7 @@ export function SelectedRunView({
                           <PendingReviewsList
                             reviews={pendingReviews}
                             onReviewComplete={refetchReviews}
+                            hasPlanLine
                             emptyMessage="No pending reviews for this execution"
                           />
                         ) : (

@@ -1,6 +1,7 @@
 import { useAttentionDecisions } from "@/app/(platform)/home/components/NeedsYou/useAttentionDecisions";
 import { useHeldReview } from "@/app/(platform)/home/components/NeedsYou/useHeldReview";
 import { useReviewCarousel } from "@/app/(platform)/home/components/NeedsYou/useReviewCarousel";
+import { useRowsByPlan } from "@/app/(platform)/home/components/NeedsYou/useRowsByPlan";
 import { useGetHomeDashboard } from "@/app/api/__generated__/endpoints/home/home";
 import { okData } from "@/app/api/helpers";
 
@@ -22,10 +23,12 @@ export function useExpertNeedsYou({ expertId }: Args) {
   });
   const items = dashboardQuery.data ?? EMPTY;
   const held = useHeldReview({ items });
-  const carousel = useReviewCarousel({ rows: held.rows, held });
+  const { split, ordered } = useRowsByPlan(held.rows);
+  const carousel = useReviewCarousel({ rows: ordered, held });
 
   return {
-    rows: held.rows,
+    ...split(held.rows),
+    isEmpty: held.rows.length === 0,
     pendingCount: held.pendingCount,
     pendingIDs,
     decide,

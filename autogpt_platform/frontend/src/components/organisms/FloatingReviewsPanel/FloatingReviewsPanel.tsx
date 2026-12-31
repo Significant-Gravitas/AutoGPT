@@ -182,6 +182,7 @@ export function FloatingReviewsPanel({
                 reviews={pendingReviews}
                 onReviewComplete={handleReviewComplete}
                 emptyMessage="No pending reviews"
+                hasPlanLine
               />
             )}
           </div>

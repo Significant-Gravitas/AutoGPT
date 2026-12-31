@@ -18,13 +18,19 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { AttentionCard } from "@/components/organisms/AttentionCard/AttentionCard";
 import { SpendApprovalCard } from "./components/SpendApprovalCard/SpendApprovalCard";
 import { spendSummary } from "./components/SpendApprovalCard/helpers";
+import { PlanNote } from "@/app/(platform)/components/PlanLine/PlanNote";
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { useExpertsLabels } from "@/services/experts/experts-label";
+import { waitsUntil } from "@/services/org-team/plan-status";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { isGateReview, waitingOnLine } from "./helpers";
 
 interface PendingReviewsListProps {
   reviews: PendingHumanReviewModel[];
   onReviewComplete?: () => void;
   emptyMessage?: string;
+  // The page, or the box of the chat, says already that the plan has stopped.
+  hasPlanLine?: boolean;
 }
 
 // An expert's spend approval (backend SPEND_REVIEW_MARKER) unlocks her week,
@@ -35,6 +41,7 @@ export function PendingReviewsList({
   reviews,
   onReviewComplete,
   emptyMessage = "No pending reviews",
+  hasPlanLine = false,
 }: PendingReviewsListProps) {
   const labels = useExpertsLabels();
   const [reviewDataMap, setReviewDataMap] = useState<Record<string, string>>(
@@ -84,6 +91,15 @@ export function PendingReviewsList({
     useProcessReviews();
   // Held for a whole group, whose runs are sent one request after another.
   const isBusy = isProcessing || pendingAction !== null;
+  // One run's reviews, or one chat's: all of one organization.
+  const { stoppedPlan, orgName, offReason } = useOrgWork(
+    reviews[0]?.organization_id ?? null,
+  );
+  // An ended plan switches every chat's box off, with a line of its own.
+  const planNote =
+    stoppedPlan && stoppedPlan.state !== "ended" && !hasPlanLine
+      ? waitsUntil(stoppedPlan, orgName)
+      : null;
 
   function handleReviewDataChange(nodeExecId: string, data: string) {
     setReviewDataMap((prev) => ({ ...prev, [nodeExecId]: data }));
@@ -270,6 +286,8 @@ export function PendingReviewsList({
             pendingAction?.nodeId === nodeId ? pendingAction.action : null
           }
           disabled={isBusy}
+          offReason={offReason}
+          planNote={planNote}
           onDecide={(approved) => processGroup(nodeId, approved)}
         />
       ))}
@@ -403,29 +421,34 @@ export function PendingReviewsList({
                         placement="footer"
                         data-slot="pending-reviews-list-actions"
                       >
-                        <Button
-                          onClick={() => processGroup(nodeId, true)}
-                          disabled={isBusy}
-                          variant="primary"
-                          className="flex min-w-20"
-                          loading={groupAction === "approve"}
-                        >
-                          {reviewCount === 1
-                            ? "Approve"
-                            : `Approve ${reviewCount} reviews`}
-                        </Button>
-                        <Button
-                          onClick={() => processGroup(nodeId, false)}
-                          disabled={isBusy}
-                          variant="destructive"
-                          className="flex min-w-20"
-                          loading={groupAction === "reject"}
-                        >
-                          {reviewCount === 1
-                            ? "Reject"
-                            : `Reject ${reviewCount} reviews`}
-                        </Button>
+                        <ReadOnlyReasonTooltip reason={offReason}>
+                          <Button
+                            onClick={() => processGroup(nodeId, true)}
+                            disabled={isBusy || offReason !== null}
+                            variant="primary"
+                            className="flex min-w-20"
+                            loading={groupAction === "approve"}
+                          >
+                            {reviewCount === 1
+                              ? "Approve"
+                              : `Approve ${reviewCount} reviews`}
+                          </Button>
+                        </ReadOnlyReasonTooltip>
+                        <ReadOnlyReasonTooltip reason={offReason}>
+                          <Button
+                            onClick={() => processGroup(nodeId, false)}
+                            disabled={isBusy || offReason !== null}
+                            variant="destructive"
+                            className="flex min-w-20"
+                            loading={groupAction === "reject"}
+                          >
+                            {reviewCount === 1
+                              ? "Reject"
+                              : `Reject ${reviewCount} reviews`}
+                          </Button>
+                        </ReadOnlyReasonTooltip>
                       </AttentionCard.Actions>
+                      {planNote ? <PlanNote>{planNote}</PlanNote> : null}
                     </div>
                   )}
                 </div>

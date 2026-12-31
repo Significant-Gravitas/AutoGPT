@@ -1,4 +1,6 @@
 import { Button } from "@/components/atoms/Button/Button";
+import { PlanNote } from "@/app/(platform)/components/PlanLine/PlanNote";
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { Text } from "@/components/atoms/Text/Text";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { SpendRing } from "./components/SpendRing";
@@ -8,6 +10,9 @@ interface Props {
   summary: SpendSummary;
   pendingAction: "approve" | "reject" | null;
   disabled: boolean;
+  // Why neither can be pressed now; both are then off.
+  offReason: string | null;
+  planNote: string | null;
   onDecide: (approved: boolean) => void;
 }
 
@@ -15,6 +20,8 @@ export function SpendApprovalCard({
   summary,
   pendingAction,
   disabled,
+  offReason,
+  planNote,
   onDecide,
 }: Props) {
   return (
@@ -39,25 +46,30 @@ export function SpendApprovalCard({
         </Text>
       </div>
       <div className="ml-auto flex items-center gap-1">
-        <Button
-          variant="ghost"
-          size="small"
-          onClick={() => onDecide(false)}
-          disabled={disabled}
-          loading={pendingAction === "reject"}
-        >
-          Cancel
-        </Button>
-        <Button
-          variant="primary"
-          size="small"
-          onClick={() => onDecide(true)}
-          disabled={disabled}
-          loading={pendingAction === "approve"}
-        >
-          Keep going
-        </Button>
+        <ReadOnlyReasonTooltip reason={offReason}>
+          <Button
+            variant="ghost"
+            size="small"
+            onClick={() => onDecide(false)}
+            disabled={disabled || offReason !== null}
+            loading={pendingAction === "reject"}
+          >
+            Cancel
+          </Button>
+        </ReadOnlyReasonTooltip>
+        <ReadOnlyReasonTooltip reason={offReason}>
+          <Button
+            variant="primary"
+            size="small"
+            onClick={() => onDecide(true)}
+            disabled={disabled || offReason !== null}
+            loading={pendingAction === "approve"}
+          >
+            Keep going
+          </Button>
+        </ReadOnlyReasonTooltip>
       </div>
+      {planNote ? <PlanNote className="basis-full">{planNote}</PlanNote> : null}
     </div>
   );
 }

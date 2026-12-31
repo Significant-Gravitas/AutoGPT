@@ -1,0 +1,214 @@
+import { act } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  servePlan,
+  STOPPED,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import {
+  getGetV2GetAnsweredReviewsWaitingToRunForChatSessionMockHandler,
+  getGetV2GetPendingReviewsForChatSessionMockHandler,
+} from "@/app/api/__generated__/endpoints/executions/executions.msw";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
+import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
+import { PendingReviewsList } from "@/components/organisms/PendingReviewsList/PendingReviewsList";
+import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import { CHAT_SESSION, folder } from "../../ApprovalQueue/__tests__/fixtures";
+import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
+import { CopilotPendingReviews } from "../CopilotPendingReviews";
+
+// What waits for an answer in a chat, or on a workflow's run, while Acme's plan
+// has stopped: the server refuses every answer, a rejection too.
+
+beforeEach(() => {
+  useOrgTeamStore.setState({
+    activeOrgID: ACME.id,
+    orgs: [PERSONAL, ACME],
+    isLoaded: true,
+  });
+});
+
+afterEach(() => {
+  useOrgTeamStore.setState(useOrgTeamStore.getInitialState());
+});
+
+const NOTES: Partial<Record<OrgPlanResponse["state"], string>> = {
+  none: "This waits until Acme has a plan.",
+  canceled: "This waits until Acme has a plan again.",
+};
+
+function card(id: string, name: string): PendingHumanReviewModel {
+  return { ...folder(id, name), organization_id: ACME.id };
+}
+
+// A review a workflow's run waits for.
+function step(
+  overrides: Partial<PendingHumanReviewModel> = {},
+): PendingHumanReviewModel {
+  return {
+    node_exec_id: "ne-1",
+    node_id: "n-1",
+    user_id: "u-1",
+    graph_exec_id: "run-1",
+    payload: { to: "x@y.com" },
+    action: "Send Email",
+    editable: false,
+    status: "WAITING",
+    created_at: new Date(),
+    organization_id: ACME.id,
+    ...overrides,
+  };
+}
+
+const SPEND = step({
+  node_exec_id: "expert-spend:e-1:run-1",
+  node_id: "expert-spend:e-1",
+  payload: {
+    expert: "Maria",
+    spent_credits: 300,
+    threshold_credits: 250,
+    window: "week",
+  },
+});
+
+interface ChatArgs {
+  waiting: PendingHumanReviewModel[];
+  answered?: PendingHumanReviewModel[];
+  hasPlanLine?: boolean;
+}
+
+function openChat({ waiting, answered = [], hasPlanLine }: ChatArgs) {
+  server.use(
+    getGetV2GetPendingReviewsForChatSessionMockHandler(waiting),
+    getGetV2GetAnsweredReviewsWaitingToRunForChatSessionMockHandler(answered),
+  );
+  render(
+    <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
+      <CopilotPendingReviews
+        organizationId={ACME.id}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+        hasPlanLine={hasPlanLine}
+      />
+    </CopilotChatActionsProvider>,
+  );
+}
+
+function isOff(name: string) {
+  return screen.getByRole("button", { name }).hasAttribute("disabled");
+}
+
+async function reasonOn(name: string) {
+  const frame = screen.getByRole("button", { name }).closest("[tabindex]");
+  act(() => (frame as HTMLElement).focus());
+  return (await screen.findByRole("tooltip")).textContent;
+}
+
+describe("a chat's cards while the plan has stopped", () => {
+  test.each(STOPPED)(
+    "can't be answered while it is %s, and stay readable",
+    async (state, reason) => {
+      servePlan(state);
+      openChat({ waiting: [card("a", "Alpha")] });
+
+      await screen.findByRole("heading", { name: /Alpha/ });
+      await waitFor(() => expect(isOff("Approve")).toBe(true));
+      expect(isOff("Reject")).toBe(true);
+      expect(await reasonOn("Approve")).toBe(reason);
+      // An ended plan has its line on the message box.
+      expect(screen.queryByText(/^This waits/)?.textContent ?? null).toBe(
+        NOTES[state] ?? null,
+      );
+    },
+  );
+
+  test("say nothing under their buttons where the message box says it", async () => {
+    servePlan("none");
+    openChat({ waiting: [card("a", "Alpha")], hasPlanLine: true });
+    await screen.findByRole("heading", { name: /Alpha/ });
+    await waitFor(() => expect(isOff("Approve")).toBe(true));
+    expect(screen.queryByText(/^This waits/)).toBeNull();
+  });
+
+  test("can't be left with Close and continue either", async () => {
+    servePlan("canceled");
+    openChat({
+      waiting: [card("b", "Beta")],
+      answered: [{ ...card("a", "Alpha"), status: "APPROVED" }],
+    });
+    await screen.findByRole("button", { name: "Close and continue" });
+    await waitFor(() => expect(isOff("Close and continue")).toBe(true));
+    // Under the card's buttons, and under the box's.
+    expect(screen.getAllByText(NOTES.canceled!)).toHaveLength(2);
+  });
+
+  test("fold to one line each, with one note for all of them", async () => {
+    servePlan("none");
+    openChat({
+      waiting: ["Alpha", "Beta", "Gamma", "Delta"].map((name) =>
+        card(name, name),
+      ),
+    });
+    await screen.findByText(NOTES.none!);
+    const buttons = screen
+      .getAllByRole("button", { name: /^(Approve|Reject)/ })
+      .filter((button) => !button.hasAttribute("disabled"));
+    expect(buttons).toEqual([]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Review all" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText(NOTES.none!)).toBeDefined();
+    expect(
+      dialog.getByRole("button", { name: "Reject" }).hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
+  test("are answered as ever while the plan runs", async () => {
+    servePlan("active");
+    openChat({ waiting: [card("a", "Alpha")] });
+    await screen.findByRole("heading", { name: /Alpha/ });
+    expect(isOff("Approve")).toBe(false);
+    expect(isOff("Reject")).toBe(false);
+    expect(screen.queryByTestId("read-only-reason")).toBeNull();
+  });
+});
+
+describe("a workflow's review while the plan has stopped", () => {
+  test.each(STOPPED)(
+    "can't be answered while it is %s",
+    async (state, reason) => {
+      servePlan(state);
+      render(<PendingReviewsList reviews={[step()]} />);
+
+      await waitFor(() => expect(isOff("Approve")).toBe(true));
+      expect(isOff("Reject")).toBe(true);
+      expect(await reasonOn("Reject")).toBe(reason);
+      expect(screen.queryByText(/^This waits/)?.textContent ?? null).toBe(
+        NOTES[state] ?? null,
+      );
+    },
+  );
+
+  test("says nothing more on a page that has the plan's line", async () => {
+    servePlan("canceled");
+    render(<PendingReviewsList reviews={[step()]} hasPlanLine />);
+    await waitFor(() => expect(isOff("Approve")).toBe(true));
+    expect(screen.queryByText(/^This waits/)).toBeNull();
+  });
+
+  test("doesn't let an expert go on spending", async () => {
+    servePlan("none");
+    render(<PendingReviewsList reviews={[SPEND]} />);
+    expect(await screen.findByText(NOTES.none!)).toBeDefined();
+    expect(isOff("Keep going")).toBe(true);
+    expect(isOff("Cancel")).toBe(true);
+  });
+});

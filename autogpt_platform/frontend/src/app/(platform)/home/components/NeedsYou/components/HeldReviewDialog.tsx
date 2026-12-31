@@ -18,7 +18,10 @@ import {
   modeLine,
   toApprovalItem,
 } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
+import { PlanNote } from "@/app/(platform)/components/PlanLine/PlanNote";
 import { isKey } from "@/lib/keyboard";
+import { waitsUntil } from "@/services/org-team/plan-status";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { reviewTally, shortAge } from "../helpers";
 import type { useHeldReview } from "../useHeldReview";
 import type { useReviewCarousel } from "../useReviewCarousel";
@@ -37,6 +40,9 @@ interface Props {
 export function HeldReviewDialog({ carousel, held, chatLink = true }: Props) {
   const { current } = carousel;
   const approval = current ? toApprovalItem(current.item.review!) : null;
+  const { stoppedPlan, orgName, offReason } = useOrgWork(
+    current?.item.review?.organization_id ?? null,
+  );
 
   function handleKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     // The rule menu portals out of this subtree; its arrows are the menu's.
@@ -165,11 +171,17 @@ export function HeldReviewDialog({ carousel, held, chatLink = true }: Props) {
               </PaneFooter>
             ) : current && approval && !current.receipt ? (
               <PaneFooter>
+                {stoppedPlan ? (
+                  <PlanNote className="mb-3">
+                    {waitsUntil(stoppedPlan, orgName)}
+                  </PlanNote>
+                ) : null}
                 <ApprovalActions
                   key={current.item.id}
                   item={approval}
                   status={held.statusOf(current.item.id)}
                   expertName={current.item.expert?.name ?? null}
+                  offReason={offReason}
                   onApprove={(rule, scope) =>
                     carousel.decide(current.item, true, rule, scope)
                   }
@@ -221,7 +233,7 @@ function PaneFooter({ children }: { children: ReactNode }) {
   return (
     <footer
       data-testid="review-pane-footer"
-      className="flex shrink-0 justify-end border-t border-separator bg-surface px-4 py-3 [&>div]:w-full"
+      className="flex shrink-0 flex-col items-end border-t border-separator bg-surface px-4 py-3 [&>div]:w-full"
     >
       {children}
     </footer>

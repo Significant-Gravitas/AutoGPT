@@ -3,6 +3,7 @@ import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAtten
 import { useAttentionDecisions } from "./useAttentionDecisions";
 import { useHeldReview } from "./useHeldReview";
 import { useReviewCarousel } from "./useReviewCarousel";
+import { useRowsByPlan } from "./useRowsByPlan";
 
 interface Args {
   items: HomeAttentionItem[];
@@ -22,7 +23,8 @@ const FILTER_LABELS: Partial<Record<AttentionFilter, string>> = {
 export function useNeedsYou({ items }: Args) {
   const { pendingIDs, decide } = useAttentionDecisions();
   const held = useHeldReview({ items });
-  const carousel = useReviewCarousel({ rows: held.rows, held });
+  const { split, ordered } = useRowsByPlan(held.rows);
+  const carousel = useReviewCarousel({ rows: ordered, held });
   const [activeKind, setActiveKind] = useState<AttentionFilter>("all");
   const filterKinds = Array.from(new Set(items.map((item) => item.kind)));
   const selectedKind: AttentionFilter =
@@ -39,7 +41,7 @@ export function useNeedsYou({ items }: Args) {
   }
 
   return {
-    visibleRows,
+    ...split(visibleRows),
     pendingCount: held.pendingCount,
     filterOptions: (["all", ...filterKinds] as AttentionFilter[]).map(
       (value) => ({ value, label: FILTER_LABELS[value] ?? value }),

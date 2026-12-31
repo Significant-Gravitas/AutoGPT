@@ -4,6 +4,8 @@ import type { HomeExpert } from "@/app/api/__generated__/models/homeExpert";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { HeldReviewDialog } from "@/app/(platform)/home/components/NeedsYou/components/HeldReviewDialog";
 import { cn } from "@/lib/utils";
+import { waitsUntil } from "@/services/org-team/plan-status";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { ApprovalCard } from "./components/ApprovalCard/ApprovalCard";
 import { CompactApprovalLine } from "./components/CompactApprovalLine";
 import { QueueFooter } from "./components/QueueFooter";
@@ -30,6 +32,8 @@ interface Props {
   // The chat's Expert, or null in a chat with Otto.
   expertName?: string | null;
   expert?: HomeExpert | null;
+  // The chat's message box says already that the plan has stopped.
+  hasPlanLine?: boolean;
   onAnswered: (turnFollows: boolean) => void;
   onContinued?: () => void;
 }
@@ -43,11 +47,25 @@ export function ApprovalQueue({
   answered,
   expertName = null,
   expert = null,
+  hasPlanLine = false,
   onAnswered,
   onContinued,
 }: Props) {
   const queue = useApprovalQueue({ items, answered, onAnswered, onContinued });
-  const review = useChatReview({ queue, reviews, expert });
+  const { stoppedPlan, orgName, offReason } = useOrgWork(
+    items[0]?.scope.organization_id ?? null,
+  );
+  // An ended plan switches every chat's box off, with a line of its own.
+  const planNote =
+    stoppedPlan && stoppedPlan.state !== "ended" && !hasPlanLine
+      ? waitsUntil(stoppedPlan, orgName)
+      : null;
+  const review = useChatReview({
+    queue,
+    reviews,
+    expert,
+    canContinue: offReason === null,
+  });
   const { pending, receipts, leaving } = queue;
   const dialogOpen = review.carousel.open;
   if (pending.length === 0 && receipts.length === 0 && !dialogOpen) return null;
@@ -101,6 +119,7 @@ export function ApprovalQueue({
             ? {
                 label: approveAllLabel(approvable),
                 busy: anyBusy,
+                offReason,
                 onClick: () => queue.answer(approvable, true),
               }
             : null
@@ -130,6 +149,7 @@ export function ApprovalQueue({
                 item={item}
                 bare={isBare(item)}
                 status={queue.statusOf(item.reviewId)}
+                offReason={offReason}
                 onOpen={() => queue.setOpenId(item.reviewId)}
                 onApprove={() => queue.answer([item], true)}
                 onReject={() => queue.answer([item], false)}
@@ -140,6 +160,8 @@ export function ApprovalQueue({
                 status={queue.statusOf(item.reviewId)}
                 failed={queue.hasFailed(item.reviewId)}
                 expertName={expertName}
+                offReason={offReason}
+                planNote={planNote}
                 onApprove={(rule, scope) =>
                   queue.answer([item], true, rule, scope)
                 }
@@ -169,6 +191,9 @@ export function ApprovalQueue({
           }
           onContinue={queue.canContinue ? queue.continueNow : null}
           busy={anyBusy || queue.isContinuing}
+          offReason={offReason}
+          // Cards folded to one line each have no room for one of their own.
+          planNote={compact || queue.canContinue ? planNote : null}
         />
       )}
       {dialog}
