@@ -3,6 +3,7 @@ end to end through the real app: its owner and admins, until its settings let ev
 member. Every member sees and runs them, and works on a copy in a team of theirs."""
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -16,6 +17,8 @@ from backend.data import ownership
 from backend.data.auth.api_key import create_api_key
 from backend.data.db import prisma
 from backend.data.ownership import SharedAction
+from backend.executor.scheduler import GraphExecutionJobInfo
+from backend.util.clients import get_scheduler_client
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -110,6 +113,35 @@ async def test_a_member_works_on_a_copy_in_their_team(
         (OwnerType.TEAM, company.team)
     ]
     assert await prisma.agentgraph.count(where={"id": theirs.graph_id}) == 1
+
+
+async def test_every_member_schedules_one_while_only_admins_change_them(
+    api: httpx.AsyncClient, company: Company
+) -> None:
+    theirs = await _their_workflow(api, company)
+    assert (await _shown(api, company, company.member)) == "ADMINS"
+    scheduler = get_scheduler_client()
+    scheduler.add_execution_schedule = AsyncMock(side_effect=_scheduled)
+
+    async def schedules(person: Account) -> httpx.Response:
+        return await api.post(
+            f"/api/graphs/{theirs.graph_id}/schedules",
+            json={"name": "Mondays", "cron": "0 9 * * 1", "inputs": {}},
+            headers=company.at_home(person),
+        )
+
+    for name in (*OTHERS, *MANAGERS):
+        person = company.person(name)
+        made = await schedules(person)
+        assert made.status_code == 200, made.text
+        made_for = made.json()
+        assert (made_for["user_id"], made_for["organization_id"]) == (
+            person.user_id,
+            company.org_id,
+        )
+    asked = scheduler.add_execution_schedule.await_count
+    assert (await schedules(company.outsider)).status_code in (403, 404)
+    assert scheduler.add_execution_schedule.await_count == asked
 
 
 async def test_who_is_not_in_the_organization_gets_nowhere(
@@ -312,6 +344,22 @@ async def _copy_there(
         f"/api/library/agents/{workflow.library_agent_id}/fork",
         headers=company.at_home(person),
     )
+
+
+async def _scheduled(**asked: Any) -> GraphExecutionJobInfo:
+    """The scheduler's answer, once its own check, which each run repeats, lets the
+    person run the workflow."""
+    await graph_db.validate_graph_execution_permissions(
+        user_id=asked["user_id"],
+        graph_id=asked["graph_id"],
+        graph_version=asked["graph_version"],
+        organization_id=asked["organization_id"],
+        team_id_restriction=asked["team_id"],
+    )
+    of_the_job = {
+        k: v for k, v in asked.items() if k in GraphExecutionJobInfo.model_fields
+    }
+    return GraphExecutionJobInfo(id="job", next_run_time="", **of_the_job)
 
 
 async def _set(
