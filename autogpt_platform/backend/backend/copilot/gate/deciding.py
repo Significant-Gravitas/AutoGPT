@@ -166,7 +166,7 @@ async def tuned_judgement(
             today=await day_for(user_id, subject),
         )
     except Exception:
-        logger.warning(f"The tuned judge could not be shown {tool_name}", exc_info=True)
+        logger.exception(f"The tuned judge could not be shown {tool_name}")
         return _not_shown(files)
     return await _answer(session.session_id, review_id, call, files)
 
@@ -248,7 +248,7 @@ async def _in_time(call: ArmCall, deadline_s: float) -> Judged:
         answer = Judged(verdict=ArmVerdict(verdict="error", reason_code="timeout"))
     except Exception:
         # A fault of ours, which says nothing of how long an answer takes (``_pace``).
-        logger.warning(f"The tuned judge failed on {call.tool_name}", exc_info=True)
+        logger.exception(f"The tuned judge failed on {call.tool_name}")
         return Judged(verdict=ArmVerdict(verdict="error", reason_code="judge_failed"))
     _pace.note(answer.verdict, deadline_s)
     return answer

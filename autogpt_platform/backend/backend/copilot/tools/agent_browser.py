@@ -881,14 +881,17 @@ def _act(args: dict[str, Any]) -> Act:
     )
 
 
-def _lacks_something(act: Act) -> bool:
-    """It names nothing to act on, or not what to type there: the tool says so, and does
-    nothing."""
-    if act.verb in _TARGET_VALUE_ACTIONS:
-        return not act.target or not act.text
-    if act.verb == "press":
-        return not act.text
-    return act.verb in _TARGET_ONLY_ACTIONS and not act.target
+def _lacks(act: Act) -> tuple[str, str] | None:
+    """What it needs and doesn't have, for the assistant, and the code for that. The gate
+    lets such a call pass with no card, as the tool goes by this too and does nothing.
+    """
+    if act.verb == "press" and not act.text:
+        return "'press' requires a 'value' (key name, e.g. 'Enter').", "missing_value"
+    if act.verb in _TARGET_ONLY_ACTIONS and not act.target:
+        return f"'{act.verb}' requires a 'target' element.", "missing_target"
+    if act.verb in _TARGET_VALUE_ACTIONS and not (act.target and act.text):
+        return f"'{act.verb}' requires both 'target' and 'value'.", "missing_params"
+    return None
 
 
 class BrowserActTool(BaseTool):
@@ -975,7 +978,7 @@ class BrowserActTool(BaseTool):
     ) -> Subject | None:
         """The page, and what it calls the thing that this clicks or types into."""
         act = _act(args)
-        if presses_keys(act) or _lacks_something(act):
+        if presses_keys(act) or _lacks(act):
             return NO_OP  # refused as it runs, with what to do instead
         page = await seen_page.last(seen_page.chat_key(session.session_id))
         return browser_subject(self.name, [act], page)
@@ -1028,6 +1031,11 @@ class BrowserActTool(BaseTool):
                 error="type_presses_keys",
                 session_id=session_name,
             ).from_outside()
+        if lacking := _lacks(act):
+            message, error = lacking
+            return ErrorResponse(
+                message=message, error=error, session_id=session_name
+            ).from_outside()
 
         # Build the agent-browser command args
         if action in _NO_TARGET_ACTIONS:
@@ -1037,30 +1045,12 @@ class BrowserActTool(BaseTool):
             cmd_args = ["scroll", direction]
 
         elif action == "press":
-            if not value:
-                return ErrorResponse(
-                    message="'press' requires a 'value' (key name, e.g. 'Enter').",
-                    error="missing_value",
-                    session_id=session_name,
-                ).from_outside()
             cmd_args = ["press", value]
 
         elif action in _TARGET_ONLY_ACTIONS:
-            if not target:
-                return ErrorResponse(
-                    message=f"'{action}' requires a 'target' element.",
-                    error="missing_target",
-                    session_id=session_name,
-                ).from_outside()
             cmd_args = [action, target]
 
         elif action in _TARGET_VALUE_ACTIONS:
-            if not target or not value:
-                return ErrorResponse(
-                    message=f"'{action}' requires both 'target' and 'value'.",
-                    error="missing_params",
-                    session_id=session_name,
-                ).from_outside()
             cmd_args = [action, target, value]
 
         elif action in _WAIT_ACTIONS:

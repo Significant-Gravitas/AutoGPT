@@ -17,6 +17,7 @@ from backend.copilot.stopped_call import Stopped
 from .executed_files import RunFiles
 from .file_finder import MAX_SHOWN, shortened
 from .outward_count import MOST_RUNS, MOST_USES
+from .told import plain
 
 # Why a card asks.
 Asks = Literal[
@@ -233,8 +234,7 @@ def _naming(before: str, names: list[str], after: str) -> str:
     stand in quotation marks, which they cannot end: anyone can have written them."""
     room = _LINE_CHARS - len(before) - len(after)
     each = max(_NAME_CHARS, room // len(names) - len("“…”, "))
-    plain = (_plain(name.translate(_PLAIN_QUOTES)) for name in names)
-    ends = [f"“{end_of_path(name, each)}”" for name in plain]
+    ends = [f"“{end_of_path(_plain(plain(name)), each)}”" for name in names]
     lines = (
         f"{before}{', '.join(shortened(ends, most))}{after}"
         for most in range(MAX_SHOWN, 0, -1)

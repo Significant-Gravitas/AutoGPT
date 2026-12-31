@@ -202,9 +202,9 @@ async def test_a_button_nobody_can_name_is_asked_about(target):
     [
         # As the desktop's browser calls it.
         ("click", {"ref": "@e1"}, "'click' requires a 'target' element."),
-        ("hover", {"target": " "}, "'hover' requires a 'target' element."),
+        ("check", {"target": " "}, "'check' requires a 'target' element."),
         ("fill", {"value": "Ana"}, "'fill' requires both 'target' and 'value'."),
-        ("type", {"target": "@e2"}, "'type' requires both 'target' and 'value'."),
+        ("select", {"target": "@e2"}, "'select' requires both 'target' and 'value'."),
         ("press", {"target": "@e2"}, "'press' requires a 'value'"),
     ],
 )
