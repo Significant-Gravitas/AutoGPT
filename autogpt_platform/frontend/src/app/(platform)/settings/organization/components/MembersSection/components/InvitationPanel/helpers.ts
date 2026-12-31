@@ -105,6 +105,24 @@ export function canSendAgain(
   return !isExpired(invitation) || canTakeInvitations(plan);
 }
 
+interface WhoManagesArgs {
+  invitation: InvitationResponse;
+  ownerName: string;
+  whoInvites: string;
+}
+
+// For somebody who may only read it. One that gives a role is the owner's.
+export function whoManagesLine({
+  invitation,
+  ownerName,
+  whoInvites,
+}: WhoManagesArgs) {
+  const orTakeBack = isExpired(invitation) ? "" : " or take it back";
+  return flagsToRole(invitation) === "member"
+    ? `${whoInvites} can send it again${orTakeBack}.`
+    : `Only ${ownerName} can send this again${orTakeBack}, because it gives a role.`;
+}
+
 export function sendAgainLine(
   invitation: InvitationResponse,
   plan: OrgPlanResponse | undefined,
