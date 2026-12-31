@@ -10,6 +10,7 @@ from backend.copilot import offers, provider_tiers, transports
 from backend.copilot.offers import (
     ADVANCED_TIER_LOCK_REASON,
     OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON,
+    OWN_CONNECTION_ADVANCED_TIER_LOCK_REASONS,
     TEAM_ADVANCED_TIER_LOCK_REASON,
     EntitlementUnavailable,
     advanced_tier_entitled,
@@ -788,10 +789,14 @@ async def test_advanced_on_an_xai_key_follows_the_persons_own_plan(
     mocker: pytest_mock.MockerFixture, advanced_allowed: AsyncMock
 ) -> None:
     advanced_allowed.return_value = OWN_PLAN_LACKS_IT
+    # In a team, where the reason says this connection goes by their own plan.
+    mocker.patch.object(
+        offers, "org_whose_plan_decides", new=AsyncMock(return_value=object())
+    )
     _mock_transports(mocker, [_transport("xai", "cred-xai", "Grok")])
 
-    (grok,) = await get_connection_offers(USER_ID, None)
+    (grok,) = await get_connection_offers(USER_ID, "org-1")
     advanced = next(t for t in grok.tiers if t.tier == "advanced")
 
     assert not advanced.selectable
-    assert "ChatGPT" not in (advanced.lock_reason or "")
+    assert advanced.lock_reason == OWN_CONNECTION_ADVANCED_TIER_LOCK_REASONS["xai"]

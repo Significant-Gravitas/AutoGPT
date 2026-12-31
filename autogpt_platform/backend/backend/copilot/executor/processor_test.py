@@ -3523,7 +3523,9 @@ def _xai_session() -> ChatSession:
     return session
 
 
-async def _run_xai_turn(credentials) -> tuple[MagicMock, MagicMock]:
+async def _run_xai_turn(
+    credentials, *, reads_key: bool = True
+) -> tuple[MagicMock, MagicMock]:
     """Run one xAI turn; returns the two engines."""
     manager = MagicMock()
     manager.get = AsyncMock(return_value=credentials)
@@ -3568,7 +3570,8 @@ async def _run_xai_turn(credentials) -> tuple[MagicMock, MagicMock]:
             _xai_entry(), threading.Event(), MagicMock(), _make_log()
         )
 
-    manager.get.assert_awaited_once_with("user-1", "cred-xai")
+    if reads_key:
+        manager.get.assert_awaited_once_with("user-1", "cred-xai")
     # A lease would hold up every other chat and run on the same key.
     manager.acquire_lease.assert_not_called()
     return baseline_stream, sdk_stream
@@ -3593,4 +3596,22 @@ async def test_xai_route_leaves_a_deleted_key_to_the_engine_to_report():
     baseline_stream, sdk_stream = await _run_xai_turn(None)
 
     assert baseline_stream.call_args.kwargs["xai_credentials"] is None
+    sdk_stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_test_mode_turn_on_an_xai_chat_calls_no_model():
+    with (
+        patch(
+            "backend.copilot.executor.processor.ChatConfig",
+            return_value=MagicMock(test_mode=True),
+        ),
+        patch(
+            "backend.copilot.executor.processor.stream_chat_completion_dummy"
+        ) as dummy,
+    ):
+        baseline_stream, sdk_stream = await _run_xai_turn(None, reads_key=False)
+
+    dummy.assert_called_once()
+    baseline_stream.assert_not_called()
     sdk_stream.assert_not_called()

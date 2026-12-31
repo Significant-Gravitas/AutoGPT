@@ -674,6 +674,12 @@ class _BaselineStreamState:
     # Set on a turn on the user's own xAI key: every request of the turn goes
     # through it, never through the deployment's client.
     xai: AsyncOpenAI | None = None
+
+    @property
+    def baseline_provider(self):
+        """The API this turn's requests actually go to."""
+        return "xai" if self.xai else config.baseline_provider
+
     # Whose turn this is and in which chat, sent on OpenRouter requests so
     # Broadcast attributes each generation (see ``llm_attribution``).
     user_id: str | None = None
@@ -1146,7 +1152,7 @@ async def _baseline_llm_caller(
         # to an OpenRouter endpoint in subscription mode with OR creds present,
         # where ``transport.name`` is ``"subscription"`` but the baseline client
         # still routes to OpenRouter.
-        baseline_provider = "xai" if state.xai else config.baseline_provider
+        baseline_provider = state.baseline_provider
         is_openrouter_transport = baseline_provider == "openrouter"
         extra_body: dict[str, Any] = {}
         if baseline_provider in ("local", "xai"):
@@ -2593,7 +2599,9 @@ async def stream_chat_completion_baseline(
             transcript_download, session.messages, session_id=session.session_id
         )
         # Its own client: setup can end the turn before the reply's cleanup.
-        async with xai_client(xai_key) if xai_key else nullcontext() as summarizer:
+        async with (
+            xai_client(xai_key, session_id) if xai_key else nullcontext()
+        ) as summarizer:
             messages_for_context = await _compress_session_messages(
                 prior_context + without_stored_first_turn_memory(session.messages[-1:]),
                 model=active_model,
@@ -3149,7 +3157,7 @@ async def stream_chat_completion_baseline(
         model=active_model,
         routing_source=routing_source,
         # Opens no connection until the reply, whose cleanup closes it.
-        xai=xai_client(xai_key) if xai_key else None,
+        xai=xai_client(xai_key, session_id) if xai_key else None,
         llm_auth_provider=(
             session.metadata.llm_auth_provider if session is not None else None
         ),
@@ -3704,7 +3712,7 @@ async def stream_chat_completion_baseline(
         # ``persist_and_record_usage`` charges nothing when cost is None).
         # Skip fallback when an error occurred and no output was produced —
         # charging rate-limit tokens for completely failed requests is unfair.
-        baseline_provider = "xai" if state.xai else config.baseline_provider
+        baseline_provider = state.baseline_provider
         if (
             baseline_provider != "anthropic"
             and state.turn_prompt_tokens == 0
@@ -3733,7 +3741,10 @@ async def stream_chat_completion_baseline(
         )
         # Before the writes below, any of which can fail.
         if state.xai:
-            await state.xai.close()
+            try:
+                await state.xai.close()
+            except Exception as close_err:
+                logger.warning("[Baseline] Failed to close the client: %s", close_err)
         await persist_and_record_usage(
             session=session,
             user_id=user_id,

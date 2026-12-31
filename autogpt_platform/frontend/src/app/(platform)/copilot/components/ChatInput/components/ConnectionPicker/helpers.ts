@@ -132,6 +132,18 @@ export function tierSummary(offer: AIConnectionOffer): string {
  * Drives the "Connected" badge: a deployment route is not something anyone
  * connected, so badging it would be meaningless.
  */
+/** Grok can't reach the user's computer, so a chat there can't start on it. */
+export function lockedForLocalPC(offer: AIConnectionOffer): AIConnectionOffer {
+  if (offer.auth_provider !== "xai") return offer;
+  return {
+    ...offer,
+    selectable: false,
+    lock_reason:
+      "Grok can't run on your computer. Start a Cloud chat to use it.",
+    unlock_href: null,
+  };
+}
+
 export function isLinkedAccount(offer: AIConnectionOffer): boolean {
   return offer.auth_method !== "deployment" && Boolean(offer.credential_id);
 }

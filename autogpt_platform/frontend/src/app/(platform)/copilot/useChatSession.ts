@@ -117,7 +117,11 @@ function createSessionData(
   // in Settings stopped taking effect: the server skips its own default
   // whenever the client names one. `copilotLlmAuth` is null until the
   // user actually picks, and null means "use whatever the server says".
-  if (copilotLlmAuth !== null) {
+  // A pick of Grok can't follow a chat to the user's computer, where the
+  // picker locks it: the server chooses the connection instead.
+  const cannotFollow =
+    executionTarget?.kind === "local" && resolvedLLMAuth.authProvider === "xai";
+  if (copilotLlmAuth !== null && !cannotFollow) {
     sessionData.llm_auth_provider = resolvedLLMAuth.authProvider;
     if (resolvedLLMAuth.authProvider !== "platform") {
       sessionData.llm_credential_id = resolvedLLMAuth.credentialId;

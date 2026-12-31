@@ -6,6 +6,7 @@ model the platform pays for.
 """
 
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator, Iterator
 from unittest.mock import AsyncMock, MagicMock
 
@@ -142,7 +143,11 @@ async def test_the_turn_goes_to_xai_on_the_users_key(
 
     assert not [e for e in events if isinstance(e, StreamError)]
     # One for the history summary and one for the reply, both on this key.
-    assert [c.args for c in turn_io["xai_client"].call_args_list] == [(key,), (key,)]
+    session_id = turn_io["usage"].await_args.kwargs["session"].session_id
+    assert [c.args for c in turn_io["xai_client"].call_args_list] == [
+        (key, session_id),
+        (key, session_id),
+    ]
     turn_io["xai_client"].return_value.__aexit__.assert_awaited_once()
     turn_io["platform_client"].assert_not_called()
     sent = turn_io["call"].await_args.kwargs
@@ -267,3 +272,41 @@ def test_the_wait_xai_asks_for_is_passed_on(seconds: str, said: str) -> None:
 
     assert f"Try again in about {said}." in message
     assert message.endswith("xAI said: “Too many requests”")
+
+
+@pytest.mark.asyncio
+async def test_a_chats_requests_carry_its_id_so_xai_can_cache_its_prompt(
+    turn_io: dict[str, MagicMock],
+) -> None:
+    await _run_turn(xai_credentials=_key())
+
+    session_id = turn_io["usage"].await_args.kwargs["session"].session_id
+    turn_io["xai_client"].assert_called_with(_key(), session_id)
+
+
+@pytest.mark.asyncio
+async def test_usage_is_still_logged_when_the_client_will_not_close(
+    turn_io: dict[str, MagicMock],
+) -> None:
+    turn_io["xai_client"].return_value.close.side_effect = RuntimeError("closing")
+
+    await _run_turn(xai_credentials=_key())
+
+    turn_io["usage"].assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_history_is_compacted_below_xais_long_context_price(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    compress = mocker.patch.object(
+        service, "compress_context", AsyncMock(side_effect=ValueError("stop here"))
+    )
+    messages = [ChatMessage(role="user", content=str(i)) for i in range(3)]
+
+    with contextlib.suppress(ValueError):
+        await service._compress_session_messages(messages, "grok-4.3", MagicMock())
+
+    assert compress.await_args_list[0].kwargs["target_tokens"] == (
+        service.compaction_target_for_window(180_000)
+    )

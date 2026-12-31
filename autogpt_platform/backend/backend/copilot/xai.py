@@ -100,8 +100,11 @@ def _xai_said(exc: PermissionDeniedError | RateLimitError) -> str | None:
     return f"xAI said: “{body.strip()[:500]}”"
 
 
-def xai_client(credentials: APIKeyCredentials) -> AsyncOpenAI:
+def xai_client(credentials: APIKeyCredentials, session_id: str) -> AsyncOpenAI:
     """A client for one turn on the user's key. The turn closes it."""
     return AsyncOpenAI(
-        api_key=credentials.api_key.get_secret_value(), base_url=XAI_BASE_URL
+        api_key=credentials.api_key.get_secret_value(),
+        base_url=XAI_BASE_URL,
+        # Routes a chat's requests to one server, where its prompt is cached.
+        default_headers={"x-grok-conv-id": session_id},
     )

@@ -1279,6 +1279,13 @@ class CoPilotProcessor:
                 stream_fn = cast(Callable, stream_chat_completion_microsoft_365)
                 engine = "microsoft_365_copilot"
                 log.info("Using Microsoft 365 Copilot Chat API transport")
+            elif entry.llm_auth_provider == "xai" and (
+                config.test_mode or load_test is not None
+            ):
+                # A test or load-test turn reaches no real model.
+                stream_fn = stream_chat_completion_dummy
+                engine = "dummy"
+                log.info("Using DUMMY service: test turn on an xAI chat")
             elif entry.llm_auth_provider == "xai":
                 if entry.user_id is None:
                     raise RuntimeError("xai_user_required")
@@ -1389,7 +1396,7 @@ class CoPilotProcessor:
             set_turn_span(entry.turn_id)
             set_turn_credential_pins(entry.credential_pins)
             turn.engine_started(engine)
-            # The engines differ in which lease they read, if any.
+            # The engines take different keyword arguments, so no one type fits.
             raw_stream = cast(Callable, stream_fn)(
                 session_id=entry.session_id,
                 message=entry.message or None,

@@ -436,7 +436,7 @@ def _limitations(transport: ChatTransportResponse) -> list[str]:
     limitations: list[str] = []
     if transport.auth_provider in {"codex", "microsoft_365_copilot", "xai"}:
         # Stated because it is a real edge a user can hit, not a policy note:
-        # the builder panel rejects a codex route outright.
+        # the builder panel accepts only the platform route.
         limitations.append("The workflow builder's chat panel always runs on AutoGPT.")
     if transport.auth_provider == "microsoft_365_copilot":
         limitations.extend(

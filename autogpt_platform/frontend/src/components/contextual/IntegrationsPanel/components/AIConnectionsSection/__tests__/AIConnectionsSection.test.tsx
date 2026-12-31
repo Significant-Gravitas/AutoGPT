@@ -643,7 +643,7 @@ describe("AIConnectionsSection", () => {
 
     expect(await screen.findByText("GitHub Copilot")).toBeDefined();
     expect(screen.getAllByText("Coming soon")).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: /GitHub Copilot/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "GitHub Copilot" })).toBeNull();
   });
 
   it("names the models each connection runs", async () => {
@@ -702,7 +702,7 @@ describe("AIConnectionsSection with Grok", () => {
 
     render(<AIConnectionsSection />);
 
-    expect(await screen.findByRole("button", { name: /Grok/ })).toBeDefined();
+    expect(await screen.findByRole("button", { name: "Grok" })).toBeDefined();
   });
 
   it("drops the connect box once a key is linked", async () => {
@@ -722,6 +722,82 @@ describe("AIConnectionsSection with Grok", () => {
     render(<AIConnectionsSection />);
 
     expect(await screen.findByText("Grok")).toBeDefined();
-    expect(screen.queryByRole("button", { name: /Grok/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Grok" })).toBeNull();
+  });
+});
+
+describe("AIConnectionsSection managing a Grok key", () => {
+  const grok = {
+    ...chatgpt(false, "cred-x"),
+    offer_id: "xai:cred-x",
+    auth_provider: "xai",
+    provider_family: "xai",
+    display_name: "Grok",
+    auth_method: "api_key",
+    backed_by_label: "Your xAI API key",
+  } as AIConnectionOffer;
+
+  it("disconnects the xAI key, not a ChatGPT sign-in", async () => {
+    mockTransports(
+      [platform(true), grok],
+      [{ id: "cred-x", provider: "xai", title: "Work key" }],
+    );
+    const removed: string[] = [];
+    server.use(
+      http.delete("*/api/integrations/:provider/credentials/:id", (info) => {
+        removed.push(`${info.params.provider}/${info.params.id}`);
+        return HttpResponse.json({ deleted: true, revoked: null });
+      }),
+    );
+
+    render(<AIConnectionsSection />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Manage" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Grok" });
+    expect(within(dialog).getByText("Work key")).toBeDefined();
+    expect(within(dialog).queryByText(/ChatGPT/)).toBeNull();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Disconnect" }),
+    );
+
+    await waitFor(() => expect(removed).toEqual(["xai/cred-x"]));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("asks before disconnecting a key something still uses", async () => {
+    mockTransports([platform(true), grok]);
+    const forced: (string | null)[] = [];
+    server.use(
+      http.delete("*/api/integrations/:provider/credentials/:id", (info) => {
+        const force = new URL(info.request.url).searchParams.get("force");
+        forced.push(force);
+        return HttpResponse.json(
+          force
+            ? { deleted: true, revoked: null }
+            : {
+                deleted: false,
+                need_confirmation: true,
+                message: "A workflow still uses this key.",
+              },
+        );
+      }),
+    );
+
+    render(<AIConnectionsSection />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Manage" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Disconnect" }),
+    );
+    expect(
+      await screen.findByText("A workflow still uses this key."),
+    ).toBeDefined();
+    await userEvent.click(
+      screen.getByRole("button", { name: /Force|Delete|Remove|anyway/i }),
+    );
+
+    await waitFor(() => expect(forced).toEqual([null, "true"]));
   });
 });

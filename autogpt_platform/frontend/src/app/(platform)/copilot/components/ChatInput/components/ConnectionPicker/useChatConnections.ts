@@ -6,6 +6,7 @@ import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionSc
 import { useCopilotUIStore, type CopilotLlmModel } from "../../../../store";
 import {
   isSelectable,
+  lockedForLocalPC,
   matchesSelection,
   tierLock,
   visibleOffers,
@@ -35,10 +36,16 @@ export function useChatConnections(
   const copilotLlmAuth = useCopilotUIStore((s) => s.copilotLlmAuth);
   const chosenTier = useCopilotUIStore((s) => s.copilotLlmModel);
 
+  const isNewLocalChat = useCopilotUIStore(
+    (s) =>
+      chatAuthProvider === null && s.newChatExecutionTarget?.kind === "local",
+  );
+
   const isLoaded = query.data?.status === 200;
-  const offers = visibleOffers(
+  const served = visibleOffers(
     query.data?.status === 200 ? query.data.data.offers : undefined,
   );
+  const offers = isNewLocalChat ? served.map(lockedForLocalPC) : served;
   // Only ever consider what can actually run: a locked offer is listed to
   // explain itself, never to be landed on.
   const choosable = offers.filter(isSelectable);

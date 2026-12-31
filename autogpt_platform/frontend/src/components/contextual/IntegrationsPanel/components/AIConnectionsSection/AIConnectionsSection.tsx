@@ -22,6 +22,8 @@ import { ManageConnectionDialog } from "./ManageConnectionDialog";
 import { isSelectable, tierSummary } from "./helpers";
 import { useAIConnectionsSection } from "./useAIConnectionsSection";
 
+const MANAGEABLE_PROVIDERS = new Set(["codex", "microsoft_365_copilot", "xai"]);
+
 export function AIConnectionsSection() {
   const {
     connectChatGPT,
@@ -96,8 +98,7 @@ export function AIConnectionsSection() {
               onSelect={() => chooseDefault(connection)}
               onManage={
                 connection.credential_id &&
-                (connection.auth_provider === "codex" ||
-                  connection.auth_provider === "microsoft_365_copilot")
+                MANAGEABLE_PROVIDERS.has(connection.auth_provider)
                   ? () => setManaging(connection)
                   : undefined
               }

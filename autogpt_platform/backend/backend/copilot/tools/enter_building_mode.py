@@ -13,6 +13,7 @@ later turns.
 from typing import Any
 
 from backend.copilot import engine_switch
+from backend.copilot.config import runs_only_on_baseline
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.env import config as chat_config
 
@@ -83,10 +84,8 @@ class EnterAgentBuildingModeTool(BaseTool):
                 ),
                 session_id=session_id,
             )
-        # A chat on the user's xAI key only ever runs on the baseline engine.
-        if (
-            chat_config.transport.supports_sdk
-            and session.metadata.llm_auth_provider != "xai"
+        if chat_config.transport.supports_sdk and not runs_only_on_baseline(
+            session.metadata.llm_auth_provider
         ):
             # Baseline turn on an SDK-capable deployment: register the
             # switch — the baseline loop ends this turn at the next
