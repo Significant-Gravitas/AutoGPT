@@ -108,11 +108,14 @@ export function useTeamMembersTab({ orgID, team }: Args) {
     shown,
     hiddenCount: matching.length - shown.length,
     showAll: () => setShowsAll(true),
-    hasSearch: members.length >= SEARCH_FROM,
+    // Somebody who is searching needs the field to stop.
+    hasSearch: members.length >= SEARCH_FROM || isSearching,
     query,
     setQuery,
-    invited: (invitations ?? []).filter((invitation) =>
-      invitation.team_ids.includes(team.id),
+    invited: (invitations ?? []).filter(
+      (invitation) =>
+        invitation.team_ids.includes(team.id) &&
+        new Date(invitation.expires_at).getTime() > now,
     ),
     opened,
     isOpenedOnlyAdmin: opened?.is_admin === true && adminCount === 1,

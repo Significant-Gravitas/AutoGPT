@@ -24,7 +24,7 @@ interface Args {
 export function useAddPeople({ orgID, team, onClose }: Args) {
   const { user } = useAuth();
   const refreshTeams = useRefreshTeams(orgID);
-  const [ticked, setTicked] = useState<string[]>([]);
+  const [tickedIDs, setTicked] = useState<string[]>([]);
   const [failed, setFailed] = useState<string[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [isAdding, setIsAdding] = useState(false);
@@ -39,6 +39,10 @@ export function useAddPeople({ orgID, team, onClose }: Args) {
   // Joining is how someone adds themselves, so they are never in the list.
   const people = (everyone.data ?? []).filter(
     (person) => person.user_id !== user?.id && !inTeam.has(person.user_id),
+  );
+  // Somebody ticked may have got in another way since.
+  const ticked = tickedIDs.filter((id) =>
+    people.some((person) => person.user_id === id),
   );
 
   async function handleAdd() {

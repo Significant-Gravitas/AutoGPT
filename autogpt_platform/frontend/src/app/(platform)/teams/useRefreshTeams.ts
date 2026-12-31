@@ -10,6 +10,9 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { syncMemberTeams } from "@/services/org-team/member-teams";
 
+// The latest refresh of each organization's teams, whichever dialog began it.
+const latestRefreshes = new Map<string, number>();
+
 /** After a change to a team: the sidebar's and the pickers' teams follow, and
  *  every read of the team and of the team list starts over. */
 export function useRefreshTeams(orgID: string) {
@@ -17,12 +20,16 @@ export function useRefreshTeams(orgID: string) {
 
   return async function refreshTeams(teamID: string) {
     const listKey = getGetV2ListWorkspacesQueryKey(orgID);
+    const refresh = (latestRefreshes.get(orgID) ?? 0) + 1;
+    latestRefreshes.set(orgID, refresh);
     // Any read under way may have started before the change.
     await queryClient.cancelQueries({ queryKey: listKey });
     let isListRead = false;
     try {
       const teams = await getV2ListWorkspaces(orgID);
-      if (teams.status === 200) {
+      // Answers can arrive out of order, and only the last one asked for has
+      // every change.
+      if (teams.status === 200 && latestRefreshes.get(orgID) === refresh) {
         syncMemberTeams(orgID, teams.data);
         queryClient.setQueryData(listKey, teams);
         isListRead = true;

@@ -84,11 +84,13 @@ function PersonBody({
   const teamName = teamInSentence(team.name);
   const roles = [
     {
+      id: "member",
       isAdmin: false,
       title: "Member",
       detail: "Chats here and uses the team's workflows.",
     },
     {
+      id: "admin",
       isAdmin: true,
       title: "Team admin",
       detail:
@@ -123,7 +125,7 @@ function PersonBody({
           >
             {roles.map((role) => (
               <label
-                key={role.title}
+                key={role.id}
                 className="flex cursor-pointer items-start gap-3 py-3 has-focus-visible:ring-1 has-focus-visible:ring-focus"
               >
                 <input
@@ -132,7 +134,7 @@ function PersonBody({
                   checked={role.isAdmin === isAdmin}
                   onChange={() => setIsAdmin(role.isAdmin)}
                   aria-label={role.title}
-                  aria-describedby={`${id}-${role.title}`}
+                  aria-describedby={`${id}-${role.id}`}
                   disabled={isSaving}
                   className="sr-only"
                 />
@@ -145,7 +147,7 @@ function PersonBody({
                     as="span"
                     variant="small"
                     tone="secondary"
-                    id={`${id}-${role.title}`}
+                    id={`${id}-${role.id}`}
                   >
                     {role.detail}
                   </Text>

@@ -1,7 +1,15 @@
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { getGetV2ListSessionsMockHandler } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { getGetV1ListAllExecutionsMockHandler200 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
@@ -365,6 +373,7 @@ describe("A member's team place", () => {
         onReconnect.add(handler);
         return () => onReconnect.delete(handler);
       });
+    onTestFinished(() => listen.mockRestore());
     let status = "RUNNING";
     openTeam(DESIGN);
     server.use(
@@ -387,7 +396,6 @@ describe("A member's team place", () => {
     act(() => onReconnect.forEach((handler) => handler()));
 
     await waitFor(() => expect(screen.queryByText("Running")).toBeNull());
-    listen.mockRestore();
   });
 
   it("reads the team again when reading it fails for another reason", async () => {
