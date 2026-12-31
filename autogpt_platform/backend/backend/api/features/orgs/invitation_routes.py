@@ -738,7 +738,7 @@ async def join_from_invitation(
     return InvitationAcceptResponse(
         orgId=invitation.orgId,
         message="Invitation accepted",
-        invited_by=sender_label(sender) if sender is not None else None,
+        invited_by=sender_label(sender),
     )
 
 
@@ -874,7 +874,7 @@ async def list_pending_for_user(
     ]
 
 
-def sender_label(sender: User) -> str:
+def sender_label(sender: User | None) -> str | None:
     """Who sent an invitation, as the email and its link tell the invitee: their
-    name, or else their address."""
-    return sender.name or sender.email
+    name, or else their address. None once their account is gone."""
+    return (sender.name or sender.email) if sender else None

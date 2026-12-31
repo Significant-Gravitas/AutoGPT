@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Security
 from prisma.models import OrgInvitation
 
 from backend.api.org_rollout import org_rollout_cleanup
+from backend.api.utils.client_ip import ClientIP
 from backend.data.db import prisma
 from backend.data.proven_email import has_proven_email
 from backend.util.exceptions import NotFoundError
@@ -28,6 +29,7 @@ from .model import (
     InvitationStatus,
 )
 from .rollout import org_collaboration_enabled
+from .who_invited import InvitedAddress, WhoInvited, who_invited
 
 router = APIRouter()
 
@@ -104,7 +106,7 @@ async def get_invitation_details(
     return InvitationDetailsResponse(
         org_id=invitation.orgId,
         org_name=invitation.Org.name,
-        invited_by=sender_label(inviter) if inviter is not None else None,
+        invited_by=sender_label(inviter),
         email=invitation.email,
         email_matches=True,
         status=status,
@@ -113,6 +115,23 @@ async def get_invitation_details(
         is_billing_manager=invitation.isBillingManager,
         expires_at=invitation.expiresAt,
     )
+
+
+@router.post(
+    "/{token}/who",
+    summary="See who sent an invitation, before signing in",
+    responses={
+        404: {"description": "Nothing to open with this address, whatever the reason"},
+        429: {"description": "Too many tries for this link, or from this address"},
+        503: {"description": "Tries can't be counted now, so none are allowed"},
+    },
+)
+async def see_who_invited(
+    token: str, request: InvitedAddress, visitor_ip: ClientIP
+) -> WhoInvited:
+    """The organization and who sent the invitation, for whoever has its link and
+    knows the address it went to. No sign-in needed."""
+    return await who_invited(token, request.email, visitor_ip)
 
 
 @router.post(

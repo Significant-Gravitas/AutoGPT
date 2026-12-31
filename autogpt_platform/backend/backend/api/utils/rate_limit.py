@@ -6,7 +6,8 @@ Each (limiter, user) pair gets a Redis key with TTL equal to the window;
 counts requests within the window.
 
 Fails **open** on Redis errors: a transient Redis blip logs a warning and
-lets the request through rather than blocking all API traffic.
+lets the request through rather than blocking all API traffic. A limiter made with
+``refuses_uncounted`` fails closed instead.
 """
 
 import asyncio
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 # Every v2 request waits on these checks, so a slow Redis fails them open fast.
 REDIS_TIMEOUT_SECONDS = 0.25
+UNCOUNTED_RETRY_AFTER_SECONDS = 120
 
 
 class RateLimitState(BaseModel):
@@ -43,8 +45,18 @@ class RateLimitState(BaseModel):
 class RateLimiter:
     """Redis fixed-window rate limiter."""
 
-    def __init__(self, name: str, *, max_requests: int, window_seconds: int):
+    def __init__(
+        self,
+        name: str,
+        *,
+        max_requests: int,
+        window_seconds: int,
+        refuses_uncounted: bool = False,
+    ):
+        """*refuses_uncounted* is for a limit that is itself the protection, against
+        guessing: what can't be counted is refused (503) instead of let through."""
         self.name = name
+        self.refuses_uncounted = refuses_uncounted
         self.max_requests = max_requests
         self.window_seconds = window_seconds
 
@@ -62,9 +74,17 @@ class RateLimiter:
                 self._count(key), timeout=REDIS_TIMEOUT_SECONDS
             )
         except Exception as e:
-            # A Redis outage fails every caller open, so the subject adds nothing;
+            # A Redis outage fails every caller alike, so the subject adds nothing;
             # for the credential buckets it would also put a credential in the log.
-            logger.warning(f"Rate-limit check ({self.name}) failed open: {e}")
+            how = "closed" if self.refuses_uncounted else "open"
+            logger.warning(f"Rate-limit check ({self.name}) failed {how}: {e}")
+            if self.refuses_uncounted:
+                raise HTTPException(
+                    status_code=503,
+                    detail="This can't be checked right now. Try again in a few "
+                    "minutes.",
+                    headers={"Retry-After": str(UNCOUNTED_RETRY_AFTER_SECONDS)},
+                ) from e
             return None
 
         state = RateLimitState(
