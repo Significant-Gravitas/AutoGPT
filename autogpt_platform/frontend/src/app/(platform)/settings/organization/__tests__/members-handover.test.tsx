@@ -697,4 +697,27 @@ describe("Leaving", () => {
       );
     },
   );
+
+  it.each([
+    ["Adam", ADMIN_MEMBER, true],
+    ["Billy", BILLING_MEMBER, false],
+  ])(
+    "mentions invitations that can't be read only to a role that sends them: %s",
+    async (name, viewer, isMentioned) => {
+      serveOrg(membersViewedAs(viewer));
+      server.use(
+        http.get("*/api/orgs/:orgId/invitations", () =>
+          HttpResponse.json({ detail: "Down" }, { status: 400 }),
+        ),
+      );
+      render(<OrganizationSettingsPage />);
+      await screen.findByText("Couldn't load invitations.");
+      const dialog = await openLeave(name);
+      expect(
+        dialog.queryByText(
+          "Any invitations you sent that nobody has accepted",
+        ) !== null,
+      ).toBe(isMentioned);
+    },
+  );
 });
