@@ -26,6 +26,7 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { EXECUTION_REFETCH_THROTTLE_MS } from "@/hooks/useExecutionEvents";
 import BackendAPI from "@/lib/autogpt-server-api/client";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
@@ -270,6 +271,72 @@ describe("A member's team place", () => {
     );
 
     expect(await screen.findByText("Running")).toBeDefined();
+  });
+
+  it("follows a run of this team's workflows as it starts and finishes", async () => {
+    const followed: unknown[][] = [];
+    let onEvent: (run: unknown) => void = () => undefined;
+    const spies = [
+      vi
+        .spyOn(BackendAPI.prototype, "connectWebSocket")
+        .mockResolvedValue(undefined),
+      vi
+        .spyOn(BackendAPI.prototype, "onWebSocketConnect")
+        .mockImplementation((handler) => {
+          handler();
+          return () => undefined;
+        }),
+      vi
+        .spyOn(BackendAPI.prototype, "subscribeToGraphExecutions")
+        .mockImplementation(async (...scope) => {
+          followed.push(scope);
+        }),
+      vi
+        .spyOn(BackendAPI.prototype, "onWebSocketMessage")
+        .mockImplementation((method, handler) => {
+          if (method === "graph_execution_event") {
+            onEvent = handler as (run: unknown) => void;
+          }
+          return () => undefined;
+        }),
+    ];
+    onTestFinished(() => spies.forEach((spy) => spy.mockRestore()));
+    let runs: ReturnType<typeof run>[] = [];
+    openTeam(DESIGN);
+    server.use(
+      getGetV2ListLibraryAgentsMockHandler({
+        agents: [
+          WORKFLOW,
+          { ...WORKFLOW, id: "lib-ops", graph_id: "g-ops", team_id: OPS.id },
+        ],
+        pagination: {
+          total_items: 2,
+          total_pages: 1,
+          current_page: 1,
+          page_size: 24,
+        },
+      }),
+      http.get("/api/proxy/api/executions", () => HttpResponse.json(runs)),
+    );
+
+    render(<TeamPlacePage />);
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Workflows" }),
+    );
+    await waitFor(() =>
+      expect(followed).toEqual([[WORKFLOW.graph_id, ORG_ID, DESIGN.id]]),
+    );
+    expect(screen.queryByText("Running")).toBeNull();
+
+    runs = [run("RUNNING")];
+    act(() => onEvent(runs[0]));
+    expect(await screen.findByText("Running")).toBeDefined();
+
+    runs = [run("COMPLETED")];
+    act(() => onEvent(runs[0]));
+    await waitFor(() => expect(screen.queryByText("Running")).toBeNull(), {
+      timeout: 2 * EXECUTION_REFETCH_THROTTLE_MS,
+    });
   });
 
   it("doesn't leave a run that finished while the connection was lost as running", async () => {
