@@ -82,7 +82,7 @@ async def list_team_experts(
     services = await _connected_services(standing, rows)
     pauses = await _pauses_for(standing, rows)
     waiting = await _need_someone_responsible(standing, rows)
-    scopes = await _workflow_scopes(rows)
+    scopes = await _workflow_scopes(organization_id, rows)
     return TeamExpertList(
         experts=[
             TeamExpert.of(
@@ -123,7 +123,7 @@ async def get_team_expert(
             await _need_someone_responsible(standing, [row])
         ),
         pause=(await _pauses_for(standing, [row])).get(row.id),
-        workflow_scopes=await _workflow_scopes([row]),
+        workflow_scopes=await _workflow_scopes(organization_id, [row]),
     )
     # What is used and whether it waits for approval are of the same moment.
     now = expert_spend.spend_now()
@@ -383,6 +383,7 @@ async def _connected_services(
 
 
 async def _workflow_scopes(
+    organization_id: str,
     rows: list[prisma.models.Expert],
 ) -> dict[str, dict[str, list[str]] | None]:
     """By workflow of the experts *rows*, what its steps need of a sign-in."""
@@ -392,7 +393,9 @@ async def _workflow_scopes(
         for workflow in row.Workflows or []
         if workflow.LibraryAgent and workflow.LibraryAgent.AgentGraph
     }
-    return dict(zip(graphs, await scopes_of_graphs(list(graphs.values()))))
+    return dict(
+        zip(graphs, await scopes_of_graphs(list(graphs.values()), organization_id))
+    )
 
 
 async def _need_someone_responsible(

@@ -47416,14 +47416,13 @@
             "title": "Scopes",
             "description": "What to ask the service for, its default scopes included."
           },
-          "needed": {
-            "type": "boolean",
-            "title": "Needed",
-            "description": "Workflows that may use the connection sign in to the service, and `scopes` is what they need. False: none does, and `scopes` is everything our steps can use."
+          "work_there": {
+            "$ref": "#/components/schemas/WorkThere",
+            "description": "`needs_these`: `scopes` is what the workflows that may use the connection need. Otherwise it is everything our steps can use: none of them uses the service (`uses_none`), or what they need couldn't all be read, and may be any of it (`not_all_read`)."
           }
         },
         "type": "object",
-        "required": ["provider", "scopes", "needed"],
+        "required": ["provider", "scopes", "work_there"],
         "title": "SignInScopes"
       },
       "SkillLearningDetail": {
@@ -53631,6 +53630,12 @@
         ],
         "title": "WebhookWithoutSecrets",
         "description": "Webhook variant that excludes the signing secret and the provider's webhook\nid from serialization (GHSA-4m2w-qfr5-9f3v).\n\nUsed where a webhook leaves the backend: API responses and the\ndatabase-manager RPC. The defaults let the payload validate back on the\nother side, so a preset survives the trip instead of arriving as a dict."
+      },
+      "WorkThere": {
+        "type": "string",
+        "enum": ["needs_these", "uses_none", "not_all_read"],
+        "title": "WorkThere",
+        "description": "What the work that may use a sign-in needs of a service."
       },
       "WorkflowDiagramBlock": {
         "properties": {

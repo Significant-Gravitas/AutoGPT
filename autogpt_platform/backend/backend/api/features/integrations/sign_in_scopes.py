@@ -2,7 +2,8 @@
 
 A person's own connection is widened when a run needs more. A team's or an
 organization's isn't, so its sign-in asks at once for what the work that may use it
-needs, or for everything our steps can use while none of it uses the service yet.
+needs. It asks for everything our steps can use while none of it uses the service yet,
+and when it runs a workflow that can't be looked into.
 
 A workflow counts in the version it is kept in, and in an older one that a trigger or a
 saved input still runs. One that only a schedule still runs doesn't count: the scheduler
@@ -11,29 +12,37 @@ knows it, and isn't asked here.
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from enum import StrEnum
 
 from prisma.models import AgentGraph
-from prisma.types import (
-    AgentGraphWhereInput,
-    LibraryAgentWhereInput,
-)
+from prisma.types import AgentGraphWhereInput, LibraryAgentWhereInput
 from pydantic import BaseModel, Field
 
+from backend.api.features.integrations.workflow_chains import (
+    MAX_WORKFLOWS,
+    RUNS_ANOTHER,
+    blocks_of_chains,
+)
 from backend.api.features.library.shared_entries import usable_entries_where
 from backend.blocks import get_block_definition, get_blocks
-from backend.blocks.agent import AgentExecutorBlock
 from backend.data import shared_credential_access as access
 from backend.data.db import prisma
 from backend.data.expert_access import (
     all_team_experts_where,
     live_teams_experts_where,
 )
-from backend.data.graph import get_sub_graphs_of_each
 from backend.integrations.oauth import DEVICE_HANDLERS_BY_NAME, HANDLERS_BY_NAME
 from backend.integrations.providers import provider_key
 from backend.util.cache import cached
 
-_RUNS_ANOTHER = AgentExecutorBlock().id
+
+class WorkThere(StrEnum):
+    """What the work that may use a sign-in needs of a service."""
+
+    NEEDS_THESE = "needs_these"
+    USES_NONE = "uses_none"
+    # A workflow there runs one that can't be looked into, so it may need anything.
+    NOT_ALL_READ = "not_all_read"
 
 
 class SignInScopes(BaseModel):
@@ -41,10 +50,11 @@ class SignInScopes(BaseModel):
     scopes: list[str] = Field(
         description="What to ask the service for, its default scopes included."
     )
-    needed: bool = Field(
-        description="Workflows that may use the connection sign in to the service, and "
-        "`scopes` is what they need. False: none does, and `scopes` is everything our "
-        "steps can use."
+    work_there: WorkThere = Field(
+        description="`needs_these`: `scopes` is what the workflows that may use the "
+        "connection need. Otherwise it is everything our steps can use: none of them "
+        "uses the service (`uses_none`), or what they need couldn't all be read, and "
+        "may be any of it (`not_all_read`)."
     )
 
 
@@ -60,43 +70,36 @@ async def shared_sign_in_scopes(
             connections there.
     """
     await access.require_connection_manager(user_id, organization_id, team_id)
-    block_ids, all_read = await _blocks_used(user_id, organization_id, team_id)
-    needed = scopes_of_steps(block_ids)
+    block_ids = await _blocks_used(user_id, organization_id, team_id)
+    needed = scopes_of_steps(block_ids or ())
+    otherwise = WorkThere.USES_NONE if block_ids is not None else WorkThere.NOT_ALL_READ
     return [
         SignInScopes(
             provider=provider,
-            scopes=sorted(
-                _default_scopes(provider)
-                | (needed[provider] if all_read and provider in needed else every)
-            ),
-            needed=provider in needed,
+            scopes=sorted(_default_scopes(provider) | needed.get(provider, every)),
+            work_there=WorkThere.NEEDS_THESE if provider in needed else otherwise,
         )
         for provider, every in sorted(scopes_of_every_step().items())
     ]
 
 
 async def scopes_of_graphs(
-    graphs: Sequence[AgentGraph],
+    graphs: Sequence[AgentGraph], organization_id: str
 ) -> list[dict[str, list[str]] | None]:
-    """For each of *graphs*, read with their nodes: by service, what its steps and those
-    of the workflows it runs need of a sign-in there. None for one that runs more than
-    one read may load."""
-    calling = [i for i, graph in enumerate(graphs) if _runs_others(graph)]
-    children = await _run_by([graphs[i] for i in calling])
-    run_by = {i: children.get(position) for position, i in enumerate(calling)}
-    found: list[dict[str, list[str]] | None] = []
-    for i, graph in enumerate(graphs):
-        run = run_by.get(i, [])
-        if run is None:
-            found.append(None)
-            continue
-        scopes = scopes_of_steps(
-            node.agentBlockId for each in (graph, *run) for node in each.Nodes or []
+    """For each of *graphs*, which work in the organization: by service, what its steps
+    and those of the workflows it runs need of a sign-in there. None for one whose
+    chain can't be read whole."""
+    return [
+        (
+            None
+            if block_ids is None
+            else {
+                provider: sorted(scopes)
+                for provider, scopes in sorted(scopes_of_steps(block_ids).items())
+            }
         )
-        found.append(
-            {provider: sorted(scopes[provider]) for provider in sorted(scopes)}
-        )
-    return found
+        for block_ids in await blocks_of_chains(graphs, organization_id)
+    ]
 
 
 def scopes_of_steps(block_ids: Iterable[str]) -> dict[str, frozenset[str]]:
@@ -131,30 +134,28 @@ def _default_scopes(provider: str) -> frozenset[str]:
 
 async def _blocks_used(
     user_id: str, organization_id: str, team_id: str | None
-) -> tuple[set[str], bool]:
+) -> set[str] | None:
     """The blocks in the team's workflows that *user_id* may open, triggers of theirs
     included, in those of its experts, and in the workflows these run. For the
     organization, whose connection every team may use, in those of all its teams and its
-    own. And whether all were read: a workflow can run more than one read may load."""
+    own. None when one of them runs a chain that can't be read whole."""
     counts = _workflows_that_count(user_id, organization_id, team_id)
     rows = await prisma.agentnode.group_by(
         by=["agentBlockId"], where={"AgentGraph": {"is": counts}}
     )
     block_ids = {row["agentBlockId"] for row in rows if "agentBlockId" in row}
-    if _RUNS_ANOTHER not in block_ids:
-        return block_ids, True
+    if RUNS_ANOTHER not in block_ids:
+        return block_ids
     calling = await prisma.agentgraph.find_many(
-        where={"AND": [counts, {"Nodes": {"some": {"agentBlockId": _RUNS_ANOTHER}}}]},
-        include={"Nodes": {"where": {"agentBlockId": _RUNS_ANOTHER}}},
+        where={"AND": [counts, {"Nodes": {"some": {"agentBlockId": RUNS_ANOTHER}}}]},
+        # More than one read may load aren't read, and one more says so.
+        take=MAX_WORKFLOWS + 1,
     )
-    children = await _run_by(calling)
-    block_ids |= {
-        node.agentBlockId
-        for graphs in children.values()
-        for graph in graphs
-        for node in graph.Nodes or []
-    }
-    return block_ids, len(children) == len(calling)
+    for chain in await blocks_of_chains(calling, organization_id):
+        if chain is None:
+            return None
+        block_ids |= chain
+    return block_ids
 
 
 def _workflows_that_count(
@@ -192,15 +193,3 @@ def _workflows_that_count(
         },
     }
     return {"OR": [{"LibraryAgents": {"some": {"OR": [entry, experts_entry]}}}, pinned]}
-
-
-def _runs_others(graph: AgentGraph) -> bool:
-    return any(node.agentBlockId == _RUNS_ANOTHER for node in graph.Nodes or [])
-
-
-async def _run_by(graphs: Sequence[AgentGraph]) -> dict[int, list[AgentGraph]]:
-    """By position in *graphs*, the workflows each runs, at any depth, with their nodes.
-    One that runs more than one read may load is left out."""
-    if not graphs:
-        return {}
-    return await get_sub_graphs_of_each(graphs, include={"Nodes": True})

@@ -9,20 +9,25 @@ from typing import Any
 import httpx
 import pytest
 import pytest_asyncio
-from prisma.enums import OwnerType, ResourceVisibility
+from prisma.enums import OwnerType, ResourceVisibility, SubmissionStatus
 from prisma.models import AgentGraph
 from pydantic import BaseModel
 
-from backend.api.features.integrations import sign_in_scopes
+from backend.api.features.integrations import sign_in_scopes, workflow_chains
 from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks import get_block_definition, get_blocks
 from backend.blocks._base import Block
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.google.calendar import GoogleCalendarReadEventsBlock
-from backend.blocks.google.gmail import GmailReadBlock, GmailSendBlock
+from backend.blocks.google.gmail import (
+    GmailListLabelsBlock,
+    GmailReadBlock,
+    GmailSendBlock,
+)
+from backend.blocks.llm import AITextGeneratorBlock
 from backend.blocks.stripe_link.mpp import StripeLinkMPPPayBlock
-from backend.data import graph as graph_db
 from backend.data.db import prisma
+from backend.data.profile import ensure_profile
 from backend.integrations.oauth.google import GoogleOAuthHandler
 from backend.integrations.providers import ProviderName
 from backend.util.json import SafeJson
@@ -33,6 +38,7 @@ GOOGLE = "https://www.googleapis.com/auth/"
 READ = {f"{GOOGLE}gmail.readonly"}
 SEND = {f"{GOOGLE}gmail.send"}
 CALENDAR = {f"{GOOGLE}calendar.readonly"}
+LABELS = {f"{GOOGLE}gmail.labels"}
 # What onboarding asks for (`lib/google-access.ts`), which a test there holds to our
 # steps.
 ALL_OF_GOOGLE = {
@@ -102,18 +108,19 @@ async def scene(accounts: Accounts) -> AsyncIterator[Scene]:
         other_squad=other_squad,
     )
     await prisma.agentpreset.delete_many(where={"organizationId": org_id})
+    await prisma.storelisting.delete_many(where={"owningOrgId": org_id})
 
 
 async def test_asks_for_everything_until_something_uses_the_service(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
-    assert await _google(api, scene) == (ALL_OF_GOOGLE, False)
+    assert await _google(api, scene) == (ALL_OF_GOOGLE, "uses_none")
 
     await _workflow(scene, GmailReadBlock)
 
-    assert await _google(api, scene) == (READ, True)
+    assert await _google(api, scene) == (READ, "needs_these")
     # Another service isn't narrowed by it.
-    assert not (await _asked(api, scene))["stripe_link"]["needed"]
+    assert (await _asked(api, scene))["stripe_link"]["work_there"] == "uses_none"
 
 
 async def test_counts_only_the_work_that_is_the_teams(
@@ -127,11 +134,11 @@ async def test_counts_only_the_work_that_is_the_teams(
     # Kept for the whole organization.
     await _workflow(scene, GoogleCalendarReadEventsBlock, team_id=None)
 
-    assert await _google(api, scene) == (READ, True)
+    assert await _google(api, scene) == (READ, "needs_these")
     # Every team may use the organization's own, whoever connects it.
     assert await _google(api, scene, scene.owner, team_id=None) == (
         READ | SEND | CALENDAR,
-        True,
+        "needs_these",
     )
 
 
@@ -142,7 +149,7 @@ async def test_counts_what_the_teams_experts_do(
     entry = await _workflow(scene, GmailSendBlock, archived=True)
     expert_id = await _expert(scene, entry)
 
-    assert await _google(api, scene) == (READ | SEND, True)
+    assert await _google(api, scene) == (READ | SEND, "needs_these")
 
     # A colleague's own expert there isn't the team's.
     own = await _workflow(scene, GoogleCalendarReadEventsBlock, owner=scene.member)
@@ -158,43 +165,83 @@ async def test_counts_what_the_teams_experts_do(
             "Workflows": {"create": [{"libraryAgentId": own}]},
         }
     )
-    assert await _google(api, scene) == (READ | SEND, True)
+    assert await _google(api, scene) == (READ | SEND, "needs_these")
 
     # Once they are fired, their work doesn't count.
     await prisma.expert.update(where={"id": expert_id}, data={"isArchived": True})
-    assert await _google(api, scene) == (READ, True)
+    assert await _google(api, scene) == (READ, "needs_these")
 
 
-async def test_counts_the_workflows_they_run(
+@pytest.mark.parametrize(
+    ("kind", "read"),
+    [
+        ("the team's own", True),
+        ("the organization's own", True),
+        ("run by one it runs", True),
+        ("in two versions", True),
+        ("somebody else's, in the Marketplace", True),
+        ("somebody else's", False),
+        ("another team's", False),
+        ("in a version that is gone", False),
+        ("too many", False),
+        ("with too many steps", False),
+    ],
+)
+@pytest.mark.parametrize("parents_step", [GmailReadBlock, AITextGeneratorBlock])
+async def test_counts_the_workflows_they_run_or_says_it_cant(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    monkeypatch: pytest.MonkeyPatch,
+    parents_step: type[Block],
+    kind: str,
+    read: bool,
+) -> None:
+    """Though the library has no entry for them, and whether or not the workflow that
+    runs them signs in to the service itself."""
+    runs = await _that_sends(scene, kind, monkeypatch)
+    entry = await _entry(scene, await _graph(scene, [_node(parents_step), *runs]))
+    await _expert(scene, entry)
+
+    asked = await _asked(api, scene)
+    if read:
+        needs = SEND | (READ if parents_step is GmailReadBlock else set())
+        assert await _google(api, scene) == (needs, "needs_these")
+        assert asked["stripe_link"]["work_there"] == "uses_none"
+        assert await _scopes_of_its_workflow(api, scene) == {"google": sorted(needs)}
+    else:
+        assert await _google(api, scene) == (ALL_OF_GOOGLE, "not_all_read")
+        assert asked["stripe_link"]["work_there"] == "not_all_read"
+        assert await _scopes_of_its_workflow(api, scene) is None
+
+
+async def test_workflows_that_run_each_other_are_read_once(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
-    """At any depth, and though the library has no entry for them."""
-    grandchild = await _graph(scene, [_node(GoogleCalendarReadEventsBlock)])
-    child = await _graph(scene, [_node(GmailSendBlock), _runs(grandchild)])
-    entry = await _entry(
-        scene, await _graph(scene, [_node(GmailReadBlock), _runs(child)])
+    first = await _graph(scene, [_node(GmailReadBlock)])
+    second = await _graph(scene, [_node(GmailSendBlock), _runs(first)])
+    await prisma.agentnode.create(
+        data={
+            "agentBlockId": AgentExecutorBlock().id,
+            "agentGraphId": first.id,
+            "agentGraphVersion": first.version,
+            "constantInput": SafeJson(_runs(second).input),
+        }
     )
+    await _entry(scene, first)
 
-    assert await _google(api, scene) == (READ | SEND | CALENDAR, True)
-
-    await _expert(scene, entry)
-    assert await _scopes_of_its_workflow(api, scene) == {
-        "google": sorted(READ | SEND | CALENDAR)
-    }
+    assert await _google(api, scene) == (READ | SEND, "needs_these")
 
 
-async def test_asks_for_everything_where_it_cant_read_all_they_run(
-    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+async def test_a_step_that_names_no_workflow_runs_none(
+    api: httpx.AsyncClient, scene: Scene
 ) -> None:
-    child = await _graph(scene, [_node(GmailSendBlock)])
-    entry = await _entry(
-        scene, await _graph(scene, [_node(GmailReadBlock), _runs(child)])
+    """As a copy keeps one, where the original named a workflow of its new owner."""
+    blank = Node(
+        block_id=AgentExecutorBlock().id, input={"graph_id": "", "graph_version": 1}
     )
-    await _expert(scene, entry)
-    monkeypatch.setattr(graph_db, "MAX_SUB_GRAPHS", 0)
+    await _entry(scene, await _graph(scene, [_node(GmailReadBlock), blank]))
 
-    assert await _google(api, scene) == (ALL_OF_GOOGLE, True)
-    assert await _scopes_of_its_workflow(api, scene) is None
+    assert await _google(api, scene) == (READ, "needs_these")
 
 
 async def test_counts_an_older_version_that_a_saved_input_runs(
@@ -203,24 +250,36 @@ async def test_counts_an_older_version_that_a_saved_input_runs(
     older = await _graph(scene, [_node(GmailSendBlock)])
     newer = await _graph(scene, [_node(GmailReadBlock)], newer_than=older)
     await _entry(scene, newer)
-    assert await _google(api, scene) == (READ, True)
+    assert await _google(api, scene) == (READ, "needs_these")
 
-    preset = await prisma.agentpreset.create(
-        data={
-            "name": "Mondays",
-            "description": "",
-            "userId": scene.member.user_id,
-            "agentGraphId": older.id,
-            "agentGraphVersion": older.version,
-            "organizationId": scene.org_id,
-            "teamId": scene.squad,
-        }
+    preset_id = await _saved_input(scene, older)
+
+    assert await _google(api, scene) == (READ | SEND, "needs_these")
+
+    await prisma.agentpreset.update(where={"id": preset_id}, data={"isDeleted": True})
+    assert await _google(api, scene) == (READ, "needs_these")
+
+
+async def test_counts_the_callers_own_workflow_there(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    await _workflow(scene, GmailReadBlock, owner=scene.lead)
+
+    assert await _google(api, scene) == (READ, "needs_these")
+
+
+async def test_a_step_that_is_switched_off_needs_nothing(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _entry(
+        scene, await _graph(scene, [_node(GmailReadBlock), _node(GmailSendBlock)])
     )
+    assert await _google(api, scene) == (READ | SEND, "needs_these")
 
-    assert await _google(api, scene) == (READ | SEND, True)
+    sends = get_block_definition(GmailSendBlock().id)
+    monkeypatch.setattr(sends, "disabled", True)
 
-    await prisma.agentpreset.update(where={"id": preset.id}, data={"isDeleted": True})
-    assert await _google(api, scene) == (READ, True)
+    assert await _google(api, scene) == (READ, "needs_these")
 
 
 async def test_a_team_that_is_gone_needs_nothing(
@@ -232,14 +291,18 @@ async def test_a_team_that_is_gone_needs_nothing(
         scene, GoogleCalendarReadEventsBlock, team_id=scene.other_squad
     )
     await _expert(scene, entry, team_id=scene.other_squad)
-    everywhere = (READ | SEND | CALENDAR, True)
+    older = await _graph(
+        scene, [_node(GmailListLabelsBlock)], team_id=scene.other_squad
+    )
+    await _saved_input(scene, older)
+    everywhere = (READ | SEND | CALENDAR | LABELS, "needs_these")
     assert await _google(api, scene, scene.owner, team_id=None) == everywhere
 
     await prisma.team.update(
         where={"id": scene.other_squad}, data={"archivedAt": datetime.now(timezone.utc)}
     )
 
-    assert await _google(api, scene, scene.owner, team_id=None) == (READ, True)
+    assert await _google(api, scene, scene.owner, team_id=None) == (READ, "needs_these")
 
 
 def test_a_step_that_takes_one_of_several_services_counts_for_none(
@@ -289,7 +352,7 @@ async def test_lists_only_services_a_step_needs_something_of(
     assert asked["stripe_link"] == {
         "provider": "stripe_link",
         "scopes": ["payment_methods.agentic", "userinfo:read"],
-        "needed": True,
+        "work_there": "needs_these",
     }
     assert "agent_mail" not in asked
 
@@ -308,6 +371,41 @@ def _runs(graph: AgentGraph) -> Node:
         block_id=AgentExecutorBlock().id,
         input={"graph_id": graph.id, "graph_version": graph.version},
     )
+
+
+async def _that_sends(
+    scene: Scene, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> list[Node]:
+    """What runs a workflow of that *kind*, one step of which sends an email."""
+    sends = [_node(GmailSendBlock)]
+    match kind:
+        case "the organization's own":
+            return [_runs(await _graph(scene, sends, team_id=None))]
+        case "run by one it runs":
+            child = await _graph(scene, [_runs(await _graph(scene, sends))])
+            return [_runs(child)]
+        case "in two versions":
+            older = await _graph(scene, sends)
+            newer = await _graph(scene, [_node(AITextGeneratorBlock)], newer_than=older)
+            return [_runs(older), _runs(newer)]
+        case "somebody else's, in the Marketplace":
+            child = await _graph(
+                scene, sends, owner=scene.outsider, team_id=scene.other_squad
+            )
+            await _publish(scene, child)
+            return [_runs(child)]
+        case "somebody else's":
+            return [_runs(await _graph(scene, sends, owner=scene.member))]
+        case "another team's":
+            return [_runs(await _graph(scene, sends, team_id=scene.other_squad))]
+        case "in a version that is gone":
+            child = await _graph(scene, sends)
+            return [_runs(child.model_copy(update={"version": 7}))]
+        case "too many":
+            monkeypatch.setattr(workflow_chains, "MAX_WORKFLOWS", 1)
+        case "with too many steps":
+            monkeypatch.setattr(workflow_chains, "MAX_STEPS", 2)
+    return [_runs(await _graph(scene, sends))]
 
 
 async def _graph(
@@ -361,6 +459,52 @@ async def _entry(
         }
     )
     return entry.id
+
+
+async def _publish(scene: Scene, graph: AgentGraph) -> None:
+    author = scene.outsider.user_id
+    await ensure_profile(author, f"{author}@example.com")
+    listing = await prisma.storelisting.create(
+        data={
+            "slug": f"brief-{graph.id}",
+            "agentGraphId": graph.id,
+            "owningUserId": author,
+            "owningOrgId": scene.org_id,
+            "hasApprovedVersion": True,
+        }
+    )
+    await prisma.storelistingversion.create(
+        data={
+            "storeListingId": listing.id,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "name": "Brief",
+            "subHeading": "",
+            "description": "",
+            "imageUrls": [],
+            "categories": [],
+            "submissionStatus": SubmissionStatus.APPROVED,
+            "organizationId": scene.org_id,
+            "teamId": graph.teamId,
+        }
+    )
+
+
+async def _saved_input(scene: Scene, graph: AgentGraph) -> str:
+    preset = await prisma.agentpreset.create(
+        data={
+            "name": "Mondays",
+            "description": "",
+            "userId": (
+                scene.member if graph.teamId == scene.squad else scene.outsider
+            ).user_id,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "organizationId": scene.org_id,
+            "teamId": graph.teamId,
+        }
+    )
+    return preset.id
 
 
 def _owner_type(owner: Account | None, team_id: str | None) -> OwnerType:
@@ -442,10 +586,10 @@ async def _google(
     scene: Scene,
     person: Account | None = None,
     team_id: str | None = "",
-) -> tuple[set[str], bool]:
-    """What Google is asked for beside who signs in, and whether work there needs
+) -> tuple[set[str], str]:
+    """What Google is asked for beside who signs in, and what the work there needs of
     it."""
     google = (await _asked(api, scene, person, team_id))["google"]
     who = set(GoogleOAuthHandler.DEFAULT_SCOPES)
     assert who <= set(google["scopes"])
-    return set(google["scopes"]) - who, google["needed"]
+    return set(google["scopes"]) - who, google["work_there"]

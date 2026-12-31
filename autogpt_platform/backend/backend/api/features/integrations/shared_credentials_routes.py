@@ -126,11 +126,11 @@ async def list_shared_credentials(
     ]
 
 
-# Before the route below, which would take its last word for an id.
+# Registered before /shared-credentials/{cred_id}, so that it isn't read as an id.
 @router.get(
     "/shared-credentials/sign-in-scopes",
     summary="List Shared Sign In Scopes",
-    # As the sign-in it is asked for.
+    # The sign-in that this prepares is behind the plan too.
     dependencies=[Depends(enforce_payment_paywall)],
 )
 async def list_shared_sign_in_scopes(
