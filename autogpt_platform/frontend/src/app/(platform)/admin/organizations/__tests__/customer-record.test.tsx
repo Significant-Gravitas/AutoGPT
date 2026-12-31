@@ -865,11 +865,20 @@ describe("Taking a setup back", () => {
     [
       "is on again, turned on by somebody after the decision",
       decided(
-        "was_off",
+        "turned_off",
         [],
         status(["Acme"], { hasGrant: true, through: ["Acme"] }),
       ),
       `Organizations were turned off for Acme and for ${EMAIL}, but somebody turned them on again meanwhile. Its record shows how it is now.`,
+    ],
+    [
+      "had none of their own, and is on with the organization now",
+      decided(
+        "was_off",
+        [],
+        status(["Acme"], { hasGrant: true, through: ["Acme"] }),
+      ),
+      "Organizations were turned off for Acme, but somebody turned them on again meanwhile. Its record shows how it is now.",
     ],
     [
       "is kept, and the organization is on again",
@@ -915,27 +924,39 @@ describe("Taking a setup back", () => {
     },
   );
 
-  it("links to the owner's account when only their own access is on again", async () => {
-    serveSteps(
-      {},
-      decided("turned_off", [], status(["Acme"], { hasGrant: true })),
-    );
-    await takeBack(await openTakeBack());
-    await waitFor(() => expect(mockToast).toHaveBeenCalled());
-    const { description, duration } = mockToast.mock.lastCall?.[0];
-    const message = render(<p>{description}</p>).container;
+  it.each([
+    [
+      "turned_off" as const,
+      `Organizations were turned off for ${EMAIL}, but somebody turned them on again meanwhile.`,
+    ],
+    [
+      "was_off" as const,
+      `They were off for ${EMAIL} already, but somebody turned them on meanwhile.`,
+    ],
+  ])(
+    "links to the owner's account when only their own access is on now (%s)",
+    async (outcome, sentence) => {
+      serveSteps(
+        {},
+        decided(outcome, [], status(["Acme"], { hasGrant: true })),
+      );
+      await takeBack(await openTakeBack());
+      await waitFor(() => expect(mockToast).toHaveBeenCalled());
+      const { description, duration } = mockToast.mock.lastCall?.[0];
+      const message = render(<p>{description}</p>).container;
 
-    expect(message.textContent).toBe(
-      `Its plan is canceled. ${OFF} Organizations were turned off for ${EMAIL}, but somebody turned them on again meanwhile. Admin > Users shows how it is now. $2,174.40 of credits are still in its balance.`,
-    );
-    // By the account's id, and long enough to be pressed.
-    expect(
-      within(message)
-        .getByRole("link", { name: "Admin > Users" })
-        .getAttribute("href"),
-    ).toBe("/admin/users?user=user-1");
-    expect(duration).toBe(10_000);
-  });
+      expect(message.textContent).toBe(
+        `Its plan is canceled. ${OFF} ${sentence} Admin > Users shows how it is now. $2,174.40 of credits are still in its balance.`,
+      );
+      // By the account's id, and long enough to be pressed.
+      expect(
+        within(message)
+          .getByRole("link", { name: "Admin > Users" })
+          .getAttribute("href"),
+      ).toBe("/admin/users?user=user-1");
+      expect(duration).toBe(10_000);
+    },
+  );
 
   it("asks nothing about an owner when there is none", async () => {
     const { steps } = serveSteps();

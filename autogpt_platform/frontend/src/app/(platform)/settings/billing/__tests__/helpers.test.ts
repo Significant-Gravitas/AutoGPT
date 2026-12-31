@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { ease } from "@/components/styles/motion";
+import { formatCents } from "@/lib/money";
 import {
-  formatCents,
   formatRelativeReset,
   formatShortDate,
   getSectionMotionProps,

@@ -13,6 +13,7 @@ import { describeFailure, getRefusalCode, isRefusal } from "../../failures";
 import { refreshSetups } from "../../refresh";
 import { useSending } from "../../useSending";
 import { useStaffToast } from "../../useStaffToast";
+import { normalizeAddress } from "../AddressCheck/checkAddress";
 import { useAddressCheck } from "../AddressCheck/useAddressCheck";
 import { toUnchangedTerms } from "../CustomerSetups/helpers";
 import {
@@ -52,8 +53,9 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
   const [stop, setStop] = useState<Stop | null>(() =>
     hasEnded(setup) ? LAST_DAY_PASSED : null,
   );
-  /** The address of a move whose answer never came. */
-  const [unanswered, setUnanswered] = useState<string | null>(null);
+  /** The addresses of moves whose answer never came, the latest last: the
+   * setup may be at any of them, also once another address is typed. */
+  const [unanswered, setUnanswered] = useState<string[]>([]);
   /** Whom the server asks about, when the check didn't see that account. */
   const [askedAbout, setAskedAbout] = useState<ExistingAccount | null>(null);
   const [confirmedID, setConfirmedID] = useState<string | null>(null);
@@ -63,6 +65,11 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
   /** Null until the server refuses for want of another name. */
   const [name, setName] = useState<string | null>(null);
   const [refusedName, setRefusedName] = useState("");
+  // Once a move may have been made, back to this one can be what staff want.
+  const isThereAlready =
+    unanswered.length === 0 && check.checked === normalizeAddress(setup.email);
+  const isNameAccepted =
+    name === null || (name.trim() !== "" && !isSameName(name, refusedName));
   const isChosen = destination?.kind === "theirs" || !!destination?.name.trim();
 
   function changeAddress(value: string) {
@@ -89,7 +96,11 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
     setDestination(null);
   }
 
-  function finish(email: string, result: CustomerSetupResult, given: object) {
+  function finish(
+    email: string,
+    result: CustomerSetupResult,
+    given: Partial<ChangedCustomerSetup>,
+  ) {
     const terms = toUnchangedTerms(setup);
     if (!terms) return;
     toast({ title: `Moved the setup to ${email}.`, variant: "success" });
@@ -105,25 +116,23 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
     setChoice(null);
     setDestination(null);
     if (!isRefusal(moveError)) {
-      setUnanswered(email);
+      setUnanswered([...unanswered.filter((one) => one !== email), email]);
       setError(
         "No answer came, so it isn't known whether the setup was moved. Try again finds out: a setup that has moved isn't moved twice.",
       );
       return;
     }
     const code = getRefusalCode(moveError);
-    const moved = setups.find(({ id }) => id === setup.id);
-    if (
-      unanswered === email &&
-      code === "setup_has_that_address" &&
-      moved?.email === email
-    ) {
-      finish(email, { pending: moved }, {});
+    if (unanswered.includes(email) && code === "setup_has_that_address") {
+      const moved = setups.find(({ id }) => id === setup.id);
+      // The list may not be loaded again yet. The receipt follows it then.
+      const isListed = moved?.email === email;
+      finish(email, { pending: isListed ? moved : { ...setup, email } }, {});
       return;
     }
     if (code === "setup_gone") {
       setStop(
-        unanswered
+        unanswered.length > 0
           ? describeGone(setup, unanswered)
           : { why: moveError.message },
       );
@@ -160,9 +169,15 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
           await mutateAsync({ setupId: setup.id, data: { ...given, email } }),
         );
         if (!result) throw new Error("The move's answer has no result");
-        setUnanswered(null);
-        if (result.choice) ask(result.choice);
-        else finish(email, result, given);
+        if (!result.choice) {
+          setUnanswered([]);
+          finish(email, result, given);
+          return;
+        }
+        // It asks only about an address that the setup isn't at. That says
+        // nothing of a move to another one.
+        setUnanswered(unanswered.filter((one) => one !== email));
+        ask(result.choice);
       } catch (moveError) {
         handleFailure(moveError, email, given.organization_name);
       } finally {
@@ -183,7 +198,8 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
     error,
     stop,
     /** Nothing is promised to stay as it is once a move may have happened. */
-    isTriedAlready: error !== null || unanswered !== null,
+    isTriedAlready: error !== null || unanswered.length > 0,
+    unanswered,
     askedAbout,
     confirm: (accountID: string) => {
       setConfirmedID(accountID);
@@ -200,9 +216,10 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
     isReady:
       check.isSettled &&
       askedAbout === null &&
+      !isThereAlready &&
       (choice === null || isChosen) &&
-      name?.trim() !== "" &&
-      (name === null || !isSameName(name, refusedName)),
+      isNameAccepted,
+    isThereAlready,
     move: () => move(),
   };
 }

@@ -5,9 +5,12 @@ import { Mail01Icon } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/atoms/Button/Button";
 import { hasStopped } from "@/services/org-team/plan-status";
 
-import { AskOwner } from "./AskOwner";
-import { EmailAutoGPTDialog } from "./components/EmailAutoGPTDialog";
-import { emailButton, needsAttention } from "./email-button";
+import { AskOwner } from "@/components/contextual/PlanContact/AskOwner";
+import { EmailAutoGPTDialog } from "@/components/contextual/PlanContact/components/EmailAutoGPTDialog";
+import {
+  emailButton,
+  needsAttention,
+} from "@/components/contextual/PlanContact/email-button";
 import { usePlanContact } from "./usePlanContact";
 
 interface Props {

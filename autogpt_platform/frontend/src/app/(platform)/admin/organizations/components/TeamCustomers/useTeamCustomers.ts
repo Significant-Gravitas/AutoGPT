@@ -68,11 +68,10 @@ export function useTeamCustomers() {
     panel?.kind === "record" ? panel.setupID : receipt?.result.pending?.id;
   const shownSetup = waiting.setups?.find((setup) => setup.id === shownID);
 
-  // Only by a list that was loaded after the save.
-  const isReceiptGone =
-    !!receipt?.result.pending &&
-    !shownSetup &&
-    waiting.loadedAt > receipt.savedAt.getTime();
+  // Only by a list that was loaded after the save: before that, one that was
+  // moved has its old address there.
+  const isListNewer = !!receipt && waiting.loadedAt > receipt.savedAt.getTime();
+  const isReceiptGone = isListNewer && !!receipt.result.pending && !shownSetup;
   useHeaderFocus(panel !== null && (panel.kind !== "record" || !!shownSetup));
 
   async function openSetUpFor(userID: string) {
@@ -194,6 +193,7 @@ export function useTeamCustomers() {
     setSearch: changeSearch,
     receipt,
     isReceiptGone,
+    receiptSetup: isListNewer ? shownSetup : undefined,
     shownSetup,
     settingUp: panel?.kind === "set-up" ? panel : null,
     setUp: (email?: string) => setPanel({ kind: "set-up", email }),
