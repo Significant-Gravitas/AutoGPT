@@ -61,7 +61,7 @@ export function useUsageExperience(organizationId?: string | null) {
   });
   const payment = usePlatformPayment();
   const isBillingEnabled = payment.isPaymentEnabled;
-  const billingStatus = useBillingState();
+  const billingState = useBillingState();
   const experience = getUsageExperience(usage.data, trialData, plan.tier, {
     isTeamPlan: isTeamOrg,
     isPlanRequired: isBillingEnabled,
@@ -85,10 +85,11 @@ export function useUsageExperience(organizationId?: string | null) {
     usage: usage.data,
     trial: trialData,
     subscription: subscriptionData,
-    // Only the self-hosted payment setting (false on a cloud build);
-    // billingStatus says whether the billing page exists.
+    // The deployment's payment setting (ENABLE_PLATFORM_PAYMENT) alone;
+    // billingState also counts a cloud build as on, and says whether the
+    // billing page exists.
     isBillingEnabled,
-    billingStatus,
+    billingState,
     // Why the chat's organization won't say: the person isn't in it any more,
     // or it was deleted. Asking again can't help.
     lostOrganizationMessage: isOrganizationLost

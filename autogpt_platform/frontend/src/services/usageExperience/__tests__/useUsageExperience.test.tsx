@@ -81,10 +81,13 @@ function openWith(
 // The status, and whether the setting has failed to load (read straight
 // from the setting, so a test can wait for the failure itself).
 function BillingProbe() {
-  const { billingStatus } = useUsageExperience();
+  const { billingState, retry } = useUsageExperience();
   const { isError } = usePlatformPayment();
   return (
-    <output>{isError ? `${billingStatus}, unread` : billingStatus}</output>
+    <>
+      <output>{isError ? `${billingState}, unread` : billingState}</output>
+      <button onClick={() => void retry()}>Retry</button>
+    </>
   );
 }
 
@@ -191,6 +194,39 @@ describe("useUsageExperience", () => {
     await skipSettingRetries(() => asks);
     await waitFor(() =>
       expect(screen.getByRole("status").textContent).toBe("unknown, unread"),
+    );
+  });
+
+  it("says billing is unknown, not off, while a failed setting is asked for again", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let asks = 0;
+    let isDown = true;
+    openBilling(async () => {
+      asks += 1;
+      if (isDown) return HttpResponse.json({}, { status: 503 });
+      await held;
+      return HttpResponse.json({ payment_enabled: false });
+    });
+
+    try {
+      await skipSettingRetries(() => asks);
+      await waitFor(() =>
+        expect(screen.getByRole("status").textContent).toBe("unknown, unread"),
+      );
+
+      isDown = false;
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(asks).toBe(4));
+
+      expect(screen.getByRole("status").textContent).toBe("unknown");
+    } finally {
+      release();
+    }
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe("off"),
     );
   });
 

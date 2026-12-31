@@ -11,7 +11,10 @@ export type BillingState = "on" | "off" | "unknown";
 // bills only once its operator turns payments on with the backend's
 // ENABLE_PLATFORM_PAYMENT.
 export function useBillingState(): BillingState {
-  const { isPaymentEnabled, isResolved, isError } = usePlatformPayment();
+  const { isPaymentEnabled, isResolved, isPending, isError } =
+    usePlatformPayment();
   if (environment.isCloud() || isPaymentEnabled) return "on";
-  return isResolved && !isError ? "off" : "unknown";
+  // A retry after a failure is pending again but still counts as fetched,
+  // so isPending, not isResolved alone, says the answer is in.
+  return isResolved && !isPending && !isError ? "off" : "unknown";
 }

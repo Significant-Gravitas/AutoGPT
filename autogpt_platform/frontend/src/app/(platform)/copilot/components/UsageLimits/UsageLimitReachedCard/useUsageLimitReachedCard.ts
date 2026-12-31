@@ -48,7 +48,7 @@ export function useUsageLimitReachedCard({
     isError,
     // Only an answer that says so counts as "billing off": while the setting
     // is still loading, or couldn't be read, billing is neither on nor off.
-    isBillingOff: state.billingStatus === "off",
+    isBillingOff: state.billingState === "off",
     wait: isError ? null : getResetWait(state.budget),
     isRefreshing: !!refresh?.checking,
     retry: refresh?.refresh ?? state.retry,
