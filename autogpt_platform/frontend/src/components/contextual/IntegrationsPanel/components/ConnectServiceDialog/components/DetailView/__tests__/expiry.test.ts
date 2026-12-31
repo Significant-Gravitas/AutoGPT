@@ -147,6 +147,8 @@ describe("useApiKeyConnectForm", () => {
     expect(postV1CreateCredentials).toHaveBeenCalledWith(
       "openai",
       expect.objectContaining({ expires_at: 1798783199 }),
+      // The organization it is sent from.
+      expect.objectContaining({ headers: expect.anything() }),
     );
   });
 });

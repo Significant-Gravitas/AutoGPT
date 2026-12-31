@@ -19,11 +19,7 @@ import {
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
 import { useOAuthServer } from "@/components/contextual/OAuthServerField/useOAuthServer";
 
-import {
-  getOrgContextHeaders,
-  ORG_HEADER_NAME,
-  TEAM_HEADER_NAME,
-} from "@/services/org-team/headers";
+import { pinToOpenOrg } from "@/services/org-team/headers";
 
 import { getOAuthErrorMessage } from "./helpers";
 import { useConnectingFor } from "../../owner/ConnectOwner";
@@ -73,7 +69,7 @@ export function useOAuthConnect({
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
   // Whoever gives it on says what became of it.
-  const { isForOthers, hold } = useConnectingFor();
+  const { isForOthers, hold, readyToMake } = useConnectingFor();
   const isPendingRef = useRef(false);
   const abortRef = useRef<(() => void) | null>(null);
   const isUnmountedRef = useRef(false);
@@ -123,7 +119,7 @@ export function useOAuthConnect({
       server.markTouched();
       return;
     }
-    const flowRequest = snapshotRequest(request);
+    const flowRequest = pinToOpenOrg(request);
     const release = hold();
     isPendingRef.current = true;
     setIsPending(true);
@@ -193,6 +189,8 @@ export function useOAuthConnect({
       const { code, state } = await promise;
       abortRef.current = null;
 
+      await readyToMake();
+      if (isUnmountedRef.current) return;
       const exchanged = await postV1ExchangeOauthCodeForTokens(
         provider,
         {
@@ -250,25 +248,6 @@ export function useOAuthConnect({
   }
 
   return { connect, connectWith, isPending, server };
-}
-
-function snapshotRequest(request?: RequestInit): RequestInit {
-  const headers = new Headers(getOrgContextHeaders());
-  new Headers(request?.headers).forEach((value, key) =>
-    headers.set(key, value),
-  );
-  const organizationID = headers.get(ORG_HEADER_NAME) ?? "";
-  const teamID = headers.get(TEAM_HEADER_NAME) ?? "";
-  headers.delete(ORG_HEADER_NAME);
-  headers.delete(TEAM_HEADER_NAME);
-  return {
-    ...request,
-    headers: {
-      ...Object.fromEntries(headers),
-      [ORG_HEADER_NAME]: organizationID,
-      [TEAM_HEADER_NAME]: teamID,
-    },
-  };
 }
 
 function buildLoginParams(
