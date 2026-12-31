@@ -16,6 +16,7 @@ import {
   QUINN,
   SLACK,
   STRIPE,
+  connection as sharedConnection,
   renderExpertsTab,
   servePlanStopped,
   serveTeamExperts,
@@ -115,7 +116,10 @@ describe("Connecting for a team", () => {
     toastSpy.mockClear();
     signInAs(NADIA);
   });
-  afterEach(signOut);
+  afterEach(() => {
+    vi.useRealTimers();
+    signOut();
+  });
 
   it("connects it, gives it to the team, and says so once", async () => {
     openTab({ connections: [STRIPE] });
@@ -265,6 +269,11 @@ describe("Connecting for a team", () => {
       "Acme has no plan yet, so nothing new can be connected until it has one. Removing still works.",
     ],
   ])("waits for a plan while it is %s", async (state, sentence) => {
+    // The date gets its year once that is over.
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2026-12-23T15:00:00Z"),
+    });
     servePlanStopped(state);
     openTab({ connections: [STRIPE] });
     const button = await screen.findByRole("button", {
@@ -292,6 +301,8 @@ describe("Removing a connection", () => {
     team = RUN_BY_ME,
   ) {
     let connections = [STRIPE, GOOGLE, SLACK];
+    if (!connections.includes(connection))
+      connections = [...connections, connection];
     const removed: string[] = [];
     openTab(
       { connections, uses: { [MARIA.id]: [connection.id], [QUINN.id]: [] } },
@@ -378,6 +389,20 @@ describe("Removing a connection", () => {
     expect(
       dialog.getByText(
         "It keeps working at Stripe until someone turns it off there.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("says what becomes of a saved login", async () => {
+    const mail = sharedConnection("mail-1", "smtp", {
+      type: "user_password",
+      title: "Newsletter",
+    });
+    const { dialog } = await askToRemove(mail, "Smtp", gone(null));
+    expect(dialog.getByText("The login is deleted here")).toBeDefined();
+    expect(
+      dialog.getByText(
+        "Its password stays the same at Smtp until someone changes it there.",
       ),
     ).toBeDefined();
   });

@@ -24,8 +24,16 @@ export function ConnectOwnerField({ isSignIn }: Props) {
   const choice = useConnectOwner();
   const { user } = useAuth();
   if (!choice) return null;
-  const { owner, setOwner, isAsking, setIsAsking, teams, org, orgName } =
-    choice;
+  const {
+    owner,
+    setOwner,
+    isAsking,
+    setIsAsking,
+    isSettled,
+    teams,
+    org,
+    orgName,
+  } = choice;
   const meaning = whatItMeans(owner, isSignIn, user?.email);
 
   return (
@@ -42,6 +50,7 @@ export function ConnectOwnerField({ isSignIn }: Props) {
           >
             <TeamChoice
               isDrawer
+              isDisabled={isSettled}
               isSelected={owner.kind === "you"}
               onSelect={() => setOwner(JUST_YOU)}
             >
@@ -69,6 +78,7 @@ export function ConnectOwnerField({ isSignIn }: Props) {
                 <TeamChoice
                   key={team.id}
                   isDrawer
+                  isDisabled={isSettled}
                   isSelected={owner.id === team.id}
                   onSelect={() =>
                     setOwner({
@@ -89,6 +99,7 @@ export function ConnectOwnerField({ isSignIn }: Props) {
             {org ? (
               <TeamChoice
                 isDrawer
+                isDisabled={isSettled}
                 isSelected={owner.kind === "organization"}
                 onSelect={() =>
                   setOwner({
@@ -126,6 +137,7 @@ export function ConnectOwnerField({ isSignIn }: Props) {
             type="button"
             variant="link"
             size="inline"
+            disabled={isSettled}
             onClick={() => setIsAsking(true)}
           >
             Change

@@ -181,12 +181,19 @@ function fatesOf({ connection, service, owner, name, users, kept }: FatesArgs) {
           text: `${connection.username || connection.title || "The account"} is signed out at ${service}`,
           mark: null,
         }
-      : {
-          icon: Key01Icon,
-          text: "The key is deleted here",
-          detail: `It keeps working at ${service} until someone turns it off there.`,
-          mark: null,
-        },
+      : connection.type === "user_password"
+        ? {
+            icon: Key01Icon,
+            text: "The login is deleted here",
+            detail: `Its password stays the same at ${service} until someone changes it there.`,
+            mark: null,
+          }
+        : {
+            icon: Key01Icon,
+            text: "The key is deleted here",
+            detail: `It keeps working at ${service} until someone turns it off there.`,
+            mark: null,
+          },
   );
   if (kept) fates.push({ icon: PlugSocketIcon, text: kept, mark: "Kept" });
   return fates;

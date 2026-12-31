@@ -26,7 +26,7 @@ import {
 } from "@/services/org-team/headers";
 
 import { getOAuthErrorMessage } from "./helpers";
-import { useIsForOthers } from "../../owner/ConnectOwner";
+import { useConnectingFor } from "../../owner/ConnectOwner";
 
 interface Args {
   provider: string;
@@ -70,10 +70,10 @@ export function useOAuthConnect({
   onError,
 }: Args) {
   const queryClient = useQueryClient();
-  // Whoever gives it on says what became of it.
-  const isForOthers = useIsForOthers();
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
+  // Whoever gives it on says what became of it.
+  const { isForOthers } = useConnectingFor({ isConnecting: isPending });
   const isPendingRef = useRef(false);
   const abortRef = useRef<(() => void) | null>(null);
   const isUnmountedRef = useRef(false);

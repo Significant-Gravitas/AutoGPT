@@ -28,12 +28,16 @@ vi.mock("next/navigation", async (importOriginal) => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
+const signedIn = vi.hoisted(() => ({
+  now: Promise.resolve({ code: "a-code", state: "a-state" }),
+}));
+
 // The service's own window, answered as if the person went through it.
 vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   preOpenOAuthPopup: vi.fn(() => null),
   openOAuthPopup: vi.fn(() => ({
-    promise: Promise.resolve({ code: "a-code", state: "a-state" }),
+    promise: signedIn.now,
     cleanup: { abort: vi.fn() },
     popupBlocked: false,
     fallbackBlocked: false,
@@ -101,7 +105,8 @@ async function openService(
   label: RegExp,
   teamName = DESIGN.name,
 ) {
-  serveTeam({ team: { ...DESIGN, name: teamName, is_team_admin: true } });
+  const team = { ...DESIGN, name: teamName, is_team_admin: true };
+  serveTeam({ team });
   serveTeamExperts({ connections: [STRIPE] });
   server.use(
     getGetV1ListProvidersMockHandler([
@@ -112,7 +117,7 @@ async function openService(
         supported_auth_types: ["oauth2" as const],
       },
     ]),
-    getGetV2ListWorkspacesMockHandler([GENERAL, DESIGN]),
+    getGetV2ListWorkspacesMockHandler([GENERAL, team]),
   );
   renderExpertsTab();
   await userEvent.click(
@@ -130,6 +135,7 @@ const said = () =>
 
 describe("Connecting for a team with a sign-in", () => {
   beforeEach(() => {
+    signedIn.now = Promise.resolve({ code: "a-code", state: "a-state" });
     toastSpy.mockClear();
     signInAs(NADIA);
   });
@@ -218,6 +224,96 @@ describe("Connecting for a team with a sign-in", () => {
             "You already had it connected as your own, so it stays yours. Sign in with another account for the team.",
         }),
       ),
+    );
+    expect(given).toEqual([]);
+  });
+
+  it("keeps whom it is for as it is while the sign-in runs", async () => {
+    let finish = () => {};
+    signedIn.now = new Promise((resolve) => {
+      finish = () => resolve({ code: "a-code", state: "a-state" });
+    });
+    const other = account("made-here", "google", "design@acme.test");
+    const { given } = serveSignIn([], other, [other]);
+    const dialog = await openService("google", /^Google/);
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Change" }),
+    );
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Sign in for Design" }),
+    );
+    const justYou = dialog.getByRole("radio", { name: /^Just you/ });
+    try {
+      await waitFor(() =>
+        expect(justYou.getAttribute("aria-disabled")).toBe("true"),
+      );
+      await userEvent.click(justYou);
+      expect(
+        dialog
+          .getByRole("radio", { name: /Design/ })
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+    } finally {
+      finish();
+    }
+    await waitFor(() => expect(given).toEqual(["made-here"]));
+  });
+
+  it.each([
+    [
+      "is on nobody's list but the team's",
+      true,
+      { title: "Design has Google" },
+    ],
+    [
+      "can't be looked up",
+      false,
+      {
+        title: "We don't know whether Design got design@acme.test",
+        duration: Infinity,
+      },
+    ],
+  ])(
+    "doesn't call it theirs when the answer got lost and it %s",
+    async (_, canRead, said) => {
+      const other = account("made-here", "google", "design@acme.test");
+      const { ownIDs } = serveSignIn([GOOGLE], other, [GOOGLE, other]);
+      let isGiven = false;
+      server.use(
+        http.post("*/api/integrations/credentials/:id/give", () => {
+          isGiven = true;
+          return HttpResponse.json({ detail: "Bad gateway" }, { status: 502 });
+        }),
+        http.get("*/api/integrations/credentials", () => {
+          if (!isGiven)
+            return HttpResponse.json(
+              ownIDs().length > 1 ? [GOOGLE, other] : [GOOGLE],
+            );
+          return canRead
+            ? HttpResponse.json([GOOGLE])
+            : HttpResponse.json({ detail: "Down" }, { status: 400 });
+        }),
+      );
+      const dialog = await openService("google", /^Google/);
+      await userEvent.click(
+        await dialog.findByRole("button", { name: "Sign in for Design" }),
+      );
+      await waitFor(() =>
+        expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining(said)),
+      );
+      expect(toastSpy).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("can't tell when something else the person had is gone", async () => {
+    const other = account("made-here", "google", "design@acme.test");
+    const { given } = serveSignIn([OUTLOOK], other, [other]);
+    const dialog = await openService("google", /^Google/);
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Sign in for Design" }),
+    );
+    await waitFor(() =>
+      expect(said()).toEqual(["Connected, but it is still only yours"]),
     );
     expect(given).toEqual([]);
   });

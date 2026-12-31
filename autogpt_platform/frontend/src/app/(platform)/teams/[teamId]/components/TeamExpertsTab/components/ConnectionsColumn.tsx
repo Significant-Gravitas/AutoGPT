@@ -93,7 +93,7 @@ export function ConnectionsColumn(props: Props) {
             </NothingConnected>
           ) : (
             <>
-              {canConnect ? (
+              {canConnect && !team.is_default ? (
                 <ConnectButton
                   name={teamInSentence(team.name)}
                   stopped={column.stopped}
@@ -144,7 +144,7 @@ export function ConnectionsColumn(props: Props) {
             </NothingConnected>
           ) : (
             <>
-              {canConnectOrg && !column.hasTeamList ? (
+              {canConnectOrg && team.is_default ? (
                 <ConnectButton
                   name={orgName}
                   stopped={column.stopped}
@@ -161,7 +161,7 @@ export function ConnectionsColumn(props: Props) {
                   )
                 }
                 removeLabel={
-                  canConnectOrg && !column.hasTeamList
+                  canConnectOrg && team.is_default
                     ? `Remove for everyone at ${orgName}…`
                     : null
                 }

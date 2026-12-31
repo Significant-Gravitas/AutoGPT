@@ -50,7 +50,7 @@ export function ConnectionList({
 
   return (
     <>
-      {connections.length > FIRST_SHOWN ? (
+      {connections.length > FIRST_SHOWN || search !== "" ? (
         <SearchInput
           size="small"
           value={search}

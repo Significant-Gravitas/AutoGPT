@@ -11,6 +11,7 @@ import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnect
 import { connectMCPOAuth } from "@/lib/mcp-oauth";
 import { storeMCPToken } from "./storeMCPToken";
 import { useMCPManualAuth } from "./useMCPManualAuth";
+import { useConnectingFor } from "../../owner/ConnectOwner";
 
 interface Args {
   onSuccess: (credential?: CredentialsMetaResponse) => void;
@@ -33,6 +34,7 @@ export function useMCPConnectPanel({
     allowedAuthMethods[0] === "oauth" ? "form" : "manual-token";
   const [phase, setPhase] = useState(initialPhase);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  useConnectingFor({ isConnecting: isSubmitting });
   const [allowChanges, setAllowChanges] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const activeRequest = useRef<AbortController | null>(null);

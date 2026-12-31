@@ -9,7 +9,7 @@ import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/cre
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
-import { useIsForOthers } from "../../owner/ConnectOwner";
+import { useConnectingFor } from "../../owner/ConnectOwner";
 
 interface Args {
   provider: string;
@@ -27,10 +27,10 @@ export function useInlineConnectForm({
   onSuccess,
 }: Args) {
   const queryClient = useQueryClient();
-  // Whoever gives it on says what became of it.
-  const isForOthers = useIsForOthers();
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
+  // Whoever gives it on says what became of it.
+  const { isForOthers } = useConnectingFor({ isConnecting: isPending });
 
   async function submit(body: Parameters<typeof postV1CreateCredentials>[1]) {
     setIsPending(true);

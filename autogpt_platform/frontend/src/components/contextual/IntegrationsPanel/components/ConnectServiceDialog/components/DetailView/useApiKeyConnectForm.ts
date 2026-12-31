@@ -17,7 +17,7 @@ import {
   dateInputToEndOfLocalDayUnix,
   type ApiKeyConnectFormValues,
 } from "./schema";
-import { useIsForOthers } from "../../owner/ConnectOwner";
+import { useConnectingFor } from "../../owner/ConnectOwner";
 
 interface Args {
   provider: string;
@@ -26,10 +26,10 @@ interface Args {
 
 export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
   const queryClient = useQueryClient();
-  // Whoever gives it on says what became of it.
-  const isForOthers = useIsForOthers();
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
+  // Whoever gives it on says what became of it.
+  const { isForOthers } = useConnectingFor({ isConnecting: isPending });
 
   const form = useForm<ApiKeyConnectFormValues>({
     resolver: zodResolver(apiKeyConnectSchema),
