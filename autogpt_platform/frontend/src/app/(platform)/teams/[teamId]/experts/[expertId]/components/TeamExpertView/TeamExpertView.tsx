@@ -3,6 +3,7 @@
 import {
   CoinsDollarIcon,
   DashboardSquare01Icon,
+  RepeatIcon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
@@ -28,15 +29,17 @@ import {
 } from "@/components/molecules/TabsLine/TabsLine";
 import { cn } from "@/lib/utils";
 
+import { getWayBack } from "../../helpers";
 import {
   TEAM_EXPERT_TABS,
   type TeamExpertTab,
   useTeamExpertTab,
 } from "../../useTeamExpertTab";
-import { BackLink, getWayBack } from "../BackLink";
+import { BackLink } from "../BackLink";
 import { LimitsTab } from "../LimitsTab";
 import { NotInTeamBox } from "../NotInTeamBox";
 import { OverviewTab } from "../OverviewTab/OverviewTab";
+import { RoutinesTab } from "../RoutinesTab/RoutinesTab";
 import { TeamExpertHeader } from "../TeamExpertHeader";
 import { WorkflowsTab } from "../WorkflowsTab";
 import { useTeamExpertView } from "./useTeamExpertView";
@@ -46,23 +49,32 @@ const PAGE_CLASS =
 
 const TABS: Record<TeamExpertTab, { label: string; icon: IconSvgElement }> = {
   basics: { label: "Overview", icon: DashboardSquare01Icon },
+  routines: { label: "Routines", icon: RepeatIcon },
   workflows: { label: "Workflows", icon: WorkflowSquare01Icon },
   limits: { label: "Limits", icon: CoinsDollarIcon },
 };
 
 interface Props {
   orgID: string;
+  orgName: string;
   teamID: string;
   expertID: string;
 }
 
 /** A team's expert: what stands on every tab, and the open tab. */
-export function TeamExpertView({ orgID, teamID, expertID }: Props) {
+export function TeamExpertView({ orgID, orgName, teamID, expertID }: Props) {
   const { expert, permissions, team, isHidden, isError, refetch } =
     useTeamExpertView({ orgID, teamID, expertID });
   if (isHidden) notFound();
   if (expert && permissions && team) {
-    return <Shown expert={expert} permissions={permissions} team={team} />;
+    return (
+      <Shown
+        orgName={orgName}
+        expert={expert}
+        permissions={permissions}
+        team={team}
+      />
+    );
   }
   if (isError) {
     return (
@@ -90,12 +102,13 @@ export function TeamExpertSkeleton() {
 }
 
 interface ShownProps {
+  orgName: string;
   expert: TeamExpert;
   permissions: TeamExpertPermissions;
   team: TeamResponse;
 }
 
-function Shown({ expert, permissions, team }: ShownProps) {
+function Shown({ orgName, expert, permissions, team }: ShownProps) {
   const router = useRouter();
   const { tab, openTab } = useTeamExpertTab();
   const isInTeam = permissions.access !== "view";
@@ -105,6 +118,7 @@ function Shown({ expert, permissions, team }: ShownProps) {
 
   // Each opening is a panel of its own, also while the last one slides away.
   function openSoul() {
+    if (isSoulOpen) return;
     setSoulKey((key) => key + 1);
     setIsSoulOpen(true);
   }
@@ -115,6 +129,7 @@ function Shown({ expert, permissions, team }: ShownProps) {
       team={team}
       canManage={permissions.can_manage}
       onReadSoul={openSoul}
+      onOpenTab={isInTeam ? openTab : undefined}
     />
   );
 
@@ -126,7 +141,7 @@ function Shown({ expert, permissions, team }: ShownProps) {
           expert={expert}
           team={team}
           permissions={permissions}
-          onEditSoul={isSoulOpen ? () => setIsSoulOpen(false) : openSoul}
+          onEditSoul={openSoul}
           onFired={() => router.push(back.href)}
         />
         {isInTeam ? (
@@ -151,6 +166,14 @@ function Shown({ expert, permissions, team }: ShownProps) {
               ))}
             </TabsLineList>
             <TabsLineContent value="basics">{overview}</TabsLineContent>
+            <TabsLineContent value="routines">
+              <RoutinesTab
+                expert={expert}
+                team={team}
+                orgName={orgName}
+                canManage={permissions.can_manage}
+              />
+            </TabsLineContent>
             <TabsLineContent value="workflows">
               <WorkflowsTab expert={expert} />
             </TabsLineContent>

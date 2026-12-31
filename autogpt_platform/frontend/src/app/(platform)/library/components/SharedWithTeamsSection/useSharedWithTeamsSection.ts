@@ -2,9 +2,9 @@
 
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { useReceivedGrants } from "@/services/org-team/useReceivedGrants";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
-import { useReceivedGrants } from "../../hooks/useReceivedGrants";
 import { activeOrganizationName, isTeamOrg } from "../ShareAgentDialog/helpers";
 
 export function useSharedWithTeamsSection() {
