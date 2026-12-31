@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { webcrypto } from "node:crypto";
+
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { createOrgSchema, slugForRequiredName, slugify } from "../schema";
 
@@ -50,6 +52,14 @@ describe("slugForRequiredName", () => {
       expect(createOrgSchema.safeParse({ name, slug }).success).toBe(true);
     },
   );
+
+  it("gives one where crypto.randomUUID is missing, as on plain HTTP", () => {
+    vi.stubGlobal("crypto", {
+      getRandomValues: webcrypto.getRandomValues.bind(webcrypto),
+    });
+    onTestFinished(() => void vi.unstubAllGlobals());
+    expect(slugForRequiredName("東京商事")).toMatch(/^team-[0-9a-f]{8}$/);
+  });
 
   it("keeps a name's own slug, and leaves the form empty without a name", () => {
     expect(slugForRequiredName("Acme Inc")).toBe("acme-inc");

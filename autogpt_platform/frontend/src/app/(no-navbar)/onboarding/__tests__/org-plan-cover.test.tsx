@@ -22,6 +22,7 @@ import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
 import {
+  act,
   fireEvent,
   cleanup,
   render,
@@ -263,9 +264,9 @@ function invite(onJoin: () => void, waiting = [NORTHWIND]) {
   );
 }
 
-function renderWithAddress() {
+function renderWithAddress(searchParams = "") {
   return render(
-    <NuqsTestingAdapter hasMemory>
+    <NuqsTestingAdapter hasMemory searchParams={searchParams}>
       <OnboardingPage />
     </NuqsTestingAdapter>,
   );
@@ -730,9 +731,66 @@ describe("onboarding for someone a team organization's plan covers", () => {
     await waitFor(() =>
       expect(useOnboardingWizardStore.getState().userID).toBe(user.id),
     );
+    // Longer than the page takes to write the step.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
     expect(router.replace).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Not now" }));
     await waitFor(() => expect(router.replace).toHaveBeenCalled());
+  });
+
+  it("goes on when the page is loaded again on the welcome, whose address names an answered invitation", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    stoppedAtThePlanStep();
+    serveAccount({ covered: false });
+    invite(() => {}, []);
+    renderWithAddress("?invitation=inv-northwind");
+    expect(await screen.findByTestId("step-subscription")).toBeDefined();
+    await waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith(
+        "/onboarding?step=subscription",
+        { scroll: false },
+      ),
+    );
+
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    expect(
+      await screen.findByRole("heading", { name: "Your team plan is ready" }),
+    ).toBeDefined();
+  });
+
+  it("keeps the page after joining until a look at who covers them comes back", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    stoppedAtThePlanStep();
+    serveAccount({ covered: false });
+    let failed = 0;
+    invite(() =>
+      server.use(
+        http.get("*/api/orgs/default", () => {
+          failed += 1;
+          return HttpResponse.json({ detail: "Away" }, { status: 400 });
+        }),
+      ),
+    );
+    renderWithAddress();
+    await screen.findByTestId("step-subscription");
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    fireEvent.click(await screen.findByRole("button", VIEW_NORTHWIND));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Join Northwind" }),
+    );
+    await screen.findByRole("dialog", { name: "You're in Northwind" });
+    shownPlanSteps.length = 0;
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(failed).toBeGreaterThan(0));
+
+    serveAccount({ covered: true });
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    expect(await screen.findByTestId("step-connect-tools")).toBeDefined();
+    expect(shownPlanSteps).toEqual([]);
   });
 
   it("asks about the next invitation from the start, after one was declined", async () => {

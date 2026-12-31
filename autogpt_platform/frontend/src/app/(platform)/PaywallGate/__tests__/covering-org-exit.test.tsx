@@ -445,10 +445,22 @@ describe("Choose your plan, in the personal organization of someone a company's 
       finish();
       await waitFor(() => expect(view.hasAttribute("disabled")).toBe(false));
       // What was read meanwhile shows now, and why nothing was created.
-      expect(
-        await screen.findByRole("button", { name: "Create Globex" }),
-      ).toBeDefined();
+      const again = await screen.findByRole("button", {
+        name: "Create Globex",
+      });
       expect(screen.getByText(/^We couldn't create it\./)).toBeDefined();
+
+      // A name AutoGPT set leaves nothing to type: sending again clears it.
+      let isSent = false;
+      server.use(
+        http.post("*/api/orgs", () => {
+          isSent = true;
+          return new Promise<never>(() => {});
+        }),
+      );
+      fireEvent.click(again);
+      await waitFor(() => expect(isSent).toBe(true));
+      expect(screen.queryByText(/^We couldn't create it\./)).toBeNull();
     });
 
     it("follows the plan on a page that shows no invitation, though the address names one", async () => {
@@ -513,10 +525,10 @@ describe("Choose your plan, in the personal organization of someone a company's 
         expect(await screen.findByRole("dialog", paywall)).toBeDefined();
 
         fireEvent.click(screen.getByRole("button", { name: "Open" }));
+        await waitFor(() => expect(onUrlUpdate).toHaveBeenCalled());
         await waitFor(() =>
           expect(screen.queryAllByRole("dialog", paywall)).toHaveLength(count),
         );
-        await waitFor(() => expect(onUrlUpdate).toHaveBeenCalled());
         fireEvent.click(screen.getByRole("button", { name: "Close" }));
         expect(await screen.findByRole("dialog", paywall)).toBeDefined();
       },

@@ -31,7 +31,8 @@ const NO_COVER = {
  * plan of their own first.
  *
  * `decideAgain`: they have just joined an organization from here, whose plan may
- * cover them. What was decided stands until the new answer is there.
+ * cover them. What was decided stands until a new answer is there, however many
+ * looks that takes.
  */
 export function useCoveringOrganization(
   userID: string | null,
@@ -73,8 +74,7 @@ export function useCoveringOrganization(
   const latest = useLastKnown(query.data, query.data?.isPlanWaiting !== null);
   const [round, setRound] = useState(0);
   const [askedAgainAt, setAskedAgainAt] = useState<number | null>(null);
-  const answeredAt = Math.max(query.dataUpdatedAt, query.errorUpdatedAt);
-  if (askedAgainAt !== null && answeredAt >= askedAgainAt) {
+  if (askedAgainAt !== null && query.dataUpdatedAt >= askedAgainAt) {
     setAskedAgainAt(null);
     setRound(round + 1);
   }
