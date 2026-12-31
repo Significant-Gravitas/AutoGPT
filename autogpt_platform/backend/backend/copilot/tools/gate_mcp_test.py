@@ -229,10 +229,10 @@ async def test_a_rejection_revokes_the_expert_and_team_rules_that_ran_it(gate, r
     await chat_rules.set_scoped_rule("team", "user-1", None, subject.key, "allow")
 
     max_again = _session(session_id="chat-b2", expert_id="max")
-    rejected = SimpleNamespace(status=ReviewStatus.REJECTED)
+    about = {"subject": {"key": subject.key}}
+    rejected = SimpleNamespace(status=ReviewStatus.REJECTED, payload=about)
     gate.find_review.return_value = rejected
-    with patch(f"{_GATE}.held.rule_key", AsyncMock(return_value=subject.key)):
-        assert _is_held(await _call(max_again, _OPEN_WORLD, "do_thing", {"n": 2}))
+    assert _is_held(await _call(max_again, _OPEN_WORLD, "do_thing", {"n": 2}))
     gate.discard.assert_awaited_once_with(rejected, "user-1")
     gate.find_review.return_value = None
 
