@@ -14,9 +14,10 @@ import { useStaffToast } from "../../useStaffToast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { describeFailure } from "../../failures";
-import { describeWaitingSetup } from "../../helpers";
+import { describeTurnedOff, describeWaitingSetup } from "../../helpers";
 import { refreshSetups } from "../../refresh";
 import { useSending } from "../../useSending";
+import { AccountStandsNow, LINK_MESSAGE_MS } from "../AccountStandsNow";
 import { StaffDialog } from "../StaffDialog";
 
 interface Props {
@@ -42,9 +43,22 @@ export function TurnAccountOffDialog({ userID, email, onClose }: Props) {
       setError(null);
       try {
         const after = okData(await mutateAsync({ userId: userID }));
+        // Read after the switch, so somebody can have come between.
+        const isOnAgain = !!after?.grant;
+        const stillWaiting = describeWaitingSetup(after);
         toast({
-          title: `Organizations are off for ${email}`,
-          description: describeWaitingSetup(after),
+          ...(isOnAgain
+            ? {
+                title: `Organizations were turned off for ${email}, but somebody turned them on again meanwhile.`,
+                description: (
+                  <>
+                    <AccountStandsNow userID={userID} />
+                    {stillWaiting ? ` ${stillWaiting}` : null}
+                  </>
+                ),
+                duration: LINK_MESSAGE_MS,
+              }
+            : describeTurnedOff(email, after)),
           variant: "success",
         });
         onClose();
