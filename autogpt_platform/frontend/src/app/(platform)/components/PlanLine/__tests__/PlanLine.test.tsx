@@ -359,7 +359,7 @@ describe("The line of a plan that has stopped", () => {
     ).toBeDefined();
   });
 
-  it.each(["connect", "switches"] as const)(
+  it.each(["connect", "switches", "chat"] as const)(
     "by a %s doesn't ask what the reader's chats run on",
     async (place) => {
       const asked = vi.fn();

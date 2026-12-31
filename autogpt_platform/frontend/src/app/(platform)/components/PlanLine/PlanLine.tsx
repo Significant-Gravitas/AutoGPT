@@ -6,7 +6,7 @@ import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 import {
   planLineSentence,
-  speaksOfChats,
+  dependsOnConnection,
   type PlanLinePlace,
 } from "./plan-line-words";
 import { PlanLink } from "./PlanLink";
@@ -28,7 +28,9 @@ export function PlanLine({
   isJoined = false,
 }: Props) {
   const { stoppedPlan: plan, orgName } = useOrgWork(organizationID);
-  const chats = useChatWork(organizationID, { enabled: speaksOfChats(place) });
+  const chats = useChatWork(organizationID, {
+    enabled: dependsOnConnection(place),
+  });
   // Without a plan, the sentence depends on what the person's chats run on.
   if (!plan || chats.isLoading) return null;
 
