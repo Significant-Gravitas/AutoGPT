@@ -64,10 +64,12 @@ export function whichRoutinesUseIt(titles: string[]) {
 /** "“Month end” can't use Google any more.", for the routines that lost a
  *  connection; `isBack` once the expert itself has it again. */
 export function whatRoutinesLost(
-  titles: string[],
+  titles: string[] | null,
   service: string,
   isBack: boolean,
 ) {
+  if (!titles)
+    return `We couldn't check which routines used ${service}. They don't have it any more.`;
   if (isBack)
     return titles.length === 1
       ? `“${titles[0]}” doesn't have ${service} back.`

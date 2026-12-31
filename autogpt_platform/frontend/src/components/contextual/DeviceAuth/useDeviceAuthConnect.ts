@@ -17,6 +17,7 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsProviderName } from "@/lib/autogpt-server-api/types";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
+import { pinToOpenOrg } from "@/services/org-team/headers";
 import { getMicrosoftSetupReason } from "@/lib/microsoft-setup";
 
 interface Args {
@@ -83,13 +84,14 @@ export function useDeviceAuthConnect({
   }, []);
 
   const poll = useCallback(
-    async (token: string, runId: number) => {
+    async (token: string, runId: number, request: RequestInit) => {
       if (isUnmountedRef.current || runId !== runIdRef.current) return;
 
       try {
         const response = await postV1PollDeviceCodeOauthFlowForCompletion(
           provider,
           { state_token: token },
+          request,
         );
 
         if (isUnmountedRef.current || runId !== runIdRef.current) return;
@@ -157,7 +159,7 @@ export function useDeviceAuthConnect({
 
         // pending or slow_down — schedule next poll
         pollingRef.current = setTimeout(
-          () => poll(token, runId),
+          () => poll(token, runId, request),
           intervalRef.current * 1000,
         );
       } catch (error) {
@@ -175,7 +177,7 @@ export function useDeviceAuthConnect({
         consecutiveFailuresRef.current += 1;
         if (consecutiveFailuresRef.current < MAX_CONSECUTIVE_POLL_FAILURES) {
           pollingRef.current = setTimeout(
-            () => poll(token, runId),
+            () => poll(token, runId, request),
             intervalRef.current * 1000,
           );
           return;
@@ -213,12 +215,18 @@ export function useDeviceAuthConnect({
     stopPolling();
     const runId = ++runIdRef.current;
     consecutiveFailuresRef.current = 0;
+    // Approving can take minutes.
+    const request = pinToOpenOrg();
     setPhase("awaiting_user");
     try {
-      const response = await postV1InitiateDeviceCodeOauthFlow(provider, {
-        ...(scopes?.length ? { scopes: scopes.join(",") } : {}),
-        ...(credentialID ? { credential_id: credentialID } : {}),
-      });
+      const response = await postV1InitiateDeviceCodeOauthFlow(
+        provider,
+        {
+          ...(scopes?.length ? { scopes: scopes.join(",") } : {}),
+          ...(credentialID ? { credential_id: credentialID } : {}),
+        },
+        request,
+      );
 
       if (isUnmountedRef.current || runId !== runIdRef.current) return;
 
@@ -242,7 +250,7 @@ export function useDeviceAuthConnect({
       // `interval: 0` would otherwise spin the first poll immediately.
       setPhase("polling");
       pollingRef.current = setTimeout(
-        () => poll(data.state_token, runId),
+        () => poll(data.state_token, runId, request),
         intervalRef.current * 1000,
       );
     } catch (error) {

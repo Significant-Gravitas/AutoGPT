@@ -9,6 +9,7 @@ import { normalizeMcpUrl } from "@/lib/mcp-url";
 import { OAUTH_ERROR_FLOW_CANCELED } from "@/lib/oauth-popup";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { connectMCPOAuth } from "@/lib/mcp-oauth";
+import { pinToOpenOrg } from "@/services/org-team/headers";
 import { storeMCPToken } from "./storeMCPToken";
 import { useMCPManualAuth } from "./useMCPManualAuth";
 import { useConnectingFor } from "../../owner/ConnectOwner";
@@ -133,6 +134,7 @@ export function useMCPConnectPanel({
     setError(null);
     setIsSubmitting(true);
     const release = hold();
+    const request = pinToOpenOrg();
     const signal = startRequest();
     try {
       await readyToMake();
@@ -141,6 +143,7 @@ export function useMCPConnectPanel({
         manual.token.trim(),
         manual.scheme,
         signal,
+        request,
       );
       signal.throwIfAborted();
       await invalidateConnectionQueries(queryClient);

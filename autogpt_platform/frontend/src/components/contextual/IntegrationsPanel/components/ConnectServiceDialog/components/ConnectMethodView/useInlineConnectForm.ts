@@ -9,6 +9,7 @@ import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/cre
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
+import { pinToOpenOrg } from "@/services/org-team/headers";
 import { useConnectingFor } from "../../owner/ConnectOwner";
 
 interface Args {
@@ -34,11 +35,12 @@ export function useInlineConnectForm({
 
   async function submit(body: Parameters<typeof postV1CreateCredentials>[1]) {
     const release = hold();
+    const request = pinToOpenOrg();
     setIsPending(true);
     try {
       await readyToMake();
       // customMutator throws on non-2xx, so reaching this line means success.
-      const created = await postV1CreateCredentials(provider, body);
+      const created = await postV1CreateCredentials(provider, body, request);
 
       if (!isForOthers) toast({ title: successTitle, variant: "success" });
       await invalidateConnectionQueries(queryClient);

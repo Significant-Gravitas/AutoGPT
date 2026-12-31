@@ -189,10 +189,10 @@ export function ExpertConnections(props: Props) {
           {canChoose && groups.length > 0 ? (
             <Text variant="small" tone="muted">
               Turning one off changes {expert.name} only
-              {choice.hasRoutines ? ", routines included" : ""}.{" "}
+              {choice.mayHaveRoutines ? ", routines included" : ""}.{" "}
               {ofTeam.length > 0 ? startOfSentence : orgName} keeps the
               connection.
-              {choice.hasRoutines
+              {choice.mayHaveRoutines
                 ? " A routine doesn't get it back when it is turned on again."
                 : null}
             </Text>

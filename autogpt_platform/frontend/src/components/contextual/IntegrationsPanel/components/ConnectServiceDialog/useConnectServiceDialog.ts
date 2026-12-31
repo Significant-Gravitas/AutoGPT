@@ -55,15 +55,20 @@ export function useConnectServiceDialog({
   // What the person sees now. A connection that was being made meanwhile is
   // for whoever was chosen when it began, and only while that still stands.
   const [opening, setOpening] = useState(0);
-  const shown = useRef<{ opening: number; ownerID: string } | null>(null);
+  const orgID = askWhose?.orgID ?? null;
+  const shown = useRef<{
+    opening: number;
+    ownerID: string;
+    orgID: string | null;
+  } | null>(null);
   useEffect(() => {
-    shown.current = open ? { opening, ownerID: owner.id } : null;
+    shown.current = open ? { opening, ownerID: owner.id, orgID } : null;
     return () => {
       shown.current = null;
     };
-  }, [open, opening, owner.id]);
+  }, [open, opening, owner.id, orgID]);
   const { giveNewConnection, ownListRead } = useGiveNewConnection({
-    orgID: askWhose?.orgID ?? null,
+    orgID,
     isOpen: open,
   });
 
@@ -122,7 +127,8 @@ export function useConnectServiceDialog({
       if (credential) onConnected?.(credential);
     } else if (
       shown.current?.opening !== opening ||
-      shown.current.ownerID !== owner.id
+      shown.current.ownerID !== owner.id ||
+      shown.current.orgID !== orgID
     ) {
       sayStillYours();
       return;

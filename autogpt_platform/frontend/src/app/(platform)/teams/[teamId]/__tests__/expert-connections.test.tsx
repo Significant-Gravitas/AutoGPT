@@ -103,7 +103,10 @@ describe("What a team's expert can use", () => {
     toastSpy.mockClear();
     signInAs(NADIA);
   });
-  afterEach(signOut);
+  afterEach(() => {
+    vi.useRealTimers();
+    signOut();
+  });
 
   it("shows on the row what the expert works with and what it needs", async () => {
     openTab();
@@ -243,6 +246,75 @@ describe("What a team's expert can use", () => {
     expect(sheet.queryByText(/any more/)).toBeNull();
   });
 
+  it("doesn't name routines it couldn't read", async () => {
+    openTab();
+    server.use(
+      http.get(
+        "*/api/orgs/:orgId/workspaces/:teamId/experts/:id/routines",
+        () => HttpResponse.json({ detail: "Down" }, { status: 400 }),
+      ),
+    );
+    const sheet = await openSheet(/Needs Google$/, "What can Quinn use?");
+    const stripe = await sheet.findByRole("switch", {
+      name: /^Quinn can use Stripe, /,
+    });
+    expect(
+      sheet.getByText(
+        /^Turning one off changes Quinn only, routines included\./,
+      ),
+    ).toBeDefined();
+    await userEvent.click(stripe);
+    expect(
+      await sheet.findByText(
+        "We couldn't check which routines used Stripe. They don't have it any more.",
+      ),
+    ).toBeDefined();
+  });
+
+  it.each([
+    [
+      "it was turned off all the same",
+      true,
+      "“Weekly invoices” can't use Stripe any more.",
+      "false",
+    ],
+    [
+      "that can't be read either",
+      false,
+      "We couldn't check whether that was saved. Load this page again to see.",
+      "true",
+    ],
+  ])(
+    "looks again when the answer to turning one off gets lost, and %s",
+    async (_, canRead, line, isOn) => {
+      openTab({ routines: { "Weekly invoices": [STRIPE.id] } });
+      const path =
+        "*/api/orgs/:orgId/workspaces/:teamId/experts/:expertId/connections";
+      const sheet = await openSheet(/Needs Google$/, "What can Quinn use?");
+      const stripe = await sheet.findByRole("switch", {
+        name: /^Quinn can use Stripe, /,
+      });
+      await sheet.findByText("“Weekly invoices” uses it");
+      server.use(
+        http.delete(`${path}/:id`, () => {
+          server.use(
+            http.get(path, () =>
+              canRead
+                ? HttpResponse.json({ permissions: MANAGES, connections: [] })
+                : HttpResponse.json({ detail: "Down" }, { status: 400 }),
+            ),
+          );
+          return HttpResponse.json({ detail: "Bad gateway" }, { status: 502 });
+        }),
+      );
+      await userEvent.click(stripe);
+      expect(await sheet.findByText(line)).toBeDefined();
+      await waitFor(() =>
+        expect(stripe.getAttribute("aria-checked")).toBe(isOn),
+      );
+    },
+  );
+
   it("puts the switch back when it couldn't be changed", async () => {
     openTab();
     server.use(
@@ -292,6 +364,11 @@ describe("What a team's expert can use", () => {
   });
 
   it("only turns off once the organization's plan has ended", async () => {
+    // The sentence names the year in any other one.
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2026-12-28T10:00:00Z"),
+    });
     servePlanStopped();
     openTab();
     const sheet = await openSheet(/Needs Google/, "What can Quinn use?");

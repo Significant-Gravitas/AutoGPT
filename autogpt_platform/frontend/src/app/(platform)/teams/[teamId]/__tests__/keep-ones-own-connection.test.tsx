@@ -340,17 +340,22 @@ describe("Connecting for a team with a sign-in", () => {
         return HttpResponse.json(ownIDs().length > 0 ? [other] : []);
       }),
     );
-    const dialog = await openService("google", /^Google/);
-    await userEvent.click(
-      await dialog.findByRole("button", { name: "Sign in for Design" }),
-    );
-    await waitFor(() =>
-      expect(
-        dialog.getByRole("button", { name: "Change" }).hasAttribute("disabled"),
-      ).toBe(true),
-    );
-    expect(ownIDs()).toEqual([]);
-    list();
+    try {
+      const dialog = await openService("google", /^Google/);
+      await userEvent.click(
+        await dialog.findByRole("button", { name: "Sign in for Design" }),
+      );
+      await waitFor(() =>
+        expect(
+          dialog
+            .getByRole("button", { name: "Change" })
+            .hasAttribute("disabled"),
+        ).toBe(true),
+      );
+      expect(ownIDs()).toEqual([]);
+    } finally {
+      list();
+    }
     await waitFor(() => expect(given).toEqual(["made-here"]));
   });
 

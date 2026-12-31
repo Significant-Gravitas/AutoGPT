@@ -5,6 +5,7 @@ import { useState } from "react";
 
 import {
   giveTeamExpertConnection,
+  listTeamExpertConnections,
   takeTeamExpertConnection,
 } from "@/app/api/__generated__/endpoints/experts/experts";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
@@ -25,6 +26,13 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 import { neededProviders } from "./helpers";
 import { useRoutineConnections } from "./useRoutineConnections";
+
+const CANT_TELL =
+  "We couldn't check whether that was saved. Load this page again to see.";
+
+function wasRefused(error: unknown) {
+  return error instanceof ApiError && error.status >= 400 && error.status < 500;
+}
 
 interface Args {
   orgID: string;
@@ -47,7 +55,7 @@ export function useExpertConnections({ orgID, team, expert, canChoose }: Args) {
   const [isConnecting, setIsConnecting] = useState(false);
   const [wantedProvider, setWantedProvider] = useState<string | null>(null);
   const { stopped, stoppedSwitching } = useStoppedConnecting(orgID);
-  const { hasRoutines, routinesOf, lost, beforeTakingAway } =
+  const { mayHaveRoutines, routinesOf, lost, beforeTakingAway } =
     useRoutineConnections({
       expert,
       canChoose,
@@ -73,6 +81,25 @@ export function useExpertConnections({ orgID, team, expert, canChoose }: Args) {
     await refreshTeamExperts(queryClient);
   }
 
+  // The server may have done it although its answer got lost. Null when that
+  // can't be read either.
+  async function readIsOn(connectionID: string) {
+    try {
+      const response = await listTeamExpertConnections(
+        orgID,
+        team.id,
+        expert.id,
+        request,
+      );
+      await refreshTeamExperts(queryClient);
+      return response.status === 200
+        ? response.data.connections.some(({ id }) => id === connectionID)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
   function noteFailure(error: unknown) {
     // A plan that is missing or has ended: the server says whom to ask.
     const why =
@@ -90,7 +117,10 @@ export function useExpertConnections({ orgID, team, expert, canChoose }: Args) {
       await change(connection.id, isOn);
       noteLost?.();
     } catch (error) {
-      noteFailure(error);
+      const isOnNow = wasRefused(error) ? !isOn : await readIsOn(connection.id);
+      if (isOnNow === isOn) noteLost?.();
+      else if (isOnNow === null) setFailure(CANT_TELL);
+      else noteFailure(error);
     }
     setSwitched(({ [connection.id]: _, ...rest }) => rest);
   }
@@ -107,6 +137,7 @@ export function useExpertConnections({ orgID, team, expert, canChoose }: Args) {
       sayGiven(credential, owner);
       return;
     }
+    setFailure(null);
     try {
       await change(credential.id, true);
       toast({
@@ -146,7 +177,7 @@ export function useExpertConnections({ orgID, team, expert, canChoose }: Args) {
       connection.id in switched,
     handleSwitch,
     failure,
-    hasRoutines,
+    mayHaveRoutines,
     routinesOf,
     lost,
     stopped,

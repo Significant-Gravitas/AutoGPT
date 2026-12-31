@@ -10,7 +10,8 @@ import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers
 interface Lost {
   connectionID: string;
   service: string;
-  titles: string[];
+  /** Null when the routines hadn't been read. */
+  titles: string[] | null;
 }
 
 interface Args {
@@ -47,9 +48,9 @@ export function useRoutineConnections({ expert, canChoose }: Args) {
   /** Asked before a connection is turned off; what it gives back is called
    *  once it is. */
   function beforeTakingAway(connection: SharedCredentialMeta) {
-    const titles = routinesOf(connection);
+    const titles = routines ? routinesOf(connection) : null;
     return function noteLost() {
-      if (titles.length === 0) return;
+      if (titles?.length === 0) return;
       setLost((before) => [
         ...before.filter(({ connectionID }) => connectionID !== connection.id),
         {
@@ -62,7 +63,8 @@ export function useRoutineConnections({ expert, canChoose }: Args) {
   }
 
   return {
-    hasRoutines: !!routines?.length,
+    /** Also while they aren't known. */
+    mayHaveRoutines: routines?.length !== 0,
     routinesOf,
     lost,
     beforeTakingAway,

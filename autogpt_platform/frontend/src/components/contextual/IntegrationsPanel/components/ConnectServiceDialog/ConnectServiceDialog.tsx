@@ -7,7 +7,6 @@ import {
   useReducedMotion,
 } from "framer-motion";
 
-import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
@@ -16,6 +15,7 @@ import { ListLoading, ListView } from "./components/ListView";
 import { DetailView } from "./components/DetailView/DetailView";
 import {
   ConnectOwnerProvider,
+  ownerInSentence,
   type AskWhose,
   type ConnectOwner,
 } from "./owner/ConnectOwner";
@@ -46,7 +46,7 @@ const DEFAULT_DESCRIPTION =
 
 function describeFor(owner: ConnectOwner | null | undefined) {
   if (!owner || owner.kind === "you") return DEFAULT_DESCRIPTION;
-  return `Choose a service to connect for ${teamInSentence(owner.name)}.`;
+  return `Choose a service to connect for ${ownerInSentence(owner, "this")}.`;
 }
 
 const TRANSITION = { duration: duration.fast, ease: ease.out };
