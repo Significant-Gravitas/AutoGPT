@@ -10,6 +10,7 @@ export async function storeMCPToken(
   token: string,
   scheme: MCPAuthScheme,
   signal: AbortSignal,
+  request?: RequestInit,
 ) {
   signal.throwIfAborted();
   const authValue = prepareMCPAuthCredential(token, scheme);
@@ -18,7 +19,7 @@ export async function storeMCPToken(
       server_url: serverURL,
       auth_token: authValue,
     },
-    { signal },
+    { ...request, signal },
   );
   signal.throwIfAborted();
   if (probe.status !== 200) throw getAPIResponseError(probe.status, probe.data);
@@ -27,7 +28,7 @@ export async function storeMCPToken(
       server_url: serverURL,
       token: authValue,
     },
-    { signal },
+    { ...request, signal },
   );
   signal.throwIfAborted();
   if (stored.status !== 200)
