@@ -67,10 +67,11 @@ export function PlanContact({ isPlanCardShown }: Props) {
     );
   }
 
+  const isNobodyReachable = memberCount > 0 && recipients.length === 0;
   const owner = recipients[0]
     ? displayName(recipients[0])
     : firstName(plan.owner_name);
-  if (!owner) return null;
+  if (!owner || isNobodyReachable) return null;
   return (
     <>
       <ContactButton

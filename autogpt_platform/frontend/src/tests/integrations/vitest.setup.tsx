@@ -88,12 +88,14 @@ beforeEach(async () => {
     listedTeamIDs: null,
     lastSentTeamUse: null,
     isLoaded: true,
+    orgLeftOn: null,
     switchCount: 0,
     lookupRetries: 0,
     teamRetries: 0,
     personalOrgID: null,
     awaitingPersonalOrg: false,
     missesPersonalOrg: false,
+    personalOrgFailed: false,
     lostOrg: null,
   });
 });

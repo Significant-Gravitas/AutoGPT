@@ -6,6 +6,7 @@ import { initialsOf } from "../../people";
 
 const SIZES = {
   small: { box: "size-6", text: "tiny" },
+  compact: { box: "size-7", text: "tiny" },
   medium: { box: "size-9", text: "small" },
   large: { box: "size-12", text: "body" },
 } as const;

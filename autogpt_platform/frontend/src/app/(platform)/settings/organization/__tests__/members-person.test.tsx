@@ -185,6 +185,103 @@ describe("The owner opens a person", () => {
     },
   );
 
+  it("shows the new role in the list before the list is read again", async () => {
+    let read = () => {};
+    const again = new Promise<void>((resolve) => (read = resolve));
+    let isSaved = false;
+    mockOrg();
+    server.use(
+      http.get("*/api/orgs/:orgId/members", async () => {
+        if (isSaved) await again;
+        return HttpResponse.json([OWNER_MEMBER, ADMIN_MEMBER]);
+      }),
+      getPatchV2UpdateMemberRoleMockHandler(() => {
+        isSaved = true;
+        return { ...ADMIN_MEMBER, is_admin: false };
+      }),
+    );
+    render(<OrganizationSettingsPage />);
+    const panel = await open("Adam");
+    await userEvent.click(panel.getByRole("radio", { name: "Member" }));
+    try {
+      await userEvent.click(
+        panel.getByRole("button", { name: "Make Adam a member" }),
+      );
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      const row = await screen.findByRole("button", { name: /^Adam/ });
+      expect(row.textContent).toContain("Member");
+      expect(row.textContent).not.toContain("Admin");
+    } finally {
+      read();
+    }
+  });
+
+  it("names a long address once, and says they after that", async () => {
+    const email = "maximiliana.featherstonehaugh@acme.test";
+    mockOrg({
+      members: [OWNER_MEMBER, { ...PLAIN_MEMBER, name: null, email }],
+    });
+    render(<OrganizationSettingsPage />);
+    const panel = await open("maximiliana");
+    await userEvent.click(panel.getByRole("radio", { name: "Admin" }));
+    expect(
+      panel.getByRole("button", { name: "Make them an admin" }),
+    ).toBeDefined();
+    await userEvent.click(
+      panel.getByRole("button", { name: "Keep as member" }),
+    );
+    await userEvent.click(
+      panel.getByRole("button", { name: "Remove them from Acme Inc" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: `Remove ${email}?` }),
+    );
+    expect(dialog.getAllByText(new RegExp(email))).toHaveLength(1);
+    expect(
+      dialog.getByText(
+        "They lose access to Acme Inc right away. This can't be undone.",
+      ),
+    ).toBeDefined();
+    expect(
+      dialog.getAllByRole("listitem").map((line) => line.textContent),
+    ).toEqual([
+      "Their chats and filesDeleted",
+      "Their runs, schedules, triggers and templatesDeleted",
+      "Their own expertsDeleted",
+      "Their own connections and API keysAnything built on the keys stops working.Deleted",
+      "Workflows only they can openTheir Marketplace listings go too.Deleted",
+      "Workflows other people here useHanded to you or a teammateKept",
+    ]);
+    expect(
+      dialog.getByText(
+        "This frees their seat. They keep their own AutoGPT account and aren't told by email.",
+      ),
+    ).toBeDefined();
+    expect(dialog.getByRole("button", { name: "Keep them" })).toBeDefined();
+    expect(dialog.getByRole("button", { name: "Remove them" })).toBeDefined();
+  });
+
+  it.each([
+    [PLAIN_MEMBER, "They are a member, like you."],
+    [BILLING_MEMBER, "They look after seats, credits and what things cost."],
+    [OWNER_MEMBER, /^They own Acme Inc\. Ask about roles/],
+  ])("says they to a member too", async (member, sentence) => {
+    const long = {
+      ...member,
+      user_id: "user-long",
+      name: null,
+      email: "maximiliana.featherstonehaugh@acme.test",
+    };
+    const [owner, viewer] = membersViewedAs(PLAIN_MEMBER);
+    mockOrg({
+      members: member.is_owner ? [long, viewer] : [owner, long, viewer],
+    });
+    render(<OrganizationSettingsPage />);
+    const panel = await open("maximiliana");
+    expect(panel.getByText(sentence)).toBeDefined();
+    expect(panel.getByRole("link", { name: "Email them" })).toBeDefined();
+  });
+
   it("keeps the old role when told to", async () => {
     mockOrg();
     render(<OrganizationSettingsPage />);
@@ -707,19 +804,24 @@ describe("Your own row", () => {
       "You're an admin and billing manager",
       "You invite and remove people, manage every team, can rename Acme Inc and see its credits. Only Olivia can change your role.",
     ],
-  ])("says what you can do as $name", async (viewer, name, title, detail) => {
-    mockOrg({ members: membersViewedAs(viewer) });
-    render(<OrganizationSettingsPage />);
-    const panel = await open(name);
+  ])(
+    "%#: says what your own role lets you do",
+    async (viewer, name, title, detail) => {
+      mockOrg({ members: membersViewedAs(viewer) });
+      render(<OrganizationSettingsPage />);
+      const panel = await open(name);
 
-    expect(panel.getByText(title)).toBeDefined();
-    expect(panel.getByText(detail)).toBeDefined();
-    expect(panel.queryByRole("radio")).toBeNull();
-    expect(panel.queryByRole("button", { name: /^Remove/ })).toBeNull();
-    expect(
-      panel.queryByRole("link", { name: "Open billing" })?.getAttribute("href"),
-    ).toBe(viewer.is_billing_manager ? "/settings/billing" : undefined);
-  });
+      expect(panel.getByText(title)).toBeDefined();
+      expect(panel.getByText(detail)).toBeDefined();
+      expect(panel.queryByRole("radio")).toBeNull();
+      expect(panel.queryByRole("button", { name: /^Remove/ })).toBeNull();
+      expect(
+        panel
+          .queryByRole("link", { name: "Open billing" })
+          ?.getAttribute("href"),
+      ).toBe(viewer.is_billing_manager ? "/settings/billing" : undefined);
+    },
+  );
 
   it("tells the owner they own it", async () => {
     mockOrg();
