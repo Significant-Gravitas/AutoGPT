@@ -511,8 +511,6 @@
         "geofences:write",
         "pto:read",
         "pto:write",
-        "webhooks:read",
-        "webhooks:write",
         "timeentries:read",
         "timeentries:write",
         "shifts:read",
@@ -1382,7 +1380,7 @@
     "mcp_server": {
       "server_url": "https://api.jobtread.com/mcp",
       "documentation_url": "https://www.jobtread.com/integrations/ai-connector",
-      "setup_instructions": "Sign in to JobTread and approve access. The connection acts as you, with your JobTread permissions. Changes take effect at once and can't be undone, and proposals, invoices and messages can reach your customers, so check anything that edits, deletes or sends before you approve it.",
+      "setup_instructions": "Sign in to JobTread and approve access. The connection acts as you, with your JobTread permissions. Changes take effect at once and can't be undone, and proposals, invoices and messages can reach your customers.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"

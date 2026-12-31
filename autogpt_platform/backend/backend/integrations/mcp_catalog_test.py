@@ -835,18 +835,23 @@ def test_servicem8_sign_in_leaves_out_the_scope_it_refuses():
     assert entry.mcp_server.oauth_scopes == ["mcp"]
 
 
-def test_buddy_punch_sign_in_requests_every_published_scope():
+def test_buddy_punch_sign_in_requests_the_published_scopes_except_webhooks():
     # From https://api2.buddypunch.com/.well-known/oauth-protected-resource.
+    # None of the server's tools uses the webhook scopes, and a webhook would
+    # keep sending employee and time data out after a run ends.
     published = """
     employees:read employees:write punches:read punches:write locations:read
     locations:write departmentcodes:read departmentcodes:write positions:read
     positions:write payperiods:read payperiods:write timecards:read timecards:write
     groups:read groups:write geofences:read geofences:write pto:read pto:write
-    webhooks:read webhooks:write timeentries:read timeentries:write shifts:read
-    shifts:write compliancerules:read compliancerules:write
+    timeentries:read timeentries:write shifts:read shifts:write
+    compliancerules:read compliancerules:write
     """.split()
-    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_buddy_punch")
-    assert set(entry.mcp_server.oauth_scopes or []) == {*published, "offline_access"}
+    entry = next((e for e in get_mcp_catalog() if e.name == "mcp_buddy_punch"), None)
+    assert entry is not None, "mcp_buddy_punch is missing from the catalog"
+    scopes = set(entry.mcp_server.oauth_scopes or [])
+    assert scopes == {*published, "offline_access"}
+    assert not {s for s in scopes if s.startswith("webhooks:")}
 
 
 @pytest.mark.parametrize(
