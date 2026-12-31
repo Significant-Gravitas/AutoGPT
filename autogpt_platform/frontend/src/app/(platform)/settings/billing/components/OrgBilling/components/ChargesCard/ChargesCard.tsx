@@ -12,7 +12,8 @@ import { CHARGES_ID, type ManagedTeam } from "../../helpers";
 import { noCharges } from "./charge-words";
 import { ChargeRow } from "./ChargeRow";
 import { chargesKey, shownInRows, type ChargesScope } from "./charges-scope";
-import { useChargesCard, useFocusKept } from "./useChargesCard";
+import { useChargesCard } from "./useChargesCard";
+import { useFocusKept } from "./useFocusKept";
 
 interface Props {
   heading: string;
@@ -30,7 +31,8 @@ interface Props {
   onShowEarlier?: () => void;
 }
 
-// The charges the viewer's role covers, as the server answers them.
+// The charges of the days, and of the team or the person, that are picked: as
+// many as the viewer's role covers.
 export function ChargesCard({
   isReady,
   onShowAll,
@@ -98,8 +100,9 @@ function ChargesList({
         id={CHARGES_ID}
         tabIndex={-1}
         aria-label={heading}
-        className="focus:outline-none"
+        className="flex flex-col gap-3 focus:outline-none"
       >
+        <ChargesHeader heading={heading} days={days} onShowAll={onShowAll} />
         <ErrorCard context="the charges" onRetry={card.retry} />
       </section>
     );
@@ -119,20 +122,8 @@ function ChargesList({
       aria-busy={isLoading || undefined}
       className="flex scroll-mt-4 flex-col rounded-2xl border border-border-base bg-surface px-5 pt-4 pb-1 focus:outline-none sm:px-6"
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b border-separator pb-3">
-        <span className="flex min-w-0 flex-wrap items-baseline gap-x-3">
-          <Text variant="body" weight="medium" as="h2" className="break-words">
-            {heading}
-          </Text>
-          {onShowAll ? (
-            <Button variant="link" size="inline-xs" onClick={onShowAll}>
-              Show all charges
-            </Button>
-          ) : null}
-        </span>
-        <Text variant="small" tone="muted">
-          {days ? `${days.label} · Newest first` : "Newest first"}
-        </Text>
+      <div className="border-b border-separator pb-3">
+        <ChargesHeader heading={heading} days={days} onShowAll={onShowAll} />
       </div>
       {isLoading ? (
         <Skeleton className="my-4 h-64 w-full" />
@@ -217,7 +208,33 @@ function ChargesList({
   );
 }
 
-function ShowEarlier({ onClick }: { onClick: () => void }) {
+type HeaderProps = Pick<Props, "heading" | "days" | "onShowAll">;
+
+function ChargesHeader({ heading, days, onShowAll }: HeaderProps) {
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+      <span className="flex min-w-0 flex-wrap items-baseline gap-x-3">
+        <Text variant="body" weight="medium" as="h2" className="break-words">
+          {heading}
+        </Text>
+        {onShowAll ? (
+          <Button variant="link" size="inline-xs" onClick={onShowAll}>
+            Show all charges
+          </Button>
+        ) : null}
+      </span>
+      <Text variant="small" tone="muted">
+        {days ? `${days.label} · Newest first` : "Newest first"}
+      </Text>
+    </div>
+  );
+}
+
+interface ShowEarlierProps {
+  onClick: () => void;
+}
+
+function ShowEarlier({ onClick }: ShowEarlierProps) {
   return (
     <Button variant="link" size="inline-xs" onClick={onClick}>
       Show earlier
