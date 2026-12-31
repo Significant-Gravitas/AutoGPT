@@ -61,18 +61,26 @@ def describes_server(metadata: dict[str, Any], server_url: str) -> bool:
     """Whether metadata found through a challenge is usable for *server_url*.
 
     The link may point anywhere, so RFC 9728 §3.3 has the document name the
-    very URL the client requested, or not be used at all. This is stricter than
-    ``_trusted_resource`` in the MCP routes, which asks only for the server's
-    origin: a document at a well-known URL is already tied to the server by
-    where it was found, and many name the whole origin as the resource.
+    very URL the client requested, or not be used at all. A document at a
+    well-known URL is already tied to the server by where it was found, and
+    many name the whole origin, so the origin is all that has to match there.
     """
     resource = metadata.get("resource")
-    if not metadata.get("authorization_servers") or not isinstance(resource, str):
+    if not first_authorization_server(metadata) or not isinstance(resource, str):
         return False
     try:
         return _canonical_resource(resource) == _canonical_resource(server_url)
     except ValueError:
         return False
+
+
+def first_authorization_server(metadata: dict[str, Any] | None) -> str | None:
+    """The authorization server to use of those the metadata lists, if it lists
+    any the way RFC 9728 §2 has it: an array of URLs."""
+    servers = (metadata or {}).get("authorization_servers")
+    if not isinstance(servers, list) or not servers:
+        return None
+    return servers[0] if isinstance(servers[0], str) and servers[0] else None
 
 
 def url_origin(url: str) -> tuple[str, str]:

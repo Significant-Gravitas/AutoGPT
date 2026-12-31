@@ -29,6 +29,7 @@ from backend.api.features.mcp.oauth_registration import (
     select_client_auth_method,
 )
 from backend.blocks.mcp.client import (
+    LINKED_METADATA_TIMEOUT_SECONDS,
     MCPClient,
     MCPClientError,
     normalize_mcp_authorization,
@@ -42,7 +43,10 @@ from backend.blocks.mcp.helpers import (
     server_host,
 )
 from backend.blocks.mcp.oauth import MCPOAuthHandler, MCPTokenEndpointAuthMethod
-from backend.blocks.mcp.resource_metadata import url_origin
+from backend.blocks.mcp.resource_metadata import (
+    first_authorization_server,
+    url_origin,
+)
 from backend.data.entitlement import enforce_payment_paywall
 from backend.data.model import OAuth2Credentials
 from backend.integrations.credential_lease import (
@@ -314,44 +318,26 @@ async def mcp_oauth_login(
     # Step 1: Discover protected-resource metadata (RFC 9728)
     protected_resource = await client.discover_auth()
 
-    metadata: dict[str, Any] | None = None
-    # The issuer the metadata document must declare, decided by which
-    # well-known URL answered; its ``issuer`` is only trusted when it matches
-    # (RFC 8414 §3.3).
-    expected_issuer = server_url
+    # Fallback: Some MCP servers (e.g. Linear) are their own auth server
+    # and serve OAuth metadata directly without protected-resource metadata.
+    # Don't assume a resource_url — omitting it lets the auth server choose
+    # the correct audience for the token (RFC 8707 resource is optional).
+    auth_server_url = first_authorization_server(protected_resource)
+    resource_url = (
+        _trusted_resource((protected_resource or {}).get("resource"), server_url)
+        if auth_server_url
+        else None
+    )
 
-    if protected_resource and protected_resource.get("authorization_servers"):
-        auth_server_url = protected_resource["authorization_servers"][0]
-        resource_url = _trusted_resource(protected_resource.get("resource"), server_url)
-
-        # Validate the auth server URL from metadata to prevent SSRF.
-        try:
-            await validate_url_host(auth_server_url)
-        except ValueError as e:
-            raise fastapi.HTTPException(
-                status_code=400,
-                detail=f"Invalid authorization server URL in metadata: {e}",
-            )
-
-        # Step 2a: Discover auth-server metadata (RFC 8414)
-        discovered = await client.discover_auth_server_metadata(auth_server_url)
-        if discovered:
-            metadata, expected_issuer = discovered
-    else:
-        # Fallback: Some MCP servers (e.g. Linear) are their own auth server
-        # and serve OAuth metadata directly without protected-resource metadata.
-        # Don't assume a resource_url — omitting it lets the auth server choose
-        # the correct audience for the token (RFC 8707 resource is optional).
-        resource_url = None
-        discovered = await client.discover_auth_server_metadata(server_url)
-        if discovered:
-            metadata, expected_issuer = discovered
-
-    if (
-        not metadata
-        or "authorization_endpoint" not in metadata
-        or "token_endpoint" not in metadata
-    ):
+    # Step 2: Discover auth-server metadata (RFC 8414)
+    try:
+        discovered = await _sign_in_metadata(client, auth_server_url, server_url)
+    except ValueError as e:
+        raise fastapi.HTTPException(
+            status_code=400,
+            detail=f"Invalid authorization server URL in metadata: {e}",
+        )
+    if not discovered:
         raise fastapi.HTTPException(
             status_code=400,
             detail={
@@ -361,6 +347,10 @@ async def mcp_oauth_login(
             },
         )
 
+    # The issuer the metadata document must declare, decided by which
+    # well-known URL answered; its ``issuer`` is only trusted when it matches
+    # (RFC 8414 §3.3).
+    metadata, expected_issuer = discovered
     authorize_url = metadata["authorization_endpoint"]
     # The only endpoint here we hand to the browser instead of fetching
     # ourselves, so nothing downstream vets its scheme.
@@ -500,7 +490,7 @@ async def mcp_oauth_login(
         # placeholder, so it gets the same answer.
         if requires_registered_client(metadata) or (
             client.metadata_was_linked
-            and not await _resolves_at_well_known_urls(client, server_url)
+            and not await _resolves_at_well_known_urls(server_url)
         ):
             raise fastapi.HTTPException(
                 status_code=400,
@@ -896,14 +886,40 @@ async def mcp_store_token(
 # ======================== Helpers ======================== #
 
 
-async def _resolves_at_well_known_urls(client: MCPClient, server_url: str) -> bool:
-    """Whether sign-in details are found without following the server's link."""
-    resource = await client.discover_auth(follow_link=False)
-    issuers = (resource or {}).get("authorization_servers")
-    found = await client.discover_auth_server_metadata(
-        issuers[0] if issuers else server_url
+async def _sign_in_metadata(
+    client: MCPClient, auth_server_url: str | None, server_url: str
+) -> tuple[dict[str, Any], str] | None:
+    """The authorization server's metadata and the issuer it must declare, or
+    ``None`` when it publishes none that names both endpoints sign-in needs.
+    Without an *auth_server_url* the MCP server is its own authorization server.
+
+    *auth_server_url* comes from the server's metadata, so it is checked first,
+    to prevent SSRF: raises ``ValueError`` for one that may not be reached.
+    """
+    if auth_server_url:
+        await validate_url_host(auth_server_url)
+    discovered = await client.discover_auth_server_metadata(
+        auth_server_url or server_url
     )
-    return found is not None and "token_endpoint" in found[0]
+    if not discovered:
+        return None
+    metadata, _ = discovered
+    if "authorization_endpoint" not in metadata or "token_endpoint" not in metadata:
+        return None
+    return discovered
+
+
+async def _resolves_at_well_known_urls(server_url: str) -> bool:
+    """Whether sign-in details are found without following the server's link."""
+    client = MCPClient(server_url)
+    try:
+        async with asyncio.timeout(LINKED_METADATA_TIMEOUT_SECONDS):
+            resource = await client.discover_auth(follow_link=False)
+            auth_server_url = first_authorization_server(resource)
+            found = await _sign_in_metadata(client, auth_server_url, server_url)
+            return found is not None
+    except (TimeoutError, ValueError):
+        return False
 
 
 def _trusted_resource(resource: Any, server_url: str) -> str:

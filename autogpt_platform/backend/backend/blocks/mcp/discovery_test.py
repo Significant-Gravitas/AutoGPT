@@ -191,7 +191,7 @@ async def test_a_server_too_slow_to_answer_does_not_hold_up_the_well_known_urls(
     async def never_answers(*args: Any, **kwargs: Any) -> None:
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(client_module, "_LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(client_module, "LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
     http = FakeHTTP(None, {PATH_FORM: _metadata("path")}, never_answers)
 
     assert await _discover(http) == _metadata("path")
@@ -201,7 +201,7 @@ async def test_a_server_too_slow_to_answer_does_not_hold_up_the_well_known_urls(
 async def test_a_link_that_never_answers_does_not_hold_up_the_well_known_urls(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setattr(client_module, "_LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(client_module, "LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
     http = StalledLink(_challenge(), {PATH_FORM: _metadata("path")})
 
     assert await _discover(http) == _metadata("path")
@@ -249,7 +249,7 @@ async def test_a_session_slow_to_close_does_not_cost_the_link(
 async def test_a_session_is_closed_when_the_link_never_answers(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setattr(client_module, "_LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(client_module, "LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
     challenge = _challenge()
     challenge.headers["Mcp-Session-Id"] = "session-1"
     http = StalledLink(challenge, {PATH_FORM: _metadata("path")})

@@ -142,6 +142,10 @@ def test_metadata_naming_the_server_describes_it(resource: str):
             {"resource": SERVER, "authorization_servers": []},
             id="no-authorization-server",
         ),
+        pytest.param(
+            {"resource": SERVER, "authorization_servers": [{"issuer": SERVER}]},
+            id="authorization-server-not-a-url",
+        ),
     ],
 )
 def test_metadata_naming_anything_else_does_not(metadata: dict):

@@ -84,7 +84,7 @@ _DATED_VERSION_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _HTTP_RETRY_ATTEMPTS = 3
 # Bound on asking a server for its sign-in challenge and reading the metadata
 # it links to, together. The well-known lookups still run when it is spent.
-_LINKED_METADATA_TIMEOUT_SECONDS = 8
+LINKED_METADATA_TIMEOUT_SECONDS = 8
 _PROBE_CLOSE_TIMEOUT_SECONDS = 2
 _SUPPORTED_AUTH_SCHEMES = {
     "basic": "Basic",
@@ -830,7 +830,7 @@ class MCPClient:
             extra_url_validator=keeps_https(self.server_url),
         )
         try:
-            async with asyncio.timeout(_LINKED_METADATA_TIMEOUT_SECONDS):
+            async with asyncio.timeout(LINKED_METADATA_TIMEOUT_SECONDS):
                 linked = await probe._challenged_metadata_url()
                 if not linked or linked == first_well_known:
                     return None

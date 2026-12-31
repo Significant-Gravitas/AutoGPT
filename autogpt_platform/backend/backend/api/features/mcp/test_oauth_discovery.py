@@ -4,6 +4,7 @@ says to look: behind the link in its 401, and at the OpenID path-insertion URL.
 Nothing in discovery is stubbed: the route, the URL check and the MCP client
 talk to a real server on 127.0.0.1."""
 
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -17,6 +18,7 @@ from autogpt_libs.auth import get_request_context
 from autogpt_libs.auth.models import RequestContext
 
 from backend.api.credential_scope import credential_user_id
+from backend.api.features.mcp import routes as routes_module
 from backend.api.features.mcp.routes import NO_OAUTH_CODE, router
 from backend.util.request_test_helpers import serve, trust_endpoints
 
@@ -39,6 +41,7 @@ app.dependency_overrides[get_request_context] = lambda: RequestContext(
 LINKED = "/meta/mcp"
 WELL_KNOWN = "/.well-known/oauth-protected-resource/mcp"
 ISSUER = "/.well-known/openid-configuration/tenant"
+OWN_ISSUER = "/.well-known/oauth-authorization-server"
 
 
 class Server:
@@ -48,6 +51,8 @@ class Server:
     def __init__(self) -> None:
         self.url = ""
         self.links = True
+        self.stalled_path: str | None = None
+        self.stopping = asyncio.Event()
         self.documents: dict[str, dict[str, Any]] = {}
 
     def publish(self, url: str) -> None:
@@ -77,6 +82,8 @@ class Server:
         return web.json_response({"client_id": "registered"}, status=201)
 
     async def document(self, request: web.Request) -> web.Response:
+        if request.path == self.stalled_path:
+            await self.stopping.wait()
         document = self.documents.get(request.path)
         if document is None:
             return web.Response(status=404)
@@ -95,6 +102,7 @@ async def server(monkeypatch: pytest.MonkeyPatch):
     try:
         yield server
     finally:
+        server.stopping.set()
         await runner.cleanup()
 
 
@@ -110,6 +118,14 @@ async def _login(server_url: str) -> httpx.Response:
         settings.config.frontend_base_url = "https://platform.example.com"
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
             return await c.post("/oauth/login", json={"server_url": server_url})
+
+
+def _assert_offered_the_manual_form(response: httpx.Response) -> None:
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"]
+    # The connect panel offers the manual-token form off this code.
+    assert detail["code"] == NO_OAUTH_CODE
+    assert "an auth credential manually" in detail["message"]
 
 
 def _query(response: httpx.Response) -> dict[str, list[str]]:
@@ -144,13 +160,60 @@ async def test_login_refuses_path_inserted_metadata_for_another_issuer(server: S
 async def test_a_server_found_by_its_link_alone_needs_a_way_to_register(server: Server):
     del server.documents[ISSUER]["registration_endpoint"]
 
-    response = await _login(f"{server.url}/mcp")
+    _assert_offered_the_manual_form(await _login(f"{server.url}/mcp"))
 
-    assert response.status_code == 400
-    detail = response.json()["detail"]
-    # The connect panel offers the manual-token form off this code.
-    assert detail["code"] == NO_OAUTH_CODE
-    assert "an auth credential manually" in detail["message"]
+
+@pytest.mark.parametrize("missing", ["authorization_endpoint", "token_endpoint"])
+@pytest.mark.asyncio
+async def test_a_well_known_document_without_an_endpoint_does_not_count_as_found(
+    server: Server, missing: str
+):
+    del server.documents[ISSUER]["registration_endpoint"]
+    incomplete = {**server.documents[ISSUER], "issuer": server.url}
+    del incomplete[missing]
+    server.documents[OWN_ISSUER] = incomplete
+
+    _assert_offered_the_manual_form(await _login(f"{server.url}/mcp"))
+
+
+@pytest.mark.asyncio
+async def test_a_well_known_url_that_never_answers_does_not_count_as_found(
+    server: Server, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(routes_module, "LINKED_METADATA_TIMEOUT_SECONDS", 0.05)
+    del server.documents[ISSUER]["registration_endpoint"]
+    server.documents[WELL_KNOWN] = server.documents[LINKED]
+    server.stalled_path = WELL_KNOWN
+
+    _assert_offered_the_manual_form(await _login(f"{server.url}/mcp"))
+
+
+@pytest.mark.parametrize("path", [LINKED, WELL_KNOWN])
+@pytest.mark.parametrize(
+    "authorization_servers", [[], [None], [123], [{"issuer": "x"}], {"issuer": "x"}, 5]
+)
+@pytest.mark.asyncio
+async def test_malformed_authorization_servers_offer_the_manual_form(
+    server: Server, path: str, authorization_servers: Any
+):
+    document = server.documents.pop(LINKED)
+    server.documents[path] = {
+        **document,
+        "authorization_servers": authorization_servers,
+    }
+
+    _assert_offered_the_manual_form(await _login(f"{server.url}/mcp"))
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_well_known_document_does_not_count_as_found(server: Server):
+    del server.documents[ISSUER]["registration_endpoint"]
+    server.documents[WELL_KNOWN] = {
+        **server.documents[LINKED],
+        "authorization_servers": [123],
+    }
+
+    _assert_offered_the_manual_form(await _login(f"{server.url}/mcp"))
 
 
 @pytest.mark.parametrize("links", [True, False], ids=["with-a-link", "without-one"])
@@ -172,7 +235,7 @@ async def test_a_linking_server_that_is_its_own_issuer_keeps_the_placeholder_cli
     server: Server,
 ):
     del server.documents[ISSUER]["registration_endpoint"]
-    server.documents["/.well-known/oauth-authorization-server"] = {
+    server.documents[OWN_ISSUER] = {
         **server.documents[ISSUER],
         "issuer": server.url,
     }
