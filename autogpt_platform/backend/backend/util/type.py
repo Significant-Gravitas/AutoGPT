@@ -150,10 +150,15 @@ def __convert_bool(value: Any) -> bool:
     if isinstance(value, bool):
         return value
     elif isinstance(value, str):
-        if value.strip().lower() in ["true", "1"]:
+        text = value.strip().lower()
+        if text in ["true", "1"]:
             return True
-        else:
+        elif text in ["false", "0"]:
             return False
+        else:
+            raise ConversionError(
+                f"Cannot convert {_shortened(repr(value))} to bool"
+            ) from None
     else:
         return bool(value)
 
