@@ -3,6 +3,9 @@ import {
   useGetV1GetSpecificGraph,
 } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { GraphModel } from "@/app/api/__generated__/models/graphModel";
+import { OwnerType } from "@/app/api/__generated__/models/ownerType";
+import { useCanAddCompanyWide } from "@/components/contextual/TeamPicker/useCanAddCompanyWide";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import {
@@ -53,6 +56,20 @@ export function useIsReadOnlyGraph() {
     },
   );
 
+  // A company-wide workflow comes whole to every member, also to one who may
+  // not change it.
+  const companyWideIn =
+    graph?.owner_type === OwnerType.ORG
+      ? (graph.organization_id ?? null)
+      : null;
+  const companyWide = useCanAddCompanyWide(
+    companyWideIn !== null,
+    companyWideIn,
+  );
+  const companyName = useOrgTeamStore(
+    (state) => state.orgs.find((org) => org.id === companyWideIn)?.name ?? null,
+  );
+
   // Wait for both the graph and the auth state to resolve before deciding, so
   // the banner doesn't flicker for owners during initial mount. Once resolved,
   // anyone who isn't the confirmed owner (including a logged-out viewer) is
@@ -60,9 +77,13 @@ export function useIsReadOnlyGraph() {
   // fetch failure also fails safe to read-only, so a graph that couldn't load
   // never falls into the fully-editable "new agent" state. A refetch that fails
   // (window focus, a network blip) keeps the graph it had, so it changes none.
-  const isReadOnly =
-    (!!flowID && isGraphError && !graph) ||
-    (!!graph && !isUserLoading && (!user || !canEditGraph(graph, user.id)));
+  const isUnreadable = !!flowID && isGraphError && !graph;
+  const isSomeoneElses =
+    !!graph && !isUserLoading && (!user || !canEditGraph(graph, user.id));
 
-  return { isReadOnly };
+  return {
+    isReadOnly: isUnreadable || isSomeoneElses || companyWide.isRefused,
+    /** The company whose owner and admins alone may change this workflow. */
+    keptBy: companyWide.isRefused ? companyName : null,
+  };
 }

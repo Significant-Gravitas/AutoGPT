@@ -37,6 +37,7 @@ import {
   getTenantRequestInit,
   setLastUsedTeam,
 } from "@/components/contextual/TeamPicker/helpers";
+import { useIsKeptByAdmins } from "@/components/contextual/TeamPicker/useIsKeptByAdmins";
 import { getDoneMessage } from "@/components/contextual/TeamPicker/teamActions";
 import { getWorkPlace } from "@/components/contextual/TeamPicker/workPlace";
 import { getBuilderHref } from "@/services/org-team/builder";
@@ -65,6 +66,7 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
   const canShare = useOrgTeamStore(canShareWithATeam);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
 
+  const isKeptByAdmins = useIsKeptByAdmins(agent);
   const tenantRequest = getTenantRequestInit(
     agent.organization_id ?? null,
     agent.team_id ?? null,
@@ -225,7 +227,7 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
                   data-testid="library-agent-card-open-in-builder-link"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  Edit workflow
+                  {isKeptByAdmins ? "Look inside" : "Edit workflow"}
                 </Link>
               </DropdownMenuItem>
               <DropdownMenuSeparator />

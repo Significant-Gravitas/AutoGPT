@@ -22,6 +22,7 @@ export function normalizeOrg(org: OrgResponse): Org {
     isPersonal: org.is_personal,
     memberCount: org.member_count,
     createdAt: org.created_at,
+    companyWorkflowManagers: org.company_workflow_managers,
   };
 }
 

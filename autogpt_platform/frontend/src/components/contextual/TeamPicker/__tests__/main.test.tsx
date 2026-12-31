@@ -246,12 +246,28 @@ describe("TeamPicker", () => {
 
     await waitFor(() => expect(currentValue()).toBe("org-home"));
     expect(
-      screen.getByText("All 3 members of org-1 can run and change it."),
+      screen.getByText(
+        "All 3 members of org-1 can run it. The owner and admins can change it.",
+      ),
     ).toBeDefined();
     expect(screen.getByTestId("ready").textContent).toBe("true");
     expect(getLastUsedTeam("org-1")).toBe("team-a");
     fireEvent.click(screen.getByText("Closed"));
     expect(currentValue()).toBe("team-a");
+  });
+
+  it("offers every member the organization's own place where its setting does", async () => {
+    seedTeams([GENERAL, TEAM_A]);
+    useOrgTeamStore.setState({
+      orgs: [{ ...org("org-1"), companyWorkflowManagers: "MEMBERS" }],
+    });
+    renderHarness();
+
+    await pick("org-1");
+
+    expect(
+      await screen.findByText("All 3 members of org-1 can run and change it."),
+    ).toBeDefined();
   });
 
   it("puts new work in the picked team and remembers it", async () => {

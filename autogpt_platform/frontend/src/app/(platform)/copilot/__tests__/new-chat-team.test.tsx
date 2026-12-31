@@ -7,7 +7,9 @@ import type { ChatTransportsResponse } from "@/app/api/__generated__/models/chat
 import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
 import { server } from "@/mocks/mock-server";
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
+import { useOrgTeamStore, type Org } from "@/services/org-team/store";
 import {
   assistantTextChunks,
   copilotStreamHandler,
@@ -54,6 +56,16 @@ vi.mock("../helpers", async (importActual) => {
     getCopilotAuthHeaders: async () => ({ "x-test-auth": "yes" }),
   };
 });
+
+// The page reads a link's place through Next, and the rest through nuqs.
+const address = vi.hoisted(() => ({ search: "" }));
+const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
+vi.mock("next/navigation", () => ({
+  useRouter: () => router,
+  usePathname: () => "/copilot",
+  useSearchParams: () => new URLSearchParams(address.search),
+  useParams: () => ({}),
+}));
 
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({ isUserLoading: false, isLoggedIn: true }),
@@ -115,6 +127,32 @@ const TRANSPORTS: ChatTransportsResponse = {
     },
   ],
 };
+
+/** What the person is in Acme, and who may add its company-wide workflows. */
+function workAs(
+  role: "admin" | "member" | "unknown",
+  companyWorkflowManagers?: Org["companyWorkflowManagers"],
+) {
+  useOrgTeamStore.setState((state) => ({
+    orgs: state.orgs.map((org) => ({ ...org, companyWorkflowManagers })),
+  }));
+  useAuthStore.setState({ user: { id: "me" } as User });
+  server.use(
+    http.get("*/api/orgs/org-1/members", () =>
+      HttpResponse.json(
+        [
+          {
+            id: "m-1",
+            user_id: "me",
+            is_owner: false,
+            is_admin: role === "admin",
+          },
+        ],
+        { status: role === "unknown" ? 500 : 200 },
+      ),
+    ),
+  );
+}
 
 const DESKTOP_WIDTH = window.innerWidth;
 
@@ -212,6 +250,8 @@ beforeEach(() => {
 afterEach(() => {
   releaseHeld();
   cleanup();
+  address.search = "";
+  useAuthStore.setState({ user: null });
   observers = [];
   setScreenWidth(DESKTOP_WIDTH);
   vi.unstubAllGlobals();
@@ -220,6 +260,15 @@ afterEach(() => {
   useCopilotStreamStore.getState().resetAll();
   useCopilotUIStore.setState({ initialPrompt: null });
 });
+
+function openLinkToAcme() {
+  address.search = "?organizationId=org-1";
+  renderHost({ newChat: true, searchParams: address.search });
+}
+
+function ownerLine() {
+  return document.getElementById("chat-input-empty-owner")?.textContent;
+}
 
 function startingIn(name: string) {
   return { name: `Starting in ${name}. Change where this chat starts` };
@@ -289,6 +338,51 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     expect(scopes[0].org).toBe("org-1");
     expect(scopes[0].team).toBe("team-home");
   });
+
+  it.each([
+    { picked: null, team: "General", id: "team-home" },
+    { picked: "team-b", team: "Research", id: "team-b" },
+  ])(
+    "starts in $team from a link to the company, for somebody who may not add there",
+    async ({ picked, team: name, id }) => {
+      workAs("member");
+      if (picked) setLastUsedTeam("org-1", picked);
+      openLinkToAcme();
+
+      await screen.findByRole("button", startingIn(name));
+      expect(ownerLine()).toBe(
+        `Workflows go to ${name}. Only you see this chat.`,
+      );
+      await typeAndSend("Plan the launch");
+      await waitFor(() => expect(scopes).toEqual([{ org: "org-1", team: id }]));
+    },
+  );
+
+  it.each([
+    { who: "an admin", role: "admin" as const },
+    {
+      who: "a member where everybody may add there",
+      role: "member" as const,
+      managers: "MEMBERS" as const,
+    },
+  ])(
+    "starts in the company's own place from a link to it, for $who",
+    async ({ role, managers }) => {
+      workAs(role, managers);
+      openLinkToAcme();
+
+      await waitFor(() =>
+        expect(ownerLine()).toBe(
+          "Workflows go to Acme. Only you see this chat.",
+        ),
+      );
+      expect(screen.queryByRole("button", { name: /^Starting in/ })).toBeNull();
+      await typeAndSend("Plan the launch");
+      await waitFor(() =>
+        expect(scopes).toEqual([{ org: "org-1", team: null }]),
+      );
+    },
+  );
 
   it("starts in General when the picked team no longer exists", async () => {
     setLastUsedTeam("org-1", "team-gone");
@@ -517,10 +611,6 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     });
   }
 
-  function ownerLine() {
-    return document.getElementById("chat-input-empty-owner")?.textContent;
-  }
-
   it.each([
     [
       "General",
@@ -532,15 +622,52 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
       "team-c",
       "Workflows go to Finance. Only you see this chat.",
     ],
-    ["no team", null, "Workflows go to Acme. Only you see this chat."],
+    [
+      "no team, to an admin,",
+      null,
+      "Workflows go to Acme. Only you see this chat.",
+    ],
   ])(
     "says where an expert saved in %s works, and offers no team",
     async (_, teamID, line) => {
+      workAs("admin");
       await pickMaria(() =>
         HttpResponse.json({
           ...MARIA,
           organization_id: "org-1",
           team_id: teamID,
+        }),
+      );
+      await waitFor(() => expect(ownerLine()).toBe(line));
+    },
+  );
+
+  it.each([
+    {
+      who: "a member",
+      role: "member" as const,
+      line: "Only Acme's owner and admins can add company-wide workflows, so Maria can't save one here. Ask Otto in one of your teams.",
+    },
+    {
+      who: "a member where everybody may add them",
+      role: "member" as const,
+      managers: "MEMBERS" as const,
+      line: "Workflows go to Acme. Only you see this chat.",
+    },
+    {
+      who: "somebody whose role can't be read",
+      role: "unknown" as const,
+      line: "Only you see this chat.",
+    },
+  ])(
+    "says to $who what an expert for the whole company can save",
+    async ({ role, managers, line }) => {
+      workAs(role, managers);
+      await pickMaria(() =>
+        HttpResponse.json({
+          ...MARIA,
+          organization_id: "org-1",
+          team_id: null,
         }),
       );
       await waitFor(() => expect(ownerLine()).toBe(line));

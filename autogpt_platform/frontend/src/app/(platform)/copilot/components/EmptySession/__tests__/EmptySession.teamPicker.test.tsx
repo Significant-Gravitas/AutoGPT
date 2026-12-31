@@ -180,6 +180,12 @@ describe("EmptySession team picker", () => {
   );
 
   it("offers no place to pick when something else decides where the chat goes", async () => {
+    useOrgTeamStore.setState((state) => ({
+      orgs: state.orgs.map((org) => ({
+        ...org,
+        companyWorkflowManagers: "MEMBERS",
+      })),
+    }));
     renderHome(null, { canSelectCreateTeam: false });
 
     const composer = await screen.findByRole("textbox", { name: "Message" });

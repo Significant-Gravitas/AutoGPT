@@ -10,12 +10,37 @@ interface Props {
   /** Where the chat goes. Null while that isn't known: the line then says
    *  only what holds everywhere. */
   place: WorkPlace | null;
+  /** The expert who can't add workflows there, for the person who talks to it
+   *  may not. */
+  refusedExpert: string | null;
 }
 
 const PRIVACY = "Only you see this chat.";
 
 /** Under a new chat's composer: who gets its workflows and who sees it. */
-export function ChatOwnerLine({ id, place }: Props) {
+export function ChatOwnerLine({ id, place, refusedExpert }: Props) {
+  if (place && refusedExpert !== null) {
+    return (
+      <div className="flex items-start gap-2 px-2 pt-3">
+        <PlaceTile place={place} />
+        <Text
+          id={id}
+          variant="small"
+          tone="secondary"
+          className="min-w-0 break-words"
+        >
+          <SlottedText
+            template="Only {place}'s owner and admins can add company-wide workflows, so {expert} can't save one here. Ask Otto in one of your teams."
+            slots={{
+              place: <bdi>{place.name}</bdi>,
+              expert: <bdi>{refusedExpert}</bdi>,
+            }}
+          />
+        </Text>
+      </div>
+    );
+  }
+
   return (
     <div className="flex items-start gap-2 px-2 pt-3">
       {place ? (

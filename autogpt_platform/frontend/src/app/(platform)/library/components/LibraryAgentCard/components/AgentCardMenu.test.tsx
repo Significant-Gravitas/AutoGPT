@@ -104,6 +104,47 @@ describe.each([
   });
 
   it.each([
+    { who: "somebody who may not change it", label: "Look inside" },
+    { who: "an admin", canDelete: true, label: "Edit workflow" },
+    {
+      who: "a member where everybody may change it",
+      managers: "MEMBERS" as const,
+      label: "Edit workflow",
+    },
+    {
+      who: "a member, of a team's own workflow",
+      ownerType: "TEAM" as const,
+      label: "Edit workflow",
+    },
+  ])(
+    "offers $label on a company-wide workflow to $who",
+    async ({ canDelete = false, managers, ownerType = "ORG", label }) => {
+      vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+      useOrgTeamStore.setState({
+        orgs: [{ ...TEAM_ORG, companyWorkflowManagers: managers }],
+      });
+      render(
+        <Menu
+          agent={{
+            ...agent,
+            owner_type: ownerType as LibraryAgent["owner_type"],
+            team_id: ownerType === "ORG" ? null : "team-a",
+            can_delete: canDelete,
+          }}
+        />,
+      );
+      openMenu();
+
+      expect(
+        await screen.findByRole("menuitem", { name: label }),
+      ).toBeDefined();
+      expect(
+        screen.queryByRole("menuitem", { name: "Delete workflow" }) !== null,
+      ).toBe(canDelete);
+    },
+  );
+
+  it.each([
     ["in a personal workspace", { isPersonal: true }],
     ["before the organization's teams load", { teams: [] }],
   ])("offers no sharing %s", async (_case, scope) => {

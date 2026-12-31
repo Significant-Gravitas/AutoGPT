@@ -62,6 +62,7 @@ import { recoverFailedDeferredSend, useSendMessage } from "./useSendMessage";
 import { useSessionTitlePoll } from "./useSessionTitlePoll";
 import { useSettleGate } from "./useSettleGate";
 import { useWorkflowImportAutoSubmit } from "./useWorkflowImportAutoSubmit";
+import { useCanAddCompanyWide } from "@/components/contextual/TeamPicker/useCanAddCompanyWide";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { canPickCreateTeam } from "./helpers/createTeamPicker";
@@ -127,20 +128,33 @@ function useCopilotPageSession() {
   );
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const { mutate: completeGreeting } = useCompleteBrainDumpGreeting();
+  const searchParams = useSearchParams();
+  const linkScope = decodeBuilderTenantScope(
+    searchParams.get("organizationId"),
+    searchParams.get("teamId"),
+  );
+  // A link to a company and no team starts a chat in the company's own place,
+  // for whoever may add workflows there. For anybody else the link names no
+  // place, and the picked team or General takes the chat.
+  const companyPlace = useCanAddCompanyWide(
+    linkScope !== null &&
+      linkScope.teamId === null &&
+      !searchParams.get("sessionId") &&
+      !expertId,
+    linkScope?.organizationId ?? null,
+  );
+  const explicitCreateScope = companyPlace.isRefused ? null : linkScope;
   const {
     teamId: selectedCreateTeamId,
     setTeamId: setCreateTeamId,
     hasTeams: hasCreateTeams,
     isReady: isSelectedTeamContextReady,
     teamsFailed: createTeamsFailed,
-  } = useCreateTeamSelection();
-  const searchParams = useSearchParams();
-  const explicitCreateScope = decodeBuilderTenantScope(
-    searchParams.get("organizationId"),
-    searchParams.get("teamId"),
+  } = useCreateTeamSelection(
+    companyPlace.isRefused ? linkScope?.organizationId : undefined,
   );
-  const createOrganizationId = explicitCreateScope
-    ? explicitCreateScope.organizationId
+  const createOrganizationId = linkScope
+    ? linkScope.organizationId
     : activeOrgID;
   // From a new chat's send until its create succeeds or fails, the chat's
   // team is the one it was sent to, whatever is picked meanwhile.
@@ -155,8 +169,8 @@ function useCopilotPageSession() {
   // The server puts an expert's chat in the expert's own team, so that one
   // starts without the teams too.
   const isTeamContextReady =
-    explicitCreateScope !== null ||
-    isSelectedTeamContextReady ||
+    (explicitCreateScope !== null && !companyPlace.isPending) ||
+    (explicitCreateScope === null && isSelectedTeamContextReady) ||
     (createTeamsFailed && expertId !== null);
   const teamRequestInit = getTenantRequestInit(
     createOrganizationId,
@@ -208,6 +222,7 @@ function useCopilotPageSession() {
     expertId,
     adoptLatestExpertThread: !newThreadParam,
     createRequestInit: teamRequestInit,
+    isLinkPlaceRefused: companyPlace.isRefused,
   });
 
   async function startChat(...args: Parameters<typeof createSession>) {

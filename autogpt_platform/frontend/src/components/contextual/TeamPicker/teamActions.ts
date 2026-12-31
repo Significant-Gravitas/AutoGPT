@@ -82,10 +82,12 @@ function countMembers(count: number) {
   return `${count} ${count === 1 ? "member" : "members"}`;
 }
 
+const ADMINS_CHANGE_IT = "The owner and admins can change it.";
+
 /** Under the button: who gets what it makes. */
 export function getActionLine(
   action: TeamAction,
-  { name, team }: WorkPlace,
+  { name, team, isKeptByAdmins }: WorkPlace,
   organizationMemberCount: number,
 ) {
   if (action === "folder") {
@@ -95,9 +97,13 @@ export function getActionLine(
     return `Your own schedule, kept with the workflows in ${name}.`;
   }
   // The workflow it is copied from stays as it is.
-  const may = `can run and change ${action === "duplicate" ? "the duplicate" : "it"}.`;
+  const made = action === "duplicate" ? "the duplicate" : "it";
+  const may = `can run and change ${made}.`;
   if (!team) {
-    return `All ${countMembers(organizationMemberCount)} of ${name} ${may}`;
+    const everyone = `All ${countMembers(organizationMemberCount)} of ${name}`;
+    return isKeptByAdmins
+      ? `${everyone} can run ${made}. ${ADMINS_CHANGE_IT}`
+      : `${everyone} ${may}`;
   }
   const count = team.memberCount ?? null;
   if (count === null) return `Everyone in ${name} ${may}`;
@@ -107,8 +113,12 @@ export function getActionLine(
 }
 
 /** Under the button of a workflow that has its place already. */
-export function getSavedLine({ name, team }: WorkPlace) {
-  if (!team) return `For all of ${name}. Anyone here can run and change it.`;
+export function getSavedLine({ name, team, isKeptByAdmins }: WorkPlace) {
+  if (!team) {
+    return isKeptByAdmins
+      ? `For all of ${name}. Anyone here can run it. ${ADMINS_CHANGE_IT}`
+      : `For all of ${name}. Anyone here can run and change it.`;
+  }
   const count = team.memberCount ?? null;
   return count === null
     ? `In ${name}. Everyone in it can run and change it.`

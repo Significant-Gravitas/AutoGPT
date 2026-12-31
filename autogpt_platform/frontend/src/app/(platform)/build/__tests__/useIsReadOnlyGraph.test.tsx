@@ -1,4 +1,6 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let mockUser: { id: string } | null = null;
@@ -35,6 +37,14 @@ vi.mock("@/app/api/__generated__/endpoints/graphs/graphs", () => ({
 
 import { useIsReadOnlyGraph } from "../hooks/useIsReadOnlyGraph";
 
+function wrapper({ children }: { children: ReactNode }) {
+  return (
+    <QueryClientProvider client={new QueryClient()}>
+      {children}
+    </QueryClientProvider>
+  );
+}
+
 describe("useIsReadOnlyGraph", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -51,7 +61,7 @@ describe("useIsReadOnlyGraph", () => {
   it("is not read-only when the current user owns the graph", () => {
     mockGraph = { id: "graph-1", user_id: "user-1" };
 
-    const { result } = renderHook(() => useIsReadOnlyGraph());
+    const { result } = renderHook(() => useIsReadOnlyGraph(), { wrapper });
 
     expect(result.current.isReadOnly).toBe(false);
   });
@@ -59,7 +69,7 @@ describe("useIsReadOnlyGraph", () => {
   it("is read-only when the graph is owned by a different user", () => {
     mockGraph = { id: "graph-1", user_id: "other-user" };
 
-    const { result } = renderHook(() => useIsReadOnlyGraph());
+    const { result } = renderHook(() => useIsReadOnlyGraph(), { wrapper });
 
     expect(result.current.isReadOnly).toBe(true);
   });
@@ -67,7 +77,7 @@ describe("useIsReadOnlyGraph", () => {
   it("is not read-only while the graph is still loading", () => {
     mockGraph = undefined;
 
-    const { result } = renderHook(() => useIsReadOnlyGraph());
+    const { result } = renderHook(() => useIsReadOnlyGraph(), { wrapper });
 
     expect(result.current.isReadOnly).toBe(false);
   });
@@ -77,7 +87,7 @@ describe("useIsReadOnlyGraph", () => {
     mockIsUserLoading = true;
     mockGraph = { id: "graph-1", user_id: "other-user" };
 
-    const { result } = renderHook(() => useIsReadOnlyGraph());
+    const { result } = renderHook(() => useIsReadOnlyGraph(), { wrapper });
 
     expect(result.current.isReadOnly).toBe(false);
   });
@@ -87,7 +97,7 @@ describe("useIsReadOnlyGraph", () => {
     mockIsUserLoading = false;
     mockGraph = { id: "graph-1", user_id: "other-user" };
 
-    const { result } = renderHook(() => useIsReadOnlyGraph());
+    const { result } = renderHook(() => useIsReadOnlyGraph(), { wrapper });
 
     expect(result.current.isReadOnly).toBe(true);
   });
@@ -96,7 +106,7 @@ describe("useIsReadOnlyGraph", () => {
     mockGraph = undefined;
     mockIsGraphError = true;
 
-    const { result } = renderHook(() => useIsReadOnlyGraph());
+    const { result } = renderHook(() => useIsReadOnlyGraph(), { wrapper });
 
     expect(result.current.isReadOnly).toBe(true);
   });
@@ -105,7 +115,7 @@ describe("useIsReadOnlyGraph", () => {
     mockGraph = { id: "graph-1", user_id: "user-1" };
     mockIsGraphError = true;
 
-    const { result } = renderHook(() => useIsReadOnlyGraph());
+    const { result } = renderHook(() => useIsReadOnlyGraph(), { wrapper });
 
     expect(result.current.isReadOnly).toBe(false);
   });
@@ -118,7 +128,7 @@ describe("useIsReadOnlyGraph", () => {
       organization_id: "org-1",
     };
 
-    const { result } = renderHook(() => useIsReadOnlyGraph());
+    const { result } = renderHook(() => useIsReadOnlyGraph(), { wrapper });
 
     expect(result.current.isReadOnly).toBe(false);
   });
@@ -131,7 +141,7 @@ describe("useIsReadOnlyGraph", () => {
       organization_id: null,
     };
 
-    const { result } = renderHook(() => useIsReadOnlyGraph());
+    const { result } = renderHook(() => useIsReadOnlyGraph(), { wrapper });
 
     expect(result.current.isReadOnly).toBe(true);
   });
@@ -140,7 +150,7 @@ describe("useIsReadOnlyGraph", () => {
     mockGraph = { id: "graph-1", user_id: "other-user" };
     mockIsGraphError = true;
 
-    const { result } = renderHook(() => useIsReadOnlyGraph());
+    const { result } = renderHook(() => useIsReadOnlyGraph(), { wrapper });
 
     expect(result.current.isReadOnly).toBe(true);
   });

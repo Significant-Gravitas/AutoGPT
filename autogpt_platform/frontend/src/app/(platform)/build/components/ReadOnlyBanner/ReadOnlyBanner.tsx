@@ -2,6 +2,7 @@ import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
 import { useDuplicateGraph } from "../../hooks/useDuplicateGraph";
 import { TeamActionButton } from "@/components/contextual/TeamPicker/TeamActionButton";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
+import { useIsReadOnlyGraph } from "../../hooks/useIsReadOnlyGraph";
 import { BannerShell } from "./components/BannerShell";
 
 export const READ_ONLY_TITLE =
@@ -9,6 +10,7 @@ export const READ_ONLY_TITLE =
 
 export function ReadOnlyBanner() {
   const { organizationId } = useBuilderTenantScope();
+  const { keptBy } = useIsReadOnlyGraph();
   const teamSelection = useCreateTeamSelection(organizationId);
   const { duplicate, isDuplicating, canDuplicate, isCheckingLibrary } =
     useDuplicateGraph(teamSelection.teamId);
@@ -17,14 +19,21 @@ export function ReadOnlyBanner() {
   // falling back to the "add to library" hint once we know it can't be forked.
   const showDuplicate = canDuplicate || isCheckingLibrary;
 
+  const ownHint = showDuplicate
+    ? "Duplicate it to make changes."
+    : "Add it to your library to enable duplication.";
+  const companyHint = `${keptBy}'s owner and admins change it.${
+    showDuplicate ? " Duplicate it to a team to change your own." : ""
+  }`;
+
   return (
     <BannerShell
-      title={READ_ONLY_TITLE}
-      hint={
-        showDuplicate
-          ? "Duplicate it to make changes."
-          : "Add it to your library to enable duplication."
+      title={
+        keptBy === null
+          ? READ_ONLY_TITLE
+          : `This workflow belongs to all of ${keptBy}.`
       }
+      hint={keptBy === null ? ownHint : companyHint}
     >
       {showDuplicate && (
         <TeamActionButton

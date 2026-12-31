@@ -28,6 +28,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { useIsKeptByAdmins } from "@/components/contextual/TeamPicker/useIsKeptByAdmins";
 
 type Props = {
   agent: LibraryAgent;
@@ -48,6 +49,7 @@ export function EmptyTasks({
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [isDeletingAgent, setIsDeletingAgent] = useState(false);
 
+  const isKeptByAdmins = useIsKeptByAdmins(agent);
   const scopeRequest = getTenantRequestInit(
     agent.organization_id,
     agent.team_id,
@@ -206,7 +208,7 @@ export function EmptyTasks({
                 })}
                 target="_blank"
               >
-                Edit workflow
+                {isKeptByAdmins ? "Look inside" : "Edit workflow"}
               </Link>
             </Button>
             <Button variant="secondary" size="small" onClick={handleExport}>

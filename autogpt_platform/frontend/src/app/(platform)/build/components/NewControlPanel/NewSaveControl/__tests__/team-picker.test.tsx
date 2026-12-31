@@ -88,12 +88,25 @@ describe("NewSaveControl's team choice, through its real hook", () => {
       whose: "the company",
       owner_type: "ORG",
       team_id: null,
+      line: "For all of Acme. Anyone here can run it. The owner and admins can change it.",
+    },
+    {
+      whose: "the company, which every member may change",
+      owner_type: "ORG",
+      team_id: null,
+      managers: "MEMBERS" as const,
       line: "For all of Acme. Anyone here can run and change it.",
     },
     { whose: "one person", owner_type: "USER", team_id: "team-a", line: null },
   ])(
     "says who can change a saved workflow of $whose",
-    async ({ owner_type, team_id, line }) => {
+    async ({ owner_type, team_id, managers, line }) => {
+      useOrgTeamStore.setState((state) => ({
+        orgs: state.orgs.map((org) => ({
+          ...org,
+          companyWorkflowManagers: managers,
+        })),
+      }));
       server.use(
         http.get("*/api/graphs/graph-1", () =>
           HttpResponse.json({
@@ -112,7 +125,7 @@ describe("NewSaveControl's team choice, through its real hook", () => {
       await waitFor(() =>
         expect(screen.getByLabelText("Name")).toHaveProperty("value", "Digest"),
       );
-      const shown = screen.queryByText(/can run and change it\.$/);
+      const shown = screen.queryByText(/can (run and )?change it\.$/);
       expect(shown?.textContent ?? null).toBe(line);
     },
   );

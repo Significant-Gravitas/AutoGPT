@@ -30,6 +30,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { useIsKeptByAdmins } from "@/components/contextual/TeamPicker/useIsKeptByAdmins";
 import { exportAsJSONFile } from "@/lib/utils";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
@@ -81,6 +82,7 @@ export function AgentActionsDropdown({
 
   // Share only makes sense in a team organization; the backend enforces
   // owner/admin rights and the dialog's toast shows a refusal.
+  const isKeptByAdmins = useIsKeptByAdmins(agent);
   const canShare = useOrgTeamStore(canShareWithATeam);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
 
@@ -239,7 +241,7 @@ export function AgentActionsDropdown({
               target="_blank"
               className="flex items-center gap-2"
             >
-              Edit workflow
+              {isKeptByAdmins ? "Look inside" : "Edit workflow"}
             </Link>
           </DropdownMenuItem>
           <DropdownMenuItem onClick={handleExport}>

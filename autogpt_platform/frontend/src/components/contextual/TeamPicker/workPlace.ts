@@ -9,6 +9,9 @@ export interface WorkPlace {
   name: string;
   /** Null is the organization's own place. */
   team: Team | null;
+  /** The organization's own place, where only its owner and admins may change
+   *  the workflows. */
+  isKeptByAdmins: boolean;
 }
 
 /** The place in a company, or null where there is nothing to name: in a
@@ -20,9 +23,15 @@ export function findWorkPlace(
 ): WorkPlace | null {
   const org = orgs.find(({ id }) => id === organizationId);
   if (!org || org.isPersonal) return null;
-  if (teamId === null) return { name: org.name, team: null };
+  if (teamId === null) {
+    return {
+      name: org.name,
+      team: null,
+      isKeptByAdmins: org.companyWorkflowManagers !== "MEMBERS",
+    };
+  }
   const team = teams.find(({ id }) => id === teamId);
-  return team ? { name: team.name, team } : null;
+  return team ? { name: team.name, team, isKeptByAdmins: false } : null;
 }
 
 /** The place something the server just made belongs to, read once. */

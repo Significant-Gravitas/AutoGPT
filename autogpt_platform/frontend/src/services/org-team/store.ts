@@ -11,6 +11,9 @@ export interface Org {
   isPersonal: boolean;
   memberCount: number;
   createdAt?: Date | string;
+  // Who may add and change its company-wide workflows. Absent means the owner
+  // and admins alone, as on the server.
+  companyWorkflowManagers?: "ADMINS" | "MEMBERS";
 }
 
 export interface Team {

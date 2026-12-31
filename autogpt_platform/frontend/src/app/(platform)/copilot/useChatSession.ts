@@ -76,6 +76,9 @@ interface UseChatSessionOptions {
   executionTarget?: NewChatExecutionTarget;
   expertId?: string | null;
   createRequestInit?: RequestInit;
+  /** `createRequestInit` says where a new chat goes though the address names a
+   *  place: one the person may not start in. */
+  isLinkPlaceRefused?: boolean;
   /** Off = keep the fresh new-task state addressed to the expert instead of
    *  jumping into their latest thread (``/copilot?expertId=…&new=1``). */
   adoptLatestExpertThread?: boolean;
@@ -161,6 +164,7 @@ export function useChatSession({
   executionTarget,
   expertId = null,
   createRequestInit,
+  isLinkPlaceRefused = false,
   adoptLatestExpertThread = true,
 }: UseChatSessionOptions = {}) {
   const [sessionId, setSessionId] = useQueryState("sessionId", parseAsString);
@@ -431,12 +435,13 @@ export function useChatSession({
         retry: retryLostCreateResponse,
         retryDelay: CREATE_SESSION_RETRY_DELAY_MS,
       },
-      request: explicitScope
-        ? getTenantRequestInit(
-            explicitScope.organizationId,
-            explicitScope.teamId,
-          )
-        : createRequestInit,
+      request:
+        explicitScope && !isLinkPlaceRefused
+          ? getTenantRequestInit(
+              explicitScope.organizationId,
+              explicitScope.teamId,
+            )
+          : createRequestInit,
     });
 
   async function createSession(options?: { expertKickoff?: boolean }) {

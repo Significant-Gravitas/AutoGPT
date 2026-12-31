@@ -42,6 +42,7 @@ import {
 import { useChatDestination } from "./useChatDestination";
 import { useHomeComposer } from "./useHomeComposer";
 import { useRecipientPicker } from "./useRecipientPicker";
+import { useCanAddCompanyWide } from "@/components/contextual/TeamPicker/useCanAddCompanyWide";
 import { TeamsNotLoaded } from "@/components/contextual/TeamPicker/TeamsNotLoaded";
 import { useTeamsFailed } from "@/components/contextual/TeamPicker/useTeamsFailed";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -215,6 +216,15 @@ export function EmptySession({
     hasSentence: !intro.isVisible,
   });
 
+  // An expert whose own place is the company's saves its workflows there, as
+  // far as the person it works for may add any.
+  const isInCompanyPlace = teamChip.place?.team === null;
+  const companyPlace = useCanAddCompanyWide(
+    isInCompanyPlace,
+    destination.organizationID,
+  );
+  const knowsPlace = !companyPlace.isPending && !companyPlace.hasFailed;
+
   const { inputPlaceholder } = useHomeComposer({
     enabled:
       !intro.isVisible && !intro.isAwaitingGreeting && !isKickoffStarting,
@@ -363,7 +373,15 @@ export function EmptySession({
                   <TeamsNotLoaded onRetry={retryTeams} className="px-2 pt-3" />
                 )}
                 {teamChip.isInOrganization && !plan.notice && (
-                  <ChatOwnerLine id={OWNER_LINE_ID} place={teamChip.place} />
+                  <ChatOwnerLine
+                    id={OWNER_LINE_ID}
+                    place={knowsPlace ? teamChip.place : null}
+                    refusedExpert={
+                      companyPlace.isRefused
+                        ? (selectedExpert?.name ?? null)
+                        : null
+                    }
+                  />
                 )}
                 {/* Where the chat runs, as a quiet row on the composer's own
                     edges. Not in the card's bottom row: that already holds
