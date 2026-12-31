@@ -94,6 +94,7 @@ beforeEach(async () => {
     personalOrgID: null,
     awaitingPersonalOrg: false,
     missesPersonalOrg: false,
+    lostOrg: null,
   });
 });
 afterEach(async () => {

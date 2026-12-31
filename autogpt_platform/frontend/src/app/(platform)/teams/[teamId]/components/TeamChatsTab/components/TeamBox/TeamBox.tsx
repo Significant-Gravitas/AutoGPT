@@ -16,7 +16,7 @@ import { getTeamBoxTone } from "@/components/atoms/TeamTile/helpers";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 
-import { PersonInitials } from "../../../../../components/PersonInitials/PersonInitials";
+import { FaceRow } from "../../../../../components/FaceRow/FaceRow";
 import { teamInSentence } from "../../../../../helpers";
 import { type TeamTab, countMembers } from "../../../../helpers";
 import { newWorkflowInTeam } from "../../../../startInTeam";
@@ -44,8 +44,7 @@ export function TeamBox({ orgID, orgName, team, onOpenTab }: Props) {
     isWorkflowsLoading,
     isWorkflowsError,
     refetchWorkflows,
-    faces,
-    hiddenFaces,
+    members,
     aboutMembers,
     isMembersLoading,
     isMembersError,
@@ -144,27 +143,7 @@ export function TeamBox({ orgID, orgName, team, onOpenTab }: Props) {
               onClick={() => onOpenTab("members")}
             >
               <span className="flex min-w-0 flex-1 flex-col gap-1.5">
-                <span className="flex items-center gap-0.5">
-                  {faces.map((member) => (
-                    <PersonInitials
-                      key={member.user_id}
-                      person={member}
-                      size="small"
-                    />
-                  ))}
-                  {hiddenFaces ? (
-                    <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-pill bg-surface-hover px-1">
-                      <Text
-                        as="span"
-                        variant="tiny"
-                        weight="medium"
-                        tone="secondary"
-                      >
-                        +{hiddenFaces}
-                      </Text>
-                    </span>
-                  ) : null}
-                </span>
+                <FaceRow people={members} />
                 <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                   <Text
                     as="span"

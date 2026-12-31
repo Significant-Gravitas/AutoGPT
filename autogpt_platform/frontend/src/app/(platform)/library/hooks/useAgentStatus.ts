@@ -106,23 +106,36 @@ function computeAgentStatus(
   };
 }
 
+interface Place {
+  orgID: string;
+  teamID: string;
+}
+
+/** Each workflow's status, from the newest runs. `place`: the team they are
+ *  in, on a page about one team, where runs elsewhere mustn't crowd its own
+ *  out. The Workflows page leaves it out, for the runs of the open workspace. */
 export function useAgentStatusMap(
   agents: LibraryAgent[],
+  place?: Place,
 ): Map<string, AgentStatusInfo> {
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
   const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
+  const orgID = place?.orgID ?? activeOrgID;
+  const teamID = place?.teamID ?? activeTeamID;
+  // A page that names its team knows where to ask already.
+  const isReady = place !== undefined || isTenantReady;
   const { data: executions } = useGetV1ListAllExecutions({
     query: {
-      enabled: isTenantReady,
+      enabled: isReady,
       queryKey: getTeamScopedQueryKey(
         getGetV1ListAllExecutionsQueryKey(),
-        activeOrgID,
-        activeTeamID,
+        orgID,
+        teamID,
       ),
       select: okData,
     },
-    request: getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
+    request: getTenantRequestInit(orgID, teamID, isReady),
   });
 
   return useMemo(() => {

@@ -3,6 +3,7 @@ import { useGetV1ListExecutionSchedulesForAUser } from "@/app/api/__generated__/
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { okData } from "@/app/api/helpers";
 import { useState } from "react";
+import { useCompanyExperts } from "./useCompanyExperts";
 import {
   AUTOPILOT_CHAT_TARGET,
   ChatTarget,
@@ -37,6 +38,10 @@ export function useTeamPage() {
   });
   const hiredExperts = getHiredExperts(expertsQuery.data ?? []);
   const schedules = schedulesQuery.data ?? [];
+  const companyExperts = useCompanyExperts({
+    hiredCount: hiredExperts.length,
+    isLoaded: expertsQuery.isSuccess,
+  });
 
   function schedulesForExpert(expert: Expert) {
     return getExpertSchedules(expert, schedules);
@@ -76,6 +81,7 @@ export function useTeamPage() {
   }
 
   return {
+    ...companyExperts,
     hiredExperts,
     schedules,
     schedulesForExpert,
