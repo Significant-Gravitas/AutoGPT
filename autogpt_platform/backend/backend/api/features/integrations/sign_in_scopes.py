@@ -12,11 +12,9 @@ knows it, and isn't asked here.
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 
-from prisma.enums import OwnerType, ResourceVisibility
 from prisma.models import AgentGraph
 from prisma.types import (
     AgentGraphWhereInput,
-    ExpertWhereInput,
     LibraryAgentWhereInput,
 )
 from pydantic import BaseModel, Field
@@ -26,6 +24,10 @@ from backend.blocks import get_block_definition, get_blocks
 from backend.blocks.agent import AgentExecutorBlock
 from backend.data import shared_credential_access as access
 from backend.data.db import prisma
+from backend.data.expert_access import (
+    all_team_experts_where,
+    live_teams_experts_where,
+)
 from backend.data.graph import get_sub_graphs_of_each
 from backend.integrations.oauth import DEVICE_HANDLERS_BY_NAME, HANDLERS_BY_NAME
 from backend.integrations.providers import provider_key
@@ -164,14 +166,6 @@ def _workflows_that_count(
         "isArchived": False,
         **usable_entries_where(user_id),
     }
-    expert: ExpertWhereInput = {
-        "ownerType": OwnerType.TEAM,
-        "ownerUserId": None,
-        "organizationId": organization_id,
-        "visibility": ResourceVisibility.TEAM,
-        "isTemplate": False,
-        "isArchived": False,
-    }
     pinned: AgentGraphWhereInput = {
         "organizationId": organization_id,
         "Presets": {"some": {"isDeleted": False}},
@@ -179,11 +173,11 @@ def _workflows_that_count(
     }
     if team_id is not None:
         entry["teamId"] = team_id
-        expert["teamId"] = team_id
+        expert = all_team_experts_where(organization_id, team_id)
         pinned["teamId"] = team_id
     else:
         # A team that is gone does nothing any more.
-        expert["Team"] = {"is": {"archivedAt": None}}
+        expert = live_teams_experts_where(organization_id)
         entry["AND"] = [
             {"OR": [{"teamId": None}, {"Team": {"is": {"archivedAt": None}}}]}
         ]
@@ -193,7 +187,9 @@ def _workflows_that_count(
     experts_entry: LibraryAgentWhereInput = {
         "organizationId": organization_id,
         "isDeleted": False,
-        "ExpertWorkflows": {"some": {"Expert": {"is": expert}}},
+        "ExpertWorkflows": {
+            "some": {"Expert": {"is": {**expert, "isArchived": False}}}
+        },
     }
     return {"OR": [{"LibraryAgents": {"some": {"OR": [entry, experts_entry]}}}, pinned]}
 
