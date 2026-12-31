@@ -589,7 +589,6 @@ def test_services_without_open_client_registration_take_a_pasted_token(name):
         # Limble's other documented form is two headers of its own. Basic, with the
         # Client ID and Secret as the pair, is the one this client can send.
         ("mcp_limble", "https://mcp.limblecmms.com/mcp", "basic"),
-        ("mcp_point_of_rental", "https://mcp.pointofrental.com/mcp", "bearer"),
         ("mcp_stax", "https://docs.staxpayments.com/mcp", "bearer"),
     ],
 )
@@ -1355,7 +1354,6 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_pandadoc",
     "mcp_pipedrive",
     "mcp_planning_center",
-    "mcp_point_of_rental",
     "mcp_proposify",
     "mcp_quo",
     "mcp_recruit_crm",
@@ -1379,7 +1377,7 @@ SMALL_BUSINESS_SERVERS = [
 ]
 # These publish no tool names, but their vendors document that nothing on the
 # server can create, change or delete data.
-DOCUMENTED_READ_ONLY_SERVERS = {"mcp_minut", "mcp_point_of_rental", "mcp_wisk"}
+DOCUMENTED_READ_ONLY_SERVERS = {"mcp_minut", "mcp_wisk"}
 SMALL_BUSINESS_EFFECT_MAPS = [
     name for name in SMALL_BUSINESS_SERVERS if name not in DOCUMENTED_READ_ONLY_SERVERS
 ]

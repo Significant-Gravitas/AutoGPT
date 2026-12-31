@@ -80,7 +80,6 @@ describe("formatProviderName", () => {
     expect(formatProviderName("mcp_ergo_next")).toBe("ERGO NEXT Insurance");
     expect(formatProviderName("mcp_highergov")).toBe("HigherGov");
     expect(formatProviderName("mcp_limble")).toBe("Limble CMMS");
-    expect(formatProviderName("mcp_point_of_rental")).toBe("Point of Rental");
     expect(formatProviderName("mcp_wordpress")).toBe("WordPress");
     expect(formatProviderName("mcp_godaddy")).toBe("GoDaddy");
     expect(formatProviderName("mcp_highlevel")).toBe("HighLevel");

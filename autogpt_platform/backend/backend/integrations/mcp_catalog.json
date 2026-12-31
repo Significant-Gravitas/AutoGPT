@@ -1973,21 +1973,6 @@
     }
   },
   {
-    "name": "mcp_point_of_rental",
-    "display_name": "Point of Rental",
-    "description": "Look up equipment availability, utilization, maintenance schedules, rental contracts, customers and invoices in Point of Rental.",
-    "mcp_server": {
-      "server_url": "https://mcp.pointofrental.com/mcp",
-      "documentation_url": "https://www.point-of-rental.com/rental-intelligence/mcp/",
-      "setup_instructions": "Point of Rental issues the API key, depending on your contract, so ask its sales team for MCP access. Paste the key here. The server only reads.",
-      "connection_mode": "hosted",
-      "auth_methods": [
-        "bearer"
-      ],
-      "icon_id": "point_of_rental"
-    }
-  },
-  {
     "name": "mcp_posthog",
     "display_name": "PostHog",
     "description": "Query product analytics and insights, investigate errors, and manage feature flags and experiments.",

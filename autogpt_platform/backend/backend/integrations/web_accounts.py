@@ -268,7 +268,6 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "mcp_pipedrive",
         "mcp_plain",
         "mcp_planning_center",
-        "mcp_point_of_rental",
         "mcp_posthog",
         "mcp_proposify",
         "mcp_quo",
