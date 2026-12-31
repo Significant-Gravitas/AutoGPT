@@ -24,7 +24,11 @@ const HEADINGS: Record<View, string> = {
   billing: "Latest charges",
 };
 
-export function chargesHeading(view: TransactionHistoryView) {
+export function chargesHeading(
+  view: TransactionHistoryView,
+  onlyTeam: string | null = null,
+) {
+  if (onlyTeam) return `${onlyTeam}'s charges`;
   return HEADINGS[view ?? "own"];
 }
 
@@ -40,14 +44,19 @@ const EMPTY: Record<View, { title: string; detail: string }> = {
   own: NOTHING_OF_YOURS,
   teams: {
     title: "No charges yet.",
-    detail: "Charges for work in your teams, and your own, will appear here.",
+    detail: "Charges for work in your teams will appear here.",
   },
   org: NOTHING_IN_ORG,
   billing: NOTHING_IN_ORG,
 };
 
-export function noCharges(view: TransactionHistoryView) {
-  return EMPTY[view ?? "own"];
+export function noCharges(view: TransactionHistoryView, hasOlder: boolean) {
+  if (!hasOlder) return EMPTY[view ?? "own"];
+  const whose = view === "own" ? "yours" : "in your teams";
+  return {
+    title: `None of the newest charges were ${whose}.`,
+    detail: "Older ones may be.",
+  };
 }
 
 // A workflow whose name the server leaves out, without saying why.
@@ -65,8 +74,12 @@ export function chargeName(charge: Transaction) {
 }
 
 // Whose work a charge was and the team it was in. In a list of one person's
-// own charges, the team alone.
-export function chargedTo(charge: Transaction, view: TransactionHistoryView) {
+// own charges, the team alone, and in a list of one team's, the person alone.
+export function chargedTo(
+  charge: Transaction,
+  view: TransactionHistoryView,
+  isOneTeam = false,
+) {
   if (charge.transaction_type === "GRANT") return "AutoGPT";
   // A step run by hand had a person behind it, so it never says that nobody
   // started it.
@@ -78,7 +91,7 @@ export function chargedTo(charge: Transaction, view: TransactionHistoryView) {
     return charge.initiated_by_user_id ? (person ?? "") : "";
   return [
     view === "own" ? null : person,
-    charge.team_id ? teamName(charge) : COMPANY_WIDE,
+    isOneTeam ? null : charge.team_id ? teamName(charge) : COMPANY_WIDE,
     isRunActive(charge) ? statusLabel(charge.execution_status || "") : null,
   ]
     .filter(Boolean)

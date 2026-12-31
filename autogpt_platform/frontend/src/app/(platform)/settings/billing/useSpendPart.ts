@@ -17,7 +17,12 @@ interface Args {
 export function useSpendPart({ plan, isPlanLoading }: Args) {
   const month = useOrgSpend({ from: startOfMonth(useNowMinute()) });
   const hasNoPlan = plan?.state === "none";
-  const ever = useOrgSpend({ enabled: hasNoPlan && !hasRows(month.data) });
+  const seesTeams = month.data?.view === "teams";
+  const ever = useOrgSpend({
+    enabled: seesTeams || (hasNoPlan && !hasRows(month.data)),
+  });
+
+  const theirTeams = hasRows(ever.data) ? ever.data : month.data;
 
   function state() {
     if (hasRows(month.data) || hasRows(ever.data)) return "shown";
@@ -30,6 +35,14 @@ export function useSpendPart({ plan, isPlanLoading }: Args) {
   return {
     // As much of the month's spend as the server gives this reader.
     month: month.data,
+    // For someone who manages teams, the teams they see whole. A team that used
+    // nothing this month is in no row of the month.
+    ofTheirTeams: seesTeams ? theirTeams : undefined,
+    // True after the first answers, errors included, and through later reads:
+    // the page must not go back to waiting and take its cards away.
+    isScopeKnown:
+      month.isFetched &&
+      (!seesTeams || ever.isFetched || ever.failureCount > 0),
     state: state(),
     retry: () => void ever.refetch(),
   } as const;
