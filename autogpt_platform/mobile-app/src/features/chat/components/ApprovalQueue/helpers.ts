@@ -32,6 +32,19 @@ export interface PreviewTable {
   fields: { name: string; kind: string; detail: string }[];
 }
 
+/** What the code a call runs does, in the words of a model that read it. */
+export interface PlainWords {
+  title: string;
+  does: string;
+  undo: string;
+}
+
+/** What a request with the words shows once opened: the inputs they speak for, and what goes with those. */
+export interface Folded {
+  fields: string[];
+  lines: string[];
+}
+
 export interface ApprovalItem {
   reviewId: string;
   /** One request: its review id and which time it was asked. */
@@ -46,6 +59,12 @@ export interface ApprovalItem {
   subject: { kind: string; name: string; irreversible: boolean };
   reason: string;
   reasonKind: string;
+  /** Lines under the reason: the check's note, and the files the call runs. */
+  details: string[];
+  /** Null for a call that runs no code, where nothing could say what it does, and from an older server. */
+  plainWords: PlainWords | null;
+  plainWordsMissing: boolean;
+  folded: Folded;
   passage: string | null;
   unjudged: boolean;
   reader: string;
@@ -88,6 +107,8 @@ export function toApprovalItem(review: PendingReview): ApprovalItem {
   const headline = asObject(payload.headline) ?? {};
   const objectKey = str(headline, "object_key");
   const preview = toPreview(payload.preview);
+  const plainWords = toPlainWords(payload.plain_words);
+  const folded = toFolded(payload.folded);
   return {
     reviewId: review.node_exec_id,
     key: `${review.node_exec_id}@${str(payload, GENERATION) ?? review.created_at}`,
@@ -114,6 +135,11 @@ export function toApprovalItem(review: PendingReview): ApprovalItem {
     },
     reason: str(payload, "reason") ?? "",
     reasonKind: str(payload, "reason_kind") ?? "mode",
+    // Without the words nothing would speak for what is folded, so it all stays in view.
+    details: [...strings(payload.details), ...(plainWords ? [] : folded.lines)],
+    plainWords,
+    plainWordsMissing: !plainWords && !!(payload.plain_words || payload.plain_words_missing),
+    folded: plainWords ? folded : { fields: [], lines: [] },
     passage: str(payload, "passage"),
     unjudged: payload.judged === false,
     reader: str(payload, "reader") ?? OTTO_NAME,
@@ -160,6 +186,29 @@ export function reasonLine(item: ApprovalItem): string | null {
   if (item.reasonKind === "supervisor") return `Not sure this is safe: ${item.reason}`;
   if (item.reasonKind === "subject" || item.reasonKind === "rule") return item.reason;
   return null;
+}
+
+/** What a card calls the code it shows. */
+export function codeName(item: ApprovalItem) {
+  return typeof item.args.command === "string" ? "command" : "code";
+}
+
+/** The code as the request has it: the server cuts a long one short, and then sends only its start. */
+export function codeBelow(item: ApprovalItem) {
+  const isCut = codeKeys(item).some((key) => item.clipped.includes(key));
+  return `${isCut ? "start of the" : "exact"} ${codeName(item)}`;
+}
+
+/** Where the code is. With no command and nothing folded, any input can have it. */
+function codeKeys(item: ApprovalItem) {
+  if (item.folded.fields.length > 0) return item.folded.fields;
+  return codeName(item) === "command" ? ["command"] : Object.keys(item.args);
+}
+
+export function showCodeLabel(item: ApprovalItem) {
+  const label = `Show the ${codeName(item)}`;
+  const isShortened = item.folded.fields.some((key) => item.clipped.includes(key));
+  return isShortened ? `${label} (shortened)` : label;
 }
 
 export function approveLabel(item: ApprovalItem) {
@@ -266,9 +315,12 @@ export function ruleCopy(rule: ChatRule, scope: RuleScope, item: ApprovalItem, w
  * The inputs a card shows, in order, as label and readable value. A long list
  * is cut short unless `full`, for the sheet that shows the whole request.
  */
-export function fieldRows(item: ApprovalItem, { full = false } = {}): FieldRow[] {
+export function fieldRows(
+  item: ApprovalItem,
+  { full = false, without = [] }: { full?: boolean; without?: string[] } = {},
+): FieldRow[] {
   if (isHeldRead(item)) return [];
-  const hidden = [...item.headlineKeys, ...(item.preview?.covers ?? [])];
+  const hidden = [...item.headlineKeys, ...(item.preview?.covers ?? []), ...without];
   const present = [...new Set([...item.fields.map((f) => f.key), ...Object.keys(item.args)])].filter(
     (key) => !hidden.includes(key) && hasValue(item.args[key]),
   );
@@ -282,9 +334,18 @@ export function fieldRows(item: ApprovalItem, { full = false } = {}): FieldRow[]
   }));
 }
 
+/** The inputs that the words speak for, in full. */
+export function foldedRows(item: ApprovalItem) {
+  const { fields } = item.folded;
+  return fieldRows(item, {
+    full: true,
+    without: Object.keys(item.args).filter((key) => !fields.includes(key)),
+  });
+}
+
 /** A line or two under the headline: the first inputs, or the cost. */
 export function previewText(item: ApprovalItem) {
-  const rows = fieldRows(item).slice(0, PREVIEW_FIELDS);
+  const rows = fieldRows(item, { without: item.folded.fields }).slice(0, PREVIEW_FIELDS);
   if (rows.length > 0)
     return rows.map((row) => `${row.label}: ${row.value.replace(/\s+/g, " ").trim()}`).join(" · ");
   if (item.spend) return `This step costs about ${dollars(item.spend.estimate)}`;
@@ -400,6 +461,19 @@ function isScalar(value: unknown) {
 function scalarText(value: unknown) {
   if (typeof value === "boolean") return value ? "Yes" : "No";
   return String(value);
+}
+
+function toPlainWords(raw: unknown): PlainWords | null {
+  const words = asObject(raw) ?? {};
+  const title = str(words, "title");
+  const does = str(words, "does");
+  const undo = str(words, "undo");
+  return title && does && undo ? { title, does, undo } : null;
+}
+
+function toFolded(raw: unknown): Folded {
+  const folded = asObject(raw) ?? {};
+  return { fields: strings(folded.fields), lines: strings(folded.lines) };
 }
 
 function toPreview(raw: unknown) {

@@ -83,12 +83,13 @@ describe("useOrgTeamStore", () => {
   });
 
   it("clearContext wipes state and persisted org/team (logout path)", () => {
-    useOrgTeamStore.getState().setActiveOrg("org-1");
-    useOrgTeamStore.getState().setActiveTeam("team-1");
     useOrgTeamStore.getState().setOrgs([ORG]);
+    useOrgTeamStore.getState().setActiveOrg(ORG.id);
+    useOrgTeamStore.getState().setActiveTeam("team-1");
     useOrgTeamStore.getState().setTeams([TEAM]);
     useOrgTeamStore.getState().setLoaded(true);
     useOrgTeamStore.getState().setPersonalOrgID("personal-1");
+    expect(storage.get(Key.LAST_ORGANIZATION)).not.toBeNull();
 
     useOrgTeamStore.getState().clearContext();
 
@@ -102,6 +103,7 @@ describe("useOrgTeamStore", () => {
     expect(state.personalOrgID).toBeNull();
     expect(storage.get(Key.ACTIVE_ORG)).toBeNull();
     expect(storage.get(Key.ACTIVE_TEAM)).toBeNull();
+    expect(storage.get(Key.LAST_ORGANIZATION)).toBeNull();
   });
 
   it("starts empty even with an organization saved, and leaves the saved one alone", async () => {
@@ -210,6 +212,22 @@ describe("useOrgTeamStore", () => {
     expect(useOrgTeamStore.getState().orgLeftOn).toBeNull();
   });
 
+  it("keeps the name of a company's organization while it is open, and never the person's own", () => {
+    const personal = { ...ORG, id: "personal-1", isPersonal: true };
+    useOrgTeamStore.getState().setOrgs([personal, ORG]);
+    useOrgTeamStore.getState().setActiveOrg(personal.id);
+    expect(storage.get(Key.LAST_ORGANIZATION)).toBeNull();
+
+    useOrgTeamStore.getState().setActiveOrg(ORG.id);
+    expect(JSON.parse(storage.get(Key.LAST_ORGANIZATION) ?? "")).toEqual({
+      id: ORG.id,
+      name: ORG.name,
+    });
+
+    useOrgTeamStore.getState().setActiveOrg(personal.id);
+    expect(storage.get(Key.LAST_ORGANIZATION)).toBeNull();
+  });
+
   describe("loseOrg", () => {
     const PERSONAL: Org = {
       ...ORG,
@@ -234,6 +252,7 @@ describe("useOrgTeamStore", () => {
     it("opens and saves the caller's own personal organization, as the server named it, in one update, and drops the lost one from the list", () => {
       useOrgTeamStore.getState().setPersonalOrgID(PERSONAL.id);
       openTeamOrg([THEIRS, PERSONAL, ORG]);
+      expect(storage.get(Key.LAST_ORGANIZATION)).not.toBeNull();
       const updates = vi.fn();
       const unsubscribe = useOrgTeamStore.subscribe(updates);
 
@@ -249,10 +268,11 @@ describe("useOrgTeamStore", () => {
         isLoaded: false,
         switchCount: 1,
         awaitingPersonalOrg: false,
-        lostOrg: { name: ORG.name, isDeleted: false },
+        lostOrg: { name: ORG.name, isDeleted: false, wasOpen: true },
       });
       expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL.id);
       expect(storage.get(Key.ACTIVE_TEAM)).toBeNull();
+      expect(storage.get(Key.LAST_ORGANIZATION)).toBeNull();
     });
 
     it("changes nothing for an organization already left, or for the personal one", () => {
