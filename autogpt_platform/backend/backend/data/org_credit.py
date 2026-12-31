@@ -25,6 +25,7 @@ from backend.data.credit import (
     settings,
 )
 from backend.data.credit_history import get_credit_history
+from backend.data.credit_history.charge_filter import EVERY_CHARGE, ChargeFilter
 from backend.data.db import prisma
 from backend.data.db_errors import UNIQUE_VIOLATION, sqlstate
 from backend.data.model import RefundRequest, TransactionHistory
@@ -477,6 +478,7 @@ class OrgCreditModel(UserCreditBase):
         cursor: str | None = None,
         viewer_organization_id: str | None = None,
         spend_view: SpendView | None = None,
+        charges: ChargeFilter = EVERY_CHARGE,
     ) -> TransactionHistory:
         return await get_credit_history(
             user_id=user_id,
@@ -487,6 +489,7 @@ class OrgCreditModel(UserCreditBase):
             cursor=cursor,
             viewer_organization_id=viewer_organization_id,
             spend_view=spend_view,
+            charges=charges,
         )
 
     async def get_refund_requests(self, user_id: str) -> list[RefundRequest]:

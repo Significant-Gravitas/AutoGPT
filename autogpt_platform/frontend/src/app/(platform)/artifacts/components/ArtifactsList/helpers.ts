@@ -17,6 +17,7 @@ import {
   getListWorkspaceFoldersQueryKey,
 } from "@/app/api/__generated__/endpoints/workspace/workspace";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
+import type { ExpertsLabels } from "@/services/experts/experts-label";
 import type { QueryClient } from "@tanstack/react-query";
 import { ARTIFACTS_LIST_QUERY_KEY } from "../../useArtifactsPage";
 
@@ -503,6 +504,7 @@ export function getEmptyState(opts: {
   hasFolders: boolean;
   folderId: string | null;
   expert: { id: string; name: string | null } | null;
+  labels: ExpertsLabels;
 }): EmptyStateContent {
   const title = getEmptyMessage({
     hasSearchTerm: opts.hasSearchTerm,
@@ -551,8 +553,7 @@ export function getEmptyState(opts: {
   }
   return {
     ...base,
-    description:
-      "Files your team generates and files you upload will show up here.",
+    description: opts.labels.filesEmpty,
     showUpload: true,
     chatHref: "/copilot",
   };

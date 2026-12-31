@@ -116,30 +116,28 @@ async def find_location(api: DeputyAPI, wanted: str) -> Location:
 async def find_area(api: DeputyAPI, area: str, location: str) -> tuple[Area, Location]:
     """The area to schedule in. Areas such as "Kitchen" repeat across
     locations, so a name in several of them needs the location too."""
-    locations = await _every_location(api)
+    places = await _every_location(api)
     if location.strip():
-        places = [_pick(locations, location, "location")]
-    else:
-        places = [place for place in locations if place.active]
+        places = [_pick(places, location, "location")]
     owners = {unit.id: place for place in places for unit in place.areas}
+    names = {id: place.name for id, place in owners.items()}
     units = [unit for place in places for unit in place.areas]
-    matches = _matches(units, area)
+    current = [unit for unit in units if owners[unit.id].active]
+    # An archived location's area is only looked for to say that it is archived.
+    matches = _matches(current, area) or _matches(units, area)
     if len(matches) > 1:
-        options = _listed(matches, {id: owners[id].name for id in owners})
         raise ValueError(
-            f"Deputy has several areas called {area.strip()!r}: {options}. Name "
-            "the location, or give the area's ID."
+            f"Deputy has several areas called {area.strip()!r}: "
+            f"{_listed(matches, names)}. Name the location, or give the area's ID."
         )
     if not matches:
         raise ValueError(
             f"Deputy shows no area {area.strip()!r}. It has: "
-            f"{_listed(units, {id: owners[id].name for id in owners}) or 'none'}."
+            f"{_listed(current, names) or 'none'}."
         )
     unit = matches[0]
     if not unit.active or not owners[unit.id].active:
-        raise ValueError(
-            f"{unit.name} at {owners[unit.id].name} is archived in Deputy."
-        )
+        raise ValueError(f"{unit.name} at {names[unit.id]} is archived in Deputy.")
     return unit, owners[unit.id]
 
 
@@ -207,7 +205,7 @@ async def location_zone(api: DeputyAPI, location: Location) -> ZoneInfo:
     try:
         name = (await api.get(_LocationClock, f"/v1/time/{location.id}")).timezone or ""
     except DeputyError as e:
-        if e.status_code == 401:
+        if e.status_code in (401, 429):
             raise
         name = ""
     try:

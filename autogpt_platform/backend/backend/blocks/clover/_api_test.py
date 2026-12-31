@@ -167,6 +167,15 @@ async def test_a_read_waits_as_long_as_clover_asks(clover):
     clover.sleep.assert_awaited_once_with(21)
 
 
+@pytest.mark.parametrize("header", ["9" * 5000, "soon", "-1"])
+async def test_a_wait_that_makes_no_sense_becomes_a_short_one(clover, header):
+    clover.on(READ, reply({}, 429, {"retry-after": header}), {"name": "x"})
+
+    await read()
+
+    assert 1 <= clover.sleep.await_args.args[0] <= 2
+
+
 async def test_a_long_wait_is_left_to_the_next_run(clover):
     clover.on(READ, reply({}, 429, {"retry-after": "600"}))
 

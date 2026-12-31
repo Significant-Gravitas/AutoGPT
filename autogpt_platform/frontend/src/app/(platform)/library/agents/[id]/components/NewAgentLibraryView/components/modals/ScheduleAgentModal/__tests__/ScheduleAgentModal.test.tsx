@@ -54,6 +54,8 @@ async function chooseUnit(
   await user.click(await screen.findByRole("option", { name: unit }));
 }
 
+const UNEVEN_MINUTES = "Use a number that divides 60, such as 10, 15, 20 or 30";
+
 function scheduleButton() {
   return screen.getByRole("button", { name: "Schedule" });
 }
@@ -63,7 +65,7 @@ describe("ScheduleAgentModal custom interval (#15275)", () => {
     ["Minutes", "60", "0 * * * *"],
     ["Hours", "24", "0 0 * * *"],
     ["Days", "30", "0 9 */30 * *"],
-    ["Minutes", "45", "*/45 * * * *"],
+    ["Minutes", "15", "*/15 * * * *"],
   ] as const)(
     "every %s %s sends %s, a cron the scheduler accepts",
     async (unit, value, cron) => {
@@ -80,7 +82,7 @@ describe("ScheduleAgentModal custom interval (#15275)", () => {
     },
   );
 
-  test("keeps the field as typed after it is cleared", async () => {
+  test("keeps 45 minutes visible but only sends a corrected interval (#17731)", async () => {
     const user = userEvent.setup();
     const crons = captureSentCrons();
     const field = await openCustomInterval(user);
@@ -89,9 +91,15 @@ describe("ScheduleAgentModal custom interval (#15275)", () => {
     expect(field.value).toBe("");
     await user.type(field, "45");
     expect(field.value).toBe("45");
+    expect(screen.getByText(UNEVEN_MINUTES)).toBeDefined();
+    expect(scheduleButton()).toHaveProperty("disabled", true);
+
+    await user.clear(field);
+    await user.type(field, "30");
+    expect(screen.queryByText(UNEVEN_MINUTES)).toBeNull();
     await user.click(scheduleButton());
 
-    await waitFor(() => expect(crons).toEqual(["*/45 * * * *"]));
+    await waitFor(() => expect(crons).toEqual(["*/30 * * * *"]));
   });
 
   test("flags an interval above the unit's range as it is typed, without rewriting it, and sends nothing until it is fixed", async () => {

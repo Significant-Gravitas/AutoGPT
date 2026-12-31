@@ -18,6 +18,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { AttentionCard } from "@/components/organisms/AttentionCard/AttentionCard";
 import { SpendApprovalCard } from "./components/SpendApprovalCard/SpendApprovalCard";
 import { spendSummary } from "./components/SpendApprovalCard/helpers";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { isGateReview, waitingOnLine } from "./helpers";
 
 interface PendingReviewsListProps {
@@ -35,6 +36,7 @@ export function PendingReviewsList({
   onReviewComplete,
   emptyMessage = "No pending reviews",
 }: PendingReviewsListProps) {
+  const labels = useExpertsLabels();
   const [reviewDataMap, setReviewDataMap] = useState<Record<string, string>>(
     () => {
       const initialData: Record<string, string> = {};
@@ -294,7 +296,7 @@ export function PendingReviewsList({
               </Text>
             </AttentionCard.Row>
             <Text variant="large" tone="body">
-              {waitingOnLine(reviewGroups)}
+              {waitingOnLine(reviewGroups, labels)}
             </Text>
           </div>
 

@@ -139,6 +139,7 @@ async def test_library_agent_refs_keep_same_graph_in_each_scope(mocker):
                     agentGraphId="graph-1",
                     agentGraphVersion=1,
                     name="Team A",
+                    AgentGraph=None,
                     imageUrl=None,
                     isDeleted=False,
                     organizationId="org-1",
@@ -151,6 +152,7 @@ async def test_library_agent_refs_keep_same_graph_in_each_scope(mocker):
                     agentGraphId="graph-1",
                     agentGraphVersion=1,
                     name="Team B",
+                    AgentGraph=None,
                     imageUrl=None,
                     isDeleted=False,
                     organizationId="org-1",
@@ -565,6 +567,7 @@ async def test_list_library_agents_store_version_lookup_fails_soft(mocker):
                         {"organizationId": "org-1", "teamId": {"in": ["team-1"]}},
                     ]
                 },
+                {"OR": [{"userId": "test-user"}, {"userId": None}]},
                 {"OR": [{"id": {"in": []}}, {"agentGraphId": {"in": ["graph-2"]}}]},
             ],
         ),
@@ -578,6 +581,7 @@ async def test_list_library_agents_store_version_lookup_fails_soft(mocker):
                         {"organizationId": "org-1", "teamId": {"in": ["team-1"]}},
                     ]
                 },
+                {"OR": [{"userId": "test-user"}, {"userId": None}]},
                 {"organizationId": "org-1", "teamId": None},
             ],
         ),

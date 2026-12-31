@@ -111,6 +111,12 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Airtable Webhook Trigger](block-integrations/airtable/triggers.md#airtable-webhook-trigger) | Starts a flow whenever Airtable emits a webhook event |
 | [Baas Bot Delete Recording](block-integrations/baas/bots.md#baas-bot-delete-recording) | Permanently delete a meeting's recorded data |
 | [Baas Bot Fetch Meeting Data](block-integrations/baas/bots.md#baas-bot-fetch-meeting-data) | Retrieve recorded meeting data |
+| [CallRail Call Summary](block-integrations/callrail/call_summary.md#callrail-call-summary) | Count a period's calls by marketing source, campaign, keyword or another group: answered, missed, first-time callers, average length and good leads |
+| [CallRail Find Calls](block-integrations/callrail/calls.md#callrail-find-calls) | Find the calls a business got or made in a period, by company, tracker, marketing source or whether anyone answered |
+| [CallRail Find Companies](block-integrations/callrail/companies.md#callrail-find-companies) | Find the companies in a CallRail account |
+| [CallRail Find Form Submissions](block-integrations/callrail/forms.md#callrail-find-form-submissions) | Find the website forms people sent in a period, with their answers, marketing source, lead status and value |
+| [CallRail Find Trackers](block-integrations/callrail/companies.md#callrail-find-trackers) | Find a CallRail account's trackers: the phone numbers shown in each ad, listing or website, and the phone they ring |
+| [CallRail Get Call](block-integrations/callrail/calls.md#callrail-get-call) | Get one CallRail call: who called, what marketing brought them, how it was scored, and optionally its transcript and a link to the recording |
 | [Clover Find Items](block-integrations/clover/items.md#clover-find-items) | Find the items a Clover business sells, with price and how many are in stock, or only those running low |
 | [Clover Find Orders](block-integrations/clover/orders.md#clover-find-orders) | Find a Clover business's orders for a day or a range of days, with line items, payments, tips, refunds and totals |
 | [Clover Get Business](block-integrations/clover/business.md#clover-get-business) | Get the connected Clover business's name, time zone and currency, e |
@@ -224,6 +230,15 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Retrieve Information](block-integrations/data.md#retrieve-information) | Reads back a key-value pair previously saved by PersistInformationBlock |
 | [SQL Query](block-integrations/data.md#sql-query) | Execute a SQL query |
 | [Screenshot Web Page](block-integrations/data.md#screenshot-web-page) | Takes a screenshot of a specified website using ScreenshotOne API |
+| [ShipStation Buy Label](block-integrations/shipstation/buy_label.md#shipstation-buy-label) | Buy the shipping label for a shipment in ShipStation |
+| [ShipStation Compare Rates](block-integrations/shipstation/rates.md#shipstation-compare-rates) | Compare what carriers charge for a shipment in ShipStation, by its saved address, weight and size |
+| [ShipStation Estimate Rates](block-integrations/shipstation/rates.md#shipstation-estimate-rates) | Estimate what carriers charge to send a parcel today, from its weight, size and postal codes |
+| [ShipStation List Fulfillments](block-integrations/shipstation/fulfillments.md#shipstation-list-fulfillments) | List the orders marked as shipped in ShipStation on some days, with status and tracking number |
+| [ShipStation List Inventory](block-integrations/shipstation/inventory.md#shipstation-list-inventory) | List how many of each product are on hand, promised to orders and available, for products whose stock is kept in ShipStation |
+| [ShipStation List Labels](block-integrations/shipstation/labels.md#shipstation-list-labels) | List the shipping labels bought in ShipStation on some days, with cost, tracking number and where the package is |
+| [ShipStation List Shipments](block-integrations/shipstation/shipments.md#shipstation-list-shipments) | List the shipments (orders) that came into ShipStation on some days, with their status, items and destination |
+| [ShipStation Track Package](block-integrations/shipstation/tracking.md#shipstation-track-package) | See where a package is and when it should arrive, by tracking number or label |
+| [ShipStation Void Label](block-integrations/shipstation/void_label.md#shipstation-void-label) | Void a ShipStation label that won't be used |
 | [Square Create Invoice](block-integrations/square/create_invoice.md#square-create-invoice) | Draft a Square invoice for a customer from saved items or your own lines |
 | [Square Find Invoices](block-integrations/square/invoices.md#square-find-invoices) | Find a Square location's invoices that are drafts, unpaid, overdue or paid, for everyone or one customer, with what is still owed |
 | [Square Find Items](block-integrations/square/items.md#square-find-items) | Find the products and services in a Square catalog, with the price and ID of each variation, such as a size |
@@ -261,7 +276,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Countdown Timer](block-integrations/text.md#countdown-timer) | This block triggers after a specified duration |
 | [Extract Text Information](block-integrations/text.md#extract-text-information) | This block extracts the text from the given text using the pattern (regex) |
 | [Fill Text Template](block-integrations/text.md#fill-text-template) | This block formats the given texts using the format template |
-| [Get Current Date](block-integrations/text.md#get-current-date) | This block outputs the current date with an optional offset |
+| [Get Current Date](block-integrations/text.md#get-current-date) | This block outputs the current date, as it is now, with an optional offset |
 | [Get Current Date And Time](block-integrations/text.md#get-current-date-and-time) | This block outputs the current date and time |
 | [Get Current Time](block-integrations/text.md#get-current-time) | This block outputs the current time |
 | [Match Text Pattern](block-integrations/text.md#match-text-pattern) | Matches text against a regex pattern and forwards data to positive or negative output based on the match |
@@ -444,6 +459,9 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Discord User Info](block-integrations/discord/bot_blocks.md#discord-user-info) | Gets information about a Discord user by their ID |
 | [Edit Reddit Post](block-integrations/misc.md#edit-reddit-post) | Edit the body text of an existing Reddit post that you own |
 | [Edit Telegram Message](block-integrations/telegram/blocks.md#edit-telegram-message) | Edit the text of an existing message sent by the bot |
+| [Facebook Get New Comments](block-integrations/facebook/comments.md#facebook-get-new-comments) | Get the comments people wrote on your Facebook Page's posts since the last check, with who wrote each one and on which post |
+| [Facebook Hide Comment](block-integrations/facebook/comment_actions.md#facebook-hide-comment) | Hide a comment on one of your Facebook Page's posts, or show it again |
+| [Facebook Reply To Comment](block-integrations/facebook/comment_actions.md#facebook-reply-to-comment) | Post a public reply, as your Facebook Page, under a comment on one of its posts |
 | [Get Linkedin Profile](block-integrations/enrichlayer/linkedin.md#get-linkedin-profile) | Fetch LinkedIn profile data using Enrichlayer |
 | [Get Linkedin Profile Picture](block-integrations/enrichlayer/linkedin.md#get-linkedin-profile-picture) | Get LinkedIn profile pictures using Enrichlayer |
 | [Get Reddit Comment](block-integrations/misc.md#get-reddit-comment) | Get details about a specific Reddit comment by its ID |
@@ -458,6 +476,9 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Get Subreddit Rules](block-integrations/misc.md#get-subreddit-rules) | Get the rules for a subreddit to ensure compliance before posting |
 | [Get Telegram File](block-integrations/telegram/blocks.md#get-telegram-file) | Download a file from Telegram using its file_id |
 | [Get User Posts](block-integrations/misc.md#get-user-posts) | Fetch posts by a specific Reddit user |
+| [Instagram Get Media Comments](block-integrations/instagram/comments.md#instagram-get-media-comments) | Get the comments on one of your Instagram posts or reels, with who wrote each one and when |
+| [Instagram List Media](block-integrations/instagram/media.md#instagram-list-media) | List the recent posts and reels of your Instagram business or creator account, with each one's ID, caption, link, time and comment count |
+| [Instagram Reply To Comment](block-integrations/instagram/comments.md#instagram-reply-to-comment) | Post a public reply under a comment on one of your Instagram posts or reels, such as 'Sent! Check your DMs' |
 | [Linkedin Person Lookup](block-integrations/enrichlayer/linkedin.md#linkedin-person-lookup) | Look up LinkedIn profiles by person information using Enrichlayer |
 | [Linkedin Role Lookup](block-integrations/enrichlayer/linkedin.md#linkedin-role-lookup) | Look up LinkedIn profiles by role in a company using Enrichlayer |
 | [Lock Reddit Post](block-integrations/misc.md#lock-reddit-post) | Locks or unlocks a Reddit post or comment to prevent or allow replies |
@@ -598,6 +619,9 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Agent Mail Update Message](block-integrations/agent_mail/messages.md#agent-mail-update-message) | Add or remove labels on an email message |
 | [Baas Bot Join Meeting](block-integrations/baas/bots.md#baas-bot-join-meeting) | Deploy a bot to join and record a meeting |
 | [Baas Bot Leave Meeting](block-integrations/baas/bots.md#baas-bot-leave-meeting) | Remove a bot from an ongoing meeting |
+| [Facebook Get New Conversations](block-integrations/facebook/conversations.md#facebook-get-new-conversations) | Get the Messenger conversations in which somebody wrote to your Facebook Page since the last check, with who they are, what was said and whether your Page has answered |
+| [Facebook Send Message](block-integrations/facebook/messages.md#facebook-send-message) | Send a Messenger message from your Facebook Page to somebody who wrote to it in the last 24 hours |
+| [Facebook Send Private Reply](block-integrations/facebook/messages.md#facebook-send-private-reply) | Send a private Messenger message from your Facebook Page to somebody who commented on one of its posts |
 | [Gmail Add Label](block-integrations/google/gmail.md#gmail-add-label) | A block that adds a label to a specific email message in Gmail, creating the label if it doesn't exist |
 | [Gmail Create Draft](block-integrations/google/gmail.md#gmail-create-draft) | Create draft emails in Gmail with automatic HTML detection and proper text formatting |
 | [Gmail Draft Reply](block-integrations/google/gmail.md#gmail-draft-reply) | Create draft replies to Gmail threads with automatic HTML detection and proper text formatting |
@@ -610,6 +634,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Gmail Reply](block-integrations/google/gmail.md#gmail-reply) | Reply to Gmail threads with automatic HTML detection and proper text formatting |
 | [Gmail Send](block-integrations/google/gmail.md#gmail-send) | Send emails via Gmail with automatic HTML detection and proper text formatting |
 | [Hub Spot Engagement](block-integrations/hubspot/engagement.md#hub-spot-engagement) | Manages HubSpot engagements - sends emails and tracks engagement metrics |
+| [Instagram Send Private Reply](block-integrations/instagram/messages.md#instagram-send-private-reply) | Send a direct message to somebody who commented on your Instagram post or reel |
 | [Outlook Create Draft](block-integrations/outlook/write_mail.md#outlook-create-draft) | Save an email in your Outlook Drafts folder, with files if you like, for you to check and send yourself |
 | [Outlook Draft Reply](block-integrations/outlook/answer_mail.md#outlook-draft-reply) | Write a reply to an email and save it in your Outlook Drafts folder, in the same conversation and with the original quoted below, for you to check and send yourself |
 | [Outlook Find Emails](block-integrations/outlook/read_mail.md#outlook-find-emails) | Find and read Outlook emails by words, sender, folder, date or unread status |
@@ -674,7 +699,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Github Fork Repository](block-integrations/github/repo.md#github-fork-repository) | This block forks a GitHub repository to your account or an organization |
 | [Github Get CI Results](block-integrations/github/ci.md#github-get-ci-results) | This block gets CI results for a commit or PR, with optional search for specific errors/warnings in logs |
 | [Github Get Notification Thread](block-integrations/github/notifications.md#github-get-notification-thread) | This block fetches a single GitHub notification thread |
-| [Github Get PR Review Comments](block-integrations/github/reviews.md#github-get-pr-review-comments) | This block gets all review comments from a GitHub pull request or from a specific review |
+| [Github Get PR Review Comments](block-integrations/github/reviews.md#github-get-pr-review-comments) | This block gets up to the first 1,000 review comments from a GitHub pull request or from a specific review |
 | [Github Get Repository Info](block-integrations/github/repo.md#github-get-repository-info) | This block retrieves metadata about a GitHub repository |
 | [Github Get Repository Traffic](block-integrations/github/traffic.md#github-get-repository-traffic) | Get a GitHub repository's views and clones over the last 14 days, with unique visitors and cloners, plus its top referring sites and most viewed pages |
 | [Github Get Repository Tree](block-integrations/github/repo_files.md#github-get-repository-tree) | This block lists the entire file tree of a GitHub repository recursively |
@@ -847,11 +872,22 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | Block Name | Description |
 |------------|-------------|
 | [Add Lead To Campaign](block-integrations/smartlead/campaign.md#add-lead-to-campaign) | Add a lead to a campaign in SmartLead |
+| [CallRail Mark Call As Spam](block-integrations/callrail/call_updates.md#callrail-mark-call-as-spam) | Mark a CallRail call as spam |
+| [CallRail Update Call](block-integrations/callrail/call_updates.md#callrail-update-call) | Add a note or tags to a CallRail call, or set its lead status or value |
 | [Clover Create Customer](block-integrations/clover/customers.md#clover-create-customer) | Add a customer to Clover |
 | [Clover Find Customers](block-integrations/clover/customers.md#clover-find-customers) | Find a Clover business's customers by name, email or phone, or list them all |
 | [Company Enrichment](block-integrations/dataforb2b/enrich.md#company-enrichment) | Look up and enrich a company using DataForB2B's B2B database — firmographics, headcount/size, industry, domain and social profiles from a company domain, name or LinkedIn URL |
 | [Company Search](block-integrations/dataforb2b/search.md#company-search) | Search companies and accounts by structured filters — industry, headcount/size, location, funding, keywords — using DataForB2B's database |
 | [Create Campaign](block-integrations/smartlead/campaign.md#create-campaign) | Create a campaign in SmartLead |
+| [Facebook Get New Leads](block-integrations/facebook/leads.md#facebook-get-new-leads) | Get the people who filled in a form on your Facebook lead ads since the last check: name, phone, email, every answer, and which form and ad they came from |
+| [Housecall Pro Create Customer](block-integrations/housecall_pro/customers.md#housecall-pro-create-customer) | Add a customer to Housecall Pro, with a service address |
+| [Housecall Pro Create Job](block-integrations/housecall_pro/jobs.md#housecall-pro-create-job) | Create a job in Housecall Pro for a customer and address that are already there |
+| [Housecall Pro Create Lead](block-integrations/housecall_pro/leads.md#housecall-pro-create-lead) | Add a lead to Housecall Pro for a customer who is already there, for the office to follow up |
+| [Housecall Pro Find Customers](block-integrations/housecall_pro/customers.md#housecall-pro-find-customers) | Find Housecall Pro customers by name, email, phone number or address, most recently added first |
+| [Housecall Pro List Estimates](block-integrations/housecall_pro/estimates.md#housecall-pro-list-estimates) | List Housecall Pro estimates for a period, a customer or a status, with each option's price and whether it was approved |
+| [Housecall Pro List Invoices](block-integrations/housecall_pro/invoices.md#housecall-pro-list-invoices) | List Housecall Pro invoices by status, customer or date, most recently created first, with the total and what is still owed on each |
+| [Housecall Pro List Jobs](block-integrations/housecall_pro/jobs.md#housecall-pro-list-jobs) | List Housecall Pro jobs for a period, a customer or a status, with schedule, address, crew, total and what is still owed |
+| [Housecall Pro Reschedule Job](block-integrations/housecall_pro/jobs.md#housecall-pro-reschedule-job) | Move a Housecall Pro job to a new time, or put an unscheduled one on the schedule |
 | [Hub Spot Associate Deal](block-integrations/hubspot/deal.md#hub-spot-associate-deal) | Associates a HubSpot deal with a contact or a company |
 | [Hub Spot Company](block-integrations/hubspot/company.md#hub-spot-company) | Manages HubSpot companies - create, update, and retrieve company information |
 | [Hub Spot Contact](block-integrations/hubspot/contact.md#hub-spot-contact) | Manages HubSpot contacts - create, update, and retrieve contact information |

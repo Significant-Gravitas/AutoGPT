@@ -91,6 +91,7 @@ class DeputyCreateShiftBlock(Block):
                 "Such as America/Chicago. Left out, the location's own time zone "
                 "in Deputy is used"
             ),
+            advanced=False,
         )
 
     class Output(BlockSchemaOutput):
