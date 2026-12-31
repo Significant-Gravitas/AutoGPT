@@ -21,7 +21,10 @@ from prisma.enums import APIKeyPermission, ResourceVisibility
 from pydantic import BaseModel
 
 from backend.data import execution as execution_db
+from backend.data import ownership
+from backend.data.organization_settings import with_company_workflow_managers
 from backend.data.user import get_or_create_user
+from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
 from . import graphs
@@ -179,21 +182,34 @@ async def test_a_colleague_cannot_activate_a_version(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_member_appends_a_version_to_the_organizations_own_graph(
+async def test_a_member_appends_a_version_to_the_organizations_own_graph_if_it_lets_them(
     colleagues: Colleagues,
 ) -> None:
+    org_id = colleagues.owner.organization_id
+    everyone = with_company_workflow_managers({}, "MEMBERS")
+    await _set(org_id, everyone)
     created = await graphs.create_graph(
         GraphCreateRequest(name="The org's", nodes=[], links=[]),
         auth=colleagues.owner,
     )
     assert await _version_owners(created.id) == {1: None}
 
-    updated = await _call(
-        "PUT",
-        f"/graphs/{created.id}",
-        colleagues.mate,
-        json={"name": "The org's", "nodes": [], "links": []},
-    )
+    async def update() -> httpx.Response:
+        return await _call(
+            "PUT",
+            f"/graphs/{created.id}",
+            colleagues.mate,
+            json={"name": "The org's", "nodes": [], "links": []},
+        )
+
+    await _set(org_id, {})
+    refused = await update()
+    assert refused.status_code == 403, refused.text
+    assert ownership.ADMINS_MANAGE_IT in refused.text
+    assert await _version_owners(created.id) == {1: None}
+
+    await _set(org_id, everyone)
+    updated = await update()
 
     assert updated.status_code == 200, updated.text
     assert await _version_owners(created.id) == {1: None, 2: None}
@@ -201,6 +217,12 @@ async def test_a_member_appends_a_version_to_the_organizations_own_graph(
         where={"graphVersionId": {"id": created.id, "version": 2}}
     )
     assert saved.createdByUserId == colleagues.mate.user_id
+
+
+async def _set(org_id: str | None, settings: dict) -> None:
+    await prisma.models.Organization.prisma().update_many(
+        where={"id": org_id or ""}, data={"settings": SafeJson(settings)}
+    )
 
 
 async def _member(org_id: str) -> TenantContext:

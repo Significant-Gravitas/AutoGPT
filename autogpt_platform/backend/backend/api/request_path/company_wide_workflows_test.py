@@ -52,7 +52,7 @@ async def test_everyone_lists_the_same_whichever_team_they_have_open(
 ) -> None:
     owner, member = company.owner, company.member
     at_home = {"X-Org-Id": company.org_id}
-    await _make(api, "Holiday list", {**member.signed_in(), **at_home})
+    await _make(api, "Holiday list", {**owner.signed_in(), **at_home})
     await _make(api, "Expenses", {**owner.signed_in(), **at_home})
     await _make(api, "General's", member.headers(company.org_id, company.general))
     await _make(api, "Sales's", owner.headers(company.org_id, company.sales))
@@ -79,8 +79,9 @@ async def test_it_pages_and_searches_as_the_whole_list_does(
     api: httpx.AsyncClient, company: Company
 ) -> None:
     headers = {**company.member.signed_in(), "X-Org-Id": company.org_id}
+    owners = {**company.owner.signed_in(), "X-Org-Id": company.org_id}
     for name in ("Holiday list", "Expenses", "Weekly expenses"):
-        await _make(api, name, headers)
+        await _make(api, name, owners)
     in_general = company.member.headers(company.org_id, company.general)
     await _make(api, "General's expenses", in_general)
 
