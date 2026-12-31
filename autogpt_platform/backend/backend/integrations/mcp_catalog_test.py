@@ -1319,10 +1319,12 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_activecampaign",
     "mcp_albi",
     "mcp_billy",
+    "mcp_buddy_punch",
     "mcp_buffer",
     "mcp_cal_com",
     "mcp_databox",
     "mcp_deel",
+    "mcp_detrack",
     "mcp_dial",
     "mcp_drata",
     "mcp_evernote",
@@ -1335,6 +1337,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_hospitable",
     "mcp_ignition",
     "mcp_jibble",
+    "mcp_jobtread",
     "mcp_jotform",
     "mcp_katana",
     "mcp_kit",
@@ -1342,19 +1345,24 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_lili",
     "mcp_lofty",
     "mcp_loop_returns",
+    "mcp_magicplan",
     "mcp_mailchimp",
+    "mcp_maintainx",
     "mcp_marginedge",
     "mcp_meta_ads",
     "mcp_minut",
     "mcp_pandadoc",
     "mcp_pipedrive",
     "mcp_planning_center",
+    "mcp_projul",
     "mcp_proposify",
     "mcp_quo",
+    "mcp_quoteiq",
     "mcp_recruit_crm",
     "mcp_samsara",
     "mcp_scalepad",
     "mcp_seekout",
+    "mcp_servicem8",
     "mcp_shippo",
     "mcp_slack",
     "mcp_smartsheet",
@@ -1363,6 +1371,8 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_syncro",
     "mcp_tax1099",
     "mcp_tiktok_ads",
+    "mcp_tire_library",
+    "mcp_trainual",
     "mcp_trello",
     "mcp_whitespark",
     "mcp_wisk",
@@ -1440,6 +1450,7 @@ RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_kit", "bulk_create_subscribers"),
     ("mcp_kit", "bulk_create_tags"),
     ("mcp_kit", "bulk_update_subscriber_custom_field_values"),
+    ("mcp_quoteiq", "automations_email_templates_list"),
     ("mcp_slack", "slack_send_message_draft"),
 }
 
@@ -1476,7 +1487,19 @@ def test_every_small_business_server_has_an_effect_map_or_is_read_only(name):
 
 
 @pytest.mark.parametrize(
-    "name", ["mcp_fieldcamp", "mcp_jibble", "mcp_recruit_crm", "mcp_stack"]
+    "name",
+    [
+        "mcp_buddy_punch",
+        "mcp_fieldcamp",
+        "mcp_jibble",
+        "mcp_magicplan",
+        "mcp_maintainx",
+        "mcp_projul",
+        "mcp_recruit_crm",
+        "mcp_servicem8",
+        "mcp_stack",
+        "mcp_trainual",
+    ],
 )
 def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name):
     # These names come from copies of the vendors' listings, so any may be out
