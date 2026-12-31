@@ -18,6 +18,7 @@ import { needsStaff, type SetupFix } from "../CustomerSetups/states";
 import { useWaitingSetups } from "../CustomerSetups/useWaitingSetups";
 import type { Saved } from "../Receipt/helpers";
 import type { SetupAction } from "../SetupRecord/SetupRecord";
+import { useHeaderFocus } from "./useHeaderFocus";
 import { useStaffToast } from "../../useStaffToast";
 
 type Panel =
@@ -52,6 +53,13 @@ export function useTeamCustomers() {
   const shownID =
     panel?.kind === "record" ? panel.setupID : receipt?.result.pending?.id;
   const shownSetup = waiting.setups?.find((setup) => setup.id === shownID);
+
+  // Only by a list that was loaded after the save.
+  const isReceiptGone =
+    !!receipt?.result.pending &&
+    !shownSetup &&
+    waiting.loadedAt > receipt.savedAt.getTime();
+  useHeaderFocus(panel !== null && (panel.kind !== "record" || !!shownSetup));
 
   async function openSetUpFor(userID: string) {
     if (userID === SOMEBODY_NEW) {
@@ -143,6 +151,7 @@ export function useTeamCustomers() {
     tab,
     setTab,
     receipt,
+    isReceiptGone,
     shownSetup,
     settingUp: panel?.kind === "set-up" ? panel : null,
     setUp: (email?: string) => setPanel({ kind: "set-up", email }),
