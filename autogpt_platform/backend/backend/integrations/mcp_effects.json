@@ -5525,5 +5525,66 @@
       "delete_contact",
       "delete_payment"
     ]
+  },
+  "mcp_synder": {
+    "source": "https://apppage.net/ai/claude/connector/synder",
+    "read": [
+      "explain_sync_failure",
+      "find_rule_reference",
+      "get_accounting_accounts",
+      "get_accounting_taxes",
+      "get_billing",
+      "get_company_settings",
+      "get_connect_link",
+      "get_import",
+      "get_reconciliation",
+      "get_reconciliation_details",
+      "get_report",
+      "get_rule",
+      "get_rule_run",
+      "get_sync",
+      "list_api_tokens",
+      "list_imports",
+      "list_integrations",
+      "list_reconciliations",
+      "list_rule_action_fields",
+      "list_rule_condition_fields",
+      "list_rule_runs",
+      "list_rule_triggers",
+      "list_rules",
+      "list_syncs",
+      "list_warnings",
+      "preview_rule",
+      "search_transactions",
+      "suggest_settings",
+      "sync_stats",
+      "validate_rule",
+      "whats_up",
+      "whoami"
+    ],
+    "external": [
+      "archive_rule",
+      "copy_settings",
+      "create_rule",
+      "disable_rule",
+      "disable_transaction_type_settings",
+      "enable_rule",
+      "enable_transaction_type_settings",
+      "refresh_reconciliation",
+      "run_reconciliation",
+      "update_company_settings",
+      "update_rule"
+    ],
+    "irreversible": [
+      "delete_rule_block",
+      "resync",
+      "resync_failed_syncs",
+      "resync_syncs",
+      "rollback_sync",
+      "rollback_syncs",
+      "start_import",
+      "sync_pending_transactions",
+      "sync_transactions"
+    ]
   }
 }

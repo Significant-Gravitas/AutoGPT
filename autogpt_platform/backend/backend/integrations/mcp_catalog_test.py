@@ -1368,6 +1368,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_spectora",
     "mcp_stack",
     "mcp_syncro",
+    "mcp_synder",
     "mcp_tabs",
     "mcp_tax1099",
     "mcp_tiktok_ads",
@@ -1497,6 +1498,7 @@ def test_every_small_business_server_has_an_effect_map_or_is_read_only(name):
         "mcp_jibble",
         "mcp_recruit_crm",
         "mcp_stack",
+        "mcp_synder",
         "mcp_zeffy",
     ],
 )
