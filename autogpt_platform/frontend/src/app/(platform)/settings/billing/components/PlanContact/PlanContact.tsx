@@ -3,11 +3,14 @@
 import { Mail01Icon } from "@hugeicons/core-free-icons";
 
 import { Button } from "@/components/atoms/Button/Button";
+import { hasStopped } from "@/services/org-team/plan-status";
 
-import { AskOwner } from "./AskOwner";
-import { EmailAutoGPTDialog } from "./components/EmailAutoGPTDialog";
-import { emailButton, needsAttention } from "./email-button";
-import { hasStopped } from "./owner-message";
+import { AskOwner } from "@/components/contextual/PlanContact/AskOwner";
+import { EmailAutoGPTDialog } from "@/components/contextual/PlanContact/components/EmailAutoGPTDialog";
+import {
+  emailButton,
+  needsAttention,
+} from "@/components/contextual/PlanContact/email-button";
 import { usePlanContact } from "./usePlanContact";
 
 interface Props {
@@ -22,10 +25,7 @@ export function PlanContact({ isPlanCardShown }: Props) {
     plan,
     isEmailReady,
     orgName,
-    memberCount,
-    viewer,
-    canSeeBalance,
-    credits,
+    writer,
     need,
     seatCount,
     openEmail,
@@ -37,6 +37,7 @@ export function PlanContact({ isPlanCardShown }: Props) {
   if (!isEmailReady) return null;
 
   const { label, need: usualNeed } = emailButton(plan);
+  const { credits } = writer;
   // An empty balance decides only for the button that says nothing of its own.
   const isOutOfCredits =
     !needsAttention(plan) && credits !== null && credits.balanceCents <= 0;
@@ -58,10 +59,7 @@ export function PlanContact({ isPlanCardShown }: Props) {
         seatCount={seatCount}
         plan={plan}
         orgName={orgName}
-        memberCount={memberCount}
-        sender={viewer}
-        credits={credits}
-        canSeeBalance={canSeeBalance}
+        {...writer}
         onNeedChange={openEmail}
         onClose={closeEmail}
       />

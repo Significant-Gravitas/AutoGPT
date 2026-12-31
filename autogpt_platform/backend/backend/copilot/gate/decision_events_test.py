@@ -70,7 +70,7 @@ async def test_a_call_the_tuned_judge_decides_is_recorded_with_its_whole_verdict
     assert _said(event, "effect", "deadline_s", "stopped") == ("shell", LONG_S, None)
     assert _said(event, "refused_before", "after_reply") == (0, False)
     assert set(ArmVerdict.model_fields) <= set(event)
-    assert ROUTE_VERSION == 2
+    assert ROUTE_VERSION == 3
 
 
 async def test_each_time_a_call_is_sent_back_and_what_became_of_it_is_on_record():
@@ -304,6 +304,7 @@ async def test_an_answered_card_is_recorded_with_the_judge_that_asked(
         "reason_code": "table",
         "mode": "auto",
         "effect": "shell",
+        "plain_words": None,
         "wait_s": 90,
     }
 

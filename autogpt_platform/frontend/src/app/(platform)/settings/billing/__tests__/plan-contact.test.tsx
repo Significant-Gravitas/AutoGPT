@@ -12,6 +12,7 @@ import { expectTypingKept } from "@/tests/integrations/typing";
 import {
   ASK_ABOUT_PLAN_URL,
   ASK_FOR_SEATS_URL,
+  ASK_TO_DELETE_URL,
 } from "../../organization/components/MembersSection/plan";
 import {
   addressChanged,
@@ -388,6 +389,38 @@ describe("Emailing AutoGPT about an organization's plan", () => {
 
     await screen.findByRole("dialog");
     expect(sentEmail()).toMatchObject({ to: "sales@agpt.co", subject });
+  });
+
+  it.each([
+    ["with a plan", planOf()],
+    ["without one", planOf({ ...ENDED, state: "none" })],
+  ])("writes for the owner who wants it deleted, %s", async (_, plan) => {
+    const search = ASK_TO_DELETE_URL.split("?")[1];
+    openOrgBilling({ viewer: NICHOLAS, plan, search: `?${search}` });
+
+    const dialog = within(
+      await screen.findByRole("dialog", {
+        name: "Email AutoGPT to delete Acme",
+      }),
+    );
+    expect(sentEmail()).toEqual({
+      to: "sales@agpt.co",
+      subject: "Delete Acme on AutoGPT",
+      body: "Hi, I own Acme on AutoGPT and would like it deleted, with everything in it.\n\nNicholas",
+    });
+    expect(
+      dialog.getByText(
+        "A person at AutoGPT replies by email. Nothing is deleted until they do.",
+      ),
+    ).toBeDefined();
+    // It is no topic among those about the plan.
+    expect(dialog.queryByRole("radio")).toBeNull();
+  });
+
+  it("writes about deleting for nobody but the owner", async () => {
+    openOrgBilling({ viewer: PRIYA, plan: planOf(), search: "?email=delete" });
+    await screen.findByRole("button", { name: "Email AutoGPT" });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("copies the message, and says so when it can't", async () => {

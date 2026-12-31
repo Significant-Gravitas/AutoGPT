@@ -1,11 +1,8 @@
 import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 
+import { formatDay } from "../../../helpers";
 import { firstName } from "../../../people";
-
-/** The most chats, and the most files, one request here returns. */
-export const TEAM_CHAT_LIMIT = 100;
-export const TEAM_FILE_LIMIT = 100;
 
 /** The chats the box shows before "All {n} of your chats here". */
 export const CHATS_SHOWN = 4;
@@ -15,26 +12,8 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/** A person's own chats in a team. The ones they share with others have no
- *  place on this page yet. */
-export function ownChats(sessions: SessionSummaryResponse[]) {
-  return sessions.filter((session) => !session.is_multiplayer);
-}
-
 export function chatTitle(session: SessionSummaryResponse) {
   return session.title?.trim() || "Untitled chat";
-}
-
-/** "Mar 3", with the year when it is not this year. */
-export function formatDay(value: Date | string, now: number) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  const sameYear = date.getFullYear() === new Date(now).getFullYear();
-  return date.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    ...(sameYear ? {} : { year: "numeric" }),
-  });
 }
 
 /** When a chat last moved: "5m", "2h", "3d", then the day. */

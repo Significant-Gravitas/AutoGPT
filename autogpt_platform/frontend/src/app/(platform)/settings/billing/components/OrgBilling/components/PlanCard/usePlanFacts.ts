@@ -2,11 +2,11 @@ import { startOfMonth } from "date-fns";
 
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { useNowMinute } from "@/hooks/useNowMinute";
+import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 
-import { useCreditsPace } from "../../../../useCreditsPace";
-import { useOrgPeople } from "../../../../useOrgPeople";
-import { useOrgSpend } from "../../../../useOrgSpend";
-import { useAutomationCreditsBalance } from "../../../AutomationCreditsTab/useAutomationCreditsBalance";
+import { useCreditsPace } from "@/services/org-team/useCreditsPace";
+import { useOrgSpend } from "@/services/org-team/useOrgSpend";
+import { useAutomationCreditsBalance } from "@/services/org-team/useAutomationCreditsBalance";
 import { formatCents } from "../../../../helpers";
 import { balanceLine, mostUsedLine, whoSeesBalance } from "./money-words";
 import { lastDayFact } from "./plan-words";

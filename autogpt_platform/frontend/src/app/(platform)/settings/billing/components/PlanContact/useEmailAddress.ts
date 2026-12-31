@@ -1,12 +1,15 @@
 import { parseAsInteger, parseAsStringLiteral, useQueryStates } from "nuqs";
 
-import { EMAIL_NEEDS, type EmailNeed } from "./autogpt-message";
+import {
+  LINKED_EMAILS,
+  type EmailNeed,
+} from "@/components/contextual/PlanContact/autogpt-message";
 
 // The address holds which message to AutoGPT is open, so other pages can link
 // to one: `/settings/billing?email=seats&count=3`.
 export function useEmailAddress() {
   const [{ email, count }, setAddress] = useQueryStates({
-    email: parseAsStringLiteral(EMAIL_NEEDS),
+    email: parseAsStringLiteral(LINKED_EMAILS),
     count: parseAsInteger,
   });
 

@@ -1,16 +1,18 @@
 import {
-  getListTeamExpertsQueryKey,
   useArchiveTeamExpert,
   useHireTeamExpert,
   usePauseTeamExpert,
   useResumeTeamExpert,
 } from "@/app/api/__generated__/endpoints/experts/experts";
-import { getGetHomeDashboardQueryKey } from "@/app/api/__generated__/endpoints/home/home";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import {
+  invalidateFiredTeamExpert,
+  invalidateTeamExpert,
+} from "./invalidate-team-experts";
 
 /** What a person may do to one of a team's experts from the list. */
 export function useTeamExpertActions(expert: TeamExpert) {
@@ -21,7 +23,7 @@ export function useTeamExpertActions(expert: TeamExpert) {
   const target = { ...place, expertId: expert.id };
   const request = getTenantRequestInit(expert.organization_id, null);
 
-  function change(whatFailed: string) {
+  function change(whatFailed: string, invalidate = invalidateTeamExpert) {
     return {
       request,
       mutation: {
@@ -34,22 +36,16 @@ export function useTeamExpertActions(expert: TeamExpert) {
           });
         },
         // Also after a failure: somebody else may have done it already.
-        onSettled: () =>
-          Promise.all([
-            queryClient.invalidateQueries({
-              queryKey: getListTeamExpertsQueryKey(place.orgId, place.wsId),
-            }),
-            queryClient.invalidateQueries({
-              queryKey: getGetHomeDashboardQueryKey(),
-            }),
-          ]),
+        onSettled: () => invalidate(queryClient, expert),
       },
     };
   }
 
   const pause = usePauseTeamExpert(change("pause"));
   const resume = useResumeTeamExpert(change("resume"));
-  const archive = useArchiveTeamExpert(change("fire"));
+  const archive = useArchiveTeamExpert(
+    change("fire", invalidateFiredTeamExpert),
+  );
   // Hiring the same expert again retries what didn't install.
   const setup = useHireTeamExpert(change("set up"));
 

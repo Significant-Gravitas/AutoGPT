@@ -6,14 +6,16 @@ import {
 import { environment } from "@/services/environment";
 import * as React from "react";
 import { useIsPlaceChipShown } from "@/app/(platform)/PlatformChrome/components/PlaceChip/useHasPlaceChip";
+import { StartOrganizationDialog } from "@/components/contextual/StartOrganization/StartOrganizationDialog";
 import { cn } from "@/lib/utils";
+import { useWaitingNews } from "../OrganizationSwitcher/useWaitingNews";
 import { MenuItemGroup } from "../../helpers";
 import { useOptionalSidebar } from "@/components/molecules/Sidebar/Sidebar";
 import { useOrganizationPlaces } from "../OrganizationSwitcher/useOrganizationPlaces";
 import { AccountLogoutOption } from "./components/AccountLogoutOption";
 import { AccountMenuActivityRow } from "./components/AccountMenuActivityRow";
+import { AccountMenuAloneRows } from "./components/AccountMenuAloneRows";
 import { AccountMenuButton } from "./components/AccountMenuButton";
-import { AccountMenuCreateRow } from "./components/AccountMenuCreateRow";
 import { AccountMenuFeedbackRow } from "./components/AccountMenuFeedbackRow";
 import { AccountMenuHeader } from "./components/AccountMenuHeader";
 import { AccountMenuPlaces } from "./components/AccountMenuPlaces";
@@ -45,25 +47,37 @@ export function AccountMenu({
 }: Props) {
   const popupId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
+  const [isStarting, setIsStarting] = React.useState(false);
   const isPhone = useOptionalSidebar()?.isMobile ?? false;
   const { isOn, isAlone, listState } = useOrganizationPlaces();
+  const news = useWaitingNews();
   const isChipShown = useIsPlaceChipShown();
   // On a phone the chip on the page holds them, while it is there.
   const showsPlaces =
     isOn && (!isPhone || (!isChipShown && !isAlone && listState !== "loading"));
   // With no other place there is no chip.
   const isAloneOnPhone = isOn && isPhone && isAlone;
+  // The dot says what the menu holds: a phone's chip has both, where there is
+  // one, and while the places load neither does.
+  const holdsNews = showsPlaces || isAloneOnPhone;
   const person = {
     name: isLoading ? undefined : userName,
     handle: userHandle,
     avatarSrc,
   };
 
+  // The dialog is part of the menu, and goes with it.
+  function handleOpenChange(open: boolean) {
+    setIsOpen(open);
+    if (!open) setIsStarting(false);
+  }
+
   return (
-    <Popover open={isOpen} onOpenChange={setIsOpen}>
+    <Popover open={isOpen} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <AccountMenuButton
           person={{ name: userName, handle: userHandle, avatarSrc }}
+          news={holdsNews ? news : null}
           aria-controls={popupId}
           aria-haspopup="true"
         />
@@ -77,9 +91,8 @@ export function AccountMenu({
         collisionPadding={{ top: 16 }}
         variant="menu"
         className={cn(
-          !showsPlaces
-            ? "w-72 overflow-hidden"
-            : "max-h-[var(--radix-popover-content-available-height)] w-80 overflow-y-auto",
+          "max-h-[var(--radix-popover-content-available-height)] overflow-y-auto",
+          showsPlaces ? "w-80" : "w-72",
         )}
         data-testid="account-menu-popover"
       >
@@ -98,10 +111,22 @@ export function AccountMenu({
           ) : (
             <AccountMenuPlaces
               person={person}
-              onSwitch={() => setIsOpen(false)}
+              onSwitch={() => handleOpenChange(false)}
+              onStart={() => setIsStarting(true)}
             />
           )}
-          {isAloneOnPhone ? <AccountMenuCreateRow /> : null}
+          {isAloneOnPhone ? (
+            <AccountMenuAloneRows
+              onPick={() => handleOpenChange(false)}
+              onStart={() => setIsStarting(true)}
+            />
+          ) : null}
+          {isOn ? (
+            <StartOrganizationDialog
+              open={isStarting}
+              onOpenChange={setIsStarting}
+            />
+          ) : null}
 
           {menuItemGroups.map((group, groupIndex) => {
             const isLogoutGroup = group.items.some(

@@ -175,6 +175,28 @@ describe("Spend, on an installation without Billing", () => {
     expect(panel.getByText("Lee Chen")).toBeDefined();
   });
 
+  it("keeps a team's side for its billing manager in a month it used nothing", async () => {
+    openSpend({
+      viewer: SAM,
+      view: "teams",
+      handlers: [
+        http.get("*/api/orgs/:orgId/spend", ({ request }) => {
+          const ever = spendOf("teams", SAM);
+          return HttpResponse.json(
+            new URL(request.url).searchParams.has("from")
+              ? { ...ever, total_spent: 0, transaction_count: 0, teams: [] }
+              : ever,
+          );
+        }),
+      ],
+    });
+
+    expect(await screen.findByRole("tab", { name: "Sales" })).toBeDefined();
+    expect(
+      await screen.findByText(/^You manage billing for Sales, so you see/),
+    ).toBeDefined();
+  });
+
   it("shows a team's admin that team first", async () => {
     openSpend({
       viewer: SAM,

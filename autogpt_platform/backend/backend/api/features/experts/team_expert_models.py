@@ -120,12 +120,56 @@ class TeamExpertBudgets(BaseModel):
     )
 
 
+class UsedOfALimit(BaseModel):
+    used: int | None = Field(
+        description="In credits. A part of one counts as a whole, and a reset or a "
+        "resume begins at zero again. Null when it can't be read now."
+    )
+    from_zero_at: datetime = Field(description="When it next begins at zero by itself.")
+
+
+class TeamExpertLimitsUsed(BaseModel):
+    """What the expert has used in the time each limit counts in, whether it has that
+    limit or not. The approval threshold counts in the one its `approval_window`
+    names."""
+
+    weekly: UsedOfALimit
+    daily: UsedOfALimit
+    five_hour: UsedOfALimit
+
+
 class TeamExpertBudgetUpdate(ExpertBudgetUpdate):
     """``approval_threshold``: ``None`` falls back to the platform default, ``0`` lets
     it spend up to its limits without asking."""
 
     approval_threshold: int | None = Field(
         default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS
+    )
+
+
+class PauseOfTeamExpert(BaseModel):
+    """Why the expert is paused, and who paused it. `paused_at` says since when."""
+
+    why: Literal["weekly_budget", "by_hand"]
+    used: int | None = Field(
+        default=None,
+        description="Credits used this week, for one its weekly budget paused.",
+    )
+    weekly_budget: int | None = Field(
+        default=None, description="In credits, for one its weekly budget paused."
+    )
+    paused_by_user_id: str | None = Field(
+        default=None, description="For one paused by hand, if that is on record."
+    )
+    paused_by_name: str | None = Field(
+        default=None,
+        description="Null for somebody who gave no name, and once their account is "
+        "gone.",
+    )
+    from_outside_the_team: bool = Field(
+        default=False,
+        description="The organization's owner or an admin paused it without being in "
+        "the team.",
     )
 
 
@@ -165,6 +209,11 @@ class TeamExpert(BaseModel):
         "loosest a member may choose; null is the platform's default.",
     )
     paused_at: datetime | None
+    pause: PauseOfTeamExpert | None = Field(
+        default=None,
+        description="Why, and by whom, while it is paused. Null for someone who only "
+        "looks at the team.",
+    )
     setup_status: ExpertSetupStatus
     setup_failures: list[str] = Field(
         description="Workflows and routines the hire couldn't install; hiring again "
@@ -184,14 +233,16 @@ class TeamExpert(BaseModel):
         connected_providers: list[str],
         *,
         needs_someone_responsible: bool,
+        pause: PauseOfTeamExpert | None,
     ) -> "TeamExpert":
         """*row*, a team's, with its workflows included, as someone of *standing*
-        sees it. Its limits, who hired it and what its routines need are for the team,
-        and for the organization's owner and admins, who may stop it."""
+        sees it. Its limits, who hired it, why it is paused and what its routines need
+        are for the team, and for the organization's owner and admins, who may stop
+        it."""
         if row.organizationId is None or row.teamId is None:
             raise ValueError(f"Expert #{row.id} is not a team's")
         expert = to_model(row)
-        only_looks = standing.access is ExpertAccess.VIEW and not standing.may_stop
+        only_looks = standing.only_looks
         return TeamExpert(
             id=row.id,
             organization_id=row.organizationId,
@@ -225,6 +276,7 @@ class TeamExpert(BaseModel):
             connected_providers=connected_providers,
             autopilot_mode=expert.autopilot_mode,
             paused_at=expert.schedules_paused_at,
+            pause=None if only_looks else pause,
             setup_status=expert.setup_status,
             setup_failures=expert.setup_failures,
             needs_someone_responsible=(
@@ -235,6 +287,11 @@ class TeamExpert(BaseModel):
 
 class TeamExpertDetail(BaseModel):
     expert: TeamExpert
+    limits_used: TeamExpertLimitsUsed | None = Field(
+        default=None,
+        description="Null, as its limits are, for someone who only looks "
+        "at the team.",
+    )
     permissions: TeamExpertPermissions
     waits_for_spend_approval: bool = Field(
         default=False,
@@ -376,6 +433,9 @@ def _version(row: prisma.models.ExpertRoutine) -> str:
         sorted(row.connectionIds),
         row.responsibleUserId,
     ]
+    if row.firedAt is not None:
+        # It has run its single time, so a new one would have it run again.
+        shown.append("done")
     return hashlib.sha256(json.dumps(shown).encode()).hexdigest()
 
 
@@ -414,6 +474,11 @@ class SwitchTeamExpertRoutineOnRequest(BaseModel):
         max_length=64,
         description="The routine's version that was agreed to. It is refused with 409 "
         "if the routine has changed since.",
+    )
+    run_at: AwareDatetime | None = Field(
+        default=None,
+        description="A new time for one that runs once, which it needs once its own "
+        "has passed. Refused for one that repeats.",
     )
 
 

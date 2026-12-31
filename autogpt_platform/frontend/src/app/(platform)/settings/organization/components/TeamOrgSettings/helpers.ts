@@ -1,21 +1,12 @@
-// The "General" tab keeps the internal `profile` id so existing ?tab=profile
-// deep links stay valid; only the visible label changed.
-export type OrgSettingsTab = "profile" | "members" | "invitations" | "teams";
+const TABS = ["members", "teams"] as const;
 
+type OrgSettingsTab = (typeof TABS)[number];
+
+// Spend was a tab here, and old links to it still name it so.
 export const SPEND_TAB = "billing";
 
-export function getAllowedTabs(isAdmin: boolean): OrgSettingsTab[] {
-  const tabs: OrgSettingsTab[] = ["profile", "members"];
-  if (isAdmin) tabs.push("invitations");
-  tabs.push("teams");
-  return tabs;
-}
-
-// A ?tab= deep link (or a tab picked before a role change) that the viewer may
-// not open falls back to General rather than an empty panel.
-export function resolveTab(
-  requested: string | null,
-  allowed: OrgSettingsTab[],
-): OrgSettingsTab {
-  return allowed.find((tab) => tab === requested) ?? "profile";
+// Old links to General and Invitations open Members, where both are now, and
+// so does one to a tab that isn't there.
+export function resolveTab(requested: string | null): OrgSettingsTab {
+  return TABS.find((tab) => tab === requested) ?? "members";
 }

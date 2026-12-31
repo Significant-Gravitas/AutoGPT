@@ -16,5 +16,16 @@ export function isRefusal(error: unknown): error is ApiError {
 
 /** The server's own sentence for a no, and *unknown* when no answer came. */
 export function describeFailure(error: unknown, unknown: string) {
-  return isRefusal(error) ? error.message : unknown;
+  return isRefusal(error) ? toSentence(error.message) : unknown;
+}
+
+// A field's own check answers "Value error, email has a character that…".
+function toSentence(message: string) {
+  const plain = message
+    .replace(/^Value error, /, "")
+    // As its field is called here.
+    .replace(/^This payment reference /, "This invoice ");
+  return plain === message
+    ? message
+    : plain.charAt(0).toUpperCase() + plain.slice(1);
 }

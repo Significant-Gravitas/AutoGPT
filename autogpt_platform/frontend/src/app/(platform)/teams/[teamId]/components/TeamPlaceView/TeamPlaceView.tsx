@@ -8,6 +8,8 @@ import {
   TabsLineTrigger,
 } from "@/components/molecules/TabsLine/TabsLine";
 
+import { AddPeopleDialog } from "../../../components/AddPeopleDialog/AddPeopleDialog";
+import { LeaveTeamDialog } from "../../../components/LeaveTeamDialog/LeaveTeamDialog";
 import { TeamSettingsDialog } from "../../../components/TeamSettingsDialog/TeamSettingsDialog";
 import { isTeamTab } from "../../helpers";
 import { NotInTeam } from "../NotInTeam/NotInTeam";
@@ -39,8 +41,9 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
     isError,
     refetch,
     canChange,
-    isEditing,
-    setIsEditing,
+    dialog,
+    setDialog,
+    handleLeft,
   } = useTeamPlaceView({ orgID, teamID });
 
   if (isUnavailable) {
@@ -74,7 +77,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
       <TeamPlaceHeader
         team={team}
         orgName={orgName}
-        onEdit={canChange ? () => setIsEditing(true) : null}
+        onEdit={canChange ? () => setDialog("settings") : null}
       />
       {isMember ? (
         <TabsLine
@@ -95,6 +98,8 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
               orgName={orgName}
               team={team}
               onOpenTab={(next) => void setTab(next)}
+              onAddPeople={() => setDialog("add-people")}
+              onLeave={() => setDialog("leave")}
             />
           </TabsLineContent>
           <TabsLineContent value="workflows" className="mt-5">
@@ -105,18 +110,40 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
             />
           </TabsLineContent>
           <TabsLineContent value="members" className="mt-5">
-            <TeamMembersTab orgID={orgID} orgName={orgName} team={team} />
+            <TeamMembersTab
+              orgID={orgID}
+              orgName={orgName}
+              team={team}
+              onAddPeople={() => setDialog("add-people")}
+            />
           </TabsLineContent>
         </TabsLine>
       ) : (
         <NotInTeam orgID={orgID} team={team} />
       )}
-      {isEditing ? (
+      {dialog === "settings" ? (
         <TeamSettingsDialog
           orgID={orgID}
           orgName={orgName}
           team={team}
-          onClose={() => setIsEditing(false)}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog === "leave" ? (
+        <LeaveTeamDialog
+          orgID={orgID}
+          orgName={orgName}
+          team={team}
+          onClose={() => setDialog(null)}
+          onLeft={handleLeft}
+        />
+      ) : null}
+      {dialog === "add-people" ? (
+        <AddPeopleDialog
+          orgID={orgID}
+          orgName={orgName}
+          team={team}
+          onClose={() => setDialog(null)}
         />
       ) : null}
     </main>

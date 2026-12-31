@@ -14,7 +14,7 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { useNowMinute } from "@/hooks/useNowMinute";
 import { msUntilPlanStatusChanges } from "@/services/org-team/plan-status";
 
-import { flagsToRole } from "../OrgRoleSelect/roleAccess";
+import { flagsToRole } from "../../roleAccess";
 import {
   firstName,
   matchesSearch,
@@ -115,11 +115,14 @@ export function useMembersSection({
     plan,
     isPlanLoading: planQuery.isLoading,
     teams,
+    hasInvitations: invitationsQuery.data !== undefined,
     isLoadingInvitations,
     hasInvitationsFailed,
     isRetryingInvitations: invitationsQuery.isFetching,
     refetchInvitations: invitationsQuery.refetch,
     invitedCount,
+    invitations: invitationsQuery.data ?? [],
+    allWaiting: invitationsQuery.data ? invitations.waiting : null,
     nextToEnd: invitations.waiting.at(0),
     waiting,
     expired,

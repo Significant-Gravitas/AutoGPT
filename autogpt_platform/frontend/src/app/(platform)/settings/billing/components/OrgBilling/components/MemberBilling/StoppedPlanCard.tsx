@@ -2,10 +2,10 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import { Badge } from "@/components/atoms/Badge/Badge";
 import { Text } from "@/components/atoms/Text/Text";
 import { useNowMinute } from "@/hooks/useNowMinute";
+import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 
-import { useOrgPeople } from "../../../../useOrgPeople";
-import { AskOwner } from "../../../PlanContact/AskOwner";
-import { firstName } from "../../../PlanContact/message";
+import { AskOwner } from "@/components/contextual/PlanContact/AskOwner";
+import { firstName } from "@/components/contextual/PlanContact/message";
 import { describeStoppedPlan } from "../../member-words";
 import { StoppedAndKept } from "../PlanCard/StoppedAndKept";
 import { WhoCanRenew } from "./WhoCanRenew";
@@ -53,7 +53,7 @@ export function StoppedPlanCard({ plan, orgName }: Props) {
       </div>
       {isEnded ? <WhoCanRenew people={people} /> : null}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <AskOwner isProminent />
+        <AskOwner look="prominent" />
         {plan.state === "none" && owner ? (
           <Text variant="small" tone="secondary">
             {`${owner}, ${orgName}'s owner, can ask AutoGPT for one.`}

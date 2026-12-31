@@ -1,18 +1,18 @@
 import { parseAsString, useQueryState } from "nuqs";
 
-import { useOrgPeople } from "../../useOrgPeople";
-import { useOrgPlan } from "../../useOrgPlan";
-import { useOrgTeams } from "../../useOrgTeams";
+import { useOrgPeople } from "@/services/org-team/useOrgPeople";
+import { useOrgPlan } from "@/services/org-team/useOrgPlan";
+
+import { useManagedTeams } from "../../useManagedTeams";
 import { useSpendPart } from "../../useSpendPart";
-import { firstName } from "../PlanContact/message";
-import { managedTeams, wholeTeams } from "./components/SpendCard/spend-scope";
+import { firstName } from "@/components/contextual/PlanContact/message";
 import type { BillingSide } from "./helpers";
 
 export function useOrgBilling() {
   const { plan, orgName, updatedAt, isLoading, retry } = useOrgPlan();
   const people = useOrgPeople();
-  const { teams } = useOrgTeams();
   const spend = useSpendPart({ plan, isPlanLoading: isLoading });
+  const managing = useManagedTeams(spend);
   const [tab, setTab] = useQueryState("tab", parseAsString);
 
   const { viewer } = people;
@@ -33,12 +33,7 @@ export function useOrgBilling() {
     // Whether the viewer looks after the plan, which decides the page's shape.
     isRoleKnown: plan !== undefined || !people.isLoading,
     looksAfterPlan,
-    // The server's word: a team's own billing manager sees its spend too. Null
-    // for someone who manages none.
-    managedTeams:
-      spend.month?.view === "teams"
-        ? managedTeams(teams, wholeTeams(spend.month))
-        : null,
+    ...managing,
     spend,
     side: (tab === "you" ? "you" : "org") as BillingSide,
     setSide: (side: string) => void setTab(side === "you" ? "you" : null),

@@ -6,14 +6,13 @@ import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import { useState } from "react";
 import { pluralize } from "../../../../users/helpers";
-import { countDaysPast, formatLastDay } from "../../../dates";
+import { countDaysPast, formatLastDay, parseLastDay } from "../../../dates";
 import type { CheckedAccount } from "../../AddressCheck/checkAddress";
 import { useCheckedAccount } from "../../AddressCheck/useCheckedAccount";
 import { nameInTitle, possessive } from "../../CustomerSetups/names";
 import { NowAfterHeader, NowAfterRow } from "../../NowAfter";
 import { StaffDialog } from "../../StaffDialog";
-import { parseLastDay } from "../../TeamPlans/components/SetPlanDialog/helpers";
-import { useSaveSetup } from "../useSaveSetup";
+import { type OnSaved, useSaveSetup } from "../useSaveSetup";
 import { describeWhereItGoes } from "../whereItGoes";
 import { AboutSetup, CreditsStay } from "./AboutSetup";
 import { SetupQuestion } from "./SetupQuestion";
@@ -21,12 +20,13 @@ import { SetupQuestion } from "./SetupQuestion";
 interface Props {
   setup: PendingCustomerSetup;
   terms: ChangedCustomerSetup;
+  onSaved: OnSaved;
   onClose: () => void;
 }
 
-export function MoveLastDayDialog({ setup, terms, onClose }: Props) {
+export function MoveLastDayDialog({ setup, terms, onSaved, onClose }: Props) {
   const [day, setDay] = useState("");
-  const saving = useSaveSetup({ setup, onSaved: onClose });
+  const saving = useSaveSetup({ setup, onSaved });
   const accountQuery = useCheckedAccount(setup.email);
   const endsAt = parseLastDay(day);
   const hasPassed = endsAt !== null && endsAt <= new Date();

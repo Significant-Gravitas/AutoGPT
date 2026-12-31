@@ -1,0 +1,152 @@
+import { z } from "zod";
+
+import type { WaitingPlanTerms } from "@/app/api/__generated__/models/waitingPlanTerms";
+import { companyAboutSchema } from "@/components/contextual/CompanyAboutField/helpers";
+import { slugify } from "@/components/contextual/CreateOrgDialog/schema";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { PLAN_LABEL } from "@/services/billing/subscription-plan";
+import { formatPlanDay, RENEW_PLAN_URL } from "@/services/org-team/plan-status";
+
+export const START_ORGANIZATION_PARAM = "organization";
+export const START_ORGANIZATION = "new";
+
+/** Home with the dialog open that starts an organization, or asks for a plan. */
+export const START_ORGANIZATION_HREF = `/home?${START_ORGANIZATION_PARAM}=${START_ORGANIZATION}`;
+
+/** Whether an organization starts only with a team plan. Not known counts as
+ *  yes: nothing is then created without its plan, and one can be asked for. */
+export function needsPlan(payment: {
+  isPaymentEnabled: boolean;
+  isError: boolean;
+}) {
+  return payment.isPaymentEnabled || payment.isError;
+}
+
+export const PLAN_READY = "Your team plan is ready.";
+
+export interface StartOffer {
+  kind: "plain" | "plan" | "ask";
+  name: string;
+  line?: string;
+}
+
+export const START_OFFERS: Record<StartOffer["kind"], StartOffer> = {
+  plain: { kind: "plain", name: "Create organization" },
+  plan: { kind: "plan", name: "Create organization", line: PLAN_READY },
+  ask: {
+    kind: "ask",
+    name: "Ask for a team plan",
+    line: "To work with other people. We set it up with you.",
+  },
+};
+
+export const newOrganizationSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, "Enter a name.")
+    .max(100, "Use 100 characters or fewer."),
+  about: companyAboutSchema,
+});
+
+export type NewOrganizationValues = z.infer<typeof newOrganizationSchema>;
+
+/** What the plan gives, a row for each fact there is. */
+export function planFacts(terms: WaitingPlanTerms) {
+  const facts = [
+    { name: "Plan", value: `${PLAN_LABEL[terms.tier] ?? "Team"} plan` },
+    { name: "Seats", value: `${terms.seats}, one is yours` },
+  ];
+  if (terms.ends_at) {
+    facts.push({ name: "Last day", value: formatPlanDay(terms.ends_at) });
+  }
+  return facts;
+}
+
+const LONGEST_NAME_ON_A_BUTTON = 24;
+
+/** "Create Acme" once a name is typed that a button can hold. */
+export function createLabel(name: string) {
+  const fits = name !== "" && [...name].length <= LONGEST_NAME_ON_A_BUTTON;
+  return `Create ${fits ? name : "organization"}`;
+}
+
+const SHORTEST_SLUG = 3;
+const NUMBERED_TRIES = 5;
+
+/**
+ * Addresses to try for a name, in order: its own, numbered ones, and one
+ * nobody has. The person never sees them.
+ */
+export function* slugsFor(name: string) {
+  const slug = slugify(name);
+  const base = slug.length >= SHORTEST_SLUG ? slug : "team";
+  if (base === slug) yield base;
+  for (let n = 2; base === slug && n <= NUMBERED_TRIES; n++) {
+    yield withEnding(base, String(n));
+  }
+  yield withEnding(base, crypto.randomUUID().slice(0, 8));
+}
+
+const LONGEST_SLUG = 50;
+
+function withEnding(base: string, ending: string) {
+  const start = base.slice(0, LONGEST_SLUG - ending.length - 1);
+  return `${start.replace(/-+$/, "")}-${ending}`;
+}
+
+export function isSlugTaken(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    error.status === 400 &&
+    /^Slug .* already in use/.test(error.message)
+  );
+}
+
+/** The plan that was to start can't, or the account may not create one. */
+export function isPlanRefusal(error: unknown) {
+  return (
+    error instanceof ApiError && (error.status === 409 || error.status === 403)
+  );
+}
+
+export const COULD_NOT_CREATE =
+  "We couldn't create it. Check your connection and try again.";
+
+/** With the server's own reason where it gives one the person can act on. An
+ * address isn't: they never see the one made for them. */
+export function creationError(error: unknown) {
+  const isTheirs =
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    !isSlugTaken(error);
+  return isTheirs && error.message
+    ? `We couldn't create it. ${error.message}`
+    : COULD_NOT_CREATE;
+}
+
+export const SALES_ADDRESS = RENEW_PLAN_URL.replace("mailto:", "");
+
+interface PlanAsk {
+  company: string;
+  people: string;
+  email: string;
+}
+
+/** The email that asks AutoGPT for a team plan, already written. */
+export function planAskMessage({ company, people, email }: PlanAsk) {
+  const count = Number(people);
+  const facts = [
+    company.trim() && `Company: ${company.trim()}.`,
+    Number.isInteger(count) && count >= 1 && `People: ${count}.`,
+    `My account: ${email}.`,
+  ];
+  return `Hello, I'd like a team plan on AutoGPT. ${facts.filter(Boolean).join(" ")}`;
+}
+
+export function planAskHref(ask: PlanAsk) {
+  const company = ask.company.trim();
+  const subject = company ? `Team plan for ${company}` : "Team plan";
+  return `${RENEW_PLAN_URL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(planAskMessage(ask))}`;
+}

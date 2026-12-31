@@ -167,11 +167,12 @@ async def _load_agent_refs(
     )
     if not graph_ids:
         return {}, {}
-    # The Library entries the reader opens, by the Library's own placement rule:
-    # in an organization a team's workflow has the team's entry, which no one
-    # person owns. The entry for the latest version wins, and of two for the
-    # same version, the reader's own.
-    libraries = await LibraryAgent.prisma().find_many(
+    # The Library entries the reader opens, by the Library's own rules: their own,
+    # and in an organization the one a team keeps, which no one person owns
+    # (`shared_entries.usable_entries_where`). The entry for the latest version
+    # wins, and of two for the same version, the reader's own. A teammate's own
+    # only lends the workflow's name, where nothing else has it.
+    placed = await LibraryAgent.prisma().find_many(
         where={
             "AND": [
                 cast(LibraryAgentWhereInput, scope),
@@ -182,9 +183,18 @@ async def _load_agent_refs(
         order=[{"agentGraphVersion": "asc"}, {"id": "asc"}],
     )
     libraries = sorted(
-        (library for library in libraries if library.AgentGraph),
+        (
+            library
+            for library in placed
+            if library.AgentGraph and library.userId in (None, user_id)
+        ),
         key=lambda library: (library.agentGraphVersion, library.userId == user_id),
     )
+    lent = {
+        library.agentGraphId: library.AgentGraph.name
+        for library in placed
+        if library.AgentGraph and library.userId not in (None, user_id)
+    }
     graphs = await _load_accessible_graphs(executions, libraries, scope)
     current = {library.agentGraphId: library for library in libraries}
     exact = {
@@ -208,9 +218,11 @@ async def _load_agent_refs(
     )
     for graph_id, name in (await _placed_graph_names(unnamed, name_scope)).items():
         fallback[graph_id] = _AgentRef(name=name)
+    for graph_id, name in lent.items():
+        fallback.setdefault(graph_id, _AgentRef(name=name))
     return {
         (execution.agentGraphId, execution.agentGraphVersion): _execution_ref(
-            execution, graphs, exact, current
+            execution, graphs, exact, current, lent
         )
         for execution in executions
     }, fallback
@@ -292,6 +304,7 @@ def _execution_ref(
     graphs: dict[tuple[str, int], AgentGraph],
     exact: dict[tuple[str, int], LibraryAgent],
     current: dict[str, LibraryAgent],
+    lent: dict[str, str | None],
 ) -> _AgentRef:
     key = (execution.agentGraphId, execution.agentGraphVersion)
     library = exact.get(key)
@@ -300,7 +313,7 @@ def _execution_ref(
     name = (
         _library_ref(destination).name
         if destination
-        else (graph.name if graph else None)
+        else (graph.name if graph else lent.get(execution.agentGraphId))
     )
     return _AgentRef(
         name=name or None,

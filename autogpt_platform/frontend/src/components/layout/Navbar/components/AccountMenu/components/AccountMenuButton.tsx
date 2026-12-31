@@ -6,6 +6,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { UnfoldMoreIcon } from "@hugeicons/core-free-icons";
 import { cn } from "@/lib/utils";
+import { WaitingDot } from "../../OrganizationSwitcher/components/WaitingDot";
 import type { Person } from "../../OrganizationSwitcher/helpers";
 import { useOrganizationPlaces } from "../../OrganizationSwitcher/useOrganizationPlaces";
 import { InitialAvatar } from "./InitialAvatar";
@@ -14,13 +15,16 @@ const OPENS = "Open profile menu";
 
 interface Props extends ComponentPropsWithoutRef<"button"> {
   person: Person;
+  /** What waits for the person's answer, unless something else on the page
+   *  shows it. */
+  news: string | null;
 }
 
 /** What opens the menu: the person's picture and, for somebody with more than
  *  their own place, which one they are in. A folded sidebar has the pictures
  *  alone. */
 export const AccountMenuButton = forwardRef<HTMLButtonElement, Props>(
-  function AccountMenuButton({ person, className, ...props }, ref) {
+  function AccountMenuButton({ person, news, className, ...props }, ref) {
     const { isAlone, active, organizations, isInOrganization, isInOwnPlace } =
       useOrganizationPlaces();
     const organization = !isAlone && isInOrganization ? active : null;
@@ -34,11 +38,14 @@ export const AccountMenuButton = forwardRef<HTMLButtonElement, Props>(
       <button
         ref={ref}
         type="button"
-        aria-label={
+        aria-label={[
           place
             ? `${OPENS}: ${[place.name, place.line].filter(Boolean).join(", ")}`
-            : OPENS
-        }
+            : OPENS,
+          news,
+        ]
+          .filter(Boolean)
+          .join(". ")}
         data-testid="profile-popout-menu-trigger"
         {...props}
         className={cn(
@@ -47,34 +54,39 @@ export const AccountMenuButton = forwardRef<HTMLButtonElement, Props>(
           className,
         )}
       >
-        {organization ? (
-          <span className="relative inline-flex shrink-0">
-            <OrgTile
-              name={organization.name}
-              letters={getOrgLetters(
-                organization.name,
-                organizations.map(({ name }) => name),
-              )}
-              avatarUrl={organization.avatarUrl}
-              size="medium"
-            />
-            <span className="absolute -right-1.5 -bottom-1.5 flex rounded-full ring-2 ring-shell">
-              <InitialAvatar
-                src={person.avatarSrc}
-                name={person.name}
-                username={person.handle}
-                className="h-[1.125rem] w-[1.125rem]"
+        <span className="relative inline-flex shrink-0">
+          {organization ? (
+            <>
+              <OrgTile
+                name={organization.name}
+                letters={getOrgLetters(
+                  organization.name,
+                  organizations.map(({ name }) => name),
+                )}
+                avatarUrl={organization.avatarUrl}
+                size="medium"
               />
-            </span>
-          </span>
-        ) : (
-          <InitialAvatar
-            src={person.avatarSrc}
-            name={person.name}
-            username={person.handle}
-            className="h-8 w-8 shrink-0"
-          />
-        )}
+              <span className="absolute -right-1.5 -bottom-1.5 flex rounded-full ring-2 ring-shell">
+                <InitialAvatar
+                  src={person.avatarSrc}
+                  name={person.name}
+                  username={person.handle}
+                  className="h-[1.125rem] w-[1.125rem]"
+                />
+              </span>
+            </>
+          ) : (
+            <InitialAvatar
+              src={person.avatarSrc}
+              name={person.name}
+              username={person.handle}
+              className="h-8 w-8 shrink-0"
+            />
+          )}
+          {news ? (
+            <WaitingDot className="-top-0.5 -right-0.5 ring-shell" />
+          ) : null}
+        </span>
         {place ? (
           <>
             <span className="flex min-w-0 flex-col group-data-[collapsible=icon]:hidden">

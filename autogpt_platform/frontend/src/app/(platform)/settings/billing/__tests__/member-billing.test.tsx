@@ -1,3 +1,4 @@
+import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -5,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
-import { screen, within } from "@/tests/integrations/test-utils";
+import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
 
 import {
   closeOrgBilling,
@@ -125,6 +126,13 @@ function chargesOf(
       ),
       next_cursor: older.length > 0 && !isOlder ? "older" : null,
     });
+  });
+}
+
+function readAgain() {
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
   });
 }
 
@@ -289,6 +297,181 @@ describe("A team admin's Billing", () => {
     expect(screen.queryByText(/team admin of/)).toBeNull();
   });
 
+  it("keeps a team's side for its billing manager in a month it used nothing", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      teams: administers(),
+      handlers: [
+        http.get("*/api/orgs/:orgId/spend", ({ request }) =>
+          HttpResponse.json(
+            new URL(request.url).searchParams.has("from")
+              ? spendOf()
+              : spendOf(PLATFORM),
+          ),
+        ),
+        chargesOf([charge("Nightly check", "Platform", NADIA)]),
+      ],
+    });
+
+    expect(await screen.findByRole("tab", { name: "Platform" })).toBeDefined();
+    expect(
+      await screen.findByText(/^You manage billing for Platform, so/),
+    ).toBeDefined();
+    expect(
+      await screen.findByRole("region", { name: "Platform's charges" }),
+    ).toBeDefined();
+  });
+
+  it("has no side where no team of theirs ever used anything", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      spend: spendOf(),
+      teams: administers(),
+      handlers: [chargesOf([])],
+    });
+
+    expect(
+      await screen.findByRole("region", { name: "Your charges" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("tablist")).toBeNull();
+  });
+
+  it("names no team and leaves no charge out when it can't be told which they are", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      teams: administers("Platform"),
+      handlers: [
+        http.get("*/api/orgs/:orgId/spend", ({ request }) =>
+          new URL(request.url).searchParams.has("from")
+            ? HttpResponse.json(spendOf(PLATFORM))
+            : HttpResponse.json({ detail: "down" }, { status: 503 }),
+        ),
+        chargesOf([
+          charge("Nightly check", "Platform", NADIA),
+          charge("Lead list", "Growth", SAM),
+          charge("Ad report", "Growth", NADIA),
+        ]),
+      ],
+    });
+
+    expect(
+      await screen.findByRole("tab", { name: "Your teams" }),
+    ).toBeDefined();
+    const charges = await findCharges("Charges in your teams");
+    expect(
+      charges.getAllByTestId("charged-to").map((line) => line.textContent),
+    ).toEqual([
+      "Nadia Rahman · Platform",
+      "Sam Okafor (you) · Growth",
+      "Nadia Rahman · Growth",
+    ]);
+    expect(
+      screen.getByText(/^You manage billing for your teams, so/),
+    ).toBeDefined();
+  });
+
+  it("doesn't go back to waiting when a month that failed answers after all", async () => {
+    let isDown = true;
+    const arrival = Promise.withResolvers<void>();
+    const askedForAll = vi.fn();
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      teams: administers("Platform"),
+      handlers: [
+        http.get("*/api/orgs/:orgId/spend", async ({ request }) => {
+          if (isDown)
+            return HttpResponse.json({ detail: "down" }, { status: 503 });
+          if (!new URL(request.url).searchParams.has("from")) {
+            askedForAll();
+            await arrival.promise;
+          }
+          return HttpResponse.json(spendOf(PLATFORM));
+        }),
+      ],
+    });
+    const failed = within(
+      await screen.findByRole("region", { name: "What your work used" }),
+    );
+    const retry = await failed.findByRole("button", { name: "Try Again" });
+
+    isDown = false;
+    await userEvent.setup().click(retry);
+    try {
+      await waitFor(() => expect(askedForAll).toHaveBeenCalled());
+      expect(
+        await screen.findByRole("tab", { name: "Your teams" }),
+      ).toBeDefined();
+    } finally {
+      arrival.resolve();
+    }
+    expect(await screen.findByRole("tab", { name: "Platform" })).toBeDefined();
+  });
+
+  it("waits for the teams before it names them", async () => {
+    const arrival = Promise.withResolvers<void>();
+    const asked = vi.fn();
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      spend: spendOf(PLATFORM, ELSEWHERE),
+      handlers: [
+        http.get("*/api/orgs/:orgId/workspaces", async () => {
+          asked();
+          await arrival.promise;
+          return HttpResponse.json(administers("Platform", "Growth"));
+        }),
+      ],
+    });
+    try {
+      await screen.findByText(PAYS);
+      await waitFor(() => expect(asked).toHaveBeenCalled());
+      expect(screen.queryByRole("tab")).toBeNull();
+    } finally {
+      arrival.resolve();
+    }
+    expect(
+      await screen.findByRole("tab", { name: "Your teams" }),
+    ).toBeDefined();
+  });
+
+  it("keeps its tabs while the month is read again, and when that fails", async () => {
+    let answer: OrgSpend | null = spendOf(PLATFORM, ELSEWHERE);
+    const refused = vi.fn();
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      teams: administers("Platform"),
+      handlers: [
+        http.get("*/api/orgs/:orgId/spend", () => {
+          if (answer) return HttpResponse.json(answer);
+          refused();
+          return HttpResponse.json({ detail: "down" }, { status: 503 });
+        }),
+      ],
+    });
+    const tab = await screen.findByRole("tab", { name: "Platform" });
+    await screen.findByText(/^\$200\.00 this month/);
+
+    answer = null;
+    readAgain();
+    await waitFor(() => expect(refused).toHaveBeenCalled());
+    // A later amount on the page is past the refusal and the read after it. The
+    // same tab, not one like it: it never left.
+    answer = spendOf(
+      inTeam("Platform", [used(SAM, 16_000), used(NADIA, 9_000)]),
+    );
+    await waitFor(() => {
+      readAgain();
+      expect(screen.getByText(/^\$250\.00 this month/)).toBeDefined();
+    });
+    expect(screen.getByRole("tab", { name: "Platform" })).toBe(tab);
+    focusManager.setFocused(undefined);
+  });
+
   it("puts a plan that has ended above both sides", async () => {
     await team(planForMember(ENDED));
 
@@ -373,7 +556,7 @@ describe("The end of the plan, to those who can't renew it", () => {
       expect(screen.getByText("Ends Dec 31")).toBeDefined();
       expect(screen.queryByText(PAYS)).toBeNull();
       expect(
-        screen.getByRole("button", { name: "Ask Nicholas" }),
+        await screen.findByRole("button", { name: "Ask Nicholas" }),
       ).toBeDefined();
       expect(
         await screen.findByRole("region", { name: "Your allowance" }),
@@ -382,18 +565,21 @@ describe("The end of the plan, to those who can't renew it", () => {
   );
 
   it("isn't mentioned when it can't be read", async () => {
+    const refused = vi.fn();
     openOrgBilling({
       viewer: SAM,
       plan: planForMember(),
       handlers: [
-        http.get("*/api/orgs/:orgId/plan-status", () =>
-          HttpResponse.json({ detail: "down" }, { status: 503 }),
-        ),
+        http.get("*/api/orgs/:orgId/plan-status", () => {
+          refused();
+          return HttpResponse.json({ detail: "down" }, { status: 503 });
+        }),
       ],
     });
     expect(
       await screen.findByRole("region", { name: "Your charges" }),
     ).toBeDefined();
+    await waitFor(() => expect(refused).toHaveBeenCalled());
     expect(screen.getByText(PAYS)).toBeDefined();
   });
 
@@ -456,10 +642,10 @@ describe("The end of the plan, to those who can't renew it", () => {
     expect(plan.getByRole("list", { name: "Kept" })).toBeDefined();
     expect(screen.queryByText(PAYS)).toBeNull();
     expect(screen.getAllByRole("button", { name: /^Ask/ })).toHaveLength(1);
-    expect(screen.queryByRole("region", { name: "Your allowance" })).toBeNull();
     expect(
       await screen.findByRole("region", { name: "Your charges" }),
     ).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Your allowance" })).toBeNull();
 
     await userEvent
       .setup()

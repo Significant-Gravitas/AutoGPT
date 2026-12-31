@@ -5,9 +5,12 @@ import { Badge } from "@/components/atoms/Badge/Badge";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { useNowMinute } from "@/hooks/useNowMinute";
+import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 
-import { useOrgPeople } from "../../../../useOrgPeople";
-import { emailButton, needsAttention } from "../../../PlanContact/email-button";
+import {
+  emailButton,
+  needsAttention,
+} from "@/components/contextual/PlanContact/email-button";
 import { useEmailAddress } from "../../../PlanContact/useEmailAddress";
 import { PlanFacts } from "./PlanFacts";
 import { describePlan, updatedText } from "./plan-words";

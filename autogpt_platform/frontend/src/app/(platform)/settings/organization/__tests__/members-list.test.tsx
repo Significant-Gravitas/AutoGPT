@@ -5,10 +5,7 @@ import {
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspacesMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
-import {
-  getDeleteV2RevokeInvitationMockHandler,
-  getGetV2ListPendingInvitationsMockHandler,
-} from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
+import { getGetV2ListPendingInvitationsMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { server } from "@/mocks/mock-server";
@@ -178,8 +175,8 @@ describe("The members list", () => {
       ),
     ).toBeDefined();
     expect(rowsOf(section, "Invited")).toEqual([
-      "leo@acme.testInvited Thu, Dec 17, to join General, Marketing and EngineeringMemberEnds tomorrow",
-      "mei@acme.testInvited today, to join GeneralMember5 days left",
+      "leo@acme.testInvited Thu, Dec 17, to join General, Marketing and EngineeringMemberEnds today",
+      "mei@acme.testInvited today, to join GeneralMember4 days left",
     ]);
     expect(rowsOf(section, "Expired")).toEqual([
       "books@acme.testInvited Thu, Dec 17, to join GeneralBilling managerExpired Mon, Dec 21",
@@ -345,7 +342,9 @@ describe("The members list", () => {
     await userEvent.click(
       section.getAllByRole("button", { name: "Invite" })[1],
     );
-    expect(await screen.findByTestId("org-invitations-section")).toBeDefined();
+    expect(
+      await screen.findByRole("dialog", { name: "Invite people to Acme Inc" }),
+    ).toBeDefined();
   });
 });
 
@@ -374,11 +373,6 @@ describe("Seats", () => {
     expect(document.getElementById(why)?.textContent).toContain(
       "That takes all 4 of your seats.",
     );
-    expect(
-      section
-        .getByRole("link", { name: "take back an invitation" })
-        .getAttribute("href"),
-    ).toBe("/settings/organization?tab=invitations");
   });
 
   it("names the day a seat comes back when it is further off", async () => {
@@ -663,14 +657,17 @@ describe("When something doesn't load", () => {
         return [LEO];
       }),
     );
-    const section = await openMembers({ waitForInvitations: false });
-
-    expect(
-      section.getByRole("status", { name: "Loading invitations" }),
-    ).toBeDefined();
-    expect(rowsOf(section, "Members")).toHaveLength(2);
-    expect(section.getByRole("heading", { name: "2 members" })).toBeDefined();
-    arrive();
+    let section;
+    try {
+      section = await openMembers({ waitForInvitations: false });
+      expect(
+        section.getByRole("status", { name: "Loading invitations" }),
+      ).toBeDefined();
+      expect(rowsOf(section, "Members")).toHaveLength(2);
+      expect(section.getByRole("heading", { name: "2 members" })).toBeDefined();
+    } finally {
+      arrive();
+    }
     expect(
       await section.findByRole("heading", { name: "2 members, 1 invited" }),
     ).toBeDefined();
@@ -688,34 +685,14 @@ describe("When something doesn't load", () => {
         return [OWNER_MEMBER];
       }),
     );
-    render(<OrganizationSettingsPage />);
-    expect(
-      await screen.findByRole("status", { name: "Loading members" }),
-    ).toBeDefined();
-    arrive();
+    try {
+      render(<OrganizationSettingsPage />);
+      expect(
+        await screen.findByRole("status", { name: "Loading members" }),
+      ).toBeDefined();
+    } finally {
+      arrive();
+    }
     expect(await screen.findByTestId("org-members-section")).toBeDefined();
   });
-});
-
-it("counts an invitation out once it is taken back in the Invitations tab", async () => {
-  let rows = [LEO];
-  mockOrg();
-  server.use(
-    getGetV2ListPendingInvitationsMockHandler(() => rows),
-    getDeleteV2RevokeInvitationMockHandler(() => {
-      rows = [];
-    }),
-  );
-  await openMembers();
-  expect(
-    screen.getByRole("heading", { name: "2 members, 1 invited" }),
-  ).toBeDefined();
-
-  await userEvent.click(screen.getByRole("tab", { name: "Invitations" }));
-  await userEvent.click(await screen.findByRole("button", { name: "Revoke" }));
-  await waitFor(() => expect(screen.queryByText("leo@acme.test")).toBeNull());
-  await userEvent.click(screen.getByRole("tab", { name: "Members" }));
-  expect(
-    await screen.findByRole("heading", { name: "2 members" }),
-  ).toBeDefined();
 });

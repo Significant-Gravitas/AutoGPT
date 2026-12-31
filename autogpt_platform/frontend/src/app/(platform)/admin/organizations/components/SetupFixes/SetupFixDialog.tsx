@@ -8,20 +8,26 @@ import { ChooseOrganizationDialog } from "./components/ChooseOrganizationDialog"
 import { GiveAgainDialog } from "./components/GiveAgainDialog";
 import { MoveLastDayDialog } from "./components/MoveLastDayDialog";
 import { RenameDialog } from "./components/RenameDialog";
+import type { OnSaved } from "./useSaveSetup";
 
 interface Props {
   setup: PendingCustomerSetup;
   fix: Exclude<SetupFix, "open-account">;
+  onSaved: OnSaved;
   onClose: () => void;
 }
 
 /** The small dialog that gets a stuck setup going again. */
-export function SetupFixDialog({ setup, fix, onClose }: Props) {
+export function SetupFixDialog({ setup, fix, onSaved, onClose }: Props) {
   const terms = toUnchangedTerms(setup);
   // The tier has to go with a save, and this page doesn't know it: staff choose
   // one.
-  if (!terms) return <ChangeSetupDialog setup={setup} onClose={onClose} />;
-  const props = { setup, terms, onClose };
+  if (!terms) {
+    return (
+      <ChangeSetupDialog setup={setup} onSaved={onSaved} onClose={onClose} />
+    );
+  }
+  const props = { setup, terms, onSaved, onClose };
 
   switch (fix) {
     case "rename":

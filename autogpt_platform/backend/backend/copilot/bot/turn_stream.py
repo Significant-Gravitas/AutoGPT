@@ -14,6 +14,7 @@ from time import monotonic
 from typing import Any
 from uuid import uuid4
 
+from backend.copilot.constants import CARD_MARK
 from backend.copilot.model import get_chat_session
 from backend.copilot.prompting import NO_REPLY
 from backend.data.db_accessors import PlatformLinkLost, credit_db
@@ -56,7 +57,7 @@ from .text import iter_chunks, split_at_boundary
 logger = logging.getLogger(__name__)
 
 # What a channel shows for a held call whose card could not be opened.
-_NO_CARD = "⏸️ An action is waiting for approval."
+_NO_CARD = f"{CARD_MARK} An action is waiting for approval."
 
 TITLE_RENAME_ATTEMPTS = 5
 TITLE_RENAME_INTERVAL_SECONDS = 1.0

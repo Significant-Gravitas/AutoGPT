@@ -1,3 +1,4 @@
+import { FILES_TEAM_PARAM } from "@/app/(platform)/artifacts/useFilesScope";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 
 // Past this many letters a team's name leaves sentences and buttons.
@@ -32,6 +33,18 @@ export function teamNameProblem(
   return teams.some((team) => team.id !== teamID && team.name === typed)
     ? `Another team is called ${typed}.`
     : null;
+}
+
+/** "Mar 3", with the year when it is not this year. */
+export function formatDay(value: Date | string, now: number) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const sameYear = date.getFullYear() === new Date(now).getFullYear();
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
 }
 
 /** The same at the start of a sentence. */
@@ -113,4 +126,9 @@ export function canJoin(team: TeamResponse) {
 
 export function getTeamHref(teamId: string) {
   return `/teams/${encodeURIComponent(teamId)}`;
+}
+
+/** The Files page, open on the person's files in one team. */
+export function getTeamFilesHref(teamId: string) {
+  return `/artifacts?${FILES_TEAM_PARAM}=${encodeURIComponent(teamId)}`;
 }
