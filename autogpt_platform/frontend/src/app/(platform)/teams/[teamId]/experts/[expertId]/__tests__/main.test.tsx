@@ -6,6 +6,7 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { tabTitle } from "@/tests/integrations/tab-title";
 import {
@@ -39,8 +40,9 @@ import TeamExpertPage from "../page";
 const EXPERT_URL = "*/api/orgs/org-acme/workspaces/design/experts/maria";
 const TEAM_URL = "*/api/orgs/org-acme/workspaces/design";
 
-const { push, search } = vi.hoisted(() => ({
+const { push, replace, search } = vi.hoisted(() => ({
   push: vi.fn(),
+  replace: vi.fn(),
   search: { value: "" },
 }));
 vi.mock("next/navigation", async (importOriginal) => ({
@@ -48,7 +50,7 @@ vi.mock("next/navigation", async (importOriginal) => ({
   notFound: () => {
     throw new Error("NEXT_NOT_FOUND");
   },
-  useRouter: () => ({ push, prefetch: vi.fn(), replace: vi.fn() }),
+  useRouter: () => ({ push, prefetch: vi.fn(), replace }),
   usePathname: () => "/teams/design/experts/maria",
   useParams: () => ({ teamId: "design", expertId: "maria" }),
   useSearchParams: () => new URLSearchParams(search.value),
@@ -163,6 +165,7 @@ beforeEach(() => {
   search.value = "";
   window.history.replaceState(null, "", "/teams/design/experts/maria");
   push.mockClear();
+  replace.mockClear();
   expert = MARIA;
   permissions = MANAGER;
   status = 200;
@@ -602,6 +605,33 @@ describe("A team's expert's page", () => {
     );
   });
 
+  it("keeps text in the Soul that isn't saved until it is cancelled", async () => {
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Edit Soul" }),
+    );
+    await userEvent.type(await screen.findByLabelText("Voice"), "Crisp.");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Close Soul panel" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Edit Soul. Your changes aren't saved yet.",
+      }),
+    );
+    const voice = () => screen.getByLabelText<HTMLTextAreaElement>("Voice");
+    expect(voice().value).toBe("Crisp.");
+    expect(
+      screen.getByText("Your changes are still here. They aren't saved yet."),
+    ).toBeDefined();
+
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Edit Soul" }),
+    );
+    expect(voice().value).toBe("");
+  });
+
   it("opens the Soul anew while the last one still slides away", async () => {
     expert = { ...MARIA, identity: "You find pages that should rank." };
     renderPage();
@@ -822,6 +852,64 @@ describe("A team's expert's page", () => {
         .getByRole("link", { name: "Back to Experts" })
         .getAttribute("href"),
     ).toBe("/experts");
+  });
+
+  it("says where the team is when it is another organization's", async () => {
+    const [acme] = useOrgTeamStore.getState().orgs;
+    useOrgTeamStore.setState({
+      orgs: [acme, { ...acme, id: "org-north", name: "Northwind" }],
+    });
+    status = 404;
+    search.value = "tab=workflows";
+    server.use(
+      http.get(TEAM_URL, () =>
+        HttpResponse.json({ detail: "Team not found" }, { status: 404 }),
+      ),
+      http.get("*/api/orgs/org-north/workspaces", () =>
+        HttpResponse.json([
+          {
+            id: "design",
+            name: "Design",
+            slug: null,
+            description: null,
+            is_default: false,
+            join_policy: "OPEN",
+            org_id: "org-north",
+            member_count: 3,
+            created_at: "2025-10-01T00:00:00Z",
+          },
+        ]),
+      ),
+    );
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Switch to Northwind and open Design",
+      }),
+    );
+    await waitFor(() =>
+      expect(replace).toHaveBeenCalledWith(
+        "/teams/design/experts/maria?tab=workflows",
+      ),
+    );
+  });
+
+  it("tries again when the team couldn't be read, before it isn't found", async () => {
+    status = 404;
+    let isTeamRead = false;
+    server.use(
+      http.get(TEAM_URL, () =>
+        isTeamRead
+          ? undefined
+          : HttpResponse.json({ detail: "Down" }, { status: 500 }),
+      ),
+    );
+    renderPage();
+    const retry = await screen.findByRole("button", { name: "Try Again" });
+    expect(screen.queryByText("Not found")).toBeNull();
+    isTeamRead = true;
+    await userEvent.click(retry);
+    expect(await screen.findByText("Not found")).toBeDefined();
   });
 
   it("isn't found when the team is hidden, though the expert only failed", async () => {

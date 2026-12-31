@@ -29,11 +29,34 @@ describe("describeTimes", () => {
       "Every day, between 9:00 and 10:00 AM and between 3:00 and 4:00 PM",
     ],
     ["H */2 * * *", "Every 2 hours"],
+    ["H * * * *", "Every hour"],
+    ["H * * * 1-5", "Weekdays, every hour"],
+    ["H 9-17 * * *", "Every hour between 9:00 AM and 6:00 PM"],
+    ["H 9-17/2 * * 1", "Mondays, every 2 hours between 9:00 AM and 6:00 PM"],
+    ["0 9-17/2 * * *", "Every 2 hours from 9:00 AM to 5:00 PM"],
+    ["30 9-17 * * 1-5", "Weekdays, every hour from 9:30 AM to 5:30 PM"],
+    ["15 * * * *", "Every hour at minute 15"],
+    // "To" is the last run, not the end of the range.
+    ["0 9-16/2 * * *", "Every 2 hours from 9:00 AM to 3:00 PM"],
+    ["0 9-11 * * *", "Every hour from 9:00 to 11:00 AM"],
+    ["H 13-16 * * *", "Every hour between 1:00 and 5:00 PM"],
+    ["H 20-23 * * *", "Every hour between 8:00 PM and 12:00 AM"],
+    // What the words can't say, and never with a minute nobody chose.
+    ["H 9-17 1 * *", "On its own schedule (H 9-17 1 * *)"],
+    ["0 1,2,5,9,11 * * *", "On its own schedule (0 1,2,5,9,11 * * *)"],
+    ["never", "On its own schedule (never)"],
+    // Not the same distance all day long.
+    ["0 */13 * * *", "On its own schedule (0 */13 * * *)"],
+    ["H */5 1 * *", "On its own schedule (H */5 1 * *)"],
+    ["0 */5 * * *", "Every 5 hours from 12:00 AM to 8:00 PM"],
+    ["0 */3,13 * * *", "On its own schedule (0 */3,13 * * *)"],
+    ["0 9-17/2,20 * * *", "On its own schedule (0 9-17/2,20 * * *)"],
     // Over the end of the week.
     ["0 9 * * 1,6-1", "Mondays, Saturdays and Sundays at 9:00 AM"],
     ["0 9 * * 5-7", "Fridays, Saturdays and Sundays at 9:00 AM"],
     // The rest as the app says a schedule.
     ["0 */2 * * *", "Every 2 hours"],
+    ["0 */12 * * *", "Every 12 hours"],
     ["0 9 1 * *", "On day 1 of every month at 09:00"],
   ])("says %s as %s", (cron, words) => {
     expect(say(cron)).toBe(words);
@@ -57,24 +80,16 @@ describe("describeTimes", () => {
 
   it("says when one that runs once does", () => {
     const now = new Date(2026, 11, 29, 12);
-    const at = (run_at: Date, stopped_by?: "nobody_responsible") =>
-      describeTimes(
-        { crons: [], timezone: null, run_at, stopped_by },
-        "UTC",
-        now,
-      );
+    const at = (run_at: Date, ran_at: Date | null = null) =>
+      describeTimes({ crons: [], timezone: null, run_at, ran_at }, "UTC", now);
     expect(at(new Date(2026, 11, 31, 9))).toBe("Once, on Dec 31 at 9:00 AM");
     expect(at(new Date(2027, 1, 7, 15, 30))).toBe(
       "Once, on Feb 7, 2027 at 3:30 PM",
     );
-    // One that is over may have run. Without anybody responsible it hasn't.
     const over = new Date(2026, 11, 28, 9);
-    expect(at(over)).toBe("Once, on Dec 28 at 9:00 AM");
-    expect(at(over, "nobody_responsible")).toBe(
-      "Was due once, on Dec 28 at 9:00 AM",
-    );
-    expect(at(new Date(2026, 11, 30, 9), "nobody_responsible")).toBe(
-      "Once, on Dec 30 at 9:00 AM",
+    expect(at(over)).toBe("Was due once, on Dec 28 at 9:00 AM");
+    expect(at(over, new Date(2026, 11, 28, 9, 2))).toBe(
+      "Ran once, on Dec 28 at 9:00 AM",
     );
   });
 });

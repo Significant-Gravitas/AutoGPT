@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import userEvent from "@testing-library/user-event";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -12,6 +13,8 @@ import {
   getGetV2ListWorkspacesMockHandler,
   getGetV2ListWorkspacesMockHandler401,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2GetOrganizationPlanQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import type { InvitationRefusalCode } from "@/app/api/__generated__/models/invitationRefusalCode";
@@ -32,6 +35,7 @@ import {
 } from "@/tests/integrations/test-utils";
 
 import { CopilotPage } from "../CopilotPage";
+import { usePlanCardStore } from "../components/EmptySession/components/HomePlan/planCardStore";
 
 const router = vi.hoisted(() => ({
   push: vi.fn(),
@@ -187,7 +191,7 @@ function mockCompany(teams: TeamResponse[], members: OrgMemberResponse[]) {
   );
 }
 
-function openHome(href = "/home") {
+function openHome(href = "/home", queryClient?: QueryClient) {
   return render(
     <NuqsTestingAdapter
       hasMemory
@@ -196,6 +200,7 @@ function openHome(href = "/home") {
     >
       <CopilotPage />
     </NuqsTestingAdapter>,
+    { queryClient },
   );
 }
 
@@ -242,6 +247,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  usePlanCardStore.setState({ isShown: null });
   vi.useRealTimers();
   vi.unstubAllEnvs();
 });
@@ -267,6 +273,65 @@ describe("Home's bar for an invitation", () => {
 
     expect(await screen.findByText(sentence)).toBeDefined();
     expect(screen.queryByText("Turn on notifications")).toBeNull();
+  });
+
+  describe("in a company", () => {
+    const BAR = /^You're invited to join Acme/;
+
+    async function openCompany(plan: OrgPlanResponse["state"]) {
+      const company = { id: "org-globex", name: "Globex", slug: "globex" };
+      useOrgTeamStore.setState({
+        activeOrgID: company.id,
+        orgs: [
+          { ...company, avatarUrl: null, isPersonal: false, memberCount: 3 },
+        ],
+      });
+      server.use(
+        http.get("*/api/orgs/org-globex/plan", () =>
+          HttpResponse.json({
+            org_id: "org-globex",
+            state: plan,
+            owner_name: "Dana",
+            can_renew: false,
+          }),
+        ),
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      openHome("/home", queryClient);
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryData(
+            getGetV2GetOrganizationPlanQueryKey("org-globex"),
+          ),
+        ).toBeDefined(),
+      );
+      // The bar waits for the invitations as well.
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    }
+
+    it("shows while its plan runs", async () => {
+      await openCompany("active");
+
+      expect(await screen.findByText(BAR)).toBeDefined();
+    });
+
+    it("gives way to Home's card about a plan that has ended", async () => {
+      await openCompany("ended");
+      expect(screen.queryByText(BAR)).toBeNull();
+
+      act(() => usePlanCardStore.setState({ isShown: true }));
+      expect(screen.queryByText(BAR)).toBeNull();
+    });
+
+    it("shows without a plan once Home knows that it has no card", async () => {
+      await openCompany("none");
+      expect(screen.queryByText(BAR)).toBeNull();
+
+      act(() => usePlanCardStore.setState({ isShown: false }));
+      expect(await screen.findByText(BAR)).toBeDefined();
+    });
   });
 
   it("counts several, and opens them as a list, the first to end first", async () => {

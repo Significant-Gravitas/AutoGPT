@@ -311,6 +311,7 @@ export function privacyPage(env: Env): Response {
 <li>your GitHub user id and username;</li>
 <li>how many pull requests you've opened and merged;</li>
 <li>the roles we gave you, or saw you already had, and when;</li>
+<li>if we find you aren't in the server, or haven't accepted its rules, when we first saw that, kept until we next set your roles or you sign in again;</li>
 <li>when you linked and when we last checked your pull requests.</li>
 </ul>
 ${paragraphs(
