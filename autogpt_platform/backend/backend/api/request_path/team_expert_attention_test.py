@@ -3,11 +3,12 @@ and how it is gone for all once one has seen to it. Through the real app."""
 
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
-from backend.api.features.experts import spend_approval
+from backend.api.features.experts import spend_approval, team_experts
 from backend.api.features.experts.scheduling import WEEKLY_PAUSE_REASON_PREFIX
 from backend.api.features.experts.team_routine_runs import (
     ROUTINE_GOES_ON,
@@ -359,6 +360,24 @@ async def test_a_pause_is_told_with_its_reason_until_it_ends(
     }
     await _post(api, scene, expert_id, "/resume")
     assert await _needs(api, scene, second) == []
+
+
+async def test_a_pause_is_read_only_for_who_is_told(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expert_id = str((await _on(api, scene)).expertId)
+    paused = await api.post(
+        scene.experts(f"/{expert_id}/pause"), headers=scene.headers(scene.lead)
+    )
+    assert paused.status_code == 200, paused.text
+    read = AsyncMock(side_effect=team_experts.pause_of)
+    monkeypatch.setattr(team_experts, "pause_of", read)
+
+    told = await _pauses(api, scene, expert_id)
+
+    assert told["outsider"] is None and told["owner"] is not None
+    # The page and the list, for the three others.
+    assert read.await_count == 6
 
 
 async def _pauses(
