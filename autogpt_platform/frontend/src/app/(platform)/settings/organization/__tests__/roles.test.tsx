@@ -148,7 +148,9 @@ describe("Organization settings by role", () => {
       "Invitations",
       "Teams",
     ]);
-    expect(routerReplace).toHaveBeenCalledWith("/settings/billing");
+    await waitFor(() =>
+      expect(routerReplace).toHaveBeenCalledWith("/settings/billing"),
+    );
   });
 
   it("falls back to General when a ?tab=invitations link reaches a plain member", async () => {

@@ -733,7 +733,9 @@ describe("An organization's plan that needs something", () => {
     expect(screen.queryByText("Credits left")).toBeNull();
     expect(screen.queryByRole("region", { name: "Latest charges" })).toBeNull();
     expect(
-      screen.getByText("A plan of your own lives in your personal account."),
+      await screen.findByText(
+        "A plan of your own lives in your personal account.",
+      ),
     ).toBeDefined();
   });
 

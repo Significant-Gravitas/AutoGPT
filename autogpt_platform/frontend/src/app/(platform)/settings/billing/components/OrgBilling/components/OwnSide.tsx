@@ -5,6 +5,7 @@ import { ChargesCard } from "./ChargesCard/ChargesCard";
 import { ClosingLine } from "./ClosingLine";
 import { PlanSection } from "./OrgSide";
 import { SpendCard } from "./SpendCard/SpendCard";
+import { SpendPart } from "./SpendPart";
 import { WorkCard } from "./SpendCard/WorkCard";
 
 interface Props {
@@ -16,22 +17,21 @@ interface Props {
 export function OwnSide({ billing }: Props) {
   const { plan, orgName, looksAfterPlan, managesTeams, isPlanLoading } =
     billing;
-  const isWholePage = !looksAfterPlan && plan?.state !== "none";
   return (
     <div className="flex flex-col gap-5">
       {plan && (looksAfterPlan || plan.state === "active") ? null : (
         <PlanSection billing={billing} />
       )}
       {hasAllowance(plan) ? <AllowanceCard /> : null}
-      {isWholePage ? (
-        <>
+      {looksAfterPlan ? null : (
+        <SpendPart spend={billing.spend} title="What your work used">
           {managesTeams ? <SpendCard orgName={orgName} /> : null}
           <WorkCard orgName={orgName} />
           <ChargesCard
             scrollsIntoView={billing.opensAtCharges && !isPlanLoading}
           />
-        </>
-      ) : null}
+        </SpendPart>
+      )}
       <ClosingLine>{OWN_SIDE_CLOSING}</ClosingLine>
     </div>
   );

@@ -7,6 +7,7 @@ import { ChargesCard } from "./ChargesCard/ChargesCard";
 import { ClosingLine } from "./ClosingLine";
 import { PlanCard } from "./PlanCard/PlanCard";
 import { SpendCard } from "./SpendCard/SpendCard";
+import { SpendPart } from "./SpendPart";
 
 interface Props {
   billing: ReturnType<typeof useOrgBilling>;
@@ -15,18 +16,18 @@ interface Props {
 // What the organization has and where it went, for those who look after its
 // plan.
 export function OrgSide({ billing }: Props) {
-  const { plan, orgName, isPlanLoading, opensAtCharges } = billing;
+  const { spend, orgName, isPlanLoading, opensAtCharges } = billing;
   return (
     <div className="flex flex-col gap-5">
       <PlanSection billing={billing} />
-      {plan?.state === "none" ? (
-        <ClosingLine>{OWN_SIDE_CLOSING}</ClosingLine>
-      ) : (
-        <>
-          <SpendCard orgName={orgName} />
-          <ChargesCard scrollsIntoView={opensAtCharges && !isPlanLoading} />
-          <ClosingLine>{ORG_SIDE_CLOSING}</ClosingLine>
-        </>
+      <SpendPart spend={spend} title="Where the credits went">
+        <SpendCard orgName={orgName} />
+        <ChargesCard scrollsIntoView={opensAtCharges && !isPlanLoading} />
+      </SpendPart>
+      {spend.state === "loading" ? null : (
+        <ClosingLine>
+          {spend.state === "none" ? OWN_SIDE_CLOSING : ORG_SIDE_CLOSING}
+        </ClosingLine>
       )}
     </div>
   );
