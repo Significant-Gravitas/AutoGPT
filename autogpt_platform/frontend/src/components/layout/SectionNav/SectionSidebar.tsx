@@ -6,15 +6,19 @@ import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
-import { SectionNavItem, type SectionNavLink } from "./SectionNavItem";
+import {
+  SectionNavItem,
+  SectionNavOwner,
+  type SectionNavGroup,
+} from "./SectionNavItem";
 import { duration, ease } from "@/components/styles/motion";
 
 interface Props {
-  items: (SectionNavLink & { isActive: boolean })[];
+  groups: SectionNavGroup[];
   className: string;
 }
 
-export function SectionSidebar({ items, className }: Props) {
+export function SectionSidebar({ groups, className }: Props) {
   const reduceMotion = useReducedMotion();
 
   const container = {
@@ -51,14 +55,24 @@ export function SectionSidebar({ items, className }: Props) {
         variants={container}
         initial="hidden"
         animate="show"
-        className="flex flex-col items-start gap-2"
+        className="flex flex-col gap-4"
       >
-        {items.map((item) => (
-          <SectionNavItem
-            key={item.href}
-            item={item}
-            isActive={item.isActive}
-          />
+        {groups.map(({ owner, items }) => (
+          <div
+            key={owner?.id ?? ""}
+            role={owner ? "group" : undefined}
+            aria-label={owner?.name}
+            className="flex flex-col items-start gap-2"
+          >
+            <SectionNavOwner owner={owner} />
+            {items.map((item) => (
+              <SectionNavItem
+                key={item.href}
+                item={item}
+                isActive={item.isActive}
+              />
+            ))}
+          </div>
         ))}
       </motion.nav>
     </motion.aside>

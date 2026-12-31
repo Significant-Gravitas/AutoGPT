@@ -94,7 +94,6 @@ export function TeamCustomers() {
           name={customer.organization.name}
           initialJob={customer.job}
           invoice={customer.invoice}
-          setups={customers.setups}
           onSetUp={customers.setUp}
           onClose={customers.closePanel}
         />

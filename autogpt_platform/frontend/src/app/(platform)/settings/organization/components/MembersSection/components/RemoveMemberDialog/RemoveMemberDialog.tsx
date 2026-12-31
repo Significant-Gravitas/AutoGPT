@@ -22,6 +22,7 @@ import {
   personName,
   wordsFor,
 } from "../../helpers";
+import { TEAMS_TAB_URL } from "../../../TeamOrgSettings/helpers";
 import { seatCount } from "../../plan";
 import { DialogFoot } from "../DialogFoot";
 import { Outcomes } from "../Outcomes";
@@ -143,7 +144,7 @@ function GoToTeams({ teams }: { teams: TeamResponse[] }) {
   const [team, ...others] = teams;
   if (!teams.every(({ is_member }) => is_member))
     return (
-      <Button as="NextLink" href="/settings/organization?tab=teams">
+      <Button as="NextLink" href={TEAMS_TAB_URL}>
         Go to Teams
       </Button>
     );

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { parseAsStringLiteral, useQueryState } from "nuqs";
 import { useState } from "react";
 
@@ -39,6 +39,7 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
   );
   const { canChange } = useTeamRights(orgID);
   const router = useRouter();
+  const search = useSearchParams().toString();
   const [dialog, setDialog] = useState<
     "settings" | "add-people" | "leave" | null
   >(null);
@@ -61,5 +62,7 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
     dialog,
     setDialog,
     handleLeft: () => router.push("/teams"),
+    /** What the address opens in the team, the Members tab say. */
+    within: search ? `?${search}` : "",
   };
 }
