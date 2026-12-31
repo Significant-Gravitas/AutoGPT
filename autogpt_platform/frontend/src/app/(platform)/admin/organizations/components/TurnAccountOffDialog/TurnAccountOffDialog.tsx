@@ -14,7 +14,7 @@ import { useStaffToast } from "../../useStaffToast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { describeFailure } from "../../failures";
-import { describeWaitingSetup } from "../../helpers";
+import { describeTurnedOff, describeWaitingSetup } from "../../helpers";
 import { refreshSetups } from "../../refresh";
 import { useSending } from "../../useSending";
 import { StaffDialog } from "../StaffDialog";
@@ -42,11 +42,7 @@ export function TurnAccountOffDialog({ userID, email, onClose }: Props) {
       setError(null);
       try {
         const after = okData(await mutateAsync({ userId: userID }));
-        toast({
-          title: `Organizations are off for ${email}`,
-          description: describeWaitingSetup(after),
-          variant: "success",
-        });
+        toast({ ...describeTurnedOff(email, after), variant: "success" });
         onClose();
       } catch (turnError) {
         setError(

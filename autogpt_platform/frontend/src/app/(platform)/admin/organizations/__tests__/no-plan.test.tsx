@@ -343,6 +343,64 @@ describe("Turning an account off", () => {
   });
 });
 
+describe("An account that is off and has organizations another way", () => {
+  function through(...names: string[]) {
+    return names.map((org_name) => ({
+      org_id: `org-${org_name}`,
+      org_name,
+      via: "membership",
+    }));
+  }
+
+  it.each([
+    [through("Birch"), false, "Birch", "Their own access is off."],
+    [
+      through("Birch", "Cedar"),
+      false,
+      "Birch and Cedar",
+      "Their own access is off.",
+    ],
+    [
+      through("Birch", "Cedar", "Elm"),
+      true,
+      "Birch and 2 others",
+      "Their own access is off. A customer setup is still waiting for this address and starts once they verify it. To stop it too, cancel it under Waiting in Team customers.",
+    ],
+  ])(
+    "isn't said to have none",
+    async (inherited_from, isWaiting, names, description) => {
+      serve(() => [MIRA]);
+      server.use(
+        http.get(`${ACCESS}/users/mira`, () => HttpResponse.json(status())),
+        http.delete(`${ACCESS}/users/mira`, () =>
+          HttpResponse.json(
+            status([], {
+              inherited_from,
+              has_access: true,
+              setup_keeps_waiting: isWaiting,
+            }),
+          ),
+        ),
+      );
+      await openNoPlan();
+      press(within(await screen.findByTestId("no-plan-row")), "Turn off");
+      const dialog = await findDialog(
+        "Turn organizations off for this account?",
+      );
+      await dialog.findByText("They own no team organization that is on.");
+      press(dialog, "Turn off");
+
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith({
+          title: `${MIRA.email} still has organizations through ${names}.`,
+          description,
+          variant: "success",
+        }),
+      );
+    },
+  );
+});
+
 describe("Turning organizations on without a plan", () => {
   async function openQuestion() {
     serve(() => []);
