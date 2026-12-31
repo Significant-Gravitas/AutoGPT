@@ -12,7 +12,7 @@ import pytest
 from claude_agent_sdk import ClaudeAgentOptions
 
 from backend.copilot.expert_check import remember_expert_check, sharing_expert_checks
-from backend.copilot.expert_check_test import CHECK
+from backend.copilot.expert_check_test_data import CHECK
 from backend.copilot.expert_context import (
     EXPERT_SESSION_MISSING_MESSAGE,
     ExpertSessionUnavailableError,

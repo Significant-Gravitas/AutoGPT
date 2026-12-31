@@ -444,6 +444,7 @@ class SlackAdapter(WebhookAdapter):
             channel_type=channel_type,
             # DMs bill to the user (no server); channel/thread need the workspace.
             server_id=None if is_dm else team,
+            dm_server_id=team if is_dm else None,
             channel_id=target_channel_id,
             message_id=ts,
             user_id=user,

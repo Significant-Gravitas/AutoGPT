@@ -42,7 +42,7 @@ from .shell_syntax import SimpleCommand
 
 # As much of a run as is quoted to say it could not be followed, and as many of them.
 _SHOWN_CHARS = 200
-_MAX_SHOWN = 10
+MAX_SHOWN = 10
 # Read in all: the command, and any code in it for a shell, which can hold more such
 # code, read again at every level. The supervisor could not judge as much either.
 _MAX_CHARS_READ = 64_000
@@ -111,11 +111,11 @@ def run_targets(command: str, shell: Shell | None = None) -> RunTargets:
     )
 
 
-def shortened(names: list[str]) -> list[str]:
+def shortened(names: list[str], most: int = MAX_SHOWN) -> list[str]:
     """As many of them as a card or a judge is shown, and how many more there are."""
-    if (more := len(names) - _MAX_SHOWN) <= 0:
+    if (more := len(names) - most) <= 0:
         return names
-    return [*names[:_MAX_SHOWN], f"… and {more} more"]
+    return [*names[:most], f"… and {more} more"]
 
 
 async def run_targets_in_time(command: str) -> RunTargets:

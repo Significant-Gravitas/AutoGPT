@@ -292,3 +292,50 @@ describe("routeTemplate", () => {
     expect(routeTemplate(url)).toBe(expected);
   });
 });
+
+it("leaves only somebody's address out of a refusal", async () => {
+  logClientRequestFailure({
+    status: 409,
+    method: "POST",
+    url: "/api/admin/org-customer-setups",
+    errorMessage:
+      "This payment reference is already on the setup waiting for ana!@example.com.",
+  });
+  await Sentry.flush();
+
+  expect(sent).toHaveLength(1);
+  // Not the whole event: its stack quotes this test's own lines.
+  const { message, contexts, tags, breadcrumbs: trail } = sent[0];
+  expect(contexts?.request_failure?.detail).toBe(
+    "This payment reference is already on the setup waiting for [REDACTED].",
+  );
+  expect(JSON.stringify({ message, contexts, tags, trail })).not.toContain(
+    "ana!@example.com",
+  );
+  expect(JSON.stringify(consoleInfo.mock.calls)).not.toContain(
+    "ana!@example.com",
+  );
+});
+
+it.each([
+  [
+    `{"detail":[{"loc":["body","email"],"input":"ana@example.com","type":"value_error"}]}`,
+    `{"detail":[{"loc":["body","email"],"input":"[REDACTED]","type":"value_error"}]}`,
+  ],
+  [
+    "Two of them (ana@example.com, o'brien+x@example.co.uk): choose one!",
+    "Two of them ([REDACTED], [REDACTED]): choose one!",
+  ],
+  ["Seats: 3 @ $20 each", "Seats: 3 @ $20 each"],
+  // Cut in the middle of the address, were it cut first.
+  [`${"x ".repeat(147)}ana@example.com is taken`, `${"x ".repeat(147)}[REDAC`],
+])("keeps the rest of %s", (errorMessage, detail) => {
+  logClientRequestFailure({
+    status: 409,
+    method: "POST",
+    url: "/api/admin/org-customer-setups",
+    errorMessage,
+  });
+
+  expect(consoleInfo).toHaveBeenLastCalledWith(expect.any(String), detail);
+});

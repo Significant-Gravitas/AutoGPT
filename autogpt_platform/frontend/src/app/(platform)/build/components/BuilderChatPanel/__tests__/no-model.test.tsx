@@ -10,15 +10,26 @@ import {
 import type { ChatTransportResponse } from "@/app/api/__generated__/models/chatTransportResponse";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import { BackendAPIProvider } from "@/lib/autogpt-server-api/context";
+import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import OnboardingProvider from "@/providers/onboarding/onboarding-provider";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { delay, http, HttpResponse } from "msw";
 import { parseAsString, useQueryStates } from "nuqs";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useControlPanelStore } from "../../../stores/controlPanelStore";
+import { NewSaveControl } from "../../NewControlPanel/NewSaveControl/NewSaveControl";
 import { BuilderChatPanel } from "../BuilderChatPanel";
 
 // A self-hosted install with no model: chat can never answer, so opening the
@@ -318,5 +329,143 @@ describe("Builder chat with no AI model connected", () => {
     expect(screen.queryByRole("status", { name: "No AI connection" })).toBe(
       null,
     );
+  });
+});
+
+const CHAT_HINT = "Ask the builder to edit or run this workflow…";
+
+describe("The blank workflow the builder chat makes", () => {
+  function openAcme(teams: string[]) {
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    useOrgTeamStore.setState({
+      activeOrgID: "org-1",
+      isOrgOpen: true,
+      orgs: [
+        {
+          id: "org-1",
+          name: "Acme",
+          slug: "acme",
+          avatarUrl: null,
+          isPersonal: false,
+          memberCount: 3,
+        },
+      ],
+      teams: teams.map((name) => ({
+        id: name.toLowerCase(),
+        name,
+        slug: name.toLowerCase(),
+        isDefault: name === "General",
+        joinPolicy: "OPEN",
+        orgId: "org-1",
+      })),
+      isLoaded: true,
+    });
+    server.use(
+      getGetV2ListChatTransportsMockHandler({
+        transports: [{ ...SELF_HOSTED_CHAT, available: true, default: true }],
+      }),
+    );
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    window.localStorage.clear();
+  });
+
+  it.each([
+    { picked: null, goesTo: "general" },
+    { picked: "design", goesTo: "design" },
+  ])("goes to $goesTo when $picked was picked", async ({ picked, goesTo }) => {
+    openAcme(["General", "Design"]);
+    if (picked) setLastUsedTeam("org-1", picked);
+    const teams: (string | null)[] = [];
+    server.use(
+      getPostV1CreateNewGraphMockHandler(({ request }) => {
+        teams.push(request.headers.get("X-Team-Id"));
+        return { ...getPostV1CreateNewGraphResponseMock(), id: "graph-new" };
+      }),
+    );
+
+    renderPanel();
+    fireEvent.click(screen.getByLabelText("Chat with builder"));
+
+    await waitFor(() => expect(teams.length).toBeGreaterThan(0));
+    expect(new Set(teams)).toEqual(new Set([goesTo]));
+  });
+
+  // As the server does: a workflow's chat opens only in the exact place the
+  // workflow is in.
+  function serveWorkflows() {
+    let madeIn: string | null = null;
+    const chats: { org: string | null; team: string | null }[] = [];
+    server.use(
+      getPostV1CreateNewGraphMockHandler(({ request }) => {
+        madeIn = request.headers.get("X-Team-Id");
+        return {
+          ...getPostV1CreateNewGraphResponseMock(),
+          id: "graph-new",
+          organization_id: "org-1",
+          team_id: madeIn,
+        };
+      }),
+      http.post("*/api/chat/sessions", ({ request }) => {
+        const team = request.headers.get("X-Team-Id");
+        chats.push({ org: request.headers.get("X-Org-Id"), team });
+        return team === madeIn
+          ? HttpResponse.json({
+              id: "session-1",
+              created_at: "2026-10-12T00:00:00Z",
+              user_id: "user-1",
+            })
+          : HttpResponse.json({ detail: "not found" }, { status: 404 });
+      }),
+    );
+    return chats;
+  }
+
+  it.each([
+    { picked: null, goesTo: "general" },
+    { picked: "design", goesTo: "design" },
+  ])("gets its chat in $goesTo too", async ({ picked, goesTo }) => {
+    openAcme(["General", "Design"]);
+    if (picked) setLastUsedTeam("org-1", picked);
+    const chats = serveWorkflows();
+
+    renderPanel();
+    fireEvent.click(screen.getByLabelText("Chat with builder"));
+
+    await screen.findByPlaceholderText(CHAT_HINT);
+    expect(chats[0]).toEqual({ org: "org-1", team: goesTo });
+  });
+
+  it("gets its chat where a first save put it", async () => {
+    openAcme(["General", "Design"]);
+    useControlPanelStore.setState({ saveControlOpen: true });
+    const chats = serveWorkflows();
+
+    renderPanel({ beside: <NewSaveControl /> });
+    fireEvent.change(await screen.findByLabelText("Name"), {
+      target: { value: "Morning digest" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Save to/ }));
+    await waitFor(() =>
+      expect(useControlPanelStore.getState().saveControlOpen).toBe(false),
+    );
+    fireEvent.click(screen.getByLabelText("Chat with builder"));
+
+    await screen.findByPlaceholderText(CHAT_HINT);
+    expect(chats[0]).toEqual({ org: "org-1", team: "general" });
+  });
+
+  it("isn't made while the teams can't be loaded", async () => {
+    openAcme([]);
+
+    renderPanel();
+    fireEvent.click(screen.getByLabelText("Chat with builder"));
+
+    await screen.findByText("Could not create a blank workflow");
+    expect(createdGraphs).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
+    expect(useOrgTeamStore.getState().teamRetries).toBe(1);
   });
 });

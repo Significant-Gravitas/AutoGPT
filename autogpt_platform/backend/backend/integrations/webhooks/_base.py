@@ -14,6 +14,7 @@ from backend.util.exceptions import MissingConfigError, WebhookRegistrationError
 from backend.util.settings import Config
 from backend.util.url_redaction import mask_credential
 
+from .cleanup import WebhookCleanup
 from .utils import webhook_ingress_url
 
 logger = logging.getLogger(__name__)
@@ -141,7 +142,13 @@ class BaseWebhooksManager(ABC, Generic[WT]):
 
     async def prune_webhook_if_dangling(
         self, user_id: str, webhook_id: str, credentials: Optional[Credentials]
-    ) -> bool:
+    ) -> bool | WebhookCleanup:
+        """Remove the webhook if no trigger uses it.
+
+        Returns:
+            False if it is still attached, True if it was removed, or a
+            `WebhookCleanup` if the provider could not confirm its cleanup.
+        """
         webhook = await integrations.get_webhook(webhook_id)
         if await integrations.webhooks_have_triggers([webhook_id]):
             # Don't prune webhook if in use
@@ -151,7 +158,13 @@ class BaseWebhooksManager(ABC, Generic[WT]):
             return False
 
         if credentials:
-            await self._deregister_webhook(webhook, credentials)
+            cleanup = await self._deregister_webhook(webhook, credentials)
+            if cleanup is WebhookCleanup.UNCONFIRMED:
+                # The provider may still have the hook. Keep a row a trigger attached
+                # to during the request.
+                if not await integrations.delete_unused_webhook(user_id, webhook.id):
+                    return WebhookCleanup.KEPT_UNCONFIRMED
+                return cleanup
         await integrations.delete_webhook(user_id, webhook.id)
         logger.info(
             f"Webhook #{mask_credential(webhook_id)} deleted as it had no remaining triggers"
@@ -250,7 +263,7 @@ class BaseWebhooksManager(ABC, Generic[WT]):
     @abstractmethod
     async def _deregister_webhook(
         self, webhook: integrations.Webhook, credentials: Credentials
-    ) -> None: ...
+    ) -> WebhookCleanup | None: ...
 
     async def _create_webhook(
         self,
@@ -307,7 +320,13 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         except Exception:
             if register and credentials:
                 try:
-                    await self._deregister_webhook(webhook, credentials)
+                    cleanup = await self._deregister_webhook(webhook, credentials)
+                    if cleanup is WebhookCleanup.UNCONFIRMED:
+                        logger.error(
+                            "Could not confirm compensation of provider webhook "
+                            "registration for %s",
+                            id,
+                        )
                 except Exception:
                     logger.error(
                         "Failed to compensate provider webhook registration for %s",

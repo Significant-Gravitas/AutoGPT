@@ -1,24 +1,28 @@
 "use client";
 
-import { useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect } from "react";
 
-import { getAllowedTabs, resolveTab } from "./helpers";
+import { useBillingStatus } from "@/hooks/useIsBillingEnabled";
 
-interface Args {
-  isAdmin: boolean;
-}
+import { useAddressParam } from "../../useAddressParam";
+import { resolveTab, SPEND_TAB } from "./helpers";
 
-export function useTeamOrgSettings({ isAdmin }: Args) {
-  const searchParams = useSearchParams();
-  const [requestedTab, setRequestedTab] = useState<string | null>(() =>
-    searchParams.get("tab"),
+export function useTeamOrgSettings() {
+  const [tab, setTab] = useAddressParam("tab");
+  const { isBillingEnabled, isResolved } = useBillingStatus();
+  // An installation without Billing keeps Spend here, for every member: the
+  // server shows each their own share.
+  const hasSpendTab = isResolved && !isBillingEnabled;
+
+  const router = useRouter();
+  const spendMoved = isBillingEnabled && tab === SPEND_TAB;
+  useEffect(
+    function openBillingInstead() {
+      if (spendMoved) router.replace("/settings/billing");
+    },
+    [spendMoved, router],
   );
-  const allowedTabs = getAllowedTabs({ isAdmin });
 
-  return {
-    activeTab: resolveTab(requestedTab, allowedTabs),
-    canSeeInvitations: allowedTabs.includes("invitations"),
-    handleTabChange: setRequestedTab,
-  };
+  return { activeTab: resolveTab(tab, hasSpendTab), hasSpendTab, setTab };
 }

@@ -1,8 +1,10 @@
 import type { AnchorHTMLAttributes, ReactNode } from "react";
-import { render, screen } from "@/tests/integrations/test-utils";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { render, screen, within } from "@/tests/integrations/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 let mockIsBillingEnabled = true;
+let mockIsBillingResolved = true;
 let mockSkillLearningEnabled = false;
 vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
   const actual =
@@ -21,7 +23,7 @@ vi.mock("@/hooks/useIsBillingEnabled", () => ({
   useIsBillingEnabled: () => mockIsBillingEnabled,
   useBillingStatus: () => ({
     isBillingEnabled: mockIsBillingEnabled,
-    isResolved: true,
+    isResolved: mockIsBillingResolved,
   }),
 }));
 
@@ -30,8 +32,9 @@ type MockLinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
   href: string;
 };
 
-const { usePathnameMock } = vi.hoisted(() => ({
+const { usePathnameMock, useSearchParamsMock } = vi.hoisted(() => ({
   usePathnameMock: vi.fn(() => "/settings/profile"),
+  useSearchParamsMock: vi.fn(() => new URLSearchParams()),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -44,7 +47,7 @@ vi.mock("next/navigation", () => ({
     refresh: vi.fn(),
   }),
   usePathname: usePathnameMock,
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: useSearchParamsMock,
   useParams: () => ({}),
 }));
 
@@ -60,6 +63,11 @@ vi.mock("next/link", () => ({
   useLinkStatus: () => ({ pending: false }),
 }));
 
+import {
+  PERSONAL_ORG,
+  TEAM_ORG,
+  seedActiveOrg,
+} from "../organization/__tests__/fixtures";
 import { SettingsSidebar } from "../components/SettingsSidebar/SettingsSidebar";
 
 const expectedItems = [
@@ -74,9 +82,12 @@ const expectedItems = [
 describe("SettingsSidebar", () => {
   beforeEach(() => {
     usePathnameMock.mockReturnValue("/settings/profile");
+    useSearchParamsMock.mockReturnValue(new URLSearchParams());
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
     mockIsBillingEnabled = true;
+    mockIsBillingResolved = true;
     mockSkillLearningEnabled = false;
+    useOrgTeamStore.setState({ orgs: [], activeOrgID: null });
   });
 
   it("shows personal learning settings when Graphiti is disabled", () => {
@@ -127,12 +138,89 @@ describe("SettingsSidebar", () => {
     expect(integrations.getAttribute("aria-current")).toBe("page");
   });
 
-  it("shows organization settings only when its flag is enabled", () => {
+  const linksOf = (list: HTMLElement) =>
+    within(list)
+      .getAllByRole("link")
+      .map((link) => [link.textContent, link.getAttribute("href")]);
+
+  it("keeps your pages and the organization's apart", () => {
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+    usePathnameMock.mockReturnValue("/settings/organization");
+    seedActiveOrg(TEAM_ORG);
     render(<SettingsSidebar />);
 
+    expect(linksOf(screen.getByRole("group", { name: "You" }))).toEqual([
+      ["Profile", "/settings/profile"],
+      ["Account", "/settings/account"],
+      ["Memory", "/settings/memory"],
+      ["Integrations", "/settings/integrations"],
+      ["Bots", "/settings/bots"],
+      ["AutoGPT API Keys", "/settings/api-keys"],
+      ["Creator Dashboard", "/settings/creator-dashboard"],
+    ]);
+    expect(linksOf(screen.getByRole("group", { name: "Acme Inc" }))).toEqual([
+      ["Members", "/settings/organization"],
+      ["Billing", "/settings/billing"],
+    ]);
     expect(
-      screen.getByRole("link", { name: /organization/i }).getAttribute("href"),
-    ).toBe("/settings/organization");
+      screen
+        .getByRole("link", { name: "Members" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
+  });
+
+  it("has Spend instead of Billing for an organization where payments are off", () => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+    mockIsBillingEnabled = false;
+    seedActiveOrg(TEAM_ORG);
+    render(<SettingsSidebar />);
+    expect(linksOf(screen.getByRole("group", { name: "Acme Inc" }))).toEqual([
+      ["Members", "/settings/organization"],
+      ["Spend", "/settings/organization?tab=billing"],
+    ]);
+  });
+
+  it.each([
+    ["tab=billing", "Spend"],
+    ["tab=teams", "Members"],
+    ["", "Members"],
+  ])("marks one of the organization's pages as open at ?%s", (tab, open) => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+    mockIsBillingEnabled = false;
+    usePathnameMock.mockReturnValue("/settings/organization");
+    useSearchParamsMock.mockReturnValue(new URLSearchParams(tab));
+    seedActiveOrg(TEAM_ORG);
+    render(<SettingsSidebar />);
+    expect(
+      screen
+        .getAllByRole("link")
+        .filter((link) => link.getAttribute("aria-current") === "page")
+        .map((link) => link.textContent),
+    ).toEqual([open]);
+  });
+
+  it("names neither Billing nor Spend until it knows whether payments are on", () => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+    mockIsBillingEnabled = false;
+    mockIsBillingResolved = false;
+    seedActiveOrg(TEAM_ORG);
+    render(<SettingsSidebar />);
+    expect(linksOf(screen.getByRole("group", { name: "Acme Inc" }))).toEqual([
+      ["Members", "/settings/organization"],
+    ]);
+  });
+
+  it.each([
+    ["in your own place", PERSONAL_ORG, "true"],
+    ["while organizations are off", TEAM_ORG, "false"],
+  ])("stays one list %s", (_, org, flag) => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = flag;
+    seedActiveOrg(org);
+    render(<SettingsSidebar />);
+    expect(screen.queryByRole("group")).toBeNull();
+    expect(linksOf(screen.getByRole("navigation"))).toHaveLength(8);
+    expect(
+      screen.queryByRole("link", { name: /organization|members/i }),
+    ).toBeNull();
   });
 });

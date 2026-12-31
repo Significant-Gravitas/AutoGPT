@@ -47,6 +47,9 @@ from backend.util.text import split_camelcase
         ("PostToTikTokBlock", "Post To TikTok Block"),
         ("AllQuietGetOnCallBlock", "AllQuiet Get On Call Block"),
         ("AnySearchExtractBlock", "AnySearch Extract Block"),
+        ("CallRailFindCallsBlock", "CallRail Find Calls Block"),
+        ("ShipStationBuyLabelBlock", "ShipStation Buy Label Block"),
+        ("HousecallProCreateJobBlock", "Housecall Pro Create Job Block"),
         ("SerpApiGoogleSearchBlock", "SerpApi Google Search Block"),
     ],
 )

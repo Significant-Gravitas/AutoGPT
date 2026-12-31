@@ -557,10 +557,20 @@ async def has_open_weekly_budget_pause(
     """True when the expert's open pause was caused by the weekly budget (as
     opposed to a manual pause), the only pause a weekly-counter reset can
     safely lift."""
-    event = await prisma.models.ExpertPauseEvent.prisma(client).find_first(
+    return is_weekly_budget_pause(await open_pause(expert_id, client))
+
+
+async def open_pause(
+    expert_id: str, client: Prisma | None = None
+) -> prisma.models.ExpertPauseEvent | None:
+    """The record of the pause the expert is in."""
+    return await prisma.models.ExpertPauseEvent.prisma(client).find_first(
         where={"expertId": expert_id, "clearedAt": None},
         order={"createdAt": "desc"},
     )
+
+
+def is_weekly_budget_pause(event: prisma.models.ExpertPauseEvent | None) -> bool:
     return event is not None and event.reason.startswith(WEEKLY_PAUSE_REASON_PREFIX)
 
 
