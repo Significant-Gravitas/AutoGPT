@@ -2,8 +2,8 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
-import { useCreditsPace } from "../../useCreditsPace";
-import { useAutomationCreditsBalance } from "../AutomationCreditsTab/useAutomationCreditsBalance";
+import { useCreditsPace } from "@/services/org-team/useCreditsPace";
+import { useAutomationCreditsBalance } from "@/services/org-team/useAutomationCreditsBalance";
 
 interface Args {
   plan: OrgPlanResponse | undefined;
