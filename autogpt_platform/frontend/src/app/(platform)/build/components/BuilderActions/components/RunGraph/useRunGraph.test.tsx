@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // this run's save (flowVersion: 1). The save below bumps it to version 2.
 const mockSetQueryStates = vi.fn();
 vi.mock("nuqs", () => ({
+  parseAsBoolean: {},
   parseAsString: {},
   parseAsInteger: {},
   useQueryStates: vi.fn(() => [
