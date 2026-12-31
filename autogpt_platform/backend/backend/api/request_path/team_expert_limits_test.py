@@ -113,6 +113,26 @@ async def test_a_team_near_the_limit_at_work_is_reported_once(
     assert len(sent) == 1
 
 
+async def test_a_team_near_a_higher_limit_is_reported_again(
+    api: httpx.AsyncClient, team: Team, sent: Sent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(TEAM_EXPERT_LIMITS, "made", 100)
+    await team.has(3)
+    assert (await _raise(api, team)).status_code == 200
+    monkeypatch.setitem(TEAM_EXPERT_LIMITS, "at_work", 10)
+    assert (await _raise(api, team)).status_code == 200
+    assert len(sent) == 1
+
+    await team.has(2)
+    assert (await _raise(api, team)).status_code == 200
+
+    near = (team.lead.user_id, "team_experts_near_limit")
+    assert sent == [
+        (*near, team.reported("at_work", 4, 5)),
+        (*near, team.reported("at_work", 8, 10)),
+    ]
+
+
 async def test_archived_ones_count_only_as_made(
     api: httpx.AsyncClient, team: Team, sent: Sent
 ) -> None:

@@ -80,6 +80,15 @@ Not configurable.
 
 ## Experts
 
+### Number of Experts
+
+| Counts                                                | You | A team in a company organization |
+| ----------------------------------------------------- | --- | -------------------------------- |
+| Experts at work, so not archived                      | 20  | 50                               |
+| Experts made from scratch, archived ones included     | 100 | 500                              |
+
+Another one is refused with `409 Conflict`. Archiving an Expert makes room for one at work, not for one more that you make yourself; hiring from the marketplace doesn't count towards that. Not configurable.
+
 ### Weekly budget per Expert
 
 Each Expert you hire has a weekly budget for the work it runs on its own: its schedules, its triggers, and the workflows it runs for you. The default is $5.00 a week per Expert, and you can change it for each Expert or turn it off. The week starts on Monday at 00:00 UTC.
