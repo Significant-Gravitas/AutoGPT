@@ -1,7 +1,7 @@
 """Which accounts have organizations without a plan, as staff list them: through the
 real app, Postgres and the setups' own routes."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -117,6 +117,32 @@ async def test_the_count_and_the_pages_are_of_what_was_asked_for(shop: Shop) -> 
     assert (await _page(shop, page_size=1))["total"] == everyone
     found = await _page(shop, search=accounts[1], without_plan=True)
     assert (found["total"], found["grants"]) == (0, [])
+
+
+async def test_the_pages_follow_each_other_newest_first(shop: Shop) -> None:
+    accounts = [shop.buyer() for _ in range(3)]
+    for account in accounts:
+        await shop.sign_in(account)
+        await shop.switch_access(account, True)
+    # A minute apart, as two made in one millisecond have no order.
+    now = datetime.now(UTC)
+    for age, account in enumerate(reversed(accounts)):
+        await prisma.orgaccessgrant.update(
+            where={"userId": account}, data={"createdAt": now - timedelta(minutes=age)}
+        )
+    shared = f"pages-{accounts[0][-8:]}"
+    await prisma.user.update_many(where={"id": {"in": accounts}}, data={"name": shared})
+
+    pages = [
+        await _page(shop, search=shared, without_plan=True, page=page, page_size=1)
+        for page in (1, 2, 3, 4)
+    ]
+
+    assert [page["total"] for page in pages] == [3] * 4
+    assert [[grant["user_id"] for grant in page["grants"]] for page in pages] == [
+        *([account] for account in reversed(accounts)),
+        [],
+    ]
 
 
 async def test_only_staff_read_it(shop: Shop) -> None:

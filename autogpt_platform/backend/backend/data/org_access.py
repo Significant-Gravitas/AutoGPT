@@ -282,10 +282,7 @@ async def grant_org_access(
         switched = await organization_access.set_owned_orgs(
             tx, user_id, admin_user_id, True, kept_note
         )
-    # Off the event loop, and a failure doesn't undo the committed grant: the
-    # cached answers then catch up within ACCESS_CACHE_SECONDS.
-    await forget_org_access_best_effort(user_id)
-    await organization_access.forget_members_best_effort(switched)
+    await forget_access_and_members(user_id, switched)
     logger.info(f"Admin {admin_user_id} enabled organizations for user {user_id}")
     return await get_org_access_status(user_id)
 
@@ -300,13 +297,9 @@ async def revoke_org_access(user_id: str, admin_user_id: str) -> OrgAccessStatus
         raise NotFoundError(f"User #{user_id} not found")
     async with transaction() as tx:
         await organization_access.lock_account_orgs(tx, user_id)
-        await remove_grant(tx, user_id, admin_user_id)
+        switched = await switch_off(tx, user_id, admin_user_id)
         await execute_raw_with_schema(_STOP_CUSTOMER_SETUP, user_id, client=tx)
-        switched = await organization_access.set_owned_orgs(
-            tx, user_id, admin_user_id, False, None
-        )
-    await forget_org_access_best_effort(user_id)
-    await organization_access.forget_members_best_effort(switched)
+    await forget_access_and_members(user_id, switched)
     logger.info(f"Admin {admin_user_id} disabled organizations for user {user_id}")
     return await get_org_access_status(user_id)
 
@@ -342,7 +335,27 @@ async def add_grant(
     return True
 
 
-async def remove_grant(tx: Prisma, user_id: str, admin_user_id: str) -> None:
+async def switch_off(
+    tx: Prisma, user_id: str, admin_user_id: str, *, keep_planned: bool = False
+) -> list[str]:
+    """Take *user_id*'s grant back and switch off the team organizations it owns, with
+    *keep_planned* only those that came through the grant and have no plan. The ids of
+    those, for :func:`forget_access_and_members` once *tx* has committed. The caller
+    holds the account's lock (``lock_account_orgs``)."""
+    await _remove_grant(tx, user_id, admin_user_id)
+    return await organization_access.set_owned_orgs(
+        tx, user_id, admin_user_id, False, None, keep_planned=keep_planned
+    )
+
+
+async def forget_access_and_members(user_id: str, organization_ids: list[str]) -> None:
+    """After a committed switch. Off the event loop, and a failure doesn't undo it: the
+    cached answers then catch up within ACCESS_CACHE_SECONDS."""
+    await forget_org_access_best_effort(user_id)
+    await organization_access.forget_members_best_effort(organization_ids)
+
+
+async def _remove_grant(tx: Prisma, user_id: str, admin_user_id: str) -> None:
     """Take *user_id*'s own grant back, if it has one, leaving the
     organizations it owns as they are."""
     if await OrgAccessGrant.prisma(tx).delete_many(where={"userId": user_id}):

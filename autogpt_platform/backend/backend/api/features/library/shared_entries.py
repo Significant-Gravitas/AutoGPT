@@ -81,6 +81,11 @@ def usable_entries_where(user_id: str) -> LibraryAgentWhereInput:
     return {"OR": [{"userId": user_id}, {"userId": None}]}
 
 
+def is_usable_entry(entry: LibraryAgent, user_id: str) -> bool:
+    """`usable_entries_where`, for an entry that was read already."""
+    return entry.userId in (None, user_id)
+
+
 async def deletable_entries(
     entries: list[LibraryAgent],
     user_id: str,
