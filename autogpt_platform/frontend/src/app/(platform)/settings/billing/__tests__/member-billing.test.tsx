@@ -373,6 +373,59 @@ describe("A team admin's Billing", () => {
     ).toBeDefined();
   });
 
+  it("knows a team by its first use this month, before the spend of all days does", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      teams: administers(),
+      handlers: [
+        http.get("*/api/orgs/:orgId/spend", ({ request }) =>
+          HttpResponse.json(
+            new URL(request.url).searchParams.has("from")
+              ? spendOf(PLATFORM)
+              : spendOf(),
+          ),
+        ),
+      ],
+    });
+    expect(await screen.findByRole("tab", { name: "Platform" })).toBeDefined();
+  });
+
+  it("opens the manager of two teams to what they did there, not elsewhere", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      spend: spendOf(PLATFORM, GROWTH),
+      teams: administers("Platform", "Growth"),
+      handlers: [
+        chargesOf([
+          charge("Lead list", "Sales", SAM),
+          charge("Release notes", "Platform", SAM),
+        ]),
+      ],
+    });
+    const user = userEvent.setup();
+    const spend = within(
+      await screen.findByRole("region", {
+        name: "Where your teams' credits went",
+      }),
+    );
+    await user.click(await spend.findByRole("button", { name: /^P?Platform/ }));
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: /^Sam Okafor/,
+      }),
+    );
+
+    const latest = within(
+      within(
+        await screen.findByRole("dialog", { name: /^Sam Okafor/ }),
+      ).getByRole("region", { name: "Latest charges" }),
+    );
+    expect(await latest.findByText("Release notes")).toBeDefined();
+    expect(latest.queryByText("Lead list")).toBeNull();
+  });
+
   it("doesn't go back to waiting when a month that failed answers after all", async () => {
     let isDown = true;
     const arrival = Promise.withResolvers<void>();
@@ -390,6 +443,11 @@ describe("A team admin's Billing", () => {
             await arrival.promise;
           }
           return HttpResponse.json(spendOf(PLATFORM));
+        }),
+        // Not in yet either.
+        http.get("*/api/orgs/:orgId/workspaces", async () => {
+          await arrival.promise;
+          return HttpResponse.json(administers("Platform"));
         }),
       ],
     });

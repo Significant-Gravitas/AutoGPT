@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 
 import {
@@ -17,6 +19,13 @@ type Spend = Pick<
 export function useManagedTeams({ seesTeams, ever, isScopeKnown }: Spend) {
   const { teams, isAnswered } = useOrgTeams();
 
+  // Until it is, a tab's name and the closing line could still change. Known
+  // once, it stays known, also when a month that failed answers after all and
+  // only then says that there are teams: the cards mustn't give way to waiting.
+  const [wasKnown, setWasKnown] = useState(false);
+  const isKnown = isScopeKnown && (!seesTeams || isAnswered);
+  if (isKnown && !wasKnown) setWasKnown(true);
+
   // Null for someone who manages none, or whose teams can't be named: a team's
   // own billing manager is known by its spend alone, and there never was any.
   // Empty while the spend of all days can't be read: one of their teams may be
@@ -29,7 +38,6 @@ export function useManagedTeams({ seesTeams, ever, isScopeKnown }: Spend) {
 
   return {
     managedTeams: seesTeams ? whichTeams(ever) : null,
-    // Until then a tab's name and the closing line could still change.
-    isManagingKnown: isScopeKnown && (!seesTeams || isAnswered),
+    isManagingKnown: isKnown || wasKnown,
   };
 }
