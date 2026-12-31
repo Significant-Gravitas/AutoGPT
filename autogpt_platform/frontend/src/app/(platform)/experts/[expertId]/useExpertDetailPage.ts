@@ -84,11 +84,9 @@ export function useExpertDetailPage({ expertId }: Args) {
     setIsFireOpen(false);
   }
 
-  function toggleSoul() {
-    if (isSoulOpen) {
-      setIsSoulOpen(false);
-      return;
-    }
+  // An open one stays as it is: closing it would lose what was typed.
+  function openSoul() {
+    if (isSoulOpen) return;
     setIsChatOpen(false);
     setIsSoulOpen(true);
     setSoulDrawerKey((current) => current + 1);
@@ -144,7 +142,7 @@ export function useExpertDetailPage({ expertId }: Args) {
     closeFire,
     isSoulOpen,
     soulDrawerKey,
-    toggleSoul,
+    openSoul,
     closeSoul,
     isChatOpen,
     chatDrawerKey,

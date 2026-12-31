@@ -1,5 +1,12 @@
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
 
+// What a team a workflow is shared with can do with it. EXECUTE implies VIEW
+// on the backend, so the two are offered as a single either/or choice.
+export const GrantCapability = {
+  View: "VIEW",
+  Execute: "EXECUTE",
+} as const;
+
 /** What a sentence calls whoever shared it: their first name, or null for
  *  somebody who left without giving one. */
 export function sharerFirstName(

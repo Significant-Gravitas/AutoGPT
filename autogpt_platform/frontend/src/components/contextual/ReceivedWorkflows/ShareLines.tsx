@@ -1,9 +1,8 @@
 import { Fragment, type ReactNode } from "react";
 
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
+import { GrantCapability } from "@/services/org-team/grants";
 import { formatDayInSentence } from "@/lib/utils/time";
-
-import { GrantCapability } from "../../ShareAgentDialog/helpers";
 
 interface Props {
   grant: ReceivedGrantResponse;

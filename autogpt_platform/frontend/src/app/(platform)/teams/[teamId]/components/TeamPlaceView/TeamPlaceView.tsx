@@ -13,6 +13,7 @@ import { LeaveTeamDialog } from "../../../components/LeaveTeamDialog/LeaveTeamDi
 import { TeamSettingsDialog } from "../../../components/TeamSettingsDialog/TeamSettingsDialog";
 import { isTeamTab } from "../../helpers";
 import { NotInTeam } from "../NotInTeam/NotInTeam";
+import { TeamElsewhere } from "../TeamElsewhere/TeamElsewhere";
 import { TeamChatsTab } from "../TeamChatsTab/TeamChatsTab";
 import { TeamMembersTab } from "../TeamMembersTab/TeamMembersTab";
 import { TeamPlaceHeader } from "../TeamPlaceHeader/TeamPlaceHeader";
@@ -44,13 +45,20 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
     dialog,
     setDialog,
     handleLeft,
+    within,
   } = useTeamPlaceView({ orgID, teamID });
 
   if (isUnavailable) {
     return (
-      <main className={MAIN_CLASS}>
-        <TeamUnavailable />
-      </main>
+      <TeamElsewhere
+        teamID={teamID}
+        within={within}
+        otherwise={
+          <main className={MAIN_CLASS}>
+            <TeamUnavailable />
+          </main>
+        }
+      />
     );
   }
   if (isError) {
