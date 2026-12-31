@@ -1,5 +1,6 @@
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { server } from "@/mocks/mock-server";
+import { forgetKeptSouls } from "@/services/experts/kept-souls";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
@@ -70,6 +71,7 @@ function getMessages() {
 }
 
 beforeEach(() => {
+  forgetKeptSouls();
   toast.mockClear();
 });
 
@@ -100,7 +102,7 @@ test.each([
     ],
   },
   {
-    name: "says that the edits are gone when the panel was closed before that",
+    name: "says where the edits wait when the panel was closed before that",
     status: 500,
     isClosedFirst: true,
     closes: 0,
@@ -112,6 +114,7 @@ test.each([
 ])("$name", async ({ status, isClosedFirst, closes, says }) => {
   const { isAsked, answer } = holdSave(status);
   const { result, unmount, onClose } = renderSoul();
+  act(() => result.current.updateField("voice_preferences", "Crisp."));
   let saving = Promise.resolve();
   act(() => {
     saving = result.current.save(SUBMIT);
@@ -123,6 +126,25 @@ test.each([
 
   expect(getMessages()).toEqual([says]);
   expect(onClose).toHaveBeenCalledTimes(closes);
+});
+
+test("offers no second try for edits that were cancelled during the save", async () => {
+  const { isAsked, answer } = holdSave(500);
+  const { result, unmount } = renderSoul();
+  act(() => result.current.updateField("voice_preferences", "Crisp."));
+  let saving = Promise.resolve();
+  act(() => {
+    saving = result.current.save(SUBMIT);
+  });
+  await isAsked;
+  act(() => result.current.cancel());
+  unmount();
+  answer();
+  await act(() => saving);
+
+  expect(getMessages()).toEqual([
+    ["Couldn't save Soul", "Your changes weren't saved."],
+  ]);
 });
 
 test.each([

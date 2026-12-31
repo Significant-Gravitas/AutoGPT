@@ -1,5 +1,6 @@
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import { server } from "@/mocks/mock-server";
+import { forgetKeptSouls } from "@/services/experts/kept-souls";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
@@ -62,6 +63,7 @@ function getMessages() {
 }
 
 beforeEach(() => {
+  forgetKeptSouls();
   toast.mockClear();
 });
 
@@ -92,7 +94,7 @@ test.each([
     ],
   },
   {
-    name: "says that the edits are gone when the panel was closed before that",
+    name: "says where the edits wait when the panel was closed before that",
     status: 500,
     isClosedFirst: true,
     closes: 0,
@@ -104,6 +106,7 @@ test.each([
 ])("$name", async ({ status, isClosedFirst, closes, says }) => {
   const { isAsked, answer } = holdSave(status);
   const { result, unmount, onClose } = renderSoul();
+  act(() => result.current.updateField("voice_preferences", "Crisp."));
   let saving = Promise.resolve();
   act(() => {
     saving = result.current.save(SUBMIT);
