@@ -15,6 +15,7 @@ who may not be the one to decide.
 
 import logging
 import uuid
+from datetime import datetime
 from typing import Literal
 
 import prisma.models
@@ -140,11 +141,15 @@ async def spend_approval_required(
 
 async def approval_needed_by_team(
     expert: prisma.models.Expert,
+    *,
+    spent: int | None = None,
+    now: datetime | None = None,
 ) -> tuple[int, int] | None:
     """What an expert a team owns has spent and its threshold, while its paid work is
-    refused until someone who manages the team's experts approves more."""
-    past = await _past(expert.id, threshold_of(expert))
-    if past is None or await spend_approved(expert.id, approval_window()):
+    refused until someone who manages the team's experts approves more. *spent* is what
+    the caller read of the window *now* falls in."""
+    past = await _past(expert.id, threshold_of(expert), spent)
+    if past is None or await spend_approved(expert.id, approval_window(), now):
         return None
     return past
 
@@ -161,11 +166,15 @@ def threshold_of(expert: prisma.models.Expert | None) -> int | None:
     return expert.spendApprovalThreshold or None
 
 
-async def _past(expert_id: str, threshold: int | None) -> tuple[int, int] | None:
-    """Its spend in the window and *threshold*, once it reached that."""
+async def _past(
+    expert_id: str, threshold: int | None, spent: int | None = None
+) -> tuple[int, int] | None:
+    """Its spend in the window, *spent* if that was read, and *threshold*, once it
+    reached that."""
     if threshold is None or not settings.config.enable_credit:
         return None
-    spent = await get_spend(expert_id, approval_window())
+    if spent is None:
+        spent = await get_spend(expert_id, approval_window())
     return (spent, threshold) if spent >= threshold else None
 
 

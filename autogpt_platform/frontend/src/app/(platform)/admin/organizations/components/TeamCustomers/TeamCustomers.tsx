@@ -3,23 +3,20 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
-import { AdminSection } from "../../../components/AdminSection";
-import { AccessGrantList } from "../AccessGrantList/AccessGrantList";
-import { useAccessGrants } from "../AccessGrantList/useAccessGrants";
 import { CustomerList } from "../CustomerList/CustomerList";
 import { CustomerRecord } from "../CustomerRecord/CustomerRecord";
-import { EnableAccessForm } from "../EnableAccessForm/EnableAccessForm";
 import { FindCustomer } from "../FindCustomer/FindCustomer";
 import { Receipt } from "../Receipt/Receipt";
 import { SetupDialog } from "../SetupDialog";
 import { SetUpCustomer } from "../SetUpCustomer/SetUpCustomer";
 import { SetupRecord } from "../SetupRecord/SetupRecord";
+import { TurnAccountOffDialog } from "../TurnAccountOffDialog/TurnAccountOffDialog";
+import { TurnOnDialog } from "../TurnOnDialog/TurnOnDialog";
 import { PAGE_HEADER_ID } from "./useHeaderFocus";
 import { useTeamCustomers } from "./useTeamCustomers";
 
 export function TeamCustomers() {
   const customers = useTeamCustomers();
-  const access = useAccessGrants();
   const { shownSetup, customer, dialog } = customers;
 
   return (
@@ -56,39 +53,14 @@ export function TeamCustomers() {
         onOpen={(setup) => customers.show(setup.id)}
         newSetupID={customers.receipt?.result.pending?.id}
         onFix={customers.fix}
-        onSetUp={() => customers.setUp()}
+        onSetUp={customers.setUp}
+        onTurnOn={customers.askToTurnOn}
+        onTurnOff={customers.askToTurnOff}
       />
       <FindCustomer
         onOpen={customers.openCustomer}
         onFound={customers.openFound}
       />
-      <AdminSection
-        title="Turn organizations on"
-        description="Access only, with no plan. Find the account by the email it signs in with."
-      >
-        <EnableAccessForm
-          isEnabling={access.isEnabling}
-          onEnable={access.enable}
-        />
-      </AdminSection>
-      <AdminSection
-        title="Accounts with organizations"
-        description="Accounts you turned organizations on for, newest first."
-      >
-        <AccessGrantList
-          grants={access.grants}
-          total={access.total}
-          isLoading={access.isLoading}
-          isError={access.isError}
-          onRetry={access.retry}
-          search={access.search}
-          onSearchChange={access.changeSearch}
-          page={access.page}
-          onPageChange={access.setPage}
-          isDisabling={access.isDisabling}
-          onDisable={access.disable}
-        />
-      </AdminSection>
       {customers.settingUp ? (
         <SetUpCustomer
           initialEmail={customers.settingUp.email}
@@ -127,6 +99,19 @@ export function TeamCustomers() {
           setups={customers.setups}
           onSetUp={customers.setUp}
           onClose={customers.closePanel}
+        />
+      ) : null}
+      {customers.isTurningOn ? (
+        <TurnOnDialog
+          onSetUp={customers.setUpInstead}
+          onClose={customers.closeAccess}
+        />
+      ) : null}
+      {customers.turningOff ? (
+        <TurnAccountOffDialog
+          userID={customers.turningOff.user_id}
+          email={customers.turningOff.email}
+          onClose={customers.closeAccess}
         />
       ) : null}
       {dialog ? (

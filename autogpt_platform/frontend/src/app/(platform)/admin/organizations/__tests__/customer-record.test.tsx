@@ -201,9 +201,13 @@ describe("An answer that comes late", () => {
     );
     renderPage(EMAIL);
     press(screen, "Set up a customer");
-    const form = await findDialog("Set up a customer");
-    type(form, "Buyer's email", "sam@globex.test");
-    answer();
+    let form: Record_;
+    try {
+      form = await findDialog("Set up a customer");
+      type(form, "Buyer's email", "sam@globex.test");
+    } finally {
+      answer();
+    }
 
     expect(
       await screen.findByText(`${EMAIL} is in 1 team organization.`),
@@ -775,9 +779,11 @@ describe("Taking a setup back", () => {
     ).toBeDefined();
     expect(
       dialog.getByText(
-        "Take back the credits it gave. Acme's balance stays as it is, $2,174.40.",
+        "Take back credits. Acme's balance stays as it is, $2,174.40.",
       ),
     ).toBeDefined();
+    // No setup may have made this plan, so none is said to have paid for it.
+    expect(dialog.queryByText(/invoice|it gave/)).toBeNull();
     await takeBack(dialog);
 
     await waitFor(() =>
@@ -839,6 +845,21 @@ describe("Taking a setup back", () => {
 
     await waitFor(() => expect(mockToast).toHaveBeenCalled());
     expect(steps).toEqual(["plan", "organization"]);
+  });
+
+  it("leaves a plan that is canceled already as it is", async () => {
+    const { steps } = serveSteps(() => status(FROM_SETUP));
+    const record = await openAcme(
+      acme({ status: "canceled", in_effect: false }),
+    );
+    await choose(record, "Take back this setup…");
+    const dialog = await findDialog("Take back Acme's setup?");
+    await dialog.findByText(/^Turns organizations off for/);
+    expect(dialog.queryByText(/^Cancels the/)).toBeNull();
+    await takeBack(dialog);
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    expect(steps).toEqual(["organization", "account"]);
   });
 
   it("finishes what is left when it is tried again after a failed step", async () => {
@@ -959,9 +980,160 @@ describe("Taking a setup back", () => {
       expect(mockToast).not.toHaveBeenCalled();
     },
   );
+
+  // The first answer to *step* is lost, and the next try is refused.
+  async function loseThenRefuse(
+    step: string,
+    lost: string | RegExp,
+    onRetry: () => void = () => {},
+  ) {
+    const failing: { step?: string; status?: number } = { step };
+    const served = serveSteps(() => status(FROM_SETUP), failing);
+    const dialog = await openTakeBack();
+    await dialog.findByText(/^Turns organizations off for/);
+    onRetry();
+    await takeBack(dialog);
+    await dialog.findByText(lost);
+    failing.status = 429;
+    const before = served.steps.length;
+    press(dialog, "Try again");
+    await waitFor(() => expect(served.steps.length).toBeGreaterThan(before));
+    return { dialog, ...served };
+  }
+
+  function failReads() {
+    server.use(http.get(ACME, () => HttpResponse.error()));
+  }
+
+  it("doesn't say that access is still on when a try after a lost answer is refused", async () => {
+    const lost = `The plan is canceled, but organizations may still be on for Acme and for ${EMAIL}.`;
+    const { dialog } = await loseThenRefuse("organization", lost, failReads);
+
+    await waitFor(() =>
+      expect(dialog.getByRole("button", { name: "Try again" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    expect(dialog.getByText(lost)).toBeDefined();
+    expect(dialog.queryByText(/are still on/)).toBeNull();
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["plan", acme({ status: "canceled" })],
+    ["organization", acme({}, { access_enabled: false })],
+  ])(
+    "goes on when the step %s reads as done, though its answer was lost",
+    async (step, now) => {
+      const { steps } = serveSteps(() => status(FROM_SETUP), { step });
+      const dialog = await openTakeBack();
+      await dialog.findByText(/^Turns organizations off for/);
+      server.use(http.get(ACME, () => HttpResponse.json(now)));
+      await takeBack(dialog);
+
+      await waitFor(() => expect(mockToast).toHaveBeenCalled());
+      expect(steps).toEqual(["plan", "organization", "account"]);
+    },
+  );
+
+  it("counts the account as off when it reads as off, though its answer was lost", async () => {
+    let hasGrant = true;
+    const { steps } = serveSteps(
+      () => (hasGrant ? status(FROM_SETUP) : status(null, ["Acme"], false)),
+      { step: "account" },
+    );
+    server.use(
+      http.delete(`${ACCESS}/users/user-1`, () => {
+        steps.push("account");
+        hasGrant = false;
+        return HttpResponse.error();
+      }),
+    );
+    const dialog = await openTakeBack();
+    await dialog.findByText(/^Turns organizations off for/);
+    await takeBack(dialog);
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    expect(steps).toEqual(["plan", "organization", "account"]);
+  });
+
+  it("doesn't say that the account is still on when a try after a lost answer is refused", async () => {
+    const lost = `The plan is canceled and organizations are off for Acme, but they may still be on for ${EMAIL}.`;
+    const failing: { step: string; status?: number } = { step: "account" };
+    const { steps } = serveSteps(() => status(FROM_SETUP), failing);
+    function countTries() {
+      return steps.filter((step) => step === "account").length;
+    }
+    server.use(
+      http.get(`${ACCESS}/users/user-1`, () =>
+        countTries() === 2
+          ? HttpResponse.error()
+          : HttpResponse.json(status(FROM_SETUP)),
+      ),
+    );
+    const dialog = await openTakeBack();
+    await dialog.findByText(/^Turns organizations off for/);
+    await takeBack(dialog);
+    await dialog.findByText(lost);
+    failing.status = 429;
+    press(dialog, "Try again");
+    await waitFor(() => expect(countTries()).toBe(2));
+
+    expect(await dialog.findByText(lost)).toBeDefined();
+    expect(dialog.queryByText(/are still on/)).toBeNull();
+  });
+
+  it("says that the plan may be canceled when a try after a lost answer is refused", async () => {
+    const { dialog } = await loseThenRefuse(
+      "plan",
+      /it isn't known whether the plan was canceled/,
+      failReads,
+    );
+
+    expect(
+      await dialog.findByText(
+        "No It isn't known whether the try before it canceled the plan.",
+      ),
+    ).toBeDefined();
+  });
 });
 
 describe("Turning an organization off and on", () => {
+  it.each([
+    ["the record loads again", false],
+    ["the record doesn't load again either", true],
+  ])(
+    "says that it isn't known when no answer came and %s",
+    async (_, isDown) => {
+      const record = await openAcme(acme({}, { access_enabled: false }));
+      server.use(
+        http.put(`${ACCESS}/orgs/org-acme`, () => {
+          if (isDown) {
+            server.use(
+              http.get(ACME, () => HttpResponse.json({}, { status: 500 })),
+            );
+          }
+          return HttpResponse.json({}, { status: 500 });
+        }),
+      );
+      await choose(record, "Turn organizations on");
+
+      const why =
+        "No answer came, so it isn't known whether organizations are on for Acme. Its record shows it once it loads again.";
+      expect(await record.findByText(why)).toBeDefined();
+      expect(mockToast).not.toHaveBeenCalled();
+      if (!isDown) return;
+      await record.findByText("We couldn't refresh this customer.");
+      expect(record.getByText(why)).toBeDefined();
+
+      server.use(http.get(ACME, () => HttpResponse.json(acme())));
+      press(record, "Try again");
+      await waitFor(() => expect(record.queryByText(why)).toBeNull());
+      expect(record.getByText("In effect")).toBeDefined();
+    },
+  );
+
   it("asks before it turns one off, and turns one on at once", async () => {
     let isOn = true;
     serve(() => acme({}, { access_enabled: isOn }));
