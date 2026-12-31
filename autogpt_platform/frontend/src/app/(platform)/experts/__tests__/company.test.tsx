@@ -13,6 +13,7 @@ import {
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import type { Expert } from "@/app/api/__generated__/models/expert";
+import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
 import { useHireTargetStore } from "@/services/experts/hire-target";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -113,6 +114,7 @@ function setScreenWidth(width: number) {
 const COMPUTER = window.innerWidth;
 
 beforeEach(() => {
+  window.localStorage.clear();
   openCompany();
   serveTeams("General");
   serveRole(false);
@@ -344,7 +346,8 @@ describe("The Experts page in a company", () => {
   });
 
   it("takes the team shown along to the Marketplace before it has answered", async () => {
-    serveTeams("General", "Design");
+    serveTeams("General", "Sales", "Design");
+    setLastUsedTeam("org-acme", "Sales");
     let answer = () => {};
     server.use(
       http.get("*/api/orgs/org-acme/workspaces/Design/experts", async () => {
@@ -353,7 +356,7 @@ describe("The Experts page in a company", () => {
         });
         return HttpResponse.json({ experts: [], permissions: {} });
       }),
-      http.get("*/api/orgs/org-acme/workspaces/General/experts", () =>
+      http.get("*/api/orgs/org-acme/workspaces/Sales/experts", () =>
         HttpResponse.json({ experts: [], permissions: { can_manage: true } }),
       ),
     );
@@ -364,7 +367,7 @@ describe("The Experts page in a company", () => {
     render(<ExpertsPage />);
     await userEvent.click(
       await screen.findByRole("button", {
-        name: "General. Show another team's experts",
+        name: "Sales. Show another team's experts",
       }),
     );
     await userEvent.click(await screen.findByRole("radio", { name: /Design/ }));
