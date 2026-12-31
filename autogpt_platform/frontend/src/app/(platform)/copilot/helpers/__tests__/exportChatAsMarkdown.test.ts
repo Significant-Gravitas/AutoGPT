@@ -77,6 +77,61 @@ describe("exportChatAsMarkdown", () => {
     });
   });
 
+  it.each([
+    [
+      "a hire's opening message",
+      "You were just hired.",
+      {
+        hidden: true,
+        kind: "expert_kickoff",
+        expert_id: "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      },
+    ],
+    [
+      "a hire's opening message from before the server marked them",
+      "[[EXPERT_KICKOFF:7c9e6679-7425-40de-944b-e07fc1f90ae7]]\n\nYou were just hired.",
+      null,
+    ],
+    [
+      "the opening message of the onboarding interview",
+      "Start the interview.",
+      { hidden: true, kind: "onboarding_interview_kickoff" },
+    ],
+  ])("leaves out %s", async (_, content, metadata) => {
+    exportChatAsMarkdown("session-1", "Getting started with Frankie", [
+      { role: "user", content, tool_calls: null, metadata },
+      { role: "assistant", content: "Hi, I'm Frankie.", tool_calls: null },
+    ]);
+
+    const blob: Blob = vi.mocked(URL.createObjectURL).mock.calls[0][0] as Blob;
+    const text = await blob.text();
+    expect(text).not.toContain(content);
+    expect(text).not.toContain("## User");
+    expect(text).toContain("Hi, I'm Frankie.");
+  });
+
+  it("keeps what a person wrote, and the notes the chat shows them", async () => {
+    exportChatAsMarkdown("session-1", "Test", [
+      {
+        role: "user",
+        content: "You were just hired. What does that mean?",
+        tool_calls: null,
+        metadata: null,
+      },
+      {
+        role: "assistant",
+        content: "This run was skipped.",
+        tool_calls: null,
+        metadata: { hidden_from_model: true },
+      },
+    ]);
+
+    const blob: Blob = vi.mocked(URL.createObjectURL).mock.calls[0][0] as Blob;
+    const text = await blob.text();
+    expect(text).toContain("You were just hired. What does that mean?");
+    expect(text).toContain("This run was skipped.");
+  });
+
   it("skips tool result messages (role === 'tool')", () => {
     const messages = [
       { role: "tool", content: "tool result", tool_calls: null },
