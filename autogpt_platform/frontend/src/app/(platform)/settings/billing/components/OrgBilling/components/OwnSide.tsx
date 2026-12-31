@@ -3,6 +3,7 @@ import type { useOrgBilling } from "../useOrgBilling";
 import { AllowanceCard } from "./AllowanceCard";
 import { ClosingLine } from "./ClosingLine";
 import { PlanSection } from "./OrgSide";
+import { SpendPart } from "./SpendPart";
 import { WorkAndCharges } from "./WorkAndCharges";
 
 interface Props {
@@ -11,18 +12,17 @@ interface Props {
 
 // The viewer's own use: all of the page for a member.
 export function OwnSide({ billing }: Props) {
-  const { plan, orgName, looksAfterPlan, isPlanLoading, opensAtCharges } =
-    billing;
+  const { plan, spend, orgName, looksAfterPlan, isPlanLoading } = billing;
   return (
     <div className="flex flex-col gap-5">
       {looksAfterPlan && !plan ? <PlanSection billing={billing} /> : null}
       {hasAllowance(plan) ? <AllowanceCard /> : null}
-      {plan?.state === "none" ? null : (
+      <SpendPart spend={spend} title="What your work used">
         <WorkAndCharges
           orgName={orgName}
-          scrollsIntoView={opensAtCharges && !isPlanLoading}
+          scrollsIntoView={billing.opensAtCharges && !isPlanLoading}
         />
-      )}
+      </SpendPart>
       <ClosingLine>{OWN_SIDE_CLOSING}</ClosingLine>
     </div>
   );

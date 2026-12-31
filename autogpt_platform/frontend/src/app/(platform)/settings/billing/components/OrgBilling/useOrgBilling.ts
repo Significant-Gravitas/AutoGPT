@@ -1,12 +1,9 @@
-import { startOfMonth } from "date-fns";
 import { parseAsString, useQueryState } from "nuqs";
-
-import { useNowMinute } from "@/hooks/useNowMinute";
 
 import { useOrgPeople } from "../../useOrgPeople";
 import { useOrgPlan } from "../../useOrgPlan";
-import { useOrgSpend } from "../../useOrgSpend";
 import { useOrgTeams } from "../../useOrgTeams";
+import { useSpendPart } from "../../useSpendPart";
 import { firstName } from "../PlanContact/message";
 import { managedTeams, wholeTeams } from "./components/SpendCard/spend-scope";
 import type { BillingSide } from "./helpers";
@@ -15,7 +12,7 @@ export function useOrgBilling() {
   const { plan, orgName, updatedAt, isLoading, retry } = useOrgPlan();
   const people = useOrgPeople();
   const { teams } = useOrgTeams();
-  const month = useOrgSpend({ from: startOfMonth(useNowMinute()) });
+  const spend = useSpendPart({ plan, isPlanLoading: isLoading });
   const [tab, setTab] = useQueryState("tab", parseAsString);
 
   const { viewer } = people;
@@ -39,12 +36,10 @@ export function useOrgBilling() {
     // The server's word: a team's own billing manager sees its spend too. Null
     // for someone who manages none.
     managedTeams:
-      month.data?.view === "teams"
-        ? managedTeams(teams, wholeTeams(month.data))
+      spend.month?.view === "teams"
+        ? managedTeams(teams, wholeTeams(spend.month))
         : null,
-    // Answered once, if only with an error: a card that then asks again must not
-    // send the page back to its loading state, which would take the card away.
-    isManagingKnown: month.isFetched,
+    spend,
     side: (tab === "you" ? "you" : "org") as BillingSide,
     setSide: (side: string) => void setTab(side === "you" ? "you" : null),
     // `?tab=automation-credits` links land on the charges.
