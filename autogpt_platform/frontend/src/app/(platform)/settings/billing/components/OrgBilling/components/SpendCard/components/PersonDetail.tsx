@@ -1,8 +1,8 @@
 import type { PersonSpend } from "@/app/api/__generated__/models/personSpend";
 import type { TeamSpend } from "@/app/api/__generated__/models/teamSpend";
 import { Text } from "@/components/atoms/Text/Text";
+import { formatCents } from "@/lib/money";
 
-import { formatCents } from "../../../../../helpers";
 import { plural } from "../../../../../org-dates";
 import type { useOrgTeams } from "../../../../../useOrgTeams";
 import { personName, placeName, placeNote } from "../spend-words";
