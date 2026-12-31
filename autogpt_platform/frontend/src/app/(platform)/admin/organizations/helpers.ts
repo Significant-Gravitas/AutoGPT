@@ -5,7 +5,7 @@ export const ACCOUNT_QUERY_PARAM = "account";
 /** An account's id: its address stays out of the page's own. */
 export const SET_UP_QUERY_PARAM = "set-up";
 
-export function getTeamPlansHref(email: string) {
+export function getTeamCustomersHref(email: string) {
   return `/admin/organizations?${new URLSearchParams({ [ACCOUNT_QUERY_PARAM]: email })}`;
 }
 
