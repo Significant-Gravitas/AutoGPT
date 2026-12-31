@@ -8,9 +8,6 @@ import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { DialogTitle } from "@radix-ui/react-dialog";
 import { type ReactNode, useState } from "react";
 
-/** Takes the focus when a panel closes and what opened it is gone. */
-export const PAGE_HEADER_ID = "team-customers-header";
-
 interface Props {
   title: string;
   /** Beside the title on a computer; a phone has no room for it. */
@@ -38,13 +35,6 @@ export function CustomerPanel({
 
   const { handleCloseAutoFocus } = useReturnFocus(true, false);
 
-  // The row that opened it goes with a setup that is canceled or given.
-  function returnFocus(event: Event) {
-    handleCloseAutoFocus(event);
-    if (document.activeElement !== document.body) return;
-    document.getElementById(PAGE_HEADER_ID)?.focus({ preventScroll: true });
-  }
-
   function handleOpenChange(open: boolean) {
     if (!open) onClose();
   }
@@ -52,7 +42,7 @@ export function CustomerPanel({
   if (isPhone) {
     return (
       <Dialog
-        title={title}
+        title={<span className="ph-no-capture">{title}</span>}
         className={isWide ? "h-dvh max-h-dvh" : undefined}
         controlled={{ isOpen: true, set: handleOpenChange }}
       >
@@ -70,7 +60,7 @@ export function CustomerPanel({
     <Sheet open onOpenChange={handleOpenChange}>
       <SheetContent
         aria-describedby={undefined}
-        onCloseAutoFocus={returnFocus}
+        onCloseAutoFocus={handleCloseAutoFocus}
         className={
           isWide
             ? "flex w-[34rem] max-w-full flex-col sm:max-w-[34rem]"

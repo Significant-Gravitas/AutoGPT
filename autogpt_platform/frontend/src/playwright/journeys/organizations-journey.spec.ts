@@ -13,6 +13,7 @@ import {
   test as journeyTest,
   type Person,
 } from "./fixtures";
+import { requireCapturedEmail } from "./fake-postmark";
 import type { ExpectedResponse } from "./guard";
 import {
   acceptTheInvitation,
@@ -77,12 +78,14 @@ import {
   refuseAsRemoved,
   removeMember,
   revokeOrgAccess,
+  sendInvitationAgain,
   setTeamPlan,
   setTeamPlanEnd,
   trackOrgRequests,
   type Org,
   type OrgAPI,
 } from "./organizations";
+import { proveAddress } from "./verified-address";
 
 // A person in two organizations: the personal one every user has, and a team
 // one they made. The app lists both in the account menu and lets them switch;
@@ -736,6 +739,63 @@ test.describe("organizations journey: making one", () => {
       page.getByRole("dialog", { name: "Create organization", exact: true }),
       "Create organization should open a dialog to make one",
     ).toBeVisible();
+  });
+});
+
+test.describe("organizations journey: an invitation sent again", () => {
+  test.skip(Boolean(noAdmin), noAdmin);
+  test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
+  test.use({
+    // The old link's own answer, which the page then explains.
+    expectedResponses: [
+      {
+        status: 404,
+        method: "GET",
+        url: /\/api\/proxy\/api\/invitations\/[0-9a-f-]{36}\/details$/,
+      },
+    ],
+    flagOverrides: ORGANIZATIONS_ON,
+  });
+
+  test("someone who opens the link of an invitation that was sent again joins from there, and closing the welcome opens Home", async ({
+    page,
+    journeyUser: _owner,
+    teamOrgs,
+    member,
+  }) => {
+    await requireCapturedEmail();
+    const team = await teamOrgs.create(uniqueStamp());
+    const owner = await inOrg(page, team);
+    // Only an account that proved its address is told what waits for it.
+    await proveAddress(member.page, member.user);
+    const oldToken = await invite(owner, member.user.email);
+    await sendInvitationAgain(owner, member.user.email);
+
+    await member.page.goto(`/org/invite/${oldToken}`);
+    await expect(
+      member.page.getByRole("heading", {
+        name: "This link doesn't work, but an invitation is waiting",
+      }),
+    ).toBeVisible({ timeout: 30_000 });
+    await member.page
+      .getByRole("button", { name: `Join ${team.name}`, exact: true })
+      .click({ timeout: 15_000 });
+    const sheet = member.page.getByRole("dialog");
+    await expect(
+      sheet.getByRole("heading", { name: `Join ${team.name}?` }),
+    ).toBeVisible();
+    // The button leaves out a name that is too long for it.
+    await sheet
+      .getByRole("button", { name: /^Join\b/ })
+      .click({ timeout: 15_000 });
+    await expect(sheet.getByRole("button", { name: /^Open\b/ })).toBeVisible({
+      timeout: 30_000,
+    });
+    await sheet
+      .getByRole("button", { name: "Close" })
+      .click({ timeout: 15_000 });
+
+    await expect(member.page).toHaveURL(/\/home(\?|$)/, { timeout: 30_000 });
   });
 });
 

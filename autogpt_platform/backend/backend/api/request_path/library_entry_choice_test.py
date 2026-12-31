@@ -933,8 +933,8 @@ async def test_an_entry_without_a_name_is_named_by_the_version_it_keeps(
 async def test_a_teammates_setting_is_neither_shown_nor_changed(
     api: httpx.AsyncClient, accounts: Accounts, scene: Scene
 ) -> None:
-    """Ben can open a workflow of Ann's own. What the page says is what counts for
-    him, who has no entry for it."""
+    """Ben can open a workflow of Ann's own by its link, and it isn't in his list.
+    What the page says is what counts for him, who has no entry for it."""
     graph_id = await accounts.own_workflow(scene.ann, scene.org_id, scene.team_id)
     await _save(api, scene, scene.ann, graph_id, False, "builder")
 
@@ -945,9 +945,12 @@ async def test_a_teammates_setting_is_neither_shown_nor_changed(
         assert opened.status_code == 200, opened.text
         listed = await api.get("/api/library/agents", headers=scene.headers(person))
         assert listed.status_code == 200, listed.text
-        [entry] = [e for e in listed.json()["agents"] if e["graph_id"] == graph_id]
-        assert entry["id"] == opened.json()["id"]
-        assert entry["settings"] == opened.json()["settings"]
+        entries = [e for e in listed.json()["agents"] if e["graph_id"] == graph_id]
+        assert [(e["id"], e["settings"]) for e in entries] == (
+            [(opened.json()["id"], opened.json()["settings"])]
+            if person == scene.ann
+            else []
+        )
         return opened.json()
 
     anns, bens = await shown_to(scene.ann), await shown_to(scene.ben)

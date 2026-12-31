@@ -17,12 +17,15 @@ import { MobileWarningBanner } from "@/components/auth/MobileWarningBanner";
 import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
 import { environment } from "@/services/environment";
 import { useSearchParams } from "next/navigation";
+import { isInvitePath } from "@/services/org-team/invitation-link";
+import { InvitationWaiting } from "./components/InvitationWaiting";
 import { LoadingLogin } from "./components/LoadingLogin";
 import { LoginMarketingPanel } from "./components/LoginMarketingPanel";
 import { SignInCode } from "./components/SignInCode/SignInCode";
 import {
   ACCOUNT_BANNED_NOTICE_COPY,
   EMAIL_VERIFICATION_NOTICE_COPY,
+  signupHrefFor,
 } from "./helpers";
 import { useLoginPage } from "./useLoginPage";
 
@@ -31,10 +34,6 @@ export const dynamic = "force-dynamic";
 export default function LoginPage() {
   const searchParams = useSearchParams();
   const nextUrl = searchParams.get("next");
-  const signupHref = nextUrl
-    ? `/signup?next=${encodeURIComponent(nextUrl)}`
-    : "/signup";
-
   const {
     user,
     form,
@@ -60,6 +59,8 @@ export default function LoginPage() {
     handleBackToLogin,
     handleLeaveSignInCode,
   } = useLoginPage();
+
+  const isForInvitation = isInvitePath(safeNextUrl);
 
   if (isCheckingSession || user) {
     return <LoadingLogin />;
@@ -88,6 +89,8 @@ export default function LoginPage() {
 
   return (
     <AuthSplitLayout marketing={<LoginMarketingPanel />}>
+      {isForInvitation ? <InvitationWaiting /> : null}
+
       <div className="mb-8">
         <Text variant="h3" as="h1" tone="primary">
           Log in to your account to continue
@@ -213,7 +216,7 @@ export default function LoginPage() {
         <Text variant="body" weight="medium" tone="muted">
           Don&apos;t have an account?
         </Text>
-        <Link href={signupHref} variant="secondary">
+        <Link href={signupHrefFor(nextUrl, safeNextUrl)} variant="secondary">
           Sign up
         </Link>
       </div>

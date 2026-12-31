@@ -1,6 +1,6 @@
 import { useOrgTeamStore } from "@/services/org-team/store";
 import type { ChatDestination, ChatPlace } from "../../chatPlace";
-import { sortTeams } from "./helpers";
+import { sortTeams } from "@/services/org-team/team-order";
 
 // The organization a chat goes to, the person's teams in it, and where in it
 // the chat goes. Null outside a team organization, where there is nothing to

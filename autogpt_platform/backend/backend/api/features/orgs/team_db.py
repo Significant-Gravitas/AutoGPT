@@ -264,7 +264,7 @@ async def list_teams(
         if team_details.may_view_workflows(detail_for, ws, mine.get(ws.id))
     }
     return await team_details.add_details(
-        org_id, teams, viewable, include_admins=can_manage_workspaces
+        org_id, teams, viewable, user_id, include_admins=can_manage_workspaces
     )
 
 
