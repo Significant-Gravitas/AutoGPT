@@ -22,6 +22,7 @@ import {
   wordsFor,
 } from "../../helpers";
 import { seatCount } from "../../plan";
+import { DialogFoot } from "../DialogFoot";
 import { Outcomes } from "../Outcomes";
 import { ReturnFocusTo } from "../ReturnFocusTo";
 import { removalOutcomes, seatsFreed } from "./helpers";
@@ -76,7 +77,9 @@ export function RemoveMemberDialog({
       <Dialog.Content>
         <ReturnFocusTo elementId={memberRowId(member)} />
         {teamsToHandOver.length > 0 ? (
-          <OnlyTeamAdmin member={member} teams={teamsToHandOver} />
+          <div className="lg:pb-3">
+            <OnlyTeamAdmin member={member} teams={teamsToHandOver} />
+          </div>
         ) : (
           <div className="flex flex-col gap-3">
             <Text variant="body" tone="secondary">
@@ -86,15 +89,16 @@ export function RemoveMemberDialog({
             <Outcomes
               outcomes={removalOutcomes(member, ownerForReader, waiting)}
             />
+          </div>
+        )}
+        <DialogFoot>
+          {teamsToHandOver.length === 0 ? (
             <Text variant="small" tone="muted">
               {seats ? `${seatsFreed(member, seats, waiting)} ` : null}
               {They} {verb("keeps", "keep")} their own AutoGPT account and{" "}
               {verb("isn't", "aren't")} told by email.
             </Text>
-          </div>
-        )}
-        {/* On a phone the list is longer than the screen. */}
-        <div className="sticky bottom-0 flex flex-col gap-3 bg-surface pt-4 lg:static lg:gap-6 lg:pt-6">
+          ) : null}
           {refusal && teamsToHandOver.length === 0 ? (
             <Alert variant="error">
               <AlertDescription>{refusal}</AlertDescription>
@@ -119,7 +123,7 @@ export function RemoveMemberDialog({
               </Button>
             )}
           </div>
-        </div>
+        </DialogFoot>
       </Dialog.Content>
     </Dialog>
   );
