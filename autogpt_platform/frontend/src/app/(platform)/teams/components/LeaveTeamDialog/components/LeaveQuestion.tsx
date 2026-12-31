@@ -13,6 +13,7 @@ import { useLeaveQuestion } from "./useLeaveQuestion";
 interface Props {
   orgID: string;
   team: TeamResponse;
+  isAlone: boolean;
   // The button that closes the dialog.
   stay: string;
   onStay: () => void;
@@ -24,6 +25,7 @@ interface Props {
 export function LeaveQuestion({
   orgID,
   team,
+  isAlone,
   stay,
   onStay,
   onBusy,
@@ -49,6 +51,7 @@ export function LeaveQuestion({
             files,
             experts,
             mayHaveKeys,
+            isAlone,
           })}
         />
       )}

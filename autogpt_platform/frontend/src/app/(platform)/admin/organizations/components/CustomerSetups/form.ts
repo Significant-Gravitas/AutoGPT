@@ -1,17 +1,11 @@
 import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
 import type { OrganizationOption } from "@/app/api/__generated__/models/organizationOption";
-import { OrgPlanInputStatus } from "@/app/api/__generated__/models/orgPlanInputStatus";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import type { SubscriptionTier } from "@/app/api/__generated__/models/subscriptionTier";
 import { companyAboutSchema } from "@/components/contextual/CompanyAboutField/helpers";
-import { getLastDay } from "../../dates";
+import { parseLastDay, toDateField } from "../../dates";
 import { parseDollars, toDollars } from "../../dollars";
-import {
-  getSeatsError,
-  parseLastDay,
-  toPlanInput,
-  toTier,
-} from "../TeamPlans/components/SetPlanDialog/helpers";
+import { getSeatsError, parseSeats, toTier } from "../../plan";
 
 export interface SetupForm {
   organizationName: string;
@@ -71,7 +65,7 @@ export function getSetupForm(setup: PendingCustomerSetup): SetupForm {
 /** What is wrong in a field, for the sentence under it. */
 export function getProblems(form: SetupForm, now = new Date()) {
   return {
-    seats: getSeatsError(form),
+    seats: getSeatsError(form.seats),
     lastDay: getLastDayProblem(form, now),
     dollars: getDollarsProblem(form),
     invoice: getInvoiceProblem(form),
@@ -106,19 +100,13 @@ function getInvoiceProblem({ dollars, invoice }: SetupForm) {
 /** What a save sends, or null while something is missing or wrong. */
 export function toSetupTerms(form: SetupForm): ChangedCustomerSetup | null {
   if (Object.values(getProblems(form)).some(Boolean)) return null;
-  const plan = toPlanInput({
-    tier: form.tier,
-    seats: form.seats,
-    endDate: "",
-    status: OrgPlanInputStatus.active,
-    note: form.note,
-  });
-  if (!plan) return null;
+  const seats = parseSeats(form.seats);
+  if (!form.tier || seats === null) return null;
   return {
-    tier: plan.tier,
-    seats: plan.seats,
+    tier: form.tier,
+    seats,
     ends_at: form.hasNoLastDay ? null : getEnd(form),
-    note: plan.note,
+    note: form.note.trim() || null,
     credits: parseDollars(form.dollars),
     credit_reference: form.invoice.trim() || null,
     organization_name: form.organization
@@ -135,8 +123,4 @@ export function getEnd({ lastDay, savedEnd }: SetupForm) {
   return savedEnd && toDateField(savedEnd) === lastDay
     ? new Date(savedEnd)
     : parseLastDay(lastDay);
-}
-
-function toDateField(endsAt: Date | string) {
-  return getLastDay(endsAt).toISOString().slice(0, 10);
 }
