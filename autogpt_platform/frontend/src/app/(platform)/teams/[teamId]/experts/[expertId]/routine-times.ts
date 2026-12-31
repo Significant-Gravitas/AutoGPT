@@ -64,10 +64,25 @@ function describeCron(cron: string) {
   }
   const words = safeHumanizeCronExpression(cron.trim().replace(/^H /, "0 "));
   // Neither the app's own fallbacks nor the 0, which nobody chose.
-  if (/^(Cron Expression|Scheduled$)/.test(words)) {
+  if (
+    /^(Cron Expression|Scheduled$)/.test(words) ||
+    isUnevenOverDay(words, hour)
+  ) {
     return `On its own schedule (${cron})`;
   }
   return isOpen ? words.replace(AT_FULL_HOURS, sayWindows) : words;
+}
+
+// "Every 13 hours" is said of 0:00 and 13:00 too, and "Every 2,20 hours" of a
+// list. Only hours at that distance all day long are what it says.
+function isUnevenOverDay(words: string, field: string) {
+  const said = words.match(/^Every (\S+) hours$/);
+  if (!said) return false;
+  const step = Number(said[1]);
+  const hours = expandCronHours(field) ?? [];
+  return (
+    hours.length * step !== 24 || hours.some((hour, i) => hour !== i * step)
+  );
 }
 
 // "every 2 hours from 9:00 AM to 5:00 PM", for hours that follow each other at

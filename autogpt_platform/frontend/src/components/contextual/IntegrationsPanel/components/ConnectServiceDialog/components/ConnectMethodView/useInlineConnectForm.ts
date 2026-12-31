@@ -9,6 +9,7 @@ import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/cre
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
+import { useConnectingFor } from "../../owner/ConnectOwner";
 
 interface Args {
   provider: string;
@@ -28,14 +29,17 @@ export function useInlineConnectForm({
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
+  // Whoever gives it on says what became of it.
+  const { isForOthers, hold } = useConnectingFor();
 
   async function submit(body: Parameters<typeof postV1CreateCredentials>[1]) {
+    const release = hold();
     setIsPending(true);
     try {
       // customMutator throws on non-2xx, so reaching this line means success.
       const created = await postV1CreateCredentials(provider, body);
 
-      toast({ title: successTitle, variant: "success" });
+      if (!isForOthers) toast({ title: successTitle, variant: "success" });
       await invalidateConnectionQueries(queryClient);
       // Invalidation emits no cache event unless something already
       // subscribed to the credentials query.
@@ -53,6 +57,7 @@ export function useInlineConnectForm({
       });
     } finally {
       setIsPending(false);
+      release();
     }
   }
 

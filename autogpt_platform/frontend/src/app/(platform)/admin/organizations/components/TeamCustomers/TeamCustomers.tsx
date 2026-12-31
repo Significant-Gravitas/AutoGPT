@@ -71,7 +71,7 @@ export function TeamCustomers() {
       {customers.receipt ? (
         <Receipt
           saved={customers.receipt}
-          setup={shownSetup}
+          setup={customers.receiptSetup}
           isGone={customers.isReceiptGone}
           onChange={(setup) => customers.act(setup, "change")}
           onCancel={(setup) => customers.act(setup, "cancel")}
@@ -115,8 +115,12 @@ export function TeamCustomers() {
         <SetupDialog
           setup={dialog.setup}
           job={dialog.job}
+          setups={customers.setups ?? []}
           onSaved={customers.handleDialogSaved}
+          onMoved={customers.handleMoved}
           onCanceled={customers.handleCanceled}
+          onShowSetup={customers.showInstead}
+          onLookUp={customers.lookUp}
           onClose={customers.closeDialog}
         />
       ) : null}

@@ -318,6 +318,38 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     );
   });
 
+  it("takes the message away once another organization is open", async () => {
+    renderList();
+    const [button] = await screen.findAllByRole("button", {
+      name: "Hire for Platform",
+    });
+    await userEvent.click(button);
+    await screen.findByRole("link", { name: "See experts" });
+    act(() => useOrgTeamStore.setState({ activeOrgID: "org-other" }));
+    await waitFor(() =>
+      expect(screen.queryByText("Remy joined Platform")).toBeNull(),
+    );
+  });
+
+  it("leads nowhere when another organization was opened while it hired", async () => {
+    const answer = Promise.withResolvers<void>();
+    server.use(
+      http.post(`${EXPERTS_URL}/hire`, async () => {
+        await answer.promise;
+        return undefined;
+      }),
+    );
+    renderList();
+    const [button] = await screen.findAllByRole("button", {
+      name: "Hire for Platform",
+    });
+    await userEvent.click(button);
+    act(() => useOrgTeamStore.setState({ activeOrgID: "org-other" }));
+    answer.resolve();
+    expect(await screen.findByText("Remy joined Platform")).toBeDefined();
+    expect(screen.queryByRole("link", { name: "See experts" })).toBeNull();
+  });
+
   it("keeps the message until its button can be reached", async () => {
     renderList();
     const [button] = await screen.findAllByRole("button", {

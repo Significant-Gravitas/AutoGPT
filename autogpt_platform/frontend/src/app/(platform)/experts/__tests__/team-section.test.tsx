@@ -23,6 +23,7 @@ import { useHireTargetStore } from "@/services/experts/hire-target";
 import { type Team, useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -31,7 +32,10 @@ import {
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import {
+  NuqsTestingAdapter,
+  type OnUrlUpdateFunction,
+} from "nuqs/adapters/testing";
 import {
   afterEach,
   beforeEach,
@@ -39,6 +43,7 @@ import {
   expect,
   it,
   onTestFinished,
+  vi,
 } from "vitest";
 import ExpertsPage from "../page";
 
@@ -133,12 +138,27 @@ function setScreenWidth(width: number) {
 
 const COMPUTER = window.innerWidth;
 
-function renderPage(search = "") {
+interface PageOptions {
+  queryClient?: QueryClient;
+  onUrlUpdate?: OnUrlUpdateFunction;
+}
+
+function renderPage(
+  search = "",
+  { queryClient, onUrlUpdate }: PageOptions = {},
+) {
   render(
-    <NuqsTestingAdapter searchParams={search} hasMemory>
+    <NuqsTestingAdapter
+      searchParams={search}
+      hasMemory
+      // Else what the page changes as it opens is lost.
+      resetUrlUpdateQueueOnMount={!onUrlUpdate}
+      onUrlUpdate={onUrlUpdate}
+    >
       <ExpertsPage />
       <Toaster />
     </NuqsTestingAdapter>,
+    { queryClient },
   );
 }
 
@@ -149,7 +169,7 @@ async function pickTeam(from: string, to: string) {
     }),
   );
   await userEvent.click(
-    await screen.findByRole("radio", { name: new RegExp(`${to}\\b`) }),
+    await screen.findByRole("radio", { name: new RegExp(`^${to}\\b`) }),
   );
 }
 
@@ -302,8 +322,39 @@ describe("One team's experts on the Experts page", () => {
           HttpResponse.json({ detail: "Down" }, { status: 500 }),
         ),
       );
-      renderPage();
+      // As in the app, it is asked again, and not at once.
+      renderPage("", {
+        queryClient: new QueryClient({
+          defaultOptions: { queries: { retry: 1, retryDelay: 60_000 } },
+        }),
+      });
       expect(await findSection("Design")).toBeDefined();
+    });
+
+    it("drops a link to a team that isn't the open organization's", async () => {
+      const onUrlUpdate = vi.fn();
+      renderPage("?team=elsewhere", { onUrlUpdate });
+      expect(await findSection("Design")).toBeDefined();
+      await waitFor(() =>
+        expect(onUrlUpdate).toHaveBeenCalledWith(
+          expect.objectContaining({ queryString: "" }),
+        ),
+      );
+    });
+
+    it("keeps the link until the teams are loaded", async () => {
+      const onUrlUpdate = vi.fn();
+      const teams = useOrgTeamStore.getState().teams;
+      useOrgTeamStore.setState({
+        isLoaded: false,
+        teams: teams.filter(({ id }) => id !== "design"),
+      });
+      renderPage("?team=design", { onUrlUpdate });
+      await screen.findByRole("heading", { level: 1 });
+
+      act(() => useOrgTeamStore.setState({ isLoaded: true, teams }));
+      expect(await findSection("Design")).toBeDefined();
+      expect(onUrlUpdate).not.toHaveBeenCalled();
     });
 
     it("shows General's own box to whoever picks it", async () => {

@@ -4,7 +4,7 @@ import { useTeamExperts } from "@/services/experts/useTeamExperts";
 import { type Org, useOrgTeamStore } from "@/services/org-team/store";
 import { sortTeams } from "@/services/org-team/team-order";
 import { useQueryState } from "nuqs";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useFirstTeamWithExperts } from "./useFirstTeamWithExperts";
 
 /** The experts of one of the person's teams: the one they work in, until they
@@ -27,6 +27,17 @@ export function useTeamSection(company: Org | null) {
         listedTeamIDs ?? [],
       )
     : [];
+  // Of another organization, or one the person has left. An organization always
+  // has a team, so with none its teams aren't known.
+  const isLinkLost =
+    areTeamsLoaded &&
+    linkedID !== null &&
+    teams.length > 0 &&
+    !teams.some(({ id }) => id === linkedID);
+  useEffect(() => {
+    if (isLinkLost) void setLinkedID(null);
+  }, [isLinkLost, setLinkedID]);
+
   // Picking another ends the link, so the link is always the later one.
   const picked = teams.find(({ id }) => id === (linkedID ?? pickedID));
   const home =

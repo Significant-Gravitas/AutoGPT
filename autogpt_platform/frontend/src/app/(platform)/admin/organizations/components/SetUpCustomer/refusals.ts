@@ -1,3 +1,5 @@
+import type { RefusalCode } from "../../failures";
+
 export type Step = "buyer" | "plan" | "review";
 
 interface Place {
@@ -8,32 +10,23 @@ interface Place {
   isCheckedAgain?: boolean;
 }
 
-// By the start of the server's own sentences (customer_setup_admin.py,
-// customer_setup_account.py and customer_setup_destination.py), as it gives a
-// refusal no other name. Further on, one can hold a company's name.
-const PLACES: [RegExp, Place][] = [
-  [
-    /^The account that signs in with this address changed meanwhile/,
-    { step: "buyer", isCheckedAgain: true },
-  ],
-  [/^A setup for this address is already waiting/, { step: "buyer" }],
-  [/^More than one account signs in with this address/, { step: "buyer" }],
-  [/^(The email|Email) has a character that/, { step: "buyer" }],
-  [/^This account is being erased/, { step: "buyer" }],
-  [/^This invoice (was|is) already/, { step: "plan", field: "invoice" }],
-  [
-    /^The plan's last day has already passed/,
-    { step: "plan", field: "last-day" },
-  ],
-  [/^This account (already )?owns/, { step: "plan" }],
-  [/^That organization can't take/, { step: "plan" }],
-];
+const PLACES: Partial<Record<RefusalCode, Place>> = {
+  account_changed: { step: "buyer", isCheckedAgain: true },
+  several_accounts: { step: "buyer" },
+  account_being_erased: { step: "buyer" },
+  account_cannot_sign_in: { step: "buyer" },
+  character_in_address: { step: "buyer" },
+  setup_already_waiting: { step: "buyer" },
+  invoice_used: { step: "plan", field: "invoice" },
+  invoice_on_a_setup: { step: "plan", field: "invoice" },
+  last_day_passed: { step: "plan", field: "last-day" },
+  owns_that_name: { step: "plan" },
+  owns_one_with_a_plan: { step: "plan" },
+  owns_one_somebody_else_created: { step: "plan" },
+  organization_unavailable: { step: "plan" },
+};
 
 /** The step that a refusal is about, to open it again. */
-export function placeRefusal(message: string): Place {
-  return (
-    PLACES.find(([sentence]) => sentence.test(message))?.[1] ?? {
-      step: "review",
-    }
-  );
+export function placeRefusal(code: RefusalCode | null): Place {
+  return (code && PLACES[code]) ?? { step: "review" };
 }

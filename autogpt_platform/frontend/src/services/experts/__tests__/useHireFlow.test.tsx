@@ -6,6 +6,7 @@ import type { Expert } from "@/app/api/__generated__/models/expert";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useHireFlow } from "@/services/experts/useHireFlow";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -101,6 +102,7 @@ function capturedEvent(name: string) {
 
 afterEach(() => {
   vi.useRealTimers();
+  useOrgTeamStore.setState({ activeOrgID: null });
 });
 
 describe("useHireFlow", () => {
@@ -177,8 +179,21 @@ describe("useHireFlow", () => {
     const { result } = renderHireFlow({ ...mariaTemplate, voice_samples: [] });
     await act(() => result.current.hire());
 
-    fireEvent.click(await screen.findByRole("link"));
-    await waitFor(() => expect(screen.queryByRole("link")).toBeNull());
+    fireEvent.click(await screen.findByRole("link", { name: "View team" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: "View team" })).toBeNull(),
+    );
+  });
+
+  test("takes the message away once another organization is open", async () => {
+    const { result } = renderHireFlow({ ...mariaTemplate, voice_samples: [] });
+    await act(() => result.current.hire());
+
+    await screen.findByRole("link", { name: "View team" });
+    act(() => useOrgTeamStore.setState({ activeOrgID: "org-other" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: "View team" })).toBeNull(),
+    );
   });
 
   test("finishes straight away when the persona ships no writing samples", async () => {

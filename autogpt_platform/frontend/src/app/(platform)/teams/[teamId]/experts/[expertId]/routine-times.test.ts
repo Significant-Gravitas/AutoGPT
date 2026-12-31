@@ -45,11 +45,18 @@ describe("describeTimes", () => {
     ["H 9-17 1 * *", "On its own schedule (H 9-17 1 * *)"],
     ["0 1,2,5,9,11 * * *", "On its own schedule (0 1,2,5,9,11 * * *)"],
     ["never", "On its own schedule (never)"],
+    // Not the same distance all day long.
+    ["0 */13 * * *", "On its own schedule (0 */13 * * *)"],
+    ["H */5 1 * *", "On its own schedule (H */5 1 * *)"],
+    ["0 */5 * * *", "Every 5 hours from 12:00 AM to 8:00 PM"],
+    ["0 */3,13 * * *", "On its own schedule (0 */3,13 * * *)"],
+    ["0 9-17/2,20 * * *", "On its own schedule (0 9-17/2,20 * * *)"],
     // Over the end of the week.
     ["0 9 * * 1,6-1", "Mondays, Saturdays and Sundays at 9:00 AM"],
     ["0 9 * * 5-7", "Fridays, Saturdays and Sundays at 9:00 AM"],
     // The rest as the app says a schedule.
     ["0 */2 * * *", "Every 2 hours"],
+    ["0 */12 * * *", "Every 12 hours"],
     ["0 9 1 * *", "On day 1 of every month at 09:00"],
   ])("says %s as %s", (cron, words) => {
     expect(say(cron)).toBe(words);

@@ -31,8 +31,8 @@ export function useTeamExpertView({ orgID, teamID, expertID }: Args) {
     query: { select: okData, retry },
   });
   const isTeamHidden = isHidden(teamQuery.error);
-  // Whether its team is hidden as well says where to look for it.
-  const isExpertHidden = isHidden(expertQuery.error) && !teamQuery.isPending;
+  // Its team says where to look for it, so that has to be read first.
+  const isExpertHidden = isHidden(expertQuery.error) && teamQuery.isSuccess;
 
   return {
     expert: expertQuery.data?.expert ?? null,

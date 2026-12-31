@@ -20,6 +20,7 @@ import {
   pinnedResourceRequest,
   usePrivateResourceScope,
 } from "@/services/org-team/private-resource-scope";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { describeOutcome, type HireOutcome } from "./helpers";
@@ -43,6 +44,7 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
   // Of this render, so trying again asks in the same organization, also after
   // the person has opened another one.
   const ownRequest = pinnedResourceRequest(usePrivateResourceScope());
+  const orgID = useOrgTeamStore((state) => state.activeOrgID);
 
   async function askForTeam(option: HiringTeam): Promise<HireOutcome> {
     const targets = { isYou: false, teams: [option] };
@@ -103,6 +105,7 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
       expertName: expert.name,
       outcomes,
       seeLabel: seeHired,
+      orgID,
       teamID: targets.teams[0]?.team.id,
       onRetry: (again) => void hireForAll(again),
     });
@@ -142,6 +145,7 @@ interface EndHireArgs {
   outcomes: HireOutcome[];
   /** The button that leads to the expert, and whose experts it shows. */
   seeLabel: string;
+  orgID: string | null;
   teamID?: string;
   onRetry: (targets: HireTargets) => void;
 }
@@ -152,6 +156,7 @@ function endHire({
   expertName,
   outcomes,
   seeLabel,
+  orgID,
   teamID,
   onRetry,
 }: EndHireArgs) {
@@ -179,8 +184,9 @@ function endHire({
     ) : isGood ? (
       <SeeExpertsButton
         label={seeLabel}
+        orgID={orgID}
         teamID={teamID}
-        onPress={() => message.dismiss()}
+        onClose={() => message.dismiss()}
       />
     ) : undefined,
   });

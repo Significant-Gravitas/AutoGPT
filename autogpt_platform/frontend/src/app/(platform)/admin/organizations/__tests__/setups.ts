@@ -67,6 +67,7 @@ export const ORGANIZATION = {
   seats_in_use: 1,
   balance: 250_000,
   access_enabled: true,
+  from_setup: true,
 };
 
 const LISTED = {

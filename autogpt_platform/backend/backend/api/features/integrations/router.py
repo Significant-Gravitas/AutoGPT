@@ -506,6 +506,17 @@ class CredentialsMetaResponse(BaseModel):
         return None
 
 
+class ConnectedResponse(CredentialsMetaResponse):
+    """Returned when connecting an account is done."""
+
+    made_new: bool = Field(
+        default=False,
+        description="True only when this created a new connection, rather than renewing "
+        "or replacing one the person had. False when that isn't known; left out, it "
+        "means false.",
+    )
+
+
 def _is_mcp_credential(cred: Credentials) -> TypeGuard[OAuth2Credentials]:
     """Whether this is an MCP credential, across the provider spellings in use."""
     return isinstance(cred, OAuth2Credentials) and cred.provider in (
@@ -548,11 +559,15 @@ def to_meta_response(cred: Credentials) -> CredentialsMetaResponse:
     )
 
 
+def to_connected_response(cred: Credentials, *, made_new: bool) -> ConnectedResponse:
+    return ConnectedResponse(**to_meta_response(cred).model_dump(), made_new=made_new)
+
+
 async def _complete_codex_login(
     user_id: str,
     login_id: str,
     oauth_state: OAuthState,
-) -> CredentialsMetaResponse:
+) -> ConnectedResponse:
     expected_login_id = oauth_state.state_metadata.get(CODEX_LOGIN_STATE_KEY)
     if not isinstance(expected_login_id, str) or not secrets.compare_digest(
         login_id.encode(), expected_login_id.encode()
@@ -574,7 +589,8 @@ async def _complete_codex_login(
             detail="ChatGPT sign-in failed. Try again.",
         ) from None
 
-    return to_meta_response(credentials)
+    # It was saved as the sign-in ended, which doesn't say what it replaced.
+    return to_connected_response(credentials, made_new=False)
 
 
 @router.post(
@@ -590,7 +606,7 @@ async def callback(
     state_token: Annotated[str, Body(title="Anti-CSRF nonce")],
     user_id: Annotated[str, Security(credential_user_id)],
     request: Request,
-) -> CredentialsMetaResponse:
+) -> ConnectedResponse:
     logger.debug(f"Received OAuth callback for provider: {provider}")
 
     # Codex completes a ChatGPT device login here rather than a code exchange,
@@ -633,6 +649,7 @@ async def callback(
             }
 
         failure_class = "credential_merge"
+        signed_in_id = credentials.id
         # TODO: Allow specifying `title` to set on `credentials`
         async with oauth_credential_scope(user_id, valid_state):
             credentials = await _merge_or_create_credential(
@@ -663,7 +680,7 @@ async def callback(
         trigger="connect",
     )
 
-    return to_meta_response(credentials)
+    return to_connected_response(credentials, made_new=credentials.id == signed_in_id)
 
 
 def _bind_oauth_server(
@@ -859,7 +876,7 @@ class DeviceAuthPollResponse(BaseModel):
     # Literal, not `str`: this is what reaches the generated OpenAPI schema and
     # the frontend types, and the poll loop branches on exactly these values.
     status: Literal["pending", "slow_down", "approved", "denied", "expired"]
-    credentials: CredentialsMetaResponse | None = None
+    credentials: ConnectedResponse | None = None
 
 
 async def _throttle_upstream(
@@ -1142,11 +1159,15 @@ async def device_auth_poll(
             # would 400.
             return DeviceAuthPollResponse(status="approved")
         return DeviceAuthPollResponse(
-            status="approved", credentials=to_meta_response(stored)
+            status="approved",
+            # Found by the id of the one that was to be renewed, so never a new one. If
+            # the first request was allowed less, it saved a new one beside this.
+            credentials=to_connected_response(stored, made_new=False),
         )
 
     if result.status == "approved" and result.credentials:
         credentials = result.credentials
+        signed_in_id = credentials.id
 
         if len(credentials.scopes) == 1 and " " in credentials.scopes[0]:
             credentials.scopes = credentials.scopes[0].split(" ")
@@ -1198,7 +1219,9 @@ async def device_auth_poll(
         )
         return DeviceAuthPollResponse(
             status="approved",
-            credentials=to_meta_response(credentials),
+            credentials=to_connected_response(
+                credentials, made_new=credentials.id == signed_in_id
+            ),
         )
 
     # denied / expired
@@ -1412,7 +1435,7 @@ async def create_credentials(
         ProviderName, Path(title="The provider to create credentials for")
     ],
     credentials: Credentials,
-) -> CredentialsMetaResponse:
+) -> ConnectedResponse:
     check_new_credentials(provider, credentials)
     # The server makes the id, as for a team's connection.
     credentials = credentials.model_copy(update={"id": str(uuid4())})
@@ -1433,7 +1456,7 @@ async def create_credentials(
         method="manual",
     )
     resume_after_reconnect_in_background(user_id, provider.value)
-    return to_meta_response(credentials)
+    return to_connected_response(credentials, made_new=True)
 
 
 def check_new_credentials(provider: ProviderName, credentials: Credentials) -> None:
@@ -2373,6 +2396,9 @@ async def _merge_or_create_credential(
     401/403s on the missing scopes ("Otto keeps picking the old
     creds" symptom).  On a narrowing re-auth we keep the existing
     credential intact and persist the new one alongside it instead.
+
+    The id says which it was, and callers rely on it: that of *credentials* for a new
+    one, and the existing one's for an upgrade.
     """
     if credential_id:
         existing = await creds_manager.store.get_creds_by_id(user_id, credential_id)

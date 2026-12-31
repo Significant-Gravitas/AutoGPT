@@ -3,10 +3,9 @@ export function getExpertsHref(teamID?: string) {
   return teamID ? `/experts?team=${encodeURIComponent(teamID)}` : "/experts";
 }
 
-/** Where a team's experts are: its page, which has no tab of its own for them
- *  yet. */
+/** Where a team's experts are: the tab for them on its page. */
 export function getTeamExpertsHref(teamID: string) {
-  return `/teams/${teamID}`;
+  return `/teams/${teamID}?tab=experts`;
 }
 
 /** The page of one of a team's experts. */

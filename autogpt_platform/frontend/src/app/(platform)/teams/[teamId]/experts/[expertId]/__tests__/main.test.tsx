@@ -215,7 +215,7 @@ describe("A team's expert's page", () => {
       await screen.findByRole("heading", { level: 1, name: "Maria" }),
     ).toBeDefined();
     const team = screen.getByRole("link", { name: "Design's expert" });
-    expect(team.getAttribute("href")).toBe("/teams/design");
+    expect(team.getAttribute("href")).toBe("/teams/design?tab=experts");
     expect(screen.getByText("· 5 members")).toBeDefined();
     expect(tabTitle()).toBe("Experts · Acme – AutoGPT Platform");
     expect(screen.getByLabelText("Private team")).toBeDefined();
@@ -447,7 +447,7 @@ describe("A team's expert's page", () => {
 
   it.each([
     ["Experts", "team_admin" as const, "/experts"],
-    ["the team, from outside it", "view" as const, "/teams/design"],
+    ["the team, from outside it", "view" as const, "/teams/design?tab=experts"],
   ])("goes back to %s after firing", async (_, access, href) => {
     permissions = { ...MANAGER, access, can_manage: access !== "view" };
     let reads = 0;
@@ -892,6 +892,24 @@ describe("A team's expert's page", () => {
         "/teams/design/experts/maria?tab=workflows",
       ),
     );
+  });
+
+  it("tries again when the team couldn't be read, before it isn't found", async () => {
+    status = 404;
+    let isTeamRead = false;
+    server.use(
+      http.get(TEAM_URL, () =>
+        isTeamRead
+          ? undefined
+          : HttpResponse.json({ detail: "Down" }, { status: 500 }),
+      ),
+    );
+    renderPage();
+    const retry = await screen.findByRole("button", { name: "Try Again" });
+    expect(screen.queryByText("Not found")).toBeNull();
+    isTeamRead = true;
+    await userEvent.click(retry);
+    expect(await screen.findByText("Not found")).toBeDefined();
   });
 
   it("isn't found when the team is hidden, though the expert only failed", async () => {
