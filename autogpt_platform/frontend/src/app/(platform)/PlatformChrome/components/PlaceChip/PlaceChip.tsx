@@ -65,6 +65,7 @@ function Chip({ pathname }: { pathname: string }) {
           type="button"
           aria-haspopup="dialog"
           aria-expanded={isOpen}
+          aria-label={news ? `${placeName}. ${news}` : undefined}
           data-testid="place-chip"
           onClick={() => setIsOpen(true)}
           className="pointer-events-auto relative inline-flex h-9 max-w-[min(15rem,calc(100vw-9rem))] min-w-0 items-center gap-1.5 rounded-pill border border-border-base bg-surface pr-2.5 pl-1.5 shadow-md transition-colors outline-none hover:bg-surface-muted focus-visible:ring-1 focus-visible:ring-focus"
@@ -103,10 +104,7 @@ function Chip({ pathname }: { pathname: string }) {
             aria-hidden
           />
           {news ? (
-            <>
-              <span className="sr-only">{news}</span>
-              <WaitingDot className="-top-0.5 -right-0.5 ring-canvas" />
-            </>
+            <WaitingDot className="-top-0.5 -right-0.5 ring-canvas" />
           ) : null}
         </button>
       ) : null}

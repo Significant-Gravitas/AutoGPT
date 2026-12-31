@@ -276,7 +276,7 @@ test("an owner sees their organization first, then where else they can go, then 
     within(card())
       .getByRole("link", { name: "Invite people" })
       .getAttribute("href"),
-  ).toBe("/settings/organization?tab=invitations");
+  ).toBe("/settings/organization?tab=members&invite=1");
 
   await screen.findByTestId("start-organization-row");
   expect(rows()).toEqual([
@@ -968,8 +968,8 @@ test("on a phone the dot comes with the invitation's row, once the places have l
 
   act(() => inPlaces(OWN, [OWN]));
 
-  expect(screen.getByTestId("invitation-row")).toBeDefined();
-  expect(screen.getByRole("button", dot)).toBeDefined();
+  expect(await screen.findByTestId("invitation-row")).toBeDefined();
+  expect(await screen.findByRole("button", dot)).toBeDefined();
 });
 
 test("on a phone in an open chat, which has no chip, the menu has the invitation and its dot", async () => {
@@ -985,14 +985,17 @@ test("on a phone in an open chat, which has no chip, the menu has the invitation
 });
 
 test("invitations that couldn't be read leave the button and the menu as they are", async () => {
+  let asked = 0;
   server.use(
-    http.get("*/api/invitations/pending", () =>
-      HttpResponse.json({ detail: "error" }, { status: 500 }),
-    ),
+    http.get("*/api/invitations/pending", () => {
+      asked += 1;
+      return HttpResponse.json({ detail: "error" }, { status: 500 });
+    }),
   );
   inPlaces(ACME, [OWN, ACME]);
   await openMenu();
 
+  await waitFor(() => expect(asked).toBeGreaterThan(0));
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   expect(screen.queryByTestId("invitation-row")).toBeNull();
   expect(
