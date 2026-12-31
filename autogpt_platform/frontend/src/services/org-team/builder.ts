@@ -1,3 +1,5 @@
+import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
+
 const PERSONAL_ORGANIZATION = "__personal__";
 const ORGANIZATION_HOME = "__org_home__";
 
@@ -30,9 +32,42 @@ export function getBuilderHref({
   }
   if (executionId) params.set("flowExecutionID", executionId);
   if (view) params.set("view", view);
-  params.set("organizationId", organizationId ?? PERSONAL_ORGANIZATION);
-  params.set("teamId", teamId ?? ORGANIZATION_HOME);
+  const scope = encodeBuilderTenantScope({ organizationId, teamId });
+  params.set("organizationId", scope.organizationId);
+  params.set("teamId", scope.teamId);
   return `/build?${params.toString()}`;
+}
+
+/** The builder's address for a place, which `decodeBuilderTenantScope` reads. */
+function encodeBuilderTenantScope({
+  organizationId,
+  teamId,
+}: BuilderTenantScope) {
+  return {
+    organizationId: organizationId ?? PERSONAL_ORGANIZATION,
+    teamId: teamId ?? ORGANIZATION_HOME,
+  };
+}
+
+/** What the builder's address says once a new workflow is made. Its place too:
+ *  the builder may have opened elsewhere, and the server finds a workflow's
+ *  chat only in the exact place the workflow is in. */
+export function getNewWorkflowParams({
+  id,
+  version,
+  organization_id,
+  team_id,
+}: Pick<GraphModel, "id" | "version" | "organization_id" | "team_id">) {
+  return {
+    flowID: id,
+    flowVersion: version,
+    ...(organization_id
+      ? encodeBuilderTenantScope({
+          organizationId: organization_id,
+          teamId: team_id ?? null,
+        })
+      : {}),
+  };
 }
 
 export function decodeBuilderTenantScope(
