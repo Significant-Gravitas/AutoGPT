@@ -1,3 +1,4 @@
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Toaster } from "@/components/molecules/Toast/toaster";
@@ -172,6 +173,7 @@ export class ShareServer {
   requests: string[] = [];
 
   listen() {
+    servePlan("active");
     server.use(
       http.all(`${API}/*`, ({ request }) => {
         if (/\/(orgs|graphs)\//.test(request.url))

@@ -43,7 +43,10 @@ export function ShareAgentDialog({
       isTeamOrgActive(state) &&
       state.activeOrgID === (agent.organization_id ?? state.activeOrgID),
   );
-  const { offReason } = useOrgWork(agent.organization_id ?? undefined);
+  // Null asks nothing.
+  const { offReason } = useOrgWork(
+    isEnabled && isOpen ? (agent.organization_id ?? undefined) : null,
+  );
   const { duplicate, isDuplicating } = useDuplicateWorkflow({
     agent,
     asksForTeam: canDuplicate,
