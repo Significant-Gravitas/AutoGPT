@@ -1,98 +1,90 @@
 "use client";
 
-import {
-  useGetAdminListWaitingCustomerSetups,
-  usePostAdminSetUpACustomer,
-} from "@/app/api/__generated__/endpoints/admin/admin";
+import { usePostAdminSetUpACustomer } from "@/app/api/__generated__/endpoints/admin/admin";
 import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
-import type { OrganizationOption } from "@/app/api/__generated__/models/organizationOption";
+import type { CustomerSetupResult } from "@/app/api/__generated__/models/customerSetupResult";
 import type { SetupChoice } from "@/app/api/__generated__/models/setupChoice";
 import { okData } from "@/app/api/helpers";
-import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
-import { getErrorMessage, PAGE_SIZE, pageCount } from "../../helpers";
+import { useState } from "react";
+import { describeFailure } from "../../failures";
+import { useSending } from "../../useSending";
 import {
   describeResult,
   EMPTY_FORM,
   refreshSetups,
   type SetupForm,
-  toChosen,
-  toNew,
   toSetupTerms,
 } from "./helpers";
+import { useStaffToast } from "../../useStaffToast";
 
-export function useCustomerSetups() {
-  const { toast } = useToast();
+export function useCustomerSetups(
+  onSaved: (result: CustomerSetupResult) => void,
+) {
+  const { toast } = useStaffToast();
   const queryClient = useQueryClient();
+  const { isSending, send } = useSending();
+  const { mutateAsync } = usePostAdminSetUpACustomer();
   const [email, setEmail] = useState("");
   const [form, setForm] = useState(EMPTY_FORM);
   const [error, setError] = useState<string | null>(null);
   const [choice, setChoice] = useState<SetupChoice | null>(null);
-  // Counts the edits, so an answer to an older form doesn't change this one.
-  const edits = useRef(0);
-  const [page, setPage] = useState(1);
-  const setupsQuery = useGetAdminListWaitingCustomerSetups(
-    { page, page_size: PAGE_SIZE },
-    { query: { select: okData } },
-  );
-  const total = setupsQuery.data?.total ?? 0;
-  const pages = pageCount(total, PAGE_SIZE);
-  // The last setup of the last page was canceled or applied.
-  if (setupsQuery.data && page > pages) setPage(pages);
-  const saveMutation = usePostAdminSetUpACustomer();
+  // Kept beside the form, so that staff aren't asked again what they answered.
+  const [answers, setAnswers] = useState<Partial<ChangedCustomerSetup>>({});
   const terms = toSetupTerms(form);
   const address = email.trim();
 
   function changeEmail(value: string) {
-    edits.current += 1;
     setEmail(value);
-    setForm((current) => ({ ...current, confirmedAccountID: null }));
+    setAnswers({});
     setChoice(null);
     setError(null);
   }
 
   function update(patch: Partial<SetupForm>) {
-    edits.current += 1;
     setForm((current) => ({ ...current, ...patch }));
+    // Whose account it is stays true; where the plan goes may not.
+    setAnswers(({ confirmed_account_id }) =>
+      confirmed_account_id ? { confirmed_account_id } : {},
+    );
     setChoice(null);
     setError(null);
   }
 
-  async function save(chosen: Partial<ChangedCustomerSetup> = {}) {
+  function save(patch: Partial<ChangedCustomerSetup> = {}) {
     if (!terms || !address) return;
-    const saved = edits.current;
-    setError(null);
-    try {
-      const result = okData(
-        await saveMutation.mutateAsync({
-          data: { ...terms, ...chosen, email: address },
-        }),
-      );
-      if (result?.choice) {
-        if (saved === edits.current) setChoice(result.choice);
-        return;
-      }
-      setChoice(null);
-      if (result) {
+    const next = { ...answers, ...patch };
+    setAnswers(next);
+    void send(async () => {
+      setError(null);
+      try {
+        const result = okData(
+          await mutateAsync({ data: { ...terms, ...next, email: address } }),
+        );
+        if (!result) throw new Error("The setup's answer has no result");
+        if (result.choice) {
+          setChoice(result.choice);
+          return;
+        }
         toast({
           ...describeResult(result, {
             email: address,
             hasCredits: !!terms.credits,
-            hasNewerEdits: saved !== edits.current,
           }),
           variant: "success",
         });
+        onSaved(result);
+      } catch (saveError) {
+        setError(
+          describeFailure(
+            saveError,
+            "No answer came, so it isn't known whether this was saved. Look for it in the list before you try again.",
+          ),
+        );
+      } finally {
+        refreshSetups(queryClient);
       }
-    } catch (saveError) {
-      if (saved === edits.current) setError(getErrorMessage(saveError));
-      return;
-    } finally {
-      refreshSetups(queryClient);
-    }
-    if (saved !== edits.current) return;
-    setEmail("");
-    setForm(EMPTY_FORM);
+    });
   }
 
   return {
@@ -101,24 +93,10 @@ export function useCustomerSetups() {
     form,
     update,
     error,
-    canSave: terms !== null && !!address,
-    isSaving: saveMutation.isPending,
+    canSave: terms !== null && !!address && choice === null,
+    isSaving: isSending,
     save: () => save(),
     choice,
-    // Kept in the form, so the admin isn't asked again for the same email.
-    confirmAccount: (accountID: string) => {
-      setForm((current) => ({ ...current, confirmedAccountID: accountID }));
-      void save({ confirmed_account_id: accountID });
-    },
-    saveFor: (organization: OrganizationOption) =>
-      void save(toChosen(organization)),
-    saveAnother: (name: string) => void save(toNew(name)),
-    setups: setupsQuery.data?.setups ?? [],
-    page,
-    pages,
-    setPage,
-    isLoading: setupsQuery.isLoading,
-    isError: setupsQuery.isError,
-    retry: () => void setupsQuery.refetch(),
+    answer: save,
   };
 }

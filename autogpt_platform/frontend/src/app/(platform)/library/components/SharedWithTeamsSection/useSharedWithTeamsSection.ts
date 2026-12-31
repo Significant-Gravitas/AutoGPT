@@ -4,11 +4,11 @@ import { useState } from "react";
 
 import { useGetV2ListGrantsSharedWithMyTeams } from "@/app/api/__generated__/endpoints/grants/grants";
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
-import { isTeamOrg } from "../ShareAgentDialog/helpers";
+import { useForgetWhenRefused } from "../../hooks/useForgetWhenRefused";
+import { activeOrganizationName, isTeamOrg } from "../ShareAgentDialog/helpers";
 
 const SHOWN_AT_FIRST = 6;
 
@@ -16,6 +16,7 @@ export function useSharedWithTeamsSection() {
   const orgId = useOrgTeamStore((s) => s.activeOrgID);
   const allTeams = useOrgTeamStore((s) => s.teams);
   const inTeamOrg = useOrgTeamStore(isTeamOrg);
+  const organizationName = useOrgTeamStore(activeOrganizationName);
   const isEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const [isExpanded, setIsExpanded] = useState(false);
   const teams = allTeams.filter((team) => team.orgId === orgId);
@@ -27,13 +28,12 @@ export function useSharedWithTeamsSection() {
       select: (res) => res.data as ReceivedGrantResponse[],
     },
   });
-  const error: unknown = query.error;
-  // Refused, as after leaving the organization: asking again changes nothing.
-  const isRefused = error instanceof ApiError && error.status === 403;
-  const grants = isShown ? (query.data ?? []) : [];
+  const isRefused = useForgetWhenRefused(query);
+  const grants = isShown && !isRefused ? (query.data ?? []) : [];
 
   return {
     orgId,
+    organizationName,
     grants,
     shownGrants: isExpanded ? grants : grants.slice(0, SHOWN_AT_FIRST),
     teamOf: (grant: ReceivedGrantResponse) =>
