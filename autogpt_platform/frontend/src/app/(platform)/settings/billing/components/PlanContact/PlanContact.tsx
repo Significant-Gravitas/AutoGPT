@@ -4,7 +4,6 @@ import { Mail01Icon } from "@hugeicons/core-free-icons";
 
 import { Button } from "@/components/atoms/Button/Button";
 
-import { hasStopped } from "@/services/org-team/plan-status";
 import { AskOwner } from "./AskOwner";
 import { EmailAutoGPTDialog } from "./components/EmailAutoGPTDialog";
 import { emailButton, needsAttention } from "./email-button";
@@ -30,12 +29,14 @@ export function PlanContact({ isPlanCardShown }: Props) {
   } = usePlanContact();
 
   if (!plan || plan.state === "not_required") return null;
-  if (!plan.can_renew) return hasStopped(plan) ? null : <AskOwner />;
+  if (!plan.can_renew) return <AskOwner />;
   if (!isEmailReady) return null;
 
   const { label, need: usualNeed } = emailButton(plan);
   const { credits } = writer;
-  const isOutOfCredits = credits !== null && credits.balanceCents <= 0;
+  // An empty balance decides only for the button that says nothing of its own.
+  const isOutOfCredits =
+    !needsAttention(plan) && credits !== null && credits.balanceCents <= 0;
   return (
     <>
       {needsAttention(plan) && isPlanCardShown ? null : (
@@ -43,7 +44,6 @@ export function PlanContact({ isPlanCardShown }: Props) {
           variant="secondary"
           size="small"
           leadingIcon={Mail01Icon}
-          className="shrink-0"
           onClick={() => openEmail(isOutOfCredits ? "credits" : usualNeed)}
         >
           {label}

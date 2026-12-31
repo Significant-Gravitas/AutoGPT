@@ -81,7 +81,7 @@ export function DetailView({
           size="icon"
           onClick={onBack}
           aria-label="Back to services"
-          className="size-9"
+          className="size-9 shrink-0"
           withTooltip={false}
         >
           <Icon icon={ArrowLeft02Icon} size={18} />

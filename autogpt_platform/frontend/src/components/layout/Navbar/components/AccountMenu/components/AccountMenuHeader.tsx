@@ -1,18 +1,6 @@
-"use client";
-
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/molecules/Popover/Popover";
-import * as React from "react";
-import { AccountMenuOrgList } from "./AccountMenuOrgList";
+import { Text } from "@/components/atoms/Text/Text";
 import { InitialAvatar } from "./InitialAvatar";
-import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
-import { Icon } from "@/components/atoms/Icon/Icon";
-import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
-import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
 interface Props {
   userName?: string;
@@ -20,6 +8,8 @@ interface Props {
   userEmail?: string;
   avatarSrc?: string;
   isLoading?: boolean;
+  /** Says that this is where the person is, when nothing else on a phone does. */
+  isInOwnPlace: boolean;
 }
 
 export function AccountMenuHeader({
@@ -28,15 +18,10 @@ export function AccountMenuHeader({
   userEmail,
   avatarSrc,
   isLoading = false,
+  isInOwnPlace,
 }: Props) {
-  const popupId = React.useId();
-  const [isOpen, setIsOpen] = React.useState(false);
-  // A phone has no room beside the menu, and a popover keeps to its side even
-  // when that is off the screen, so there it opens over the menu instead.
-  const isPhone = useBreakpoint() === "base";
-  const collaborationEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
-  const profile = (
-    <>
+  return (
+    <div className="flex w-full items-center gap-3 px-3 py-3 text-left">
       <InitialAvatar
         src={avatarSrc}
         name={userName}
@@ -51,8 +36,21 @@ export function AccountMenuHeader({
           </>
         ) : (
           <>
-            <span className="truncate text-body leading-tight font-semibold text-foreground-strong">
-              {userName}
+            <span className="flex items-baseline gap-2">
+              <span className="min-w-0 flex-1 truncate text-body leading-tight font-semibold text-foreground-strong">
+                {userName}
+              </span>
+              {isInOwnPlace ? (
+                <Text
+                  as="span"
+                  variant="small"
+                  leading="tight"
+                  tone="subtle"
+                  className="shrink-0"
+                >
+                  Personal
+                </Text>
+              ) : null}
             </span>
             <span
               data-testid="account-menu-user-email"
@@ -63,49 +61,6 @@ export function AccountMenuHeader({
           </>
         )}
       </div>
-    </>
-  );
-
-  if (!collaborationEnabled) {
-    return (
-      <div className="flex w-full items-center gap-3 px-3 py-3 text-left">
-        {profile}
-      </div>
-    );
-  }
-
-  return (
-    <Popover open={isOpen} onOpenChange={setIsOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          className="group flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition-colors outline-none hover:bg-surface-hover focus-visible:bg-surface-hover data-[state=open]:bg-surface-hover"
-          aria-controls={popupId}
-          aria-haspopup="true"
-          data-testid="account-menu-org-trigger"
-        >
-          {profile}
-          <Icon
-            icon={ArrowRight01Icon}
-            tone="body"
-            className="shrink-0"
-            size={16}
-            aria-hidden="true"
-          />
-        </button>
-      </PopoverTrigger>
-
-      <PopoverContent
-        id={popupId}
-        side={isPhone ? "bottom" : "right"}
-        align="start"
-        sideOffset={isPhone ? 4 : 12}
-        variant="menu"
-        className="max-h-[var(--radix-popover-content-available-height)] w-64 overflow-y-auto"
-        data-testid="account-menu-org-popover"
-      >
-        <AccountMenuOrgList onSelect={() => setIsOpen(false)} />
-      </PopoverContent>
-    </Popover>
+    </div>
   );
 }

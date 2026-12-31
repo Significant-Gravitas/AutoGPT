@@ -50,6 +50,13 @@ describe("robots", () => {
     }
   });
 
+  test("keeps the experts' pictures crawlable, and their page not", () => {
+    expect(isCrawlable("/experts/expert-1")).toBe(false);
+    expect(isCrawlable("/experts/transparent/otto.webp")).toBe(true);
+    expect(isCrawlable("/experts/covers/otto-cover-3.png")).toBe(true);
+    expect(isCrawlable("/experts/otto.svg")).toBe(true);
+  });
+
   test("leaves the marketplace crawlable", () => {
     const disallow = getRules().disallow;
     const list = Array.isArray(disallow) ? disallow : [disallow];

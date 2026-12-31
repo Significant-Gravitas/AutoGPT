@@ -1,9 +1,9 @@
 import { useState } from "react";
 
 import { useOrgTeams } from "../../../../useOrgTeams";
-import type { useSpendDays } from "../../../../useSpendDays";
+import { useSpendDays } from "../../../../useSpendDays";
 import { useSpendOfDays } from "../../../../useSpendOfDays";
-import { managedTeams, teamKey, wholeTeams } from "./spend-scope";
+import { managedTeamNames, teamKey, wholeTeams } from "./spend-scope";
 import { spendLine } from "./spend-words";
 
 export interface OpenedRow {
@@ -11,12 +11,8 @@ export interface OpenedRow {
   person: string | null;
 }
 
-interface Args {
-  orgName: string;
-  spendDays: ReturnType<typeof useSpendDays>;
-}
-
-export function useSpendCard({ orgName, spendDays }: Args) {
+export function useSpendCard(orgName: string) {
+  const spendDays = useSpendDays(orgName);
   const { teams: orgTeams, describeTeam } = useOrgTeams();
   const usage = useSpendOfDays({ spendDays, rowsOf: wholeTeams });
   // Kept while the panel closes, so its words stay on the way out.
@@ -36,7 +32,7 @@ export function useSpendCard({ orgName, spendDays }: Args) {
     teams,
     cents,
     describeTeam,
-    managedNames: managedTeams(orgTeams, teams).map(({ name }) => name),
+    managedNames: managedTeamNames(orgTeams, teams),
     seesEveryTeam: usage.spend ? usage.spend.view !== "teams" : null,
     line:
       usage.isLoading || usage.cents === null

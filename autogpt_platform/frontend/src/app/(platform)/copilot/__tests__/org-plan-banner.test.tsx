@@ -13,10 +13,7 @@ import { CopilotPage } from "../CopilotPage";
 // The plan banner above a chat tells of the chat's own organization, as its
 // composer does, whichever organization is open in the app.
 
-const chat = vi.hoisted(() => ({
-  organizationId: "",
-  sessionId: "chat-1" as string | null,
-}));
+const chat = vi.hoisted(() => ({ organizationId: "" }));
 
 // The chat itself is stubbed: the page only needs its organization.
 vi.mock("../components/ChatContainer/ChatContainer", () => ({
@@ -45,7 +42,7 @@ vi.mock("@/components/molecules/Sidebar/Sidebar", () => ({
 }));
 vi.mock("../useCopilotPage", () => ({
   useCopilotPage: () => ({
-    sessionId: chat.sessionId,
+    sessionId: "chat-1",
     sessionOrganizationId: chat.organizationId,
     sessionTeamId: null,
     messages: [],
@@ -87,12 +84,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function openChatIn(
-  organizationId: string,
-  sessionId: string | null = "chat-1",
-) {
+function openChatIn(organizationId: string) {
   chat.organizationId = organizationId;
-  chat.sessionId = sessionId;
   render(
     <>
       <CopilotPage />
@@ -121,28 +114,5 @@ describe("the plan banner above a chat", () => {
     );
     expect(await screen.findByTestId("chat-container")).toBeDefined();
     expect(screen.queryByTestId("org-plan-banner")).toBeNull();
-  });
-});
-
-describe("the plan banner on Home", () => {
-  test.each(["ending", "ended"] as const)(
-    "is not there for a plan that is %s, which Home tells of itself",
-    async (state) => {
-      workInAcme(planStatus({ state, can_renew: true }));
-      openChatIn(ACME.id, null);
-
-      await waitFor(() =>
-        expect(screen.getByTestId("plan-state").textContent).toBe(state),
-      );
-      expect(await screen.findByTestId("chat-container")).toBeDefined();
-      expect(screen.queryByTestId("org-plan-banner")).toBeNull();
-    },
-  );
-
-  test("is there during the grace days", async () => {
-    workInAcme(planStatus({ state: "grace", can_renew: true }));
-    openChatIn(ACME.id, null);
-
-    expect(await screen.findByTestId("org-plan-banner")).toBeDefined();
   });
 });

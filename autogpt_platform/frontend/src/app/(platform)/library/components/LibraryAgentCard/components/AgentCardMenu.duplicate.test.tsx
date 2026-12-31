@@ -4,6 +4,7 @@ import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -111,6 +112,19 @@ it("copies no company-wide workflow while the teams can't be loaded", async () =
   const item = await openMenu({ ...WORKFLOW, team_id: null });
 
   expect(item.getAttribute("aria-disabled")).toBe("true");
+  expect(screen.getByText("We couldn't load your teams.")).toBeDefined();
+
+  fireEvent.click(screen.getByRole("menuitem", { name: /Try again$/ }));
+  expect(useOrgTeamStore.getState().teamRetries).toBe(1);
+  // It stays open, for what comes of it.
+  expect(screen.getByRole("menuitem", { name: "Duplicate workflow" })).toBe(
+    item,
+  );
+  act(() =>
+    useOrgTeamStore.setState({ teams: [team("team-general", "General")] }),
+  );
+  expect(item.getAttribute("aria-disabled")).toBeNull();
+  expect(screen.queryByText("We couldn't load your teams.")).toBeNull();
 });
 
 it("names no team for a copy in the person's own organization", async () => {

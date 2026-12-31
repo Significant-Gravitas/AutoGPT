@@ -6,7 +6,10 @@ import { usePlanWriter } from "./usePlanWriter";
 export function usePlanContact() {
   const { plan, orgName } = useOrgPlan();
   const { need, seatCount, openEmail, closeEmail } = useEmailAddress();
-  const { isReady, ...writer } = usePlanWriter({ isWriting: need !== null });
+  const { isReady, ...writer } = usePlanWriter({
+    plan,
+    isWriting: need !== null,
+  });
 
   return {
     plan,

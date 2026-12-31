@@ -19,20 +19,18 @@ export function ErrorMessage({
       <Text variant={textSize} data-slot="error-card-context" tone="body">
         We had the following error when retrieving {context ?? "your data"}:
       </Text>
-      {errorMessage ? (
-        <div
-          data-slot="error-card-detail"
-          className="rounded-lg border border-separator bg-surface-muted p-3"
+      <div
+        data-slot="error-card-detail"
+        className="rounded-lg border border-separator bg-surface-muted p-3"
+      >
+        <Text
+          variant={textSize}
+          data-slot="error-card-detail-text"
+          tone="error-strong"
         >
-          <Text
-            variant={textSize}
-            data-slot="error-card-detail-text"
-            tone="error-strong"
-          >
-            {errorMessage}
-          </Text>
-        </div>
-      ) : null}
+          {errorMessage}
+        </Text>
+      </div>
       {hint && (
         <div data-slot="error-card-hint" className="!mt-4">
           <Text variant={textSize} data-slot="error-card-hint-text" tone="body">

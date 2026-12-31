@@ -1,3 +1,4 @@
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
   getHireExpertMockHandler,
   getListExpertsMockHandler,
@@ -19,7 +20,7 @@ import {
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { ExpertPage as MarketplaceExpertPage } from "../[expertId]/components/ExpertPage";
 
 const { capture } = vi.hoisted(() => ({ capture: vi.fn() }));
@@ -202,6 +203,26 @@ describe("Marketplace expert page", () => {
       // The first chat opens in the organization the expert was hired into.
       `/copilot?expertId=${hiredMaria.id}&organizationId=org-1&teamId=__org_home__&kickoff=1`,
     );
+  });
+
+  test("says what hiring means without calling experts a team, inside a company", async () => {
+    server.use(
+      getListExpertTemplatesMockHandler([mariaTemplate]),
+      getListExpertsMockHandler([]),
+    );
+    openCompany();
+    onTestFinished(leaveCompany);
+
+    renderPage();
+
+    expect(await screen.findByText("Starts right away")).toBeDefined();
+    expect(
+      screen.getByText(/a week, a limit you can change after hiring\.$/),
+    ).toBeDefined();
+    expect(
+      screen.getByText("Installed and ready to run the moment you hire Maria."),
+    ).toBeDefined();
+    expect(screen.queryByText(/joins your team/i)).toBeNull();
   });
 
   test("emits the profile-opened and hire-started funnel events", async () => {
