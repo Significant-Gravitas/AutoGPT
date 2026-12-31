@@ -18,13 +18,8 @@ interface Props {
 // they create it, onboarding starts over there, covered by the plan.
 export function TeamPlanStart({ plan }: Props) {
   const { user } = useAuth();
-  const {
-    invitations,
-    isCreating,
-    setIsCreating,
-    handleView,
-    handleAnswered,
-  } = useTeamPlanStart();
+  const { invitations, isCreating, setIsCreating, handleView, handleAnswered } =
+    useTeamPlanStart();
 
   return (
     <div className="flex min-h-svh w-full flex-col items-center justify-center bg-canvas px-4 py-6 md:py-16">
