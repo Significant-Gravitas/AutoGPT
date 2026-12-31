@@ -1,6 +1,6 @@
 "use client";
 
-import { UserRemove01Icon } from "@hugeicons/core-free-icons";
+import { CrownIcon, UserRemove01Icon } from "@hugeicons/core-free-icons";
 
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -9,6 +9,7 @@ import { Text } from "@/components/atoms/Text/Text";
 
 import { getRole } from "../../../../../roleAccess";
 import { memberRoleLabel, wordsFor } from "../../../helpers";
+import { ActionRow } from "../../ActionRow";
 import { RoleChoices } from "../../RoleChoices";
 import { OWNER_DESCRIPTION } from "../helpers";
 import { useManagePerson } from "./useManagePerson";
@@ -19,6 +20,7 @@ interface Props {
   isOwner: boolean;
   ownerName: string;
   onRoleSaved: () => void;
+  onHandOver: () => void;
   onRemove: () => void;
 }
 
@@ -30,6 +32,7 @@ export function ManagePerson({
   isOwner,
   ownerName,
   onRoleSaved,
+  onHandOver,
   onRemove,
 }: Props) {
   const { role, chosen, isSaving, setChosen, handleSave } = useManagePerson({
@@ -87,25 +90,35 @@ export function ManagePerson({
           </Button>
         </div>
       ) : isOwner || isPlain ? (
-        <div className="border-t border-separator pt-4">
-          <Button
-            variant="link-quiet"
-            size="inline"
-            tone="error-strong"
-            leadingIcon={UserRemove01Icon}
-            onClick={onRemove}
-          >
-            <Text
-              as="span"
-              variant="body"
-              weight="medium"
-              tone="inherit"
-              className="text-left whitespace-normal"
+        <>
+          {isOwner ? (
+            <ActionRow
+              icon={CrownIcon}
+              title={`Make ${them} the owner`}
+              detail="You become an admin. See what changes first."
+              action={onHandOver}
+            />
+          ) : null}
+          <div className="border-t border-separator pt-4">
+            <Button
+              variant="link-quiet"
+              size="inline"
+              tone="error-strong"
+              leadingIcon={UserRemove01Icon}
+              onClick={onRemove}
             >
-              Remove {them} from {org.name}
-            </Text>
-          </Button>
-        </div>
+              <Text
+                as="span"
+                variant="body"
+                weight="medium"
+                tone="inherit"
+                className="text-left whitespace-normal"
+              >
+                Remove {them} from {org.name}
+              </Text>
+            </Button>
+          </div>
+        </>
       ) : null}
     </>
   );

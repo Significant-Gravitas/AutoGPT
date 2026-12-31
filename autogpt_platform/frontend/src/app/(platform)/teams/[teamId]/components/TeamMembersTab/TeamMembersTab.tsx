@@ -13,7 +13,6 @@ import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
 import { teamInSentence } from "../../../helpers";
 import { countMembers } from "../../helpers";
 import { GeneralMembers } from "./components/GeneralMembers";
-import { LeaveTeamDialog } from "./components/LeaveTeamDialog";
 import { MemberRow } from "./components/MemberRow";
 import { PersonPanel } from "./components/PersonPanel/PersonPanel";
 import { RemovePersonDialog } from "./components/RemovePersonDialog/RemovePersonDialog";
@@ -49,11 +48,6 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
     isLoading,
     isError,
     refetch,
-    canLeave,
-    isLeaveOpen,
-    setIsLeaveOpen,
-    isLeaving,
-    handleLeaveConfirmed,
   } = useTeamMembersTab({ orgID, team });
   const teamName = teamInSentence(team.name);
 
@@ -163,27 +157,9 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
       ))}
       {mayChange ? null : (
         <Text variant="small" tone="muted" className="mx-1">
-          To add someone or change the team, ask {whomToAsk(members)}.
+          To add someone or change the team, ask {whomToAsk(members, orgName)}.
         </Text>
       )}
-      {canLeave ? (
-        <div>
-          <Button
-            variant="secondary"
-            size="small"
-            onClick={() => setIsLeaveOpen(true)}
-          >
-            Leave team
-          </Button>
-        </div>
-      ) : null}
-      <LeaveTeamDialog
-        teamName={team.name}
-        isOpen={isLeaveOpen}
-        isLeaving={isLeaving}
-        onOpenChange={setIsLeaveOpen}
-        onConfirm={handleLeaveConfirmed}
-      />
       {opened ? (
         <PersonPanel
           key={opened.user_id}

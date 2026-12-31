@@ -16,7 +16,11 @@ export function usePlanContact() {
     orgName,
     isEmailReady: isReady,
     writer,
-    need: need === "credits" && !writer.canSeeBalance ? null : need,
+    need:
+      (need === "credits" && !writer.canSeeBalance) ||
+      (need === "delete" && !writer.sender?.is_owner)
+        ? null
+        : need,
     seatCount,
     openEmail,
     closeEmail,

@@ -8,7 +8,7 @@ import { okData } from "@/app/api/helpers";
 import { useStaffToast } from "../../useStaffToast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { describeFailure } from "../../failures";
+import { describeFailure, isRefusal } from "../../failures";
 import { describeOwnedTurnedOn } from "../../helpers";
 import { refreshAccess } from "../../refresh";
 import { useSending } from "../../useSending";
@@ -27,15 +27,29 @@ export function useTurnOn({ initialEmail, onClose }: Args) {
   const check = useAddressCheck([], initialEmail);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // When a try got no answer, so that only a later look says what came of it.
+  const [unansweredAt, setUnansweredAt] = useState(0);
   const user = check.isKnown ? (check.account?.user ?? null) : null;
-  // Turning it on again changes nothing: the server keeps the first reason.
+  // Turning it on again changes nothing: the server keeps the first reason. So
+  // it waits until this is known, and from now, not from an earlier look.
   const statusQuery = useGetAdminGetOrganizationAccess(user?.id ?? "", {
-    query: { select: okData, enabled: user !== null, staleTime: 0 },
+    query: {
+      select: okData,
+      enabled: user !== null,
+      staleTime: 0,
+      retry: 1,
+    },
   });
   const isOnAlready = !!statusQuery.data?.grant;
+  const isStatusKnown =
+    statusQuery.isSuccess &&
+    statusQuery.isFetchedAfterMount &&
+    statusQuery.dataUpdatedAt >= unansweredAt;
+
+  const canTurnOn = isStatusKnown && !isOnAlready && reason.trim() !== "";
 
   function turnOn() {
-    if (!user || !reason.trim()) return;
+    if (!user || !canTurnOn) return;
     void send(async () => {
       setError(null);
       try {
@@ -52,6 +66,7 @@ export function useTurnOn({ initialEmail, onClose }: Args) {
         });
         onClose();
       } catch (turnError) {
+        if (!isRefusal(turnError)) setUnansweredAt(Date.now());
         setError(
           describeFailure(
             turnError,
@@ -74,10 +89,13 @@ export function useTurnOn({ initialEmail, onClose }: Args) {
     },
     user,
     isOnAlready,
+    isStatusFailed: user !== null && statusQuery.isError,
+    loadStatusAgain: () => void statusQuery.refetch(),
     reason,
     setReason,
-    canTurnOn: user !== null && !isOnAlready && reason.trim() !== "",
-    error,
+    canTurnOn,
+    // Known by now to be on: what came of the try is said by that.
+    error: isStatusKnown && isOnAlready ? null : error,
     isSending,
     turnOn,
   };

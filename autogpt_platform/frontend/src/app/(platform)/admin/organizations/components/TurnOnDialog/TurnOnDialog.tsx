@@ -69,6 +69,15 @@ export function TurnOnDialog({ initialEmail, onSetUp, onClose }: Props) {
                 <Text variant="body" tone="secondary" className="break-words">
                   {`Organizations are on for ${user.email} already.`}
                 </Text>
+              ) : on.isStatusFailed ? (
+                <CheckFailed
+                  onRetry={on.loadStatusAgain}
+                  disabled={on.isSending}
+                >
+                  {
+                    "Couldn't load whether organizations are on for them already."
+                  }
+                </CheckFailed>
               ) : (
                 <WhatTheyGet account={check.account} />
               )}
