@@ -144,7 +144,9 @@ setting a plan by hand locks too: one set meanwhile stays, and the setup waits.
   account, also if its address changes or loses its proof later. The proof
   decides who may take a setup, not who keeps it.
 - **Creating it from "Your team plan is ready"** either starts the plan or
-  creates nothing, and says so (`for_team_plan` in `POST /api/orgs`). A creation
+  creates nothing, and says so (`for_team_plan` in `POST /api/orgs`). It starts
+  on the terms the person was shown: `team_plan_version` sends their version back,
+  and a plan that staff changed meanwhile is refused (`team_plan_changed`). A creation
   that rests on an admin's grant asks for the grant again as it is written.
 - **During a rollout, save no setup until every server runs this version.** An
   older one doesn't know the table: it would erase an account without its setup,

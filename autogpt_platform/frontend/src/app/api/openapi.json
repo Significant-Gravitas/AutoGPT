@@ -17625,6 +17625,14 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": {
+            "description": "Nothing was created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamPlanRefusal" }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -31304,6 +31312,14 @@
             "title": "For Team Plan",
             "description": "Create it only together with the team plan AutoGPT set up for the caller (`team_plan_waiting`); refused (409) when that can't start.",
             "default": false
+          },
+          "team_plan_version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Team Plan Version",
+            "description": "The `version` of the `team_plan_terms` the caller was shown. When the plan that would start has other terms by now, nothing is created (409)."
           }
         },
         "type": "object",
@@ -50086,6 +50102,26 @@
         "title": "TeamNotLeft",
         "description": "The body when somebody can't leave a team, or be removed from it, as nobody could\ntake over what others use of theirs there."
       },
+      "TeamPlanRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["team_plan_changed", "team_plan_not_ready"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Null when it isn't about the team plan."
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamPlanRefusal",
+        "description": "Why no organization was created."
+      },
       "TeamRefusal": {
         "properties": {
           "detail": { "type": "string", "title": "Detail" },
@@ -53481,6 +53517,12 @@
             "type": "integer",
             "title": "Credits",
             "description": "Credits the organization starts with, 100 to a dollar."
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Changes with any of these terms, and only with them. Sent back as `team_plan_version` to start the plan as it was shown.",
+            "default": ""
           }
         },
         "type": "object",

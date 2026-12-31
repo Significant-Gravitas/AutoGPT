@@ -1,5 +1,6 @@
 """Pydantic request/response models for organization management."""
 
+import hashlib
 import json
 from datetime import datetime
 from email.utils import getaddresses
@@ -21,6 +22,13 @@ from backend.util.text_limits import (
 
 from .computers import MembersComputers, members_computers
 from .team_model import TeamResponse
+
+TeamPlanRefusalCode = Literal[
+    # Its terms aren't the ones the person was shown.
+    "team_plan_changed",
+    # It can't start with this organization, or none waits any more.
+    "team_plan_not_ready",
+]
 
 
 class CreateOrgRequest(BaseModel):
@@ -45,6 +53,23 @@ class CreateOrgRequest(BaseModel):
             "Create it only together with the team plan AutoGPT set up for the "
             "caller (`team_plan_waiting`); refused (409) when that can't start."
         ),
+    )
+    team_plan_version: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "The `version` of the `team_plan_terms` the caller was shown. When the "
+            "plan that would start has other terms by now, nothing is created (409)."
+        ),
+    )
+
+
+class TeamPlanRefusal(BaseModel):
+    """Why no organization was created."""
+
+    detail: str
+    code: TeamPlanRefusalCode | None = Field(
+        default=None, description="Null when it isn't about the team plan."
     )
 
 
@@ -213,15 +238,23 @@ class WaitingPlanTerms(BaseModel):
     credits: int = Field(
         description="Credits the organization starts with, 100 to a dollar."
     )
+    version: str = Field(
+        default="",
+        description="Changes with any of these terms, and only with them. Sent back "
+        "as `team_plan_version` to start the plan as it was shown.",
+    )
 
     @staticmethod
     def of(setup: OrgCustomerSetup) -> "WaitingPlanTerms":
-        return WaitingPlanTerms(
+        terms = WaitingPlanTerms(
             tier=SubscriptionTier(setup.planTier),
             seats=setup.seats,
             ends_at=setup.endsAt,
             credits=setup.credits or 0,
         )
+        said = terms.model_dump_json(exclude={"version"})
+        version = hashlib.sha256(said.encode()).hexdigest()[:16]
+        return terms.model_copy(update={"version": version})
 
 
 class DefaultOrgResponse(OrgResponse):

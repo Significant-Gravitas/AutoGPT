@@ -48,7 +48,7 @@ from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundE
 
 from . import general_team, team_use
 from .computers import OrgComputers, members_computers, with_members_computers
-from .customer_setup_creation import fill_new_org
+from .customer_setup_creation import TeamPlanConflictError, fill_new_org
 from .memory_model import SharedMemoryOrgAccess, SharedMemoryTeamAccess
 from .model import (
     OrgAliasResponse,
@@ -545,11 +545,12 @@ async def create_org(
     *,
     needs_grant: bool = False,
     for_team_plan: bool = False,
+    team_plan_version: str | None = None,
 ) -> OrgResponse:
     """Create a team organization and make the user the owner. With
     *needs_grant*, only an admin's grant lets them, and it still has to. With
-    *for_team_plan*, only together with the plan an admin set up for them. A
-    *description*, an empty one too, is kept rather than the text AutoGPT's staff
+    *for_team_plan*, only together with the plan an admin set up for them, and with
+    *team_plan_version* only if that has the terms they were shown. A *description*, an empty one too, is kept rather than the text AutoGPT's staff
     wrote with that plan.
 
     The organizations journey makes its team organizations with the same rows
@@ -559,7 +560,8 @@ async def create_org(
     Raises:
         ValueError: If the slug is already taken by another org or alias.
         NotAuthorizedError: The grant was taken back since it was asked for.
-        ConflictError: The plan can't start with this organization any more.
+        TeamPlanConflictError: The plan can't start with this organization any more,
+            or has other terms.
     """
     existing_org = await prisma.organization.find_unique(where={"slug": slug})
     if existing_org:
@@ -583,10 +585,14 @@ async def create_org(
         # and invitees, whoever owns it later.
         await enable_for_owner_grant(tx, org.id, user_id)
         has_team_plan = await fill_new_org(
-            tx, org.id, user_id, keeps_its_text=description is not None
+            tx,
+            org.id,
+            user_id,
+            keeps_its_text=description is not None,
+            shown_version=team_plan_version,
         )
         if for_team_plan and not has_team_plan:
-            raise ConflictError(TEAM_PLAN_NOT_READY)
+            raise TeamPlanConflictError(TEAM_PLAN_NOT_READY, "team_plan_not_ready")
         if has_team_plan:
             # With the text that came with the plan, if any.
             org = await tx.organization.find_unique_or_raise(where={"id": org.id})
