@@ -175,8 +175,8 @@ describe("The members list", () => {
       ),
     ).toBeDefined();
     expect(rowsOf(section, "Invited")).toEqual([
-      "leo@acme.testInvited Thu, Dec 17, to join General, Marketing and EngineeringMemberEnds tomorrow",
-      "mei@acme.testInvited today, to join GeneralMember5 days left",
+      "leo@acme.testInvited Thu, Dec 17, to join General, Marketing and EngineeringMemberEnds today",
+      "mei@acme.testInvited today, to join GeneralMember4 days left",
     ]);
     expect(rowsOf(section, "Expired")).toEqual([
       "books@acme.testInvited Thu, Dec 17, to join GeneralBilling managerExpired Mon, Dec 21",

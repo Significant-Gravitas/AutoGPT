@@ -2,6 +2,8 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 
+import { daysStillOpen } from "@/services/org-team/invitation-words";
+
 import { flagsToRole, roleLabel, type OrgRole } from "../../roleAccess";
 
 export function personName(member: OrgMemberResponse) {
@@ -14,6 +16,15 @@ export function memberRowId(member: OrgMemberResponse) {
 
 export function firstName(member: OrgMemberResponse) {
   return personName(member).split(/\s+/)[0];
+}
+
+const LONGEST_NAME_ON_A_BUTTON = 24;
+
+// The first name, or "them" where it is too long for a button, as the address
+// of somebody without a name can be.
+export function nameOnButton(member: OrgMemberResponse) {
+  const name = firstName(member);
+  return name.length > LONGEST_NAME_ON_A_BUTTON ? "them" : name;
 }
 
 export function memberRoleLabel(member: OrgMemberResponse) {
@@ -86,13 +97,13 @@ export function isExpired(invitation: InvitationResponse, now = new Date()) {
 }
 
 export function endsSoon(invitation: InvitationResponse) {
-  return !isExpired(invitation) && daysUntil(invitation.expires_at) <= 1;
+  return !isExpired(invitation) && daysStillOpen(invitation.expires_at) <= 1;
 }
 
 export function timeLeft(invitation: InvitationResponse) {
   if (isExpired(invitation))
     return `Expired ${formatDay(invitation.expires_at)}`;
-  const days = daysUntil(invitation.expires_at);
+  const days = daysStillOpen(invitation.expires_at);
   if (days <= 0) return "Ends today";
   if (days === 1) return "Ends tomorrow";
   return `${days} days left`;

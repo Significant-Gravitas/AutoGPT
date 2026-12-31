@@ -162,10 +162,12 @@ const field = (dialog: Panel) =>
 const answers = (dialog: Panel) =>
   within(dialog.getByRole("list", { name: "Email addresses" }))
     .getAllByRole("listitem")
-    .map((row) => row.textContent);
+    .map((row) => row.textContent?.replaceAll("\u00a0", " "));
 
 const results = (dialog: Panel) =>
-  dialog.getAllByRole("listitem").map((row) => row.textContent);
+  dialog
+    .getAllByRole("listitem")
+    .map((row) => row.textContent?.replaceAll("\u00a0", " "));
 
 async function openInvitation(email: string) {
   render(<OrganizationSettingsPage />);
@@ -214,7 +216,7 @@ describe("Typing addresses", () => {
       "books@acme.testInvited before. Sends a new one",
       "ravi@acme.testNo seat left",
       "bob@acme.testAlready a member",
-      "MEI@acme.testInvited, 5 days left",
+      "MEI@acme.testInvited, 4 days left",
       "ravi.patel@acmeNot a valid address",
     ]);
     const more = dialog.getByRole("link", { name: "Ask for 1 more seat" });
@@ -508,7 +510,7 @@ describe("Sending", () => {
     );
     await screen.findByRole("dialog", { name: "2 sent, 2 not sent" });
     expect(results(dialog)).toEqual([
-      "hana@acme.testEmailed. They have until Wed, Dec 30.Copy link",
+      "hana@acme.testEmailed. They have until Tue, Dec 29.Copy link",
       "ravi@acme.testNot emailed. Send them the link yourself.Copy link",
       "lin@acme.testNot sent. Invitation target changed; retryTry again",
       "omar@acme.testNot sent. No seat is free.Ask for more seats",
@@ -652,7 +654,7 @@ describe("An invitation's link", () => {
       expect(dialog.queryByRole("button", { name: "Copy link" })).toBeNull();
       fireEvent.click(button);
       expect(share).toHaveBeenCalledWith({
-        text: "Your invitation to Acme Inc on AutoGPT. It is open until Wed, Dec 30.",
+        text: "Your invitation to Acme Inc on AutoGPT. It is open until Tue, Dec 29.",
         url: linkFor("hana@acme.test"),
       });
       await waitFor(() => expect(share.mock.settledResults).toHaveLength(1));
@@ -718,7 +720,7 @@ describe("An invitation's link", () => {
     expect(link.closest(".ph-no-capture")).not.toBeNull();
     expect(results(dialog)).toEqual([
       "Only hana@acme.test can use it",
-      "It works until Wed, Dec 30",
+      "It works until Tue, Dec 29",
       "This is the only time it is shown",
     ]);
   });
@@ -793,13 +795,13 @@ describe("An invitation, opened", () => {
       }),
     ).toBeDefined();
     expect(results(panel)).toEqual([
-      "5 days left, until Mon, Dec 28",
+      "4 days left, until Sun, Dec 27",
       "Holds 1 of your 15 seats until then",
       "Joins General and Marketing",
     ]);
     expect(
       panel.getByText(
-        "Sending it again emails a new link that works until Wed, Dec 30. The link they have now stops working.",
+        "Sending it again emails a new link that works until Tue, Dec 29. The link they have now stops working.",
       ),
     ).toBeDefined();
 
@@ -811,7 +813,7 @@ describe("An invitation, opened", () => {
     expect(sent.getByText(linkFor(MEI.email))).toBeDefined();
     expect(
       sent.getByText(
-        "Only mei@acme.test can use it, until Wed, Dec 30. This is the only time it is shown.",
+        "Only mei@acme.test can use it, until Tue, Dec 29. This is the only time it is shown.",
       ),
     ).toBeDefined();
   });
@@ -880,7 +882,7 @@ describe("An invitation, opened", () => {
     ]);
     expect(
       panel.getByText(
-        "Sending it again emails a new link that works until Wed, Dec 30, and takes your last free seat.",
+        "Sending it again emails a new link that works until Tue, Dec 29, and takes your last free seat.",
       ),
     ).toBeDefined();
     await userEvent.click(

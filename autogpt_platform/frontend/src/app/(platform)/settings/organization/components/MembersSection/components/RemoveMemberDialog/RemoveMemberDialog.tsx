@@ -13,7 +13,13 @@ import {
 } from "@/components/molecules/Alert/Alert";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
-import { firstName, joinNames, memberRowId, personName } from "../../helpers";
+import {
+  firstName,
+  joinNames,
+  memberRowId,
+  nameOnButton,
+  personName,
+} from "../../helpers";
 import { seatCount } from "../../plan";
 import { Outcomes } from "../Outcomes";
 import { ReturnFocusTo } from "../ReturnFocusTo";
@@ -88,10 +94,10 @@ export function RemoveMemberDialog({
         )}
         <div className="flex flex-col-reverse gap-2 pt-6 lg:flex-row lg:justify-end">
           <Button variant="secondary" disabled={isRemoving} onClick={onClose}>
-            Keep {name}
+            Keep {nameOnButton(member)}
           </Button>
           {teamsToHandOver.length > 0 ? (
-            // Where a team's admins are changed until its own page can.
+            // Where a team's admins are changed.
             <Button as="NextLink" href="/settings/organization?tab=teams">
               Go to Teams
             </Button>
@@ -101,7 +107,7 @@ export function RemoveMemberDialog({
               loading={isRemoving}
               onClick={handleRemove}
             >
-              Remove {name}
+              Remove {nameOnButton(member)}
             </Button>
           )}
         </div>
