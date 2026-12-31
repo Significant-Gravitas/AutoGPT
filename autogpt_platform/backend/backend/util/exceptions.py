@@ -150,6 +150,15 @@ class RoutineChangedError(ValueError):
     """The routine isn't any more what the caller agreed to."""
 
 
+class RoutineTimePassedError(ValueError):
+    """The single time given for the routine, or the one it has, has passed."""
+
+    def __init__(
+        self, message: str = "That time has already passed. Give a future one."
+    ) -> None:
+        super().__init__(message)
+
+
 class RoutineUnansweredAsksError(ValueError):
     """The routine still has questions nobody answered.
 
@@ -570,6 +579,24 @@ class ExpertRunPausedError(ValueError):
         self.expert_id = expert_id
 
     def __str__(self):
+        return self.message
+
+
+class CodedError(Exception):
+    """A refusal with a stable `code`, which the answer carries beside the sentence.
+    Combined with the error that decides its status. For what is refused below the API,
+    in the data layer or behind a service; a route that refuses by itself raises
+    `CodedHTTPException` (`backend.api.utils.exceptions`)."""
+
+    def __init__(self, message: str, code: str) -> None:
+        super().__init__(message)
+        # Both, as a caller in another service rebuilds the error from its args: one
+        # made of it takes them too, whatever else it says by itself.
+        self.args = (message, code)
+        self.message = message
+        self.code = code
+
+    def __str__(self) -> str:
         return self.message
 
 

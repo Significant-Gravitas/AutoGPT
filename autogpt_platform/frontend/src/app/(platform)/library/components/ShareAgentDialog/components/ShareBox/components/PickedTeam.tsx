@@ -14,8 +14,8 @@ import { formatTeamSize } from "@/components/molecules/TeamRow/helpers";
 import { TeamChoice } from "@/components/molecules/TeamRow/TeamChoice";
 import { TeamRow } from "@/components/molecules/TeamRow/TeamRow";
 import type { Team } from "@/services/org-team/store";
+import { GrantCapability } from "@/services/org-team/grants";
 
-import { GrantCapability } from "../../../helpers";
 import type { Terms } from "../useShareRequests";
 import { ChoiceGroup } from "./ChoiceGroup";
 import { ChoiceWords } from "./ChoiceWords";

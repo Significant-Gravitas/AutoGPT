@@ -8,6 +8,7 @@ to own those too.
 """
 
 import logging
+from typing import Literal
 
 import prisma.models
 from prisma.enums import (
@@ -19,8 +20,7 @@ from prisma.types import ExpertCreateInput
 
 from backend.api.features.experts.avatar_catalog import is_builtin_avatar_url
 from backend.api.features.experts.errors import (
-    ACTIVE_EXPERT_LIMIT,
-    LIFETIME_RAISED_EXPERT_LIMIT,
+    TEAM_EXPERT_LIMITS,
     ExpertLimitExceededError,
     ExpertTemplateNotFoundError,
     RaisedExpertLifetimeLimitExceededError,
@@ -31,6 +31,10 @@ from backend.api.features.experts.experts_db import (
     raised_identity,
     template_copy,
     template_row,
+)
+from backend.api.features.experts.team_expert_limits import (
+    report_limit_hit,
+    report_near_limits,
 )
 from backend.api.features.experts.team_expert_models import RaiseForTeamRequest
 from backend.api.features.experts.team_expert_routines import install_roster_routines
@@ -69,8 +73,11 @@ async def hire_for_team(
         if template is None or not visible:
             raise ExpertTemplateNotFoundError(template_id)
         await change.lock_team()
-        expert, created = await _hired_once(change, template, name)
-    if created or await claim_setup(expert.id):
+        expert, how = await _hired_once(change, template, name)
+    if how != "existing":
+        # Before the setup, which can fail and then be finished by a later hire.
+        await report_near_limits(user_id, change.standing)
+    if how == "created" or await claim_setup(expert.id):
         await _set_up(user_id, organization_id, team_id, expert.id, template)
     return expert.id
 
@@ -96,8 +103,9 @@ async def raise_for_team(
         raised = await change.tx.expert.count(
             where={**team_experts_where(change.standing), "sourceTemplateId": None}
         )
-        if raised >= LIFETIME_RAISED_EXPERT_LIMIT:
-            raise RaisedExpertLifetimeLimitExceededError(LIFETIME_RAISED_EXPERT_LIMIT)
+        if raised >= TEAM_EXPERT_LIMITS["made"]:
+            report_limit_hit(user_id, change.standing, "made", raised)
+            raise RaisedExpertLifetimeLimitExceededError(TEAM_EXPERT_LIMITS["made"])
         expert = await change.tx.expert.create(
             data={
                 "name": profile.name,
@@ -112,14 +120,15 @@ async def raise_for_team(
             }
         )
         await change.record("TEAM_EXPERT_HIRED", expert.id)
+    await report_near_limits(user_id, change.standing)
     return expert.id
 
 
 async def _hired_once(
     change: TeamExpertChange, template: prisma.models.Expert, name: str | None
-) -> tuple[prisma.models.Expert, bool]:
+) -> tuple[prisma.models.Expert, Literal["existing", "created", "revived"]]:
     """The team's hire of *template*, brought back if it was archived or
-    created if there is none, and whether it was created. The caller holds the
+    created if there is none, and which of these it is. The caller holds the
     team's expert lock."""
     existing = await change.tx.expert.find_first(
         where={
@@ -128,7 +137,7 @@ async def _hired_once(
         }
     )
     if existing is not None and not existing.isArchived:
-        return existing, False
+        return existing, "existing"
     await _check_room(change)
     if existing is None:
         copied = template_copy(template, name)
@@ -143,7 +152,7 @@ async def _hired_once(
         await change.record(
             "TEAM_EXPERT_HIRED", created.id, sourceTemplateId=template.id
         )
-        return created, True
+        return created, "created"
     await change.tx.expert.update_many(
         where={"id": existing.id, **team_experts_where(change.standing)},
         # Its limits stay. That it never waits for approval was said of its last stay.
@@ -154,15 +163,16 @@ async def _hired_once(
     # It comes back at work, whatever paused it before it was archived.
     revived = await change.clear_pause(existing.id)
     await change.record("TEAM_EXPERT_HIRED", existing.id, sourceTemplateId=template.id)
-    return revived, False
+    return revived, "revived"
 
 
 async def _check_room(change: TeamExpertChange) -> None:
     active = await change.tx.expert.count(
         where={**team_experts_where(change.standing), "isArchived": False}
     )
-    if active >= ACTIVE_EXPERT_LIMIT:
-        raise ExpertLimitExceededError(ACTIVE_EXPERT_LIMIT)
+    if active >= TEAM_EXPERT_LIMITS["at_work"]:
+        report_limit_hit(change.user_id, change.standing, "at_work", active)
+        raise ExpertLimitExceededError(TEAM_EXPERT_LIMITS["at_work"])
 
 
 async def _set_up(

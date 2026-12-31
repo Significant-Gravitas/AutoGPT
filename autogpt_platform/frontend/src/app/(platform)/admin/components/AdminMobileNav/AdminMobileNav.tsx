@@ -5,5 +5,7 @@ import { useAdminSidebar } from "../AdminSidebar/useAdminSidebar";
 
 export function AdminMobileNav() {
   const { items } = useAdminSidebar();
-  return <SectionMobileNav items={items} sectionName="Admin" showBackLink />;
+  return (
+    <SectionMobileNav groups={[{ items }]} sectionName="Admin" showBackLink />
+  );
 }

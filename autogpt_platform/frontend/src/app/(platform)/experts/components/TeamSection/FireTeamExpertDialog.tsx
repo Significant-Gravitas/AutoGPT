@@ -15,7 +15,7 @@ import type { TeamExpertActions } from "@/services/experts/useTeamExpertActions"
 
 interface Props {
   expert: TeamExpert;
-  team: Team;
+  team: Pick<Team, "name" | "memberCount">;
   actions: TeamExpertActions;
 }
 
@@ -92,7 +92,8 @@ export function FireTeamExpertDialog({ expert, team, actions }: Props) {
           <FireExpertFooter
             expertName={name}
             isFiring={actions.isFiring}
-            isPreviewLoading={isLoading}
+            // A pause that ends after it would ask for an expert that is gone.
+            isPreviewLoading={isLoading || actions.isChanging}
             onClose={actions.closeFire}
             onFire={actions.fire}
           />

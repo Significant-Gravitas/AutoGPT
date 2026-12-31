@@ -31,3 +31,10 @@ export function setMemberTeams(orgId: string, teams: Team[]) {
 export function syncMemberTeams(orgId: string, teams: MemberTeamFields[]) {
   setMemberTeams(orgId, toMemberTeams(teams));
 }
+
+/** A team the person has just made or joined, ahead of the next list. */
+export function addMemberTeam(orgId: string, team: TeamFields) {
+  const { teams } = useOrgTeamStore.getState();
+  const others = teams.filter((each) => each.id !== team.id);
+  setMemberTeams(orgId, [...others, normalizeTeam(team)]);
+}

@@ -4,6 +4,8 @@ import { cn } from "@/lib/utils";
 const DOTS = {
   needs: "bg-orange",
   waiting: "border border-border-strong",
+  active: "bg-success",
+  ended: "bg-border-strong",
 } as const;
 
 interface Props {

@@ -153,32 +153,55 @@ async def test_what_refuses_a_new_setup_refuses_the_move_and_leaves_all_as_it_wa
     await shop.sign_in(first, proven=False)
     before, others = await _row(setup), await _row(other)
 
-    async def refused(to: str, status: int, says: str, **answers: Any) -> None:
+    async def refused(
+        to: str, status: int, says: str, code: str | None, **answers: Any
+    ) -> None:
         answer = await _move(shop, setup, to, **answers)
         assert answer.status_code == status, answer.text
         assert says in answer.text
+        assert answer.json().get("code") == code
         assert (await _row(setup), await _row(other)) == (before, others)
 
-    await refused(taken, 409, "already waiting")
-    await refused(first, 409, "for that address already")
+    await refused(taken, 409, "already waiting", "setup_already_waiting")
+    await refused(first, 409, "for that address already", "setup_has_that_address")
     confirmed = {"confirmed_account_id": owner}
-    await refused(owner, 409, "already owns Acme, with a plan", **confirmed)
+    await refused(
+        owner, 409, "already owns Acme, with a plan", "owns_that_name", **confirmed
+    )
     await refused(
         owner,
         409,
         "can't take this setup",
+        "organization_unavailable",
         organization_id=acme["org_id"],
         **confirmed,
     )
-    await refused(f"{first}@example.com\u200b", 422, "plain letter")
+    await refused(f"{first}@example.com\u200b", 422, "plain letter", None)
     await refused(
-        shop.buyer(), 422, "not both", organization_id="x", organization_name="y"
+        shop.buyer(), 422, "not both", None, organization_id="x", organization_name="y"
     )
     assert [_plan(org) for org in await shop.orgs(owner)] == [("PRO", 9, 0, True)]
 
     await shop.send(shop.staff, "DELETE", f"{SETUPS}/{setup['id']}")
     gone = await _move(shop, setup, shop.buyer())
-    assert gone.status_code == 404
+    assert (gone.status_code, gone.json()["code"]) == (404, "setup_gone")
+
+
+async def test_a_setup_of_a_newer_servers_plan_waits_for_that_server(
+    shop: Shop,
+) -> None:
+    buyer = shop.buyer()
+    setup = (await shop.saved(buyer))["pending"]
+    await prisma.orgcustomersetup.update(
+        where={"id": setup["id"]}, data={"planTier": "UNHEARD_OF"}
+    )
+
+    before = await _row(setup)
+
+    refused = await _move(shop, setup, shop.buyer())
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "plan_not_known")
+    assert await _row(setup) == before
 
 
 async def test_the_account_there_can_be_given_another_organization(shop: Shop) -> None:
@@ -206,6 +229,7 @@ async def test_one_whose_last_day_passed_isnt_moved(shop: Shop) -> None:
 
     assert refused.status_code == 400
     assert "last day has already passed" in refused.json()["detail"]
+    assert refused.json()["code"] == "last_day_passed"
     assert await shop.waiting(first) == setup
 
 
@@ -358,6 +382,7 @@ async def test_what_somebody_saves_meanwhile_isnt_written_over(
 
     assert refused.status_code == 409
     assert "changed while it was being moved" in refused.json()["detail"]
+    assert refused.json()["code"] == "setup_changed"
     assert await shop.waiting(buyer) is None
     waiting = await shop.waiting(first)
     assert waiting and (waiting["organization_name"], waiting["seats"]) == ("Globex", 8)
@@ -403,6 +428,7 @@ async def test_what_was_meant_for_the_address_before_doesnt_reach_the_next(
         )
 
     assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "setup_changed"
     waiting = await shop.waiting(buyer)
     assert waiting and (waiting["organization_id"], waiting["seats"]) == (None, 3)
     await shop.sign_in(buyer)
@@ -421,6 +447,7 @@ async def test_one_of_an_account_that_cant_sign_in_any_more_is_moved_not_changed
     changed = await shop.change(setup, seats=8)
     assert changed.status_code == 409
     assert "can't sign in any more" in changed.json()["detail"]
+    assert changed.json()["code"] == "account_cannot_sign_in"
     row = await _row(setup)
     assert (row.seats, row.claimedByUserId) == (3, first)
 

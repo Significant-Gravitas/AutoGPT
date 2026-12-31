@@ -5,7 +5,7 @@ import { useGetV2GetWorkspaceDetails } from "@/app/api/__generated__/endpoints/o
 import { okData } from "@/app/api/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
-import { retryUnless } from "@/services/experts/team-experts-closed";
+import { retryUnless } from "@/lib/react-query/retry-unless";
 
 interface Args {
   orgID: string;
