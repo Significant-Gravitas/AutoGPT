@@ -7,3 +7,6 @@ export const FLOATING_CONTROLS_BAND_ID = "floating-controls-band";
 // change together.
 export const FLOATING_CONTROLS_BAND_CLASS = "h-16 md:hidden";
 export const CLEAR_OF_BAND_CLASS = "max-md:scroll-pt-16";
+
+/** The `data-slot` of the box a new chat's page scrolls in. */
+export const HOME_SCROLLER = "home-scroller";

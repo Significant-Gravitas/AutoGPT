@@ -1,3 +1,4 @@
+import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +8,7 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 import type { TeamSpend } from "@/app/api/__generated__/models/teamSpend";
 import { server } from "@/mocks/mock-server";
+import { ORG_HEADER_NAME } from "@/services/org-team/header-names";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
@@ -33,12 +35,34 @@ vi.mock("@/hooks/useIsBillingEnabled", () => ({
   useBillingStatus: () => ({ isBillingEnabled: true, isResolved: true }),
 }));
 
+// The balance is asked for three more times before it counts as unreadable:
+// here without the seconds between.
+vi.mock("@/services/org-team/org-wallet", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/services/org-team/org-wallet")>();
+  return {
+    ...actual,
+    getOrgWalletQueryOptions: (
+      ...args: Parameters<typeof actual.getOrgWalletQueryOptions>
+    ) => {
+      const { request, query } = actual.getOrgWalletQueryOptions(...args);
+      return { request, query: { ...query, retryDelay: 0 } };
+    },
+  };
+});
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(TODAY);
 });
 
-afterEach(closeOrgBilling);
+let balanceReads = 0;
+
+afterEach(() => {
+  balanceReads = 0;
+  focusManager.setFocused(undefined);
+  closeOrgBilling();
+});
 
 function usedBy(name: string | null, cents: number): TeamSpend {
   return {
@@ -62,6 +86,16 @@ function spendOf(...teams: TeamSpend[]): OrgSpend {
 
 // $1,770 in 30 days is $59 a day.
 const SPEND = spendOf(usedBy("Sales", 100_000), usedBy("Platform", 77_000));
+// The plan's last day is today, which ends in six hours.
+const LAST_HOURS = new Date("2026-12-24T00:00:00Z");
+const JUST_PASSED = new Date(TODAY.getTime() - 60_000);
+
+function dollars(cents: number) {
+  return (cents / 100).toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+  });
+}
 
 const ENDED = {
   state: "ended",
@@ -135,7 +169,7 @@ describe("An organization's plan, for those who look after it", () => {
     },
   );
 
-  it("tells an admin who sees the balance, and never asks for it", async () => {
+  it("tells an admin who sees the balance, once the server refuses it", async () => {
     const balanceAsked = vi.fn();
     openOrgBilling({
       viewer: NADIA,
@@ -149,12 +183,37 @@ describe("An organization's plan, for those who look after it", () => {
       ],
     });
 
-    expect(await fact("Credits left")).toEqual([
-      "Shown to Nicholas, Priya and Jonas",
-      "Only Acme's owner and billing managers see the balance. You see where it went, below.",
-    ]);
+    await waitFor(async () =>
+      expect(await fact("Credits left")).toEqual([
+        "Shown to Nicholas, Priya and Jonas",
+        "Only Acme's owner and billing managers see the balance. You see where it went, below.",
+      ]),
+    );
     expect(screen.queryByText("Used this month")).toBeNull();
-    expect(balanceAsked).not.toHaveBeenCalled();
+    expect(balanceAsked).toHaveBeenCalled();
+  });
+
+  it("shows the balance while the members are still on their way", async () => {
+    const members = Promise.withResolvers<void>();
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      spend: SPEND,
+      handlers: [
+        http.get("*/api/orgs/:orgId/members", async () => {
+          await members.promise;
+          return HttpResponse.json(PEOPLE);
+        }),
+      ],
+    });
+    try {
+      const card = await planCard();
+      expect(await card.findByText("$2,174.40")).toBeDefined();
+      expect(card.queryByText("1 of 15 free")).toBeNull();
+    } finally {
+      members.resolve();
+    }
+    expect(await screen.findByText("1 of 15 free")).toBeDefined();
   });
 
   it("names three who see the balance, then counts", async () => {
@@ -215,7 +274,7 @@ describe("An organization's plan, for those who look after it", () => {
     number,
     OrgSpend,
     Partial<OrgPlanResponse>,
-    string,
+    string | null,
   ][] = [
     [
       "it is all gone",
@@ -223,6 +282,14 @@ describe("An organization's plan, for those who look after it", () => {
       SPEND,
       {},
       "Workflow runs are stopped until AutoGPT adds more",
+    ],
+    ["the plan is over and none are left", 0, SPEND, ENDED, null],
+    [
+      "the plan was canceled and none are left",
+      0,
+      SPEND,
+      { state: "canceled", ends_at: null, full_access_until: null },
+      null,
     ],
     [
       "nothing was used",
@@ -246,6 +313,34 @@ describe("An organization's plan, for those who look after it", () => {
       "About 11 months at this pace",
     ],
     ["it lasts for days", 59_000, SPEND, {}, "About 10 days at this pace"],
+    [
+      "it lasts for hours",
+      3_000,
+      SPEND,
+      { ends_at: null },
+      "Less than a day at this pace",
+    ],
+    [
+      "it won't last the plan's last six hours",
+      1_000,
+      SPEND,
+      { ends_at: LAST_HOURS },
+      "Less than a day at this pace",
+    ],
+    [
+      "it lasts longer than the plan's last six hours",
+      2_000,
+      SPEND,
+      { ends_at: LAST_HOURS },
+      "Enough for the rest of the plan at this pace",
+    ],
+    [
+      "the plan's end has just passed",
+      1_000,
+      SPEND,
+      { ends_at: JUST_PASSED },
+      "Less than a day at this pace",
+    ],
   ];
   it.each(BALANCES)(
     "says how long the credits last when %s",
@@ -258,11 +353,42 @@ describe("An organization's plan, for those who look after it", () => {
           http.get("*/api/credits", () => HttpResponse.json({ credits })),
         ],
       });
-      await waitFor(async () =>
-        expect((await fact("Credits left"))[1]).toBe(line),
-      );
+      await waitFor(async () => {
+        const [amount, said = null] = await fact("Credits left");
+        expect(amount).toBe(dollars(credits));
+        expect(said).toBe(line);
+      });
     },
   );
+
+  it("asks for the balance and the charges as the organization", async () => {
+    const askedAs: Record<string, (string | null)[]> = {};
+    function asked(route: string, answer: Record<string, unknown>) {
+      return http.get(route, ({ request }) => {
+        (askedAs[route] ??= []).push(request.headers.get(ORG_HEADER_NAME));
+        return HttpResponse.json(answer);
+      });
+    }
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      handlers: [
+        asked("*/api/credits", { credits: 5_000 }),
+        asked("*/api/credits/transactions", {
+          view: "org",
+          transactions: [],
+          next_cursor: null,
+        }),
+      ],
+    });
+    await screen.findByText("$50.00", { selector: "dd" });
+    await screen.findByText("No transactions yet.");
+
+    expect(new Set(askedAs["*/api/credits"])).toEqual(new Set([ACME.id]));
+    expect(new Set(askedAs["*/api/credits/transactions"])).toEqual(
+      new Set([ACME.id]),
+    );
+  });
 
   it("opens the email on credits when none are left", async () => {
     openOrgBilling({
@@ -283,13 +409,73 @@ describe("An organization's plan, for those who look after it", () => {
     ).toHaveProperty("checked", true);
   });
 
+  it("with none left and the plan over, still opens the email its button names", async () => {
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(ENDED),
+      handlers: [
+        http.get("*/api/credits", () => HttpResponse.json({ credits: 0 })),
+      ],
+    });
+    await waitFor(async () =>
+      expect(await fact("Credits left")).toEqual(["$0.00"]),
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Your use" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Email AutoGPT to renew" }),
+    );
+
+    expect(
+      await screen.findByRole("radio", { name: "More time" }),
+    ).toHaveProperty("checked", true);
+  });
+
+  it("forgets that none were left once the server refuses the balance", async () => {
+    openOrgBilling({
+      viewer: PRIYA,
+      plan: planOf(),
+      spend: SPEND,
+      handlers: [
+        http.get("*/api/credits", () => {
+          balanceReads += 1;
+          return balanceReads === 1
+            ? HttpResponse.json({ credits: 0 })
+            : HttpResponse.json({ detail: "Not allowed" }, { status: 403 });
+        }),
+      ],
+    });
+    await screen.findByText("$0.00", { selector: "dd" });
+
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() =>
+      expect(screen.queryByText("$0.00", { selector: "dd" })).toBeNull(),
+    );
+    expect(balanceReads).toBeGreaterThan(1);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Email AutoGPT" }));
+
+    expect(
+      await screen.findByRole("radio", { name: "More seats" }),
+    ).toHaveProperty("checked", true);
+  });
+
   const USES: [string, OrgSpend, string[]][] = [
     ["nothing", spendOf(), ["$0.00", "Nothing yet"]],
     ["one team", spendOf(usedBy("Sales", 500)), ["$5.00", "All in Sales"]],
     [
       "mostly the organization's own work",
       spendOf(usedBy(null, 500), usedBy("Sales", 100)),
-      ["$6.00"],
+      ["$6.00", "Company-wide used the most"],
+    ],
+    [
+      "the organization's own work alone",
+      spendOf(usedBy(null, 500)),
+      ["$5.00", "All company-wide"],
     ],
   ];
   it.each(USES)("says who used %s this month", async (_, spend, words) => {
@@ -310,11 +496,9 @@ describe("An organization's plan, for those who look after it", () => {
     });
 
     const card = await planCard();
-    const retry = await card.findByRole(
-      "button",
-      { name: "Try again" },
-      { timeout: 15_000 },
-    );
+    const retry = await card.findByRole("button", {
+      name: "Try again: credits left",
+    });
     expect(card.getByText("Couldn't load")).toBeDefined();
     expect(card.getByText("1 of 15 free")).toBeDefined();
 
@@ -323,7 +507,7 @@ describe("An organization's plan, for those who look after it", () => {
     );
     await userEvent.setup().click(retry);
     expect(await card.findByText("$50.00")).toBeDefined();
-  }, 20_000);
+  });
 
   it("offers a retry when the plan can't be read, beside the charges", async () => {
     openOrgBilling({
@@ -422,20 +606,22 @@ describe("An organization's plan that needs something", () => {
         }),
       ],
     });
-    const renew = (await planCard()).getByRole("button", {
-      name: "Email AutoGPT to renew",
-    });
-    await userEvent.setup().click(renew);
-    await waitFor(() =>
-      expect(
-        screen
-          .getByRole("button", { name: "Email AutoGPT to renew" })
-          .hasAttribute("disabled"),
-      ).toBe(true),
-    );
-    expect(screen.queryByRole("dialog")).toBeNull();
-
-    members.resolve();
+    try {
+      const renew = (await planCard()).getByRole("button", {
+        name: "Email AutoGPT to renew",
+      });
+      await userEvent.setup().click(renew);
+      await waitFor(() =>
+        expect(
+          screen
+            .getByRole("button", { name: "Email AutoGPT to renew" })
+            .hasAttribute("disabled"),
+        ).toBe(true),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      members.resolve();
+    }
     expect(await screen.findByRole("dialog")).toBeDefined();
   });
 
@@ -547,7 +733,9 @@ describe("An organization's plan that needs something", () => {
     expect(screen.queryByText("Credits left")).toBeNull();
     expect(screen.queryByRole("region", { name: "Latest charges" })).toBeNull();
     expect(
-      screen.getByText("A plan of your own lives in your personal account."),
+      await screen.findByText(
+        "A plan of your own lives in your personal account.",
+      ),
     ).toBeDefined();
   });
 
@@ -720,5 +908,15 @@ describe("A member's Billing", () => {
     expect(screen.queryByRole("tab")).toBeNull();
     expect(screen.queryByText("Seats")).toBeNull();
     expect(screen.queryByText("Credits left")).toBeNull();
+  });
+
+  it("says when the plan has ended", async () => {
+    openOrgBilling({ viewer: SAM, plan: planForMember(ENDED) });
+
+    expect(
+      (await planCard()).getByText(/^Acme's plan ended on Dec 20\./),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^Email/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Your allowance" })).toBeNull();
   });
 });

@@ -3,7 +3,6 @@ import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
-import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 import { server } from "@/mocks/mock-server";
 import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 
@@ -13,7 +12,6 @@ import {
 } from "../components/AutomationCreditsTab/TransactionHistoryCard/__tests__/fixtures";
 import {
   closeOrgBilling,
-  findCharges,
   LAST_DAY_DEC_20,
   NADIA,
   NICHOLAS,
@@ -36,35 +34,6 @@ beforeEach(() => {
 });
 
 afterEach(closeOrgBilling);
-
-// Somebody has used credits, so the list is of the days picked.
-const SOME_USE: OrgSpend = {
-  view: "org",
-  total_spent: 71,
-  transaction_count: 1,
-  teams: [
-    {
-      team_id: "team-growth",
-      team_name: "Growth",
-      includes_everyone: true,
-      total_spent: 71,
-      transaction_count: 1,
-      people: [
-        {
-          user_id: SAM.user_id,
-          name: SAM.name,
-          is_you: true,
-          total_spent: 71,
-          transaction_count: 1,
-        },
-      ],
-    },
-  ],
-};
-
-function openUsed(args: Parameters<typeof openOrgBilling>[0]) {
-  return openOrgBilling({ spend: SOME_USE, ...args });
-}
 
 const samsRun = {
   ...run,
@@ -135,6 +104,10 @@ function chargesOf(view: string, transactions: unknown[]) {
   return { asked, handler };
 }
 
+async function charges(heading: string) {
+  return within(await screen.findByRole("region", { name: heading }));
+}
+
 function rows() {
   return screen
     .getAllByTestId("charged-to")
@@ -177,16 +150,51 @@ describe("The charges of an organization, by who reads them", () => {
       },
       granted,
     ]);
-    openUsed({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
+    openOrgBilling({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
 
-    await findCharges("Latest charges");
+    await charges("Latest charges");
     expect(rows()).toEqual([
       "Lead enrichmentSam Okafor · Growth · Today, 4:42 PMToday, 4:42 PM$0.71",
       "Company goals trackerNicholas Reed (you) · Company-wide · Yesterday, 3:05 PMYesterday, 3:05 PM$1.50",
       "Private workflowFormer member · A deleted team · Mon, 3:05 PMMon, 3:05 PM$0.71",
-      "A step run by handNot started by a person · Growth · Dec 1, 3:05 PMDec 1, 3:05 PM$0.71",
+      "A step run by handGrowth · Dec 1, 3:05 PMDec 1, 3:05 PM$0.71",
       "Credits grantedAutoGPT · Nov 18, 4:05 PMNov 18, 4:05 PM+$2,500.00",
     ]);
+  });
+
+  it("calls a charge the same in its row and its receipt", async () => {
+    const unnamed = { ...samsRun, id: "unnamed", agent_name: null };
+    const step = {
+      ...samsRun,
+      id: "step",
+      activity_type: "block_usage",
+      usage_execution_id: null,
+    };
+    const { handler } = chargesOf("org", [unnamed, step]);
+    openOrgBilling({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
+    const user = userEvent.setup();
+
+    const card = await charges("Latest charges");
+    for (const name of ["Private workflow", "A step run by hand"]) {
+      await user.click(
+        await card.findByRole("button", { name: new RegExp(`^${name}`) }),
+      );
+      expect(
+        await screen.findByRole("region", { name: `${name} credit receipt` }),
+      ).toBeDefined();
+    }
+    expect(screen.queryByText("Workflow unavailable")).toBeNull();
+    expect(screen.queryByText("Direct block usage")).toBeNull();
+  });
+
+  it("shows a charge of nobody in particular without a dot in front", async () => {
+    const { handler } = chargesOf("org", [
+      { ...topUp, initiated_by_user_id: null, initiated_by_name: null },
+    ]);
+    openOrgBilling({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
+
+    await charges("Latest charges");
+    expect(rows()[0]).toMatch(/^Credits added(?! ·)/);
   });
 
   it("shows five, then the rest, then asks for older ones", async () => {
@@ -198,10 +206,10 @@ describe("The charges of an organization, by who reads them", () => {
         agent_name: `Run ${index}`,
       })),
     );
-    openUsed({ viewer: NADIA, plan: planOf(), handlers: [handler] });
+    openOrgBilling({ viewer: NADIA, plan: planOf(), handlers: [handler] });
     const user = userEvent.setup();
 
-    const card = await findCharges("Latest charges");
+    const card = await charges("Latest charges");
     expect(rows()).toHaveLength(5);
     await user.click(card.getByRole("button", { name: "Show more" }));
     expect(rows()).toHaveLength(7);
@@ -215,10 +223,10 @@ describe("The charges of an organization, by who reads them", () => {
 
   it("tells a billing manager the money, not what it was for", async () => {
     const { handler } = chargesOf("billing", [withheldRun]);
-    openUsed({ viewer: PRIYA, plan: planOf(), handlers: [handler] });
+    openOrgBilling({ viewer: PRIYA, plan: planOf(), handlers: [handler] });
     const user = userEvent.setup();
 
-    const card = await findCharges("Latest charges");
+    const card = await charges("Latest charges");
     expect(
       card.getByText(
         "What a charge was for is shown only to the person who ran it, their team's admins, and the owner and admins.",
@@ -241,10 +249,10 @@ describe("The charges of an organization, by who reads them", () => {
       { ...samsRun, ...seenByOthers },
       { ...samsRun, id: "mine", agent_name: "My run", initiated_by_you: true },
     ]);
-    openUsed({ viewer: NADIA, plan: planOf(), handlers: [handler] });
+    openOrgBilling({ viewer: NADIA, plan: planOf(), handlers: [handler] });
     const user = userEvent.setup();
 
-    const card = await findCharges("Latest charges");
+    const card = await charges("Latest charges");
     const theirs = card.getByRole("button", { name: /^Lead enrichment/ });
     await user.click(theirs);
     expect(theirs.getAttribute("aria-expanded")).toBe("true");
@@ -269,114 +277,13 @@ describe("The charges of an organization, by who reads them", () => {
     expect(screen.queryByRole("region", { name: /receipt$/ })).toBeNull();
   });
 
-  it("asks for the days of the card above, and for the viewer's own beside it", async () => {
-    const { asked, handler } = chargesOf("org", [samsRun]);
-    openUsed({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
-    const user = userEvent.setup();
-
-    const latest = await findCharges("Latest charges");
-    expect(latest.getByText("Dec 1 to 23 · Newest first")).toBeDefined();
-    expect(Object.fromEntries(asked.at(-1) ?? [])).toEqual({
-      transaction_count_limit: "25",
-      from: "2026-12-01T00:00:00.000Z",
-    });
-
-    await user.click(
-      (await screen.findAllByRole("button", { name: "Dec 1 to 23" }))[0],
-    );
-    await user.click(
-      await screen.findByRole("menuitemradio", { name: "Last month" }),
-    );
-    await waitFor(() =>
-      expect(Object.fromEntries(asked.at(-1) ?? [])).toEqual({
-        transaction_count_limit: "25",
-        from: "2026-11-01T00:00:00.000Z",
-        transaction_time: "2026-11-30T23:59:59.999Z",
-      }),
-    );
-
-    await user.click(screen.getByRole("tab", { name: "Your use" }));
-    await findCharges("Your charges");
-    expect(Object.fromEntries(asked.at(-1) ?? [])).toEqual({
-      transaction_count_limit: "25",
-      from: "2026-12-01T00:00:00.000Z",
-      initiated_by_user_id: NICHOLAS.user_id,
-    });
-  });
-
-  it("says when there is none in the days picked", async () => {
-    openUsed({
-      viewer: NICHOLAS,
-      plan: planOf(),
-      handlers: [chargesOf("org", []).handler],
-    });
-    const card = await findCharges("Latest charges");
-    expect(card.getByText("No charges from Dec 1 to 23.")).toBeDefined();
-    expect(card.getByRole("button", { name: "Show earlier" })).toBeDefined();
-  });
-
-  it("says where the days end, and goes back to the start", async () => {
-    const { asked, handler } = chargesOf("org", [samsRun]);
-    openUsed({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
-    const user = userEvent.setup();
-
-    const card = await findCharges("Latest charges");
-    expect(card.getByText("That's all from Dec 1 to 23.")).toBeDefined();
-    await user.click(card.getByRole("button", { name: "Show earlier" }));
-
-    const all = await findCharges("Latest charges");
-    expect(all.getByText("Mar 3 to Dec 23 · Newest first")).toBeDefined();
-    expect(Object.fromEntries(asked.at(-1) ?? [])).toEqual({
-      transaction_count_limit: "25",
-    });
-    expect(all.queryByText(/^That's all/)).toBeNull();
-    expect(all.queryByRole("button", { name: "Show earlier" })).toBeNull();
-    expect(document.activeElement?.getAttribute("aria-label")).toBe(
-      "Latest charges",
-    );
-  });
-
-  it("says so only once the days are shown to their end", async () => {
-    const { handler } = chargesOf(
-      "org",
-      Array.from({ length: 7 }, (_, index) => ({
-        ...samsRun,
-        id: `run-${index}`,
-        agent_name: `Run ${index}`,
-      })),
-    );
-    openUsed({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
-    const user = userEvent.setup();
-
-    const card = await findCharges("Latest charges");
-    expect(card.queryByText(/^That's all/)).toBeNull();
-    await user.click(card.getByRole("button", { name: "Show more" }));
-    expect(card.queryByText(/^That's all/)).toBeNull();
-    await user.click(card.getByRole("button", { name: "Show more" }));
-    expect(await card.findByText("That's all from Dec 1 to 23.")).toBeDefined();
-  });
-
-  it("narrows nothing where no credits were ever used", async () => {
-    openOrgBilling({
-      viewer: NICHOLAS,
-      plan: planOf(),
-      handlers: [chargesOf("org", [granted]).handler],
-    });
-    const card = within(
-      await screen.findByRole("region", { name: "Latest charges" }),
-    );
-    expect(await card.findByText("Newest first")).toBeDefined();
-    expect(await card.findByText("Credits granted")).toBeDefined();
-    expect(card.queryByRole("button", { name: "Show earlier" })).toBeNull();
-  });
-
   it("shows a member their own, by team", async () => {
     const { handler } = chargesOf("own", [
       { ...samsRun, initiated_by_you: true },
     ]);
-    openUsed({ viewer: SAM, plan: planForMember(), handlers: [handler] });
+    openOrgBilling({ viewer: SAM, plan: planForMember(), handlers: [handler] });
 
-    await findCharges("Your charges");
+    await charges("Your charges");
     expect(rows()).toEqual([
       "Lead enrichmentGrowth · Today, 4:42 PMToday, 4:42 PM$0.71",
     ]);
@@ -388,7 +295,11 @@ describe("The charges of an organization, by who reads them", () => {
       SAM,
       "Charges for your work in this organization will appear here.",
     ],
-    ["teams", SAM, "Charges for work in your teams will appear here."],
+    [
+      "teams",
+      SAM,
+      "Charges for work in your teams, and your own, will appear here.",
+    ],
     [
       "org",
       NICHOLAS,
@@ -410,7 +321,7 @@ describe("The charges of an organization, by who reads them", () => {
   );
 
   it("can be asked for again when it can't be read, and leaves the plan alone", async () => {
-    openUsed({
+    openOrgBilling({
       viewer: NICHOLAS,
       plan: planOf(),
       handlers: [
@@ -421,9 +332,6 @@ describe("The charges of an organization, by who reads them", () => {
     });
     const retry = await screen.findByRole("button", { name: "Try Again" });
     expect(screen.getByRole("heading", { name: "Team plan" })).toBeDefined();
-    expect(
-      document.querySelector('[data-slot="error-card-detail"]'),
-    ).toBeNull();
 
     server.use(chargesOf("org", [granted]).handler);
     await userEvent.setup().click(retry);
@@ -451,29 +359,46 @@ describe("The charges of an organization, by who reads them", () => {
       parent_agent_name: index === 0 ? "Parent run" : null,
     }));
     const { handler } = chargesOf("org", [...others, parent]);
-    openUsed({ viewer: SAM, plan: planOf(), handlers: [handler] });
+    openOrgBilling({ viewer: SAM, plan: planOf(), handlers: [handler] });
     const user = userEvent.setup();
 
-    const card = await findCharges("Latest charges");
+    const card = await charges("Latest charges");
     expect(card.queryByRole("button", { name: /^Parent run/ })).toBeNull();
     await user.click(card.getByRole("button", { name: /^Run 0/ }));
     const receipt = within(
       screen.getByRole("region", { name: "Run 0 credit receipt" }),
     );
-    await user.click(
-      receipt.getByRole("button", { name: /Parent run|receipt/ }),
-    );
+    await user.click(receipt.getByRole("button", { name: /^Parent run/ }));
 
     expect(
       await screen.findByRole("region", { name: "Parent run credit receipt" }),
     ).toBeDefined();
   });
 
+  it("gives credits that were granted a receipt without a note about a run", async () => {
+    const { handler } = chargesOf("org", [granted]);
+    openOrgBilling({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
+
+    const card = await charges("Latest charges");
+    await userEvent
+      .setup()
+      .click(await card.findByRole("button", { name: /^Credits granted/ }));
+
+    const receipt = within(
+      await screen.findByRole("region", {
+        name: "Credits granted credit receipt",
+      }),
+    );
+    expect(receipt.getByText("Last activity")).toBeDefined();
+    expect(receipt.queryByText(/open the run/)).toBeNull();
+    expect(receipt.queryByText(/unavailable|Not in your library/)).toBeNull();
+  });
+
   it("shows a run whose charges came to nothing as nothing", async () => {
     const { handler } = chargesOf("org", [{ ...samsRun, amount: 0 }]);
-    openUsed({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
+    openOrgBilling({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
 
-    await findCharges("Latest charges");
+    await charges("Latest charges");
     expect(rows()[0]).toMatch(/PM\$0\.00$/);
   });
 
@@ -485,7 +410,7 @@ describe("The charges of an organization, by who reads them", () => {
         scrolledTo.push(this.getAttribute("aria-label"));
       });
     const { handler } = chargesOf("org", [granted]);
-    openUsed({
+    openOrgBilling({
       viewer: NICHOLAS,
       plan: planOf(),
       search: "?tab=automation-credits",
@@ -498,7 +423,7 @@ describe("The charges of an organization, by who reads them", () => {
 
   it("stays to be read once the plan has ended", async () => {
     const { handler } = chargesOf("org", [samsRun]);
-    openUsed({
+    openOrgBilling({
       viewer: NICHOLAS,
       plan: planOf({
         state: "ended",

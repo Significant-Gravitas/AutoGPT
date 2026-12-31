@@ -1059,6 +1059,10 @@ async def add_org_member(
     return OrgMemberResponse.from_db(member)
 
 
+class TooManyOrganizationsError(ValueError):
+    """One more membership would pass `MAX_ORGS_PER_USER`."""
+
+
 async def check_membership_count(
     tx: Prisma, user_id: str, *, joining_org_id: str | None = None
 ) -> None:
@@ -1077,7 +1081,7 @@ async def check_membership_count(
         # Re-joining the same org stays the unique violation callers expect.
         where["orgId"] = {"not": joining_org_id}
     if await tx.orgmember.count(where=where) >= MAX_ORGS_PER_USER:
-        raise ValueError(
+        raise TooManyOrganizationsError(
             f"An account belongs to at most {MAX_ORGS_PER_USER} organizations"
         )
 

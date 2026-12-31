@@ -20,29 +20,6 @@ export function orgTabLabel(orgName: string) {
   return orgName.length > LONG_NAME_IN_TAB ? "Organization" : orgName;
 }
 
-export interface ManagedTeam {
-  id: string;
-  name: string;
-  isAdmin: boolean;
-}
-
-export function teamTabLabel(teams: ManagedTeam[]) {
-  if (teams.length !== 1) return "Your teams";
-  return teams[0].name.length > LONG_NAME_IN_TAB ? "Your team" : teams[0].name;
-}
-
-// A team's own billing manager sees its spend without being its admin.
-export function teamSideClosing(teams: ManagedTeam[]) {
-  const names = new Intl.ListFormat("en-GB", { type: "conjunction" }).format(
-    teams.map((team) => team.name),
-  );
-  const isAdminOfAll = teams.length > 0 && teams.every((team) => team.isAdmin);
-  const why = isAdminOfAll
-    ? `You're a team admin of ${names}`
-    : `You manage billing for ${names || "your teams"}`;
-  return `${why}, so you see everyone's work there. Your own work in other teams is on "Your use".`;
-}
-
 // Where there is an allowance to show: a plan in effect, or none needed.
 export function hasAllowance(plan: OrgPlanResponse | undefined) {
   if (!plan) return false;

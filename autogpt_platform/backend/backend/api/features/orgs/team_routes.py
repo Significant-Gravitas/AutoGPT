@@ -294,9 +294,13 @@ async def list_members(
     ws_id: str,
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> list[TeamMemberResponse]:
+    """Who is in a team the caller may see: any open one, their own private
+    ones and, for the organization's owner and admins, every private one, who
+    look after its members without being in it."""
     await require_org_collaboration(ctx.user_id)
     async with _live_org_view(ctx, org_id) as live_ctx:
-        team = await team_db.get_team_for_viewer(
+        # Not found for anyone who may not see the team.
+        await team_db.get_team_for_viewer(
             ws_id,
             org_id,
             ctx.user_id,
@@ -304,8 +308,6 @@ async def list_members(
                 live_ctx, OrgAction.MANAGE_WORKSPACES
             ),
         )
-        if team.join_policy != "OPEN" and not team.is_member:
-            raise HTTPException(403, detail="Join this workspace to view its members")
         return await team_db.list_team_members(ws_id)
 
 

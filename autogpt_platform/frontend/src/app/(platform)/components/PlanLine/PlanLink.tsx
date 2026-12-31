@@ -33,6 +33,7 @@ function EmailLink({ plan, organizationID, isQuiet }: Props) {
   const { orgName } = useOrgPlan(organizationID);
   const [need, setNeed] = useState<EmailNeed | null>(null);
   const { isReady, ...writer } = usePlanWriter({
+    plan,
     organizationID,
     isWriting: need !== null,
   });

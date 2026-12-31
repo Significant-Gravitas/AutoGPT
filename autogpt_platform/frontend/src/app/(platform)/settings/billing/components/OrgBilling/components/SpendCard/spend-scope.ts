@@ -3,8 +3,6 @@ import type { PersonSpend } from "@/app/api/__generated__/models/personSpend";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import type { TeamSpend } from "@/app/api/__generated__/models/teamSpend";
 
-import type { ManagedTeam } from "../../helpers";
-
 export function teamKey(team: TeamSpend) {
   return team.team_id ?? "company-wide";
 }
@@ -21,19 +19,15 @@ export function wholeTeams(spend: OrgSpend) {
 
 // The teams somebody manages: those they are an admin of, used or not, and
 // those sent whole, since a team's own billing manager is named nowhere else.
-export function managedTeams(
-  orgTeams: TeamResponse[],
-  whole: TeamSpend[],
-): ManagedTeam[] {
-  const administered = orgTeams
-    .filter((team) => team.is_team_admin)
-    .map(({ id, name }) => ({ id, name, isAdmin: true }));
-  const others = whole.flatMap(({ team_id: id, team_name: name }) =>
-    id && name && !administered.some((team) => team.id === id)
-      ? [{ id, name, isAdmin: false }]
-      : [],
+export function managedTeamNames(orgTeams: TeamResponse[], whole: TeamSpend[]) {
+  const names = new Map(
+    orgTeams
+      .filter((team) => team.is_team_admin)
+      .map((team) => [team.id, team.name]),
   );
-  return [...administered, ...others];
+  for (const team of whole)
+    if (team.team_id && team.team_name) names.set(team.team_id, team.team_name);
+  return [...names.values()];
 }
 
 export function sumOf(rows: { total_spent: number }[]) {
