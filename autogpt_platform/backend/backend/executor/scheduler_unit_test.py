@@ -50,6 +50,7 @@ from backend.executor import scheduler as scheduler_module
 from backend.executor.scheduler import (
     _MAX_CAP_RETRIES,
     _MAX_EXPERT_LOOKUP_RETRIES,
+    _MAX_EXPERT_PAUSED_WAITS,
     _MAX_LIMITS_RETRIES,
     _MAX_PLAN_LOOKUP_RETRIES,
     _MAX_USAGE_WAITS,
@@ -878,13 +879,14 @@ async def test_execute_copilot_turn_rejects_missing_expert_before_fresh_session(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["archived", "paused"])
+@pytest.mark.parametrize("status", ["archived"])
 async def test_execute_copilot_turn_skips_but_keeps_schedule_for_inactive_expert(
     status,
 ):
-    """Archive and pause are reversible, and copilot-turn schedules have no
-    persisted cadence to revive from — so the firing is skipped WITHOUT
-    deleting the schedule, and without burning the transient-lookup retry."""
+    """Archive is reversible, and copilot-turn schedules have no persisted
+    cadence to revive from — so the firing is skipped WITHOUT deleting the
+    schedule, and without burning the transient-lookup retry. (A paused
+    expert holds a one-shot instead; see the paused-expert tests below.)"""
     args = _args(session_id=None, expert_id="expert-1")
     mock_create_session = AsyncMock()
     mock_self_delete = AsyncMock()
@@ -916,7 +918,7 @@ async def test_execute_copilot_turn_skips_but_keeps_schedule_for_inactive_expert
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["archived", "paused"])
+@pytest.mark.parametrize("status", ["archived"])
 async def test_explicit_session_skips_but_keeps_schedule_for_inactive_expert(status):
     args = _args(expert_id="expert-1")
     mock_schedule_turn = AsyncMock()
@@ -949,6 +951,159 @@ async def test_explicit_session_skips_but_keeps_schedule_for_inactive_expert(sta
     mock_schedule_turn.assert_not_awaited()
     mock_self_delete.assert_not_awaited()
     mock_reschedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "session_id", [None, "session-1"], ids=["fresh-chat", "explicit-session"]
+)
+async def test_a_one_shot_on_a_paused_expert_waits_for_the_resume(session_id):
+    """APScheduler drops a one-shot once it fires, so skipped while its
+    expert is paused it would never run. It goes back an hour out instead,
+    starting its other retries over, and isn't recorded as a new follow-up."""
+    args = _args(
+        session_id=session_id,
+        expert_id="expert-1",
+        expert_paused_wait_count=4,
+        cap_retry_count=2,
+    )
+    client = AsyncMock()
+    mock_create_session = AsyncMock()
+    mock_schedule_turn = AsyncMock()
+    mock_self_delete = AsyncMock()
+
+    with (
+        patch(
+            f"{_SCHEDULER_PATH}._expert_scope_status",
+            new=AsyncMock(return_value="paused"),
+        ),
+        patch(
+            f"{_SCHEDULER_PATH}.get_chat_session",
+            new=AsyncMock(
+                return_value=MagicMock(
+                    archived_at=None,
+                    organization_id=None,
+                    team_id=None,
+                    expert_id="expert-1",
+                )
+            ),
+        ),
+        patch(f"{_SCHEDULER_PATH}.create_chat_session", new=mock_create_session),
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", new=mock_schedule_turn),
+        patch(
+            f"{_SCHEDULER_PATH}._self_delete_copilot_turn_schedule",
+            new=mock_self_delete,
+        ),
+        patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=client),
+    ):
+        await _execute_copilot_turn(**args.model_dump(mode="json"))
+
+    mock_create_session.assert_not_awaited()
+    mock_schedule_turn.assert_not_awaited()
+    mock_self_delete.assert_not_awaited()
+    put_back = client.add_copilot_turn_schedule.await_args.kwargs
+    assert put_back["session_id"] == session_id
+    assert put_back["expert_id"] == "expert-1"
+    assert put_back["expert_paused_wait_count"] == 5
+    assert put_back["cap_retry_count"] == 0
+    assert put_back["plan_hold"] is True
+    wait = put_back["run_at"] - datetime.now(tz=timezone.utc)
+    assert timedelta(minutes=55) < wait <= timedelta(hours=1)
+
+
+@pytest.mark.asyncio
+async def test_a_one_shot_held_for_a_paused_expert_is_dropped_after_90_days():
+    args = _args(
+        expert_id="expert-1", expert_paused_wait_count=_MAX_EXPERT_PAUSED_WAITS
+    )
+    client = AsyncMock()
+    mock_drop = AsyncMock()
+
+    with (
+        patch(
+            f"{_SCHEDULER_PATH}._expert_scope_status",
+            new=AsyncMock(return_value="paused"),
+        ),
+        patch(
+            f"{_SCHEDULER_PATH}.get_chat_session",
+            new=AsyncMock(
+                return_value=MagicMock(
+                    archived_at=None,
+                    organization_id=None,
+                    team_id=None,
+                    expert_id="expert-1",
+                )
+            ),
+        ),
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", new=AsyncMock()),
+        patch(f"{_SCHEDULER_PATH}._drop_job_from_routine", new=mock_drop),
+        patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=client),
+    ):
+        await _execute_copilot_turn(**args.model_dump(mode="json"))
+
+    client.add_copilot_turn_schedule.assert_not_awaited()
+    mock_drop.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_cron_on_a_paused_expert_stays_registered_untouched():
+    """A cron schedule outlives the pause by staying registered: its next
+    tick asks again, so nothing is put back or removed."""
+    args = _args(session_id=None, expert_id="expert-1", run_at=None, cron="0 9 * * *")
+    client = AsyncMock()
+    mock_create_session = AsyncMock()
+    mock_self_delete = AsyncMock()
+
+    with (
+        patch(
+            f"{_SCHEDULER_PATH}._expert_scope_status",
+            new=AsyncMock(return_value="paused"),
+        ),
+        patch(f"{_SCHEDULER_PATH}.create_chat_session", new=mock_create_session),
+        patch(
+            f"{_SCHEDULER_PATH}._self_delete_copilot_turn_schedule",
+            new=mock_self_delete,
+        ),
+        patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=client),
+    ):
+        await _execute_copilot_turn(**args.model_dump(mode="json"))
+
+    mock_create_session.assert_not_awaited()
+    mock_self_delete.assert_not_awaited()
+    client.add_copilot_turn_schedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_one_shot_on_a_resumed_expert_fires_and_starts_its_hold_over():
+    args = _args(expert_id="expert-1", expert_paused_wait_count=40)
+    mock_schedule_turn = AsyncMock()
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", new=mock_schedule_turn),
+        patch(
+            f"{_SCHEDULER_PATH}.get_chat_session",
+            new=AsyncMock(
+                return_value=MagicMock(
+                    archived_at=None,
+                    organization_id=None,
+                    team_id=None,
+                    expert_id="expert-1",
+                )
+            ),
+        ),
+        patch(
+            f"{_SCHEDULER_PATH}._expert_scope_status",
+            new=AsyncMock(return_value="active"),
+        ),
+        patch(
+            f"{_SCHEDULER_PATH}._admit_scheduled_turn",
+            new=AsyncMock(side_effect=lambda job_args, *_: job_args),
+        ) as admit,
+    ):
+        await _execute_copilot_turn(**args.model_dump(mode="json"))
+
+    mock_schedule_turn.assert_awaited_once()
+    assert admit.await_args.args[0].expert_paused_wait_count == 0
 
 
 @pytest.mark.asyncio
