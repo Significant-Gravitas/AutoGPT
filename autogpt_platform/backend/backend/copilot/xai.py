@@ -60,19 +60,44 @@ def xai_error_message(exc: BaseException) -> str | None:
             "xAI rejected your API key. Connect a new one in Settings, then "
             "start a new chat."
         )
+    if not isinstance(exc, (PermissionDeniedError, RateLimitError)):
+        return None
     if xai_out_of_credits(exc):
-        return (
+        summary = (
             "Your xAI account is out of credits or at its spending limit. Add "
             "credits or raise the limit in the xAI console."
         )
-    if isinstance(exc, PermissionDeniedError):
-        return (
+    elif isinstance(exc, PermissionDeniedError):
+        summary = (
             "xAI refused the request: your API key or team isn't permitted to "
             "make it, or is blocked. Check it in the xAI console."
         )
-    if isinstance(exc, RateLimitError):
-        return "xAI is rate limiting your API key. Wait a moment and try again."
+    else:
+        summary = "xAI is rate limiting your API key."
+    return " ".join(filter(None, (summary, _wait_asked(exc), _xai_said(exc))))
+
+
+def _wait_asked(exc: PermissionDeniedError | RateLimitError) -> str | None:
+    """How long xAI asked for in ``retry-after``, if it did."""
+    value = exc.response.headers.get("retry-after", "")
+    if not value.isdigit():
+        return None
+    seconds = int(value)
+    for size, unit in ((3600, "hour"), (60, "minute"), (1, "second")):
+        if seconds >= size:
+            count = round(seconds / size)
+            return f"Try again in about {count} {unit}{'' if count == 1 else 's'}."
     return None
+
+
+def _xai_said(exc: PermissionDeniedError | RateLimitError) -> str | None:
+    """xAI's own words, which may say more than we can, such as which limit."""
+    body = exc.body
+    if isinstance(body, dict):
+        body = body.get("error") or body.get("message")
+    if not isinstance(body, str) or not body.strip():
+        return None
+    return f"xAI said: “{body.strip()[:500]}”"
 
 
 def xai_client(credentials: APIKeyCredentials) -> AsyncOpenAI:

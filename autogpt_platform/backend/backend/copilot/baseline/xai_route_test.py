@@ -230,3 +230,40 @@ def test_spent_xai_credits_are_said_to_be_spent(
     failure = classify(error, auth_provider="xai")
     assert failure is not None
     assert failure.kind == ProviderFailureKind.USAGE_LIMIT
+
+
+_CREDITS = (
+    "Your team t-1 has either used all available credits or reached its "
+    "monthly spending limit. To continue making API requests, please purchase "
+    "more credits or raise your spending limit."
+)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [_CREDITS, {"code": "permission-denied", "error": _CREDITS}],
+)
+def test_xai_credit_errors_are_passed_through(body: object) -> None:
+    request = httpx.Request("POST", "https://api.grok.com/v1/chat/completions")
+    error = PermissionDeniedError(
+        "boom", response=httpx.Response(403, request=request), body=body
+    )
+
+    said = service._humanize_baseline_error(error, "xai")
+
+    assert said.startswith("Your xAI account is out of credits")
+    assert said.endswith(f"xAI said: “{_CREDITS}”")
+
+
+@pytest.mark.parametrize(
+    "seconds, said", [("1", "1 second"), ("30", "30 seconds"), ("7200", "2 hours")]
+)
+def test_the_wait_xai_asks_for_is_passed_on(seconds: str, said: str) -> None:
+    request = httpx.Request("POST", "https://api.grok.com/v1/chat/completions")
+    response = httpx.Response(429, headers={"retry-after": seconds}, request=request)
+    error = RateLimitError("boom", response=response, body="Too many requests")
+
+    message = service._humanize_baseline_error(error, "xai")
+
+    assert f"Try again in about {said}." in message
+    assert message.endswith("xAI said: “Too many requests”")
