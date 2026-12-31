@@ -1318,15 +1318,21 @@ def test_high_stakes_effect_maps_name_exactly_the_published_tools(name, publishe
 SMALL_BUSINESS_SERVERS = [
     "mcp_activecampaign",
     "mcp_albi",
+    "mcp_avalara_avatax",
+    "mcp_avalara_exemption_certificates",
+    "mcp_bigcommerce",
     "mcp_billy",
     "mcp_buffer",
     "mcp_cal_com",
     "mcp_databox",
     "mcp_deel",
+    "mcp_dext",
     "mcp_dial",
     "mcp_drata",
+    "mcp_dsers",
     "mcp_evernote",
     "mcp_fieldcamp",
+    "mcp_flexport",
     "mcp_found",
     "mcp_givebutter",
     "mcp_godaddy",
@@ -1346,6 +1352,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_marginedge",
     "mcp_meta_ads",
     "mcp_minut",
+    "mcp_ottimate",
     "mcp_pandadoc",
     "mcp_pipedrive",
     "mcp_planning_center",
@@ -1361,17 +1368,19 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_spectora",
     "mcp_stack",
     "mcp_syncro",
+    "mcp_tabs",
     "mcp_tax1099",
     "mcp_tiktok_ads",
     "mcp_trello",
     "mcp_whitespark",
     "mcp_wisk",
     "mcp_wrike",
+    "mcp_zeffy",
     "mcp_zoominfo",
 ]
 # These publish no tool names, but their vendors document that nothing on the
 # server can create, change or delete data.
-DOCUMENTED_READ_ONLY_SERVERS = {"mcp_minut", "mcp_wisk"}
+DOCUMENTED_READ_ONLY_SERVERS = {"mcp_minut", "mcp_ottimate", "mcp_wisk"}
 SMALL_BUSINESS_EFFECT_MAPS = [
     name for name in SMALL_BUSINESS_SERVERS if name not in DOCUMENTED_READ_ONLY_SERVERS
 ]
@@ -1423,6 +1432,11 @@ RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_activecampaign", "restore_campaign_version"),
     ("mcp_cal_com", "create_cal_event_phone_invite_link"),
     ("mcp_deel", "hiring_insights_take_home_pay_calculate"),
+    ("mcp_dext", "submit_feedback"),
+    ("mcp_dsers", "create_pre_publish_products"),
+    ("mcp_dsers", "update_pre_publish_product_content"),
+    ("mcp_dsers", "update_pre_publish_product_organization"),
+    ("mcp_dsers", "update_pre_publish_product_price"),
     ("mcp_evernote", "restore_note"),
     ("mcp_ignition", "bulk_attach_project_template"),
     ("mcp_ignition", "bulk_create_projects_from_template"),
@@ -1476,7 +1490,15 @@ def test_every_small_business_server_has_an_effect_map_or_is_read_only(name):
 
 
 @pytest.mark.parametrize(
-    "name", ["mcp_fieldcamp", "mcp_jibble", "mcp_recruit_crm", "mcp_stack"]
+    "name",
+    [
+        "mcp_dext",
+        "mcp_fieldcamp",
+        "mcp_jibble",
+        "mcp_recruit_crm",
+        "mcp_stack",
+        "mcp_zeffy",
+    ],
 )
 def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name):
     # These names come from copies of the vendors' listings, so any may be out
