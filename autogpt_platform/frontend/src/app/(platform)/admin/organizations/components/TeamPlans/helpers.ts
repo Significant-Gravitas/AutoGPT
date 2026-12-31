@@ -31,8 +31,12 @@ export function formatCredits(credits: number) {
 }
 
 // 100 credits are $1.
+export function formatDollars(credits: number) {
+  return DOLLAR_FORMAT.format(credits / 100);
+}
+
 export function formatBalance(credits: number) {
-  return `${formatCredits(credits)} (${DOLLAR_FORMAT.format(credits / 100)})`;
+  return `${formatCredits(credits)} (${formatDollars(credits)})`;
 }
 
 export function getStatusLabel(status: string) {
