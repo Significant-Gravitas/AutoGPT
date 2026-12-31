@@ -20,7 +20,8 @@ from backend.api.utils.exceptions import CodedHTTPException
 from backend.data import tenancy
 from backend.data.account_erasure.org_segment import delete_org_segment
 from backend.data.account_erasure.shared_agents import (
-    count_left_without_an_heir,
+    NobodyTakesOverError,
+    assert_somebody_takes_over,
     hand_over_in_org,
 )
 from backend.util.exceptions import OrganizationBusyError, RemovalUnfinishedError
@@ -33,14 +34,6 @@ logger = logging.getLogger(__name__)
 P = ParamSpec("P")
 
 ONLY_ONE_IN_TEAM = "only_one_in_team"
-
-
-class _NobodyTakesOver(Exception):
-    """Others still use *workflows* of theirs, and nobody is left to own them."""
-
-    def __init__(self, workflows: int) -> None:
-        super().__init__(workflows)
-        self.workflows = workflows
 
 
 class TeamNotLeft(BaseModel):
@@ -178,27 +171,27 @@ async def _remove_team_membership(
             ),
             functools.partial(_left_suspended, resolved_org_id, user_id, team_id=ws_id),
         )
-        if isinstance(cause, _NobodyTakesOver):
-            raise await _only_one_there(
+        if isinstance(cause, NobodyTakesOverError):
+            raise await _nobody_takes_over(
                 ws_id, cause.workflows, leaves=requesting_user_id == user_id
             ) from cause
         raise
 
 
-async def _only_one_there(
+async def _nobody_takes_over(
     team_id: str, workflows: int, *, leaves: bool
 ) -> CodedHTTPException:
-    """The refusal of `_NobodyTakesOver`, to them or to whoever removes them."""
+    """The refusal of `NobodyTakesOverError`, to them or to whoever removes them.
+    Somebody else may still be listed in the team, suspended in the organization."""
     team = await prisma.models.Team.prisma().find_unique_or_raise(where={"id": team_id})
-    used = "a workflow" if workflows == 1 else f"{workflows} workflows"
+    theirs = "the workflow" if workflows == 1 else f"the {workflows} workflows"
+    made = "you made here" if leaves else "they made there"
+    then = ", then leave" if leaves else ""
     return CodedHTTPException(
         409,
         detail=(
-            f"You're the only one in {team.name}, and other people still use {used} "
-            "you made here. Add someone to the team first, then leave."
-            if leaves
-            else f"They're the only one in {team.name}, and other people still use "
-            f"{used} they made there. Add someone to the team first."
+            f"Nobody else in {team.name} can take over {theirs} {made} that other "
+            f"people still use. Add someone to the team first{then}."
         ),
         code=ONLY_ONE_IN_TEAM,
     )
@@ -302,13 +295,13 @@ async def _clear_their_part(
     others there use, and delete the rest.
 
     Whether somebody can take that over is decided first, so that a refusal has stopped
-    nothing. Only the organization's owner is ever refused, in a team nobody else is in:
-    from anybody else, and from everybody removed from the organization, the owner takes
-    it. With the membership suspended, nothing new of theirs is made meanwhile."""
+    nothing. Only the organization's owner is ever refused, in a team where nobody else
+    can take it: from anybody else, and from everybody removed from the organization,
+    the owner takes it. With the membership suspended, nothing new of theirs is made
+    meanwhile. Whoever would take it may still go before the hand-over, which then
+    refuses as the first step does; what was stopped stays stopped."""
     if team_id is not None:
-        left = await count_left_without_an_heir(user_id, org_id, team_id)
-        if left:
-            raise _NobodyTakesOver(left)
+        await assert_somebody_takes_over(user_id, org_id, team_id)
     await stop_member_work_in_org(user_id, org_id, team_id)
     await stop_member_runs(org_id, user_id, team_id)
     await hand_over_in_org(user_id, org_id, team_id)

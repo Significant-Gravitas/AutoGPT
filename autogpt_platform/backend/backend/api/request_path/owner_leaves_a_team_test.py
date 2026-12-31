@@ -4,6 +4,7 @@ organization's owner is the case of interest, as nobody above them could take it
 end through the real app and Postgres; only the scheduler and the run queue are replaced."""
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -15,6 +16,7 @@ from backend.api.features.orgs import member_removal
 from backend.api.request_path.conftest import Account, Accounts
 from backend.data import graph as graph_db
 from backend.data.db import prisma
+from backend.data.profile import ensure_user_profile
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -74,15 +76,18 @@ async def test_alone_there_they_are_refused_before_anything_is_stopped(
 
     assert refused.status_code == 409, refused.text
     assert refused.json() == {
-        "detail": "You're the only one in Design, and other people still use a workflow "
-        "you made here. Add someone to the team first, then leave.",
+        "detail": "Nobody else in Design can take over the workflow you made here that "
+        "other people still use. Add someone to the team first, then leave.",
         "code": "only_one_in_team",
     }
     second = await _own_workflow(company, company.owner, shared=True)
     # One that nobody else uses isn't counted.
     await _own_workflow(company, company.owner, shared=False)
     again = await _leave(api, company, company.owner)
-    assert "still use 2 workflows you made here" in again.json()["detail"]
+    assert again.json()["detail"] == (
+        "Nobody else in Design can take over the 2 workflows you made here that other "
+        "people still use. Add someone to the team first, then leave."
+    )
 
     assert stopped == []
     assert await _members(company) == [company.owner.user_id]
@@ -109,11 +114,7 @@ async def test_somebody_in_the_team_takes_them_over_its_admin_first(
     """Though somebody else has been there for longer."""
     workflow = await _own_workflow(company, company.owner, shared=True)
     await _joins(company, company.colleague)
-    admin = await accounts.personal()
-    general = await prisma.team.find_first_or_raise(
-        where={"orgId": company.org_id, "isDefault": True}
-    )
-    await accounts.join(admin, company.org_id, general.id)
+    admin = await _in_the_organization(accounts, company)
     await _joins(company, admin, is_admin=True)
 
     done = (
@@ -132,11 +133,90 @@ async def test_without_an_admin_whoever_is_there_longest_takes_them(
 ) -> None:
     workflow = await _own_workflow(company, company.owner, shared=False)
     await _joins(company, company.colleague)
+    await _joins(company, await _in_the_organization(accounts, company))
 
     # Everybody in a team uses what is in it.
     assert (await _leave(api, company, company.owner)).status_code == 204
 
     assert await _owners(company, workflow) == [company.colleague.user_id]
+
+
+async def test_a_member_suspended_in_the_organization_cant_take_them(
+    api: httpx.AsyncClient, company: Company, stopped: list[str]
+) -> None:
+    """Though the team still lists them."""
+    workflow = await _own_workflow(company, company.owner, shared=True)
+    await _joins(company, company.colleague)
+    await prisma.orgmember.update_many(
+        where={"orgId": company.org_id, "userId": company.colleague.user_id},
+        data={"status": "SUSPENDED"},
+    )
+
+    refused = await _leave(api, company, company.owner)
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "only_one_in_team")
+    assert stopped == []
+    assert await _owners(company, workflow) == [company.owner.user_id]
+
+
+async def test_whoever_would_take_them_leaves_meanwhile(
+    api: httpx.AsyncClient, company: Company, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same refusal, with their place in the team given back, so that they can leave
+    once somebody else is there."""
+    workflow = await _own_workflow(company, company.owner, shared=True)
+    await _joins(company, company.colleague)
+
+    async def leaves(*_: Any) -> None:
+        await prisma.teammember.delete_many(
+            where={"teamId": company.team, "userId": company.colleague.user_id}
+        )
+
+    monkeypatch.setattr(member_removal, "stop_member_runs", leaves)
+    refused = await _leave(api, company, company.owner)
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json() == {
+        "detail": "Nobody else in Design can take over the workflow you made here that "
+        "other people still use. Add someone to the team first, then leave.",
+        "code": "only_one_in_team",
+    }
+    assert await _members(company) == [company.owner.user_id]
+    assert await _owners(company, workflow) == [company.owner.user_id]
+
+    monkeypatch.setattr(member_removal, "stop_member_runs", AsyncMock())
+    await _joins(company, company.colleague)
+    assert (await _leave(api, company, company.owner)).status_code == 204
+    assert await _owners(company, workflow) == [company.colleague.user_id]
+
+
+async def test_a_listing_goes_to_somebody_who_had_no_profile(
+    api: httpx.AsyncClient, company: Company
+) -> None:
+    """A listing names its creator's profile, which account setup may not have made."""
+    workflow = await _own_workflow(company, company.owner, shared=True)
+    await ensure_user_profile(company.owner.user_id)
+    listing = await prisma.storelisting.create(
+        data={
+            "slug": f"budget-check-{workflow}",
+            "agentGraphId": workflow,
+            "owningUserId": company.owner.user_id,
+            "owningOrgId": company.org_id,
+        }
+    )
+    await _joins(company, company.colleague)
+    taker = {"userId": company.colleague.user_id}
+    await prisma.profile.delete_many(where=taker)
+
+    try:
+        left = await _leave(api, company, company.owner)
+
+        assert left.status_code == 204, left.text
+        kept = await prisma.storelisting.find_unique_or_raise(where={"id": listing.id})
+        assert kept.owningUserId == company.colleague.user_id
+        assert await prisma.profile.count(where=taker) == 1
+    finally:
+        await prisma.storelisting.delete_many(where={"id": listing.id})
 
 
 async def test_whoever_removes_them_is_told_so(
@@ -152,8 +232,8 @@ async def test_whoever_removes_them_is_told_so(
 
     assert (refused.status_code, refused.json()["code"]) == (409, "only_one_in_team")
     assert refused.json()["detail"] == (
-        "They're the only one in Design, and other people still use a workflow they "
-        "made there. Add someone to the team first."
+        "Nobody else in Design can take over the workflow they made there that other "
+        "people still use. Add someone to the team first."
     )
     assert stopped == []
     assert await _members(company) == [company.owner.user_id]
@@ -203,6 +283,16 @@ async def _own_workflow(company: Company, person: Account, *, shared: bool) -> s
             }
         )
     return graph.id
+
+
+async def _in_the_organization(accounts: Accounts, company: Company) -> Account:
+    """Somebody more in it, in none of its teams but the one everybody is in."""
+    person = await accounts.personal()
+    general = await prisma.team.find_first_or_raise(
+        where={"orgId": company.org_id, "isDefault": True}
+    )
+    await accounts.join(person, company.org_id, general.id)
+    return person
 
 
 async def _joins(company: Company, person: Account, *, is_admin: bool = False) -> None:
