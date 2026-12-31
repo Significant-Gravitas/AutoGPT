@@ -22,6 +22,8 @@ import {
   whatOneIsFor,
   whoConnects,
 } from "@/components/contextual/SharedConnections/helpers";
+import { GetServiceDialog } from "@/components/contextual/SharedConnections/GiveConnection/GetServiceDialog";
+import { GiveConnectionDialog } from "@/components/contextual/SharedConnections/GiveConnection/GiveConnectionDialog";
 import { NothingConnected } from "@/components/contextual/SharedConnections/NothingConnected";
 import { GOOGLE_PROVIDER } from "@/lib/google-access";
 
@@ -250,14 +252,40 @@ export function ExpertConnections({
         </>
       )}
       <ConnectServiceDialog
-        open={choice.isConnecting}
-        onOpenChange={choice.setIsConnecting}
+        open={choice.step === "connect"}
+        onOpenChange={(open) => choice.setStep(open ? "connect" : null)}
         initialProviderId={choice.wantedProvider}
         askWhose={{ orgID, preset: asOwner, isForOthers: true }}
         onGiven={(credential, owner) =>
           void choice.handleConnected(credential, owner)
         }
       />
+      {choice.wantedProvider ? (
+        <GetServiceDialog
+          provider={choice.wantedProvider}
+          team={asOwner}
+          own={choice.mine}
+          isOpen={choice.step === "get"}
+          onClose={() => choice.setStep(null)}
+          onGive={choice.giveOwn}
+          onConnect={() => choice.setStep("connect")}
+        />
+      ) : null}
+      {choice.own ? (
+        <GiveConnectionDialog
+          key={choice.own.id}
+          orgID={orgID}
+          connection={choice.own}
+          preset={asOwner}
+          expertName={canChoose ? expert.name : undefined}
+          isOpen={choice.step === "give"}
+          onClose={() => choice.setStep(null)}
+          onGiven={(connection, owner) =>
+            void choice.handleConnected(connection, owner)
+          }
+          onSignInInstead={() => choice.setStep("connect")}
+        />
+      ) : null}
     </div>
   );
 

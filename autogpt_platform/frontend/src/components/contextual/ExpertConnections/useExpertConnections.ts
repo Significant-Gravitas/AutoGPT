@@ -21,6 +21,11 @@ import {
   namePartsInSentence,
 } from "@/components/contextual/SharedConnections/google-parts";
 import { useStoppedConnecting } from "@/components/contextual/SharedConnections/useStoppedConnecting";
+import {
+  whyItStays,
+  type OwnConnection,
+} from "@/components/contextual/SharedConnections/GiveConnection/helpers";
+import { useOwnConnections } from "@/components/contextual/SharedConnections/GiveConnection/useOwnConnections";
 import { useTeamConnections } from "@/components/contextual/SharedConnections/useTeamConnections";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
@@ -53,8 +58,14 @@ export function useExpertConnections({
     expert,
     isShown,
   });
-  const [isConnecting, setIsConnecting] = useState(false);
+  const [step, setStep] = useState<"get" | "give" | "connect" | null>(null);
   const [wantedProvider, setWantedProvider] = useState<string | null>(null);
+  const [own, setOwn] = useState<OwnConnection | null>(null);
+  const givable = useOwnConnections(orgID).filter(
+    (connection) => !whyItStays(connection),
+  );
+  const ofProvider = (provider: string | null) =>
+    givable.filter((connection) => connection.provider === provider);
   const { stopped, stoppedSwitching } = useStoppedConnecting(orgID);
   const { mayHaveRoutines, routinesOf, lost, beforeTakingAway } =
     useRoutineConnections({
@@ -159,12 +170,18 @@ export function useExpertConnections({
     lost,
     stopped,
     stoppedSwitching,
-    isConnecting,
-    setIsConnecting,
+    step,
+    setStep,
     wantedProvider,
     connect: (provider: string | null) => {
       setWantedProvider(provider);
-      setIsConnecting(true);
+      setStep(ofProvider(provider).length > 0 ? "get" : "connect");
+    },
+    mine: ofProvider(wantedProvider),
+    own,
+    giveOwn: (connection: OwnConnection) => {
+      setOwn(connection);
+      setStep("give");
     },
     handleConnected,
   };

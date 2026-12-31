@@ -10,15 +10,20 @@ export function useConnectOwners(orgID: string) {
   const org = useOrgTeamStore((state) =>
     state.orgs.find((org) => org.id === orgID),
   );
-  const { data: teams } = useGetV2ListWorkspaces(orgID, undefined, {
+  const { data: teams, isLoading } = useGetV2ListWorkspaces(orgID, undefined, {
     query: { select: okData },
   });
 
+  // General is everybody: what is for all of them is the organization's.
+  const own = (teams ?? []).filter(
+    (team) => team.is_member && !team.is_default,
+  );
+
   return {
-    // General is everybody: what is for all of them is the organization's.
-    teams: (teams ?? []).filter(
-      (team) => team.is_member && !team.is_default && canChange(team),
-    ),
+    isLoading,
+    teams: own.filter(canChange),
+    /** The ones somebody else connects for. */
+    others: own.filter((team) => !canChange(team)),
     org: isOrgAdmin && org ? org : null,
     orgName: org?.name ?? "",
   };

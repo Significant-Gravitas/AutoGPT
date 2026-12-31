@@ -12,18 +12,34 @@ import {
   type CredentialView,
 } from "../../helpers";
 import {
+  ArrowRight02Icon,
   CheckmarkSquare02Icon,
   Delete02Icon,
   Loading03Icon,
+  MoreVerticalIcon,
+  SquareLock02Icon,
   SquareIcon,
 } from "@hugeicons/core-free-icons";
+import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { Text } from "@/components/atoms/Text/Text";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/molecules/DropdownMenu/DropdownMenu";
 
 interface Props {
   credential: CredentialView;
   selected: boolean;
   onToggleSelected: () => void;
   onDelete: () => void;
+  /** Where a connection can be given away: the dots in place of the bin. */
+  onGive?: () => void;
+  /** Why it can't be given; null when it can. */
+  whyItStays?: string | null;
   isDeleting?: boolean;
 }
 
@@ -32,6 +48,8 @@ export function CredentialRow({
   selected,
   onToggleSelected,
   onDelete,
+  onGive,
+  whyItStays = null,
   isDeleting = false,
 }: Props) {
   return (
@@ -79,6 +97,14 @@ export function CredentialRow({
               {credential.blocksNote ?? formatMaskedValue(credential)}
             </span>
           </div>
+          {onGive && whyItStays ? (
+            <span className="flex items-center gap-1.5">
+              <Icon icon={SquareLock02Icon} size={14} tone="secondary" />
+              <Text as="span" variant="small" tone="secondary">
+                {whyItStays}
+              </Text>
+            </span>
+          ) : null}
         </div>
       </div>
 
@@ -98,6 +124,34 @@ export function CredentialRow({
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
+      ) : onGive ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              leadingIcon={MoreVerticalIcon}
+              loading={isDeleting}
+              aria-label={`More for ${credential.title}`}
+              withTooltip={false}
+            />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem disabled={whyItStays !== null} onSelect={onGive}>
+              <span className="flex items-center gap-2">
+                <Icon icon={ArrowRight02Icon} size={14} />
+                Give to a team…
+              </span>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem tone="error-strong" onSelect={onDelete}>
+              <span className="flex items-center gap-2">
+                <Icon icon={Delete02Icon} size={14} />
+                Remove
+              </span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       ) : (
         <button
           type="button"

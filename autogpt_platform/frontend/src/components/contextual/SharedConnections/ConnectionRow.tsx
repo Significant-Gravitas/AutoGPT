@@ -13,6 +13,8 @@ interface Props {
     SharedCredentialMeta,
     "provider" | "service" | "service_name" | "service_icon"
   >;
+  /** In place of the service's name. */
+  title?: string;
   detail: string;
   /** A second grey line, such as which routines use it. */
   note?: string | null;
@@ -26,12 +28,13 @@ interface Props {
  *  account it is and who uses it. */
 export function ConnectionRow({
   connection,
+  title,
   detail,
   note,
   mark,
   children,
 }: Props) {
-  const name = serviceName(connection);
+  const name = title ?? serviceName(connection);
   return (
     <li aria-label={name} className="flex items-center gap-3 p-3">
       <span

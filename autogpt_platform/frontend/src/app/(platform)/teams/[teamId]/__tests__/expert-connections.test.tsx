@@ -443,6 +443,68 @@ describe("What a team's expert can use", () => {
     ).toBeDefined();
   });
 
+  it("offers the person's own first, and gives it to the team for this expert", async () => {
+    const connections = [STRIPE, SLACK];
+    const switched = openTab({ connections });
+    const mine = {
+      ...connection("mine-1", "google", {
+        type: "oauth2",
+        username: NADIA.email,
+      }),
+      is_managed: false,
+    };
+    const sent: unknown[] = [];
+    server.use(
+      getGetV1ListCredentialsMockHandler([mine]),
+      http.post(
+        "*/api/integrations/credentials/:id/give",
+        async ({ params, request }) => {
+          sent.push([params.id, await request.json()]);
+          connections.push(mine);
+          return HttpResponse.json({ given: true, credential: mine });
+        },
+      ),
+    );
+    const sheet = await openSheet(/Needs Google/, "What can Quinn use?");
+    await userEvent.click(
+      within(await sheet.findByRole("region", { name: "Google" })).getByRole(
+        "button",
+        { name: "Connect for Design" },
+      ),
+    );
+    const get = within(
+      await screen.findByRole("dialog", { name: "Get Google for Design" }),
+    );
+    expect(get.getByText("Signs in as you")).toBeDefined();
+    await userEvent.click(
+      get.getByRole("button", { name: `Give ${NADIA.email}` }),
+    );
+    const give = within(
+      await screen.findByRole("dialog", {
+        name: `Give ${NADIA.email} to Design?`,
+      }),
+    );
+    expect(
+      give.getByText("All 9 members of Design will act as you at Google"),
+    ).toBeDefined();
+    expect(sent).toEqual([]);
+    await userEvent.click(
+      give.getByRole("button", { name: "Give it to Design" }),
+    );
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: `Design has Google, signed in as ${NADIA.email}`,
+          description: "Quinn can use it.",
+        }),
+      ),
+    );
+    expect(sent).toEqual([
+      ["mine-1", { team_id: DESIGN.id, confirm_sign_in: true }],
+    ]);
+    expect(switched).toEqual([["mine-1", "on"]]);
+  });
+
   async function connectWhatIsMissing() {
     const connections = [STRIPE, SLACK];
     const switched = openTab({
