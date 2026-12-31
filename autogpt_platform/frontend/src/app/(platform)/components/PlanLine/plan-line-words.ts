@@ -18,6 +18,11 @@ export function dependsOnConnection(place: PlanLinePlace) {
   return !["connect", "switches", "chat"].includes(place);
 }
 
+// The page's own line, and not one under a control.
+export function speaksForThePage(place: PlanLinePlace) {
+  return place === "page" || place === "chat";
+}
+
 interface Args {
   plan: OrgPlanResponse;
   orgName: string;

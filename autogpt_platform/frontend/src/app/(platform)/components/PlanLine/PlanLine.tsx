@@ -3,11 +3,14 @@ import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
+import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 import {
-  planLineSentence,
   dependsOnConnection,
+  planLineSentence,
+  speaksForThePage,
   type PlanLinePlace,
 } from "./plan-line-words";
 import { PlanLink } from "./PlanLink";
@@ -25,18 +28,35 @@ interface Props {
 
 // Why work is off in an organization whose plan has stopped, and the one thing
 // this person can do. Nothing while work can start.
-export function PlanLine({
+export function PlanLine(props: Props) {
+  const { stoppedPlan, orgName } = useOrgWork(props.organizationID);
+  if (!stoppedPlan) return null;
+  return <StoppedLine {...props} plan={stoppedPlan} orgName={orgName} />;
+}
+
+interface StoppedLineProps extends Props {
+  plan: OrgPlanResponse;
+  orgName: string;
+}
+
+function StoppedLine({
+  plan,
+  orgName,
   organizationID,
   place = "page",
   isJoined = false,
   className,
-}: Props) {
-  const { stoppedPlan: plan, orgName } = useOrgWork(organizationID);
+}: StoppedLineProps) {
   const chats = useChatWork(organizationID, {
     enabled: dependsOnConnection(place),
   });
+  // The link to the owner waits for the members, and the sentence with it, but
+  // not through one failed try after another.
+  const people = useOrgPeople(organizationID);
+  const isLinkComing =
+    !plan.can_renew && people.isLoading && !people.isRetrying;
   // Without a plan, the sentence depends on what the person's chats run on.
-  if (!plan || chats.isLoading) return null;
+  if (chats.isLoading || isLinkComing) return null;
 
   const sentence = planLineSentence({
     plan,
@@ -45,8 +65,16 @@ export function PlanLine({
     areChatsOff: chats.offReason !== null,
   });
   const link = (
-    <PlanLink plan={plan} organizationID={organizationID} isQuiet={isJoined} />
+    <PlanLink
+      plan={plan}
+      orgName={orgName}
+      organizationID={organizationID}
+      isQuiet={isJoined}
+    />
   );
+  // Read aloud where it speaks for the whole page. Under one of several controls
+  // it would be read once for each; there the control carries the reason.
+  const role = speaksForThePage(place) ? "status" : undefined;
   const icon = (
     <Icon
       icon={InformationCircleIcon}
@@ -59,7 +87,7 @@ export function PlanLine({
   if (isJoined)
     return (
       <div
-        role="status"
+        role={role}
         className="flex items-start gap-2 border-b border-separator bg-surface-muted px-4 py-3"
       >
         {icon}
@@ -73,7 +101,7 @@ export function PlanLine({
     );
 
   return (
-    <div role="status" className={cn("flex items-start gap-2", className)}>
+    <div role={role} className={cn("flex items-start gap-2", className)}>
       {icon}
       <Text variant="small" tone="secondary" className="min-w-0 break-words">
         {sentence} {link}

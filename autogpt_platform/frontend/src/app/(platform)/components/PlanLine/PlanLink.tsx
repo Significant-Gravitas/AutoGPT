@@ -2,7 +2,6 @@ import { useState } from "react";
 
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { Button } from "@/components/atoms/Button/Button";
-import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 
 import { AskOwner } from "../../settings/billing/components/PlanContact/AskOwner";
 import type { EmailNeed } from "../../settings/billing/components/PlanContact/autogpt-message";
@@ -12,6 +11,7 @@ import { usePlanWriter } from "../../settings/billing/components/PlanContact/use
 
 interface Props {
   plan: OrgPlanResponse;
+  orgName: string;
   organizationID?: string | null;
   // Not underlined, where it stands apart from the sentence.
   isQuiet?: boolean;
@@ -29,8 +29,7 @@ export function PlanLink({ isQuiet = false, ...plan }: Props) {
   );
 }
 
-function EmailLink({ plan, organizationID, isQuiet }: Props) {
-  const { orgName } = useOrgPlan(organizationID);
+function EmailLink({ plan, orgName, organizationID, isQuiet }: Props) {
   const [need, setNeed] = useState<EmailNeed | null>(null);
   const { isReady, ...writer } = usePlanWriter({
     plan,

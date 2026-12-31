@@ -1,6 +1,7 @@
 import {
   getGetV2GetOrganizationPlanMockHandler,
   getGetV2GetOrganizationPlanStatusMockHandler,
+  getGetV2ListOrganizationMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
@@ -90,6 +91,7 @@ export function workInAcme(
   server.use(
     getGetPlatformConfigMockHandler({ payment_enabled: true }),
     getGetV2GetOrganizationPlanStatusMockHandler(status),
+    getGetV2ListOrganizationMembersMockHandler([]),
     getGetV2GetOrganizationPlanMockHandler(() =>
       planOf(typeof status === "function" ? status() : status),
     ),
