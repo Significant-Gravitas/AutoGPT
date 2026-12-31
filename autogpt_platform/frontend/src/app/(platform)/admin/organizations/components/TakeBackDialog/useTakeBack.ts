@@ -21,6 +21,7 @@ import { isCanceled, keepPlan } from "../../plan";
 import { refreshSetups } from "../../refresh";
 import { useSending } from "../../useSending";
 import { possessive } from "../CustomerSetups/names";
+import { loadWaitingSetups } from "../CustomerSetups/useWaitingSetups";
 import { getOwnerAccess } from "./helpers";
 
 interface Args {
@@ -57,10 +58,15 @@ export function useTakeBack({ org, plan, setups, onClose }: Args) {
   }
 
   async function turnOwnerOff(userId: string) {
-    // Asked again: the owner may have made another organization meanwhile.
-    const status = okData(await getAdminGetOrganizationAccess(userId));
+    // Asked again: the owner may have made another organization meanwhile, or
+    // somebody else on the staff may have saved another setup for them.
+    const [answer, setupsNow] = await Promise.all([
+      getAdminGetOrganizationAccess(userId),
+      loadWaitingSetups(),
+    ]);
+    const status = okData(answer);
     if (!status) throw new Error("The owner's access didn't load");
-    if (!getOwnerAccess(status, org.org_id, setups).goesToo) return;
+    if (!getOwnerAccess(status, org.org_id, setupsNow).goesToo) return;
     await accountMutation.mutateAsync({ userId });
   }
 

@@ -85,7 +85,8 @@ export function useTeamCustomers() {
         variant: "destructive",
       });
     }
-    setPanel({ kind: "set-up", email: user?.email });
+    // Not over what staff opened while it loaded.
+    setPanel((current) => current ?? { kind: "set-up", email: user?.email });
   }
 
   // Admin > Users sends staff here to set an account up, by its id.

@@ -612,6 +612,19 @@ describe("Taking a setup back", () => {
     expect(steps).toEqual(["plan", "organization"]);
   });
 
+  it("leaves the account's switch alone when somebody saved another setup for the owner meanwhile", async () => {
+    let setups: (typeof SETUP)[] = [];
+    const { steps } = serveSteps(() => status(FROM_SETUP));
+    const dialog = await openTakeBack();
+    waiting(() => setups);
+    await dialog.findByText(/^Turns organizations off for/);
+    setups = [SETUP];
+    await takeBack(dialog);
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    expect(steps).toEqual(["plan", "organization"]);
+  });
+
   it.each([
     ["plan", 409, "No"],
     ["plan", 0, /it isn't known whether the plan was canceled/],
