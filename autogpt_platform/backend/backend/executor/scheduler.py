@@ -4715,7 +4715,9 @@ class Scheduler(AppService):
             if newer is not None:
                 message, created_at = _put_back_onto(newer, message)
                 # The newer send the user set is the one that stands: its own
-                # pause wait, not the one the old send ran up.
+                # hourly holds, not the ones the old send ran up.
+                plan_ended_wait_count = newer.plan_ended_wait_count
+                rollout_wait_count = newer.rollout_wait_count
                 expert_paused_wait_count = newer.expert_paused_wait_count
 
         user_timezone = _resolve_timezone(user_timezone, user_id)

@@ -976,11 +976,16 @@ def test_a_send_put_back_joins_one_written_while_it_ran(live_scheduler):
     assert args.message == "draft the launch post\n\nalso the changelog"
 
 
-def test_a_send_put_back_joins_with_the_newer_sends_own_pause_wait(
-    live_scheduler,
+@pytest.mark.parametrize(
+    "count",
+    ["plan_ended_wait_count", "rollout_wait_count", "expert_paused_wait_count"],
+)
+def test_a_send_put_back_joins_with_the_newer_sends_own_hourly_holds(
+    live_scheduler, count
 ):
-    # The old send was held for a paused expert; the joined send is the newer
-    # one the user set, so it keeps that one's full 90 days.
+    # The old send was held hourly (ended plan, organizations off, paused
+    # expert); the joined send is the newer one the user set, so it keeps that
+    # one's full 90 days.
     _add(live_scheduler, "send", "also the changelog")
     live_scheduler.add_copilot_turn_schedule(
         user_id=USER,
@@ -988,14 +993,14 @@ def test_a_send_put_back_joins_with_the_newer_sends_own_pause_wait(
         message="draft the launch post",
         run_at=datetime.now(UTC) + timedelta(hours=1),
         user_timezone="UTC",
-        expert_paused_wait_count=_MAX_EXPERT_PAUSED_WAITS,
         purpose="send",
         schedule_id=at_reset_schedule_id("send", SESSION),
         created_at=datetime.now(UTC) - timedelta(minutes=1),
+        **{count: _MAX_EXPERT_PAUSED_WAITS},
     )
     args = _job_args(live_scheduler, "send")
     assert args.message == "draft the launch post\n\nalso the changelog"
-    assert args.expert_paused_wait_count == 0
+    assert getattr(args, count) == 0
 
 
 def test_a_put_back_repeated_after_its_first_try_landed_adds_nothing(
