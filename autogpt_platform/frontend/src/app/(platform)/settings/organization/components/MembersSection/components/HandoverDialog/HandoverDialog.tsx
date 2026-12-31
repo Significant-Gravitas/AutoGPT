@@ -16,8 +16,8 @@ import {
   firstName,
   memberRoleLabel,
   memberRowId,
-  nameOnButton,
   personName,
+  wordsFor,
 } from "../../helpers";
 import { hasBilling } from "../../plan";
 import { useOrgBalance } from "../../useOrgBalance";
@@ -60,13 +60,13 @@ export function HandoverDialog({
     orgId: org.id,
     isEnabled: isOpen && hasBilling(plan) && !isBillingManager && !isDone,
   });
-  const name = firstName(member);
+  const { They, them, verb } = wordsFor(member);
 
   return (
     <Dialog
       title={
         <span className="block pr-10 [overflow-wrap:anywhere]">
-          Make {name} the owner of {org.name}?
+          Make {firstName(member)} the owner of {org.name}?
         </span>
       }
       styling={{ maxWidth: "35rem" }}
@@ -89,11 +89,16 @@ export function HandoverDialog({
               <AvatarFallback size={40}>{personName(member)}</AvatarFallback>
             </Avatar>
             <div className="flex min-w-0 flex-1 flex-col">
-              <Text variant="body" weight="medium" className="truncate">
+              <Text
+                variant="body"
+                weight="medium"
+                className="[overflow-wrap:anywhere]"
+              >
                 {personName(member)}
               </Text>
               <Text variant="small" tone="muted" className="truncate">
-                {member.email} · {memberRoleLabel(member)}
+                {member.name?.trim() ? `${member.email} · ` : null}
+                {memberRoleLabel(member)}
               </Text>
             </div>
             <Button
@@ -107,7 +112,7 @@ export function HandoverDialog({
           </div>
           <Outcomes
             outcomes={handoverOutcomes({
-              name,
+              member,
               orgName: org.name,
               credits: hasBilling(plan)
                 ? { balance, isKept: isBillingManager }
@@ -128,8 +133,8 @@ export function HandoverDialog({
             </Text>
           ) : (
             <Text variant="small" tone="muted">
-              It happens at once. {name} isn&apos;t asked, and gets no email
-              from us. You can send a note next.
+              It happens at once. {They} {verb("isn't", "aren't")} asked, and{" "}
+              {verb("gets", "get")} no email from us. You can send a note next.
             </Text>
           )}
         </div>
@@ -142,7 +147,7 @@ export function HandoverDialog({
               ? "Check again"
               : state === "unchanged"
                 ? "Try again"
-                : `Make ${nameOnButton(member)} the owner`}
+                : `Make ${them} the owner`}
           </Button>
           <Button
             variant="secondary"

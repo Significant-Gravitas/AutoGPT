@@ -14,7 +14,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 
 import { flagsToRole, getRole } from "../../../../roleAccess";
-import { firstName, personName } from "../../helpers";
+import { firstName, personName, wordsFor } from "../../helpers";
 import { hasBilling } from "../../plan";
 import { useOrgBalance } from "../../useOrgBalance";
 import { IconRow } from "../IconRow";
@@ -96,7 +96,7 @@ export function NewOwnerCard({
         ) : null}
         <IconRow
           icon={RepeatIcon}
-          title={`Only you can hand ${org.name} over${previousName ? `, or back to ${previousName}` : ""}`}
+          title={`Only you can hand ${org.name} over${previousOwner ? `, or back to ${wordsFor(previousOwner).them}` : ""}`}
         />
         {isCounted && previousOwner ? (
           <PreviousOwnerCredits orgId={org.id} member={previousOwner} />

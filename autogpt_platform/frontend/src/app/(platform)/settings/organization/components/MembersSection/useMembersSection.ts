@@ -126,6 +126,7 @@ export function useMembersSection({
     refetchInvitations: invitationsQuery.refetch,
     invitedCount,
     invitations: invitationsQuery.data ?? [],
+    allWaiting: invitationsQuery.data ? invitations.waiting : null,
     nextToEnd: invitations.waiting.at(0),
     waiting,
     expired,

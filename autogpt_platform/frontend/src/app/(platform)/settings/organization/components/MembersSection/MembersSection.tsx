@@ -218,6 +218,7 @@ export function MembersSection({
           currentMember={currentMember}
           ownerName={list.ownerName}
           plan={plan}
+          waiting={list.allWaiting}
           panel={panel}
           onHandedOver={setHandedTo}
         />

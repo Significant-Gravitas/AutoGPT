@@ -6,11 +6,14 @@ import {
   UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
 
+import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+
+import { wordsFor } from "../../helpers";
 import type { Outcome } from "../Outcomes";
 
 interface Args {
   // Who takes over.
-  name: string;
+  member: OrgMemberResponse;
   orgName: string;
   // Null where payments are off.
   credits: { balance: string | null; isKept: boolean } | null;
@@ -18,8 +21,13 @@ interface Args {
 
 // What the server changes when an organization gets another owner
 // (`transfer_ownership` in the backend's orgs/db.py).
-export function handoverOutcomes({ name, orgName, credits }: Args): Outcome[] {
-  const moved = { fate: "moved", badge: `Moves to ${name}` } as const;
+export function handoverOutcomes({
+  member,
+  orgName,
+  credits,
+}: Args): Outcome[] {
+  const { they, them } = wordsFor(member);
+  const moved = { fate: "moved", badge: `Moves to ${them}` } as const;
   const kept = { fate: "kept", badge: "Kept" } as const;
   const balance: Outcome[] = credits
     ? [
@@ -48,7 +56,7 @@ export function handoverOutcomes({ name, orgName, credits }: Args): Outcome[] {
     {
       icon: RepeatIcon,
       title: `Handing ${orgName} over`,
-      detail: `Only ${name} can hand it back`,
+      detail: `Only ${they} can hand it back`,
       ...moved,
     },
     {
