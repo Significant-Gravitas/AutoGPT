@@ -400,8 +400,8 @@ describe("Turning organizations on without a plan", () => {
 });
 
 describe("Coming from Admin > Users to set an account up", () => {
-  function open(setUp: string) {
-    serve(() => []);
+  function open(setUp: string, setups: (typeof SETUP)[] = []) {
+    serve(() => [], {}, setups);
     window.history.replaceState(
       null,
       "",
@@ -430,6 +430,29 @@ describe("Coming from Admin > Users to set an account up", () => {
       KAI.email,
     );
     expect(window.location.search).toBe("");
+  });
+
+  it("doesn't take away the panel that staff opened while the account loaded", async () => {
+    let answer = () => {};
+    const isHeld = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    let isAnswered = false;
+    server.use(
+      http.get("*/api/auth/admin/get-user", async () => {
+        await isHeld;
+        isAnswered = true;
+        return HttpResponse.json({ message: "Down" }, { status: 500 });
+      }),
+    );
+    open("kai", [SETUP]);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Acme" }));
+    await findDialog("Acme");
+    answer();
+
+    await waitFor(() => expect(isAnswered).toBe(true));
+    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    expect(screen.getByRole("dialog", { name: "Acme" })).toBeDefined();
   });
 
   it("opens it empty for an address that no account has", async () => {

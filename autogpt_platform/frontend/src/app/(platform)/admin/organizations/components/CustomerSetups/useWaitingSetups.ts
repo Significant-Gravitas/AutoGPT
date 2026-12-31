@@ -29,14 +29,15 @@ export function useWaitingSetups() {
   };
 }
 
-async function loadWaitingSetups(signal: AbortSignal) {
+/** Every waiting setup as it is now. */
+export async function loadWaitingSetups(signal?: AbortSignal) {
   const loaded = await loadPages(signal);
   // One that left the list meanwhile moved another onto a page read before.
   const { setups } = loaded.isWhole ? loaded : await loadPages(signal);
   return setups;
 }
 
-async function loadPages(signal: AbortSignal) {
+async function loadPages(signal?: AbortSignal) {
   // By id: a setup saved meanwhile moves the last of a page onto the next.
   const setups = new Map<string, PendingCustomerSetup>();
   const totals = new Set<number>();
