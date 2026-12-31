@@ -73,6 +73,11 @@ export function CustomerRows({
             {"Couldn't load the customers."}
           </FailedRow>
         ) : null}
+        {customers.isIncomplete ? (
+          <FailedRow onRetry={customers.retry}>
+            The list changed while it loaded, so a customer may be missing.
+          </FailedRow>
+        ) : null}
         {rows.map((row) =>
           row.kind === "setup" ? (
             <SetupRow

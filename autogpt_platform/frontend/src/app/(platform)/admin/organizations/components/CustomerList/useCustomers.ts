@@ -10,7 +10,7 @@ import { okData } from "@/app/api/helpers";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { checkAddress, normalizeAddress } from "../AddressCheck/checkAddress";
-import { fromListed, fromSummary } from "./customers";
+import { fromListed, fromSummary, isFoundByOwner } from "./customers";
 import { ROWS_AT_A_TIME, type TabID } from "./helpers";
 
 const PATH = getPostAdminListTeamOrganizationsWithAPlanUrl();
@@ -77,9 +77,13 @@ export function useCustomers({ tab, search }: Args) {
   const listed = pages.flatMap((page) => page.plans).map(fromListed);
   // By id: one that was added meanwhile moves the last of a page onto the next.
   const customers = [...new Map(listed.map((one) => [one.id, one])).values()];
+  const isLastLoaded = !query.hasNextPage;
   const others = (accountQuery.data?.organizations ?? [])
     .filter((org) => !customers.some(({ id }) => id === org.org_id))
+    // The search has those on a page that is still to come, and counts them.
+    .filter((org) => isLastLoaded || !isFoundByOwner(org, address ?? ""))
     .map((org) => fromSummary(org, address ?? ""));
+  const totals = new Set(pages.map(({ total }) => total));
   const counts = countsQuery.data;
   const isLoading =
     ask !== undefined &&
@@ -90,15 +94,23 @@ export function useCustomers({ tab, search }: Args) {
     others,
     /** How many match, loaded or not. */
     total: (pages.at(-1)?.total ?? 0) + others.length,
-    isWhole: !isLoading && !query.hasNextPage,
+    isWhole: !isLoading && isLastLoaded,
+    /** One that was renewed or left meanwhile moved another onto a page that
+     * was loaded before. */
+    isIncomplete:
+      ask !== undefined &&
+      pages.length > 1 &&
+      isLastLoaded &&
+      (totals.size > 1 || !totals.has(customers.length)),
     isLoading,
     isLoadingMore: query.isFetchingNextPage,
-    isError: query.isError || accountQuery.isError,
+    // The tabs without customers share what "All" has loaded, failed or not.
+    isError: ask !== undefined && (query.isError || accountQuery.isError),
     loadMore: () => {
       if (query.hasNextPage) void query.fetchNextPage();
     },
     retry: () => {
-      if (query.isError) void query.refetch();
+      if (query.isError || !accountQuery.isError) void query.refetch();
       if (accountQuery.isError) void accountQuery.refetch();
       if (countsQuery.isError) void countsQuery.refetch();
     },

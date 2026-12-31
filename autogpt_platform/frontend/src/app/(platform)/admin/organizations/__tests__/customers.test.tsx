@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -102,6 +103,8 @@ describe("Every customer in the list", () => {
     render(<TeamCustomers />);
     await findRow("Acme");
 
+    // The setups, the customers and the counts each come on their own.
+    await waitFor(() => expect(rowNames()).toHaveLength(8));
     expect(rowNames()).toEqual([
       "Osprey",
       "Oakline",
@@ -112,6 +115,7 @@ describe("Every customer in the list", () => {
       "Acme",
       "Whitfield",
     ]);
+    await screen.findByRole("tab", { name: "All 8" });
     expect(
       screen.getAllByRole("tab").map(({ textContent }) => textContent),
     ).toEqual([
@@ -146,6 +150,14 @@ describe("Every customer in the list", () => {
       "Active, ends today",
       "Max, 7 of 8 seats",
       "Dec 23, 2026",
+      true,
+    ],
+    [
+      // The server lists it as ending from tomorrow on.
+      { ...JUNIPER, ends_at: "2027-01-23T00:00:00Z", state: "active" },
+      "Active",
+      "Max, 7 of 8 seats",
+      "Jan 22, 2027",
       true,
     ],
     [COBALT, "Ended, read-only", "Pro, 6 of 6 seats", "Dec 12, 2026", true],
@@ -255,6 +267,15 @@ describe("Every customer in the list", () => {
           note: null,
         }),
         { ...org("Own", null), owner_email: "Mia@acme.test" },
+        // In its days of grace, which the server counts as in effect.
+        org("Late", {
+          tier: "PRO",
+          seats: 4,
+          status: "active",
+          ends_at: "2026-12-21T00:00:00Z",
+          in_effect: true,
+          note: null,
+        }),
       ],
     });
     window.history.replaceState(
@@ -270,7 +291,8 @@ describe("Every customer in the list", () => {
     expect(
       (await findRow("Hers")).getAllByText("Active, ends in 17 days"),
     ).not.toHaveLength(0);
-    expect(rowNames()).toHaveLength(3);
+    expect((await findRow("Late")).getAllByText("Ended")).not.toHaveLength(0);
+    expect(rowNames()).toHaveLength(4);
     // Why a row is there that the search doesn't explain.
     expect(bare.getByText("mia@acme.test is a member")).toBeDefined();
     expect((await findRow("Own")).queryByText(/is a member/)).toBeNull();
@@ -303,6 +325,82 @@ describe("Every customer in the list", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show 11 more" }));
     await waitFor(() => expect(rowNames()).toHaveLength(61));
     expect(screen.queryByRole("button", { name: /^Show/ })).toBeNull();
+  });
+
+  it("says when a customer may be missing, as another was renewed while they loaded", async () => {
+    let all = Array.from({ length: 26 }, (_, index) =>
+      listed(`Company ${index}`, {
+        ends_at: new Date(Date.UTC(2027, 1, index + 1)).toISOString(),
+      }),
+    );
+    waiting(() => []);
+    customers(() => all);
+    render(<TeamCustomers />);
+    await findRow("Company 0");
+    expect(rowNames()).toHaveLength(25);
+    // Now after all others, so the 26th is on the page that is loaded already.
+    all = [{ ...all[0], ends_at: "2028-02-01T00:00:00Z" }, ...all.slice(1)];
+    fireEvent.click(await screen.findByRole("button", { name: "Show 1 more" }));
+
+    const sentence =
+      "The list changed while it loaded, so a customer may be missing.";
+    const failed = (await screen.findByText(sentence)).closest("li");
+    expect(rowNames()).not.toContain("Company 25");
+    fireEvent.click(within(failed as HTMLElement).getByRole("button"));
+    await findRow("Company 25");
+    expect(rowNames()).toHaveLength(26);
+    await waitFor(() => expect(screen.queryByText(sentence)).toBeNull());
+  });
+
+  it("counts an account's organizations once, loaded or not", async () => {
+    const theirs = Array.from({ length: 30 }, (_, index) =>
+      listed(`Branch ${index}`, {
+        owner_email: "mia@acme.test",
+        ends_at: new Date(Date.UTC(2027, 1, index + 1)).toISOString(),
+      }),
+    );
+    waiting(() => []);
+    customers(() => theirs);
+    accounts({
+      email: "mia@acme.test",
+      organizations: theirs.map(({ org_id, name, ends_at }) => ({
+        ...ORGANIZATION,
+        org_id,
+        name,
+        owner_email: "mia@acme.test",
+        plan: {
+          tier: "BUSINESS",
+          seats: 15,
+          status: "active",
+          ends_at,
+          in_effect: true,
+          note: null,
+        },
+      })),
+    });
+    render(<TeamCustomers />);
+    await findRow("Branch 0");
+    search("mia@acme.test");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Show 5 more" }));
+    await waitFor(() => expect(rowNames()).toHaveLength(30));
+    expect(screen.queryByRole("button", { name: /^Show/ })).toBeNull();
+  });
+
+  it("keeps the customers' failure out of the tabs that have none", async () => {
+    waiting(() => []);
+    server.use(
+      http.post("*/api/admin/org-plans/search", () =>
+        HttpResponse.json({ detail: "Down" }, { status: 500 }),
+      ),
+    );
+    render(<TeamCustomers />);
+    const failure = "Couldn't load the customers.";
+    await screen.findByText(failure, {}, { timeout: 8000 });
+    openTab("Waiting 0");
+
+    expect(await screen.findByText("Nobody is waiting.")).toBeDefined();
+    expect(screen.queryByText(failure)).toBeNull();
   });
 
   it("keeps the setups when the customers can't be loaded, and loads them again", async () => {

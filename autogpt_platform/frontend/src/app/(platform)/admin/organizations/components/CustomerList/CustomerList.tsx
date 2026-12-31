@@ -13,7 +13,7 @@ import { NoPlanRows } from "./components/NoPlanRows";
 import { CustomerRows } from "./components/CustomerRows";
 import { CustomerTabs } from "./components/CustomerTabs";
 import type { Customer } from "./customers";
-import { isTabID, ROWS_AT_A_TIME, type TabID, TABS } from "./helpers";
+import { isTabID, ROWS_AT_A_TIME, type TabID } from "./helpers";
 import { useListRows } from "./useListRows";
 import { useNoPlanAccounts } from "./useNoPlanAccounts";
 

@@ -496,10 +496,13 @@ describe("Turning organizations on without a plan", () => {
     accounts({ email: MIRA.email, id: "mira" });
     let isDown = false;
     let isOn = false;
-    let looks = 0;
+    let answer = () => {};
+    const isHeld = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
     server.use(
-      http.get(`${ACCESS}/users/mira`, () => {
-        looks += 1;
+      http.get(`${ACCESS}/users/mira`, async () => {
+        if (isDown) await isHeld;
         return isDown
           ? HttpResponse.json({}, { status: 500 })
           : HttpResponse.json(
@@ -523,11 +526,14 @@ describe("Turning organizations on without a plan", () => {
     fireEvent.click(turnOn);
 
     const unknown = /it isn't known whether organizations are on/;
-    await dialog.findByText(unknown);
-    // The first look after it fails, and the next comes a second later.
-    await waitFor(() => expect(looks).toBeGreaterThan(1));
-    expect(dialog.queryByText(/^Couldn't load whether/)).toBeNull();
-    expect(turnOn).toHaveProperty("disabled", true);
+    try {
+      // While the look after it is on its way.
+      await dialog.findByText(unknown);
+      expect(dialog.queryByText(/^Couldn't load whether/)).toBeNull();
+      expect(turnOn).toHaveProperty("disabled", true);
+    } finally {
+      answer();
+    }
     await dialog.findByText(/^Couldn't load whether/);
     expect(turnOn).toHaveProperty("disabled", true);
     expect(dialog.getByText(unknown)).toBeDefined();
