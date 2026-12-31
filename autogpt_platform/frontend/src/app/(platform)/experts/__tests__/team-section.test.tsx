@@ -151,6 +151,8 @@ function renderPage(
     <NuqsTestingAdapter
       searchParams={search}
       hasMemory
+      // Else what the page changes as it opens is lost.
+      resetUrlUpdateQueueOnMount={!onUrlUpdate}
       onUrlUpdate={onUrlUpdate}
     >
       <ExpertsPage />
@@ -331,18 +333,28 @@ describe("One team's experts on the Experts page", () => {
 
     it("drops a link to a team that isn't the open organization's", async () => {
       const onUrlUpdate = vi.fn();
-      useOrgTeamStore.setState({ isLoaded: false });
       renderPage("?team=elsewhere", { onUrlUpdate });
-      await screen.findByRole("heading", { level: 1 });
-      expect(onUrlUpdate).not.toHaveBeenCalled();
-
-      act(() => useOrgTeamStore.setState({ isLoaded: true }));
       expect(await findSection("Design")).toBeDefined();
       await waitFor(() =>
         expect(onUrlUpdate).toHaveBeenCalledWith(
           expect.objectContaining({ queryString: "" }),
         ),
       );
+    });
+
+    it("keeps the link until the teams are loaded", async () => {
+      const onUrlUpdate = vi.fn();
+      const teams = useOrgTeamStore.getState().teams;
+      useOrgTeamStore.setState({
+        isLoaded: false,
+        teams: teams.filter(({ id }) => id !== "design"),
+      });
+      renderPage("?team=design", { onUrlUpdate });
+      await screen.findByRole("heading", { level: 1 });
+
+      act(() => useOrgTeamStore.setState({ isLoaded: true, teams }));
+      expect(await findSection("Design")).toBeDefined();
+      expect(onUrlUpdate).not.toHaveBeenCalled();
     });
 
     it("shows General's own box to whoever picks it", async () => {
