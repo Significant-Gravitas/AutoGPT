@@ -237,8 +237,9 @@ describe("Where an organization's credits went", () => {
     expect(asked).toContainEqual(days);
     // The plan's own fact keeps meaning this month.
     expect(
-      screen.getByRole("button", { name: "$605.00" }).closest("div")
-        ?.textContent,
+      screen
+        .getByRole("button", { name: "$605.00, see where it went" })
+        .closest("div")?.textContent,
     ).toContain("Used this month");
   });
 
@@ -306,9 +307,7 @@ describe("Where an organization's credits went", () => {
     const { user } = await openAsOwner();
     await user.click((await card()).getByRole("button", { name: /^S?Sales/ }));
 
-    const team = within(
-      await screen.findByRole("dialog", { name: /^S?Sales/ }),
-    );
+    const team = within(await screen.findByRole("dialog", { name: "Sales" }));
     expect(
       team.getByText("$400.00 this month · 66% of Acme's total"),
     ).toBeDefined();
@@ -318,7 +317,7 @@ describe("Where an organization's credits went", () => {
 
     await user.click(team.getByRole("button", { name: /^Sam Okafor/ }));
     const person = within(
-      await screen.findByRole("dialog", { name: /^Sam Okafor/ }),
+      await screen.findByRole("dialog", { name: "Sam Okafor" }),
     );
     expect(person.getByText("$325.00 this month, in 3 teams")).toBeDefined();
     expect(
@@ -330,9 +329,7 @@ describe("Where an organization's credits went", () => {
     ]);
 
     await user.click(person.getByRole("button", { name: "Back to Sales" }));
-    expect(
-      await screen.findByRole("dialog", { name: /^S?Sales/ }),
-    ).toBeDefined();
+    expect(await screen.findByRole("dialog", { name: "Sales" })).toBeDefined();
   });
 
   it("gives the focus back to the row that opened the panel", async () => {
@@ -554,7 +551,9 @@ describe("Where an organization's credits went", () => {
   it("is where Used this month leads", async () => {
     const { user } = await openAsOwner();
     await card();
-    await user.click(await screen.findByRole("button", { name: "$605.00" }));
+    await user.click(
+      await screen.findByRole("button", { name: "$605.00, see where it went" }),
+    );
     expect(document.activeElement?.getAttribute("aria-label")).toBe(
       "Where the credits went",
     );
@@ -633,6 +632,9 @@ describe("The spend of someone who doesn't look after the plan", () => {
       region.getByText("Platform", { selector: "span" }).parentElement
         ?.textContent,
     ).toBe("Platform$200.00");
+    await userEvent
+      .setup()
+      .click(screen.getByRole("tab", { name: "Your use" }));
     expect(rowsOf(await card("What your work used"))).toEqual([
       "PPlatform$160.00",
       "GGrowth$50.00",

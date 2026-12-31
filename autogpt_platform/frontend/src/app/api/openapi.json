@@ -3325,8 +3325,24 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3365,6 +3381,14 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -3396,6 +3420,22 @@
           "204": { "description": "Successful Response" },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3438,8 +3478,32 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3484,8 +3548,32 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3673,6 +3761,14 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -29461,6 +29557,11 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Name"
           },
+          "image": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Image",
+            "description": "The picture of the account they signed up with."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -37121,6 +37222,12 @@
               { "type": "null" }
             ],
             "title": "Surface"
+          },
+          "kickoff": {
+            "type": "boolean",
+            "title": "Kickoff",
+            "description": "Have the server send the new expert's hello, for a client that opens no page which sends it. Without a surface, and from Otto's chat, it does anyway.",
+            "default": false
           }
         },
         "type": "object",
@@ -37617,6 +37724,11 @@
           "routine_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Routine Id"
+          },
+          "needs_a_new_time": {
+            "type": "boolean",
+            "title": "Needs A New Time",
+            "default": false
           },
           "paused_by_a_person": {
             "type": "boolean",
@@ -42171,7 +42283,13 @@
           },
           "seats_in_use": { "type": "integer", "title": "Seats In Use" },
           "balance": { "type": "integer", "title": "Balance" },
-          "access_enabled": { "type": "boolean", "title": "Access Enabled" }
+          "access_enabled": { "type": "boolean", "title": "Access Enabled" },
+          "from_setup": {
+            "type": "boolean",
+            "title": "From Setup",
+            "description": "A customer's setup was put on it, whatever was changed since.",
+            "default": false
+          }
         },
         "type": "object",
         "required": [
@@ -46595,6 +46713,52 @@
         "title": "SetupInfo",
         "description": "Complete setup information."
       },
+      "SetupRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "invoice_used",
+                  "invoice_on_a_setup",
+                  "account_changed",
+                  "several_accounts",
+                  "account_being_erased",
+                  "account_cannot_sign_in",
+                  "setup_already_waiting",
+                  "setup_has_that_address",
+                  "setup_changed",
+                  "setup_gone",
+                  "last_day_passed",
+                  "plan_not_known",
+                  "owns_that_name",
+                  "owns_one_with_a_plan",
+                  "owns_one_somebody_else_created",
+                  "organization_unavailable"
+                ]
+              },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Absent or null for a request that is wrong in itself."
+          },
+          "message": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Message",
+            "description": "What failed: the call."
+          },
+          "hint": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Hint"
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "SetupRefusal",
+        "description": "The common error answer, with the code."
+      },
       "SetupRequirementsResponse": {
         "properties": {
           "type": {
@@ -48968,6 +49132,14 @@
             ],
             "title": "Version",
             "description": "The routine's version that was agreed to. It is refused with 409 if the routine has changed since."
+          },
+          "run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Run At",
+            "description": "A new time for one that runs once, which it needs once its own has passed. Refused for one that repeats."
           }
         },
         "type": "object",
@@ -49333,6 +49505,13 @@
       "TeamExpertDetail": {
         "properties": {
           "expert": { "$ref": "#/components/schemas/TeamExpert" },
+          "limits_used": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TeamExpertLimitsUsed" },
+              { "type": "null" }
+            ],
+            "description": "Null, as its limits are, for someone who only looks at the team."
+          },
           "permissions": {
             "$ref": "#/components/schemas/TeamExpertPermissions"
           },
@@ -49346,6 +49525,17 @@
         "type": "object",
         "required": ["expert", "permissions"],
         "title": "TeamExpertDetail"
+      },
+      "TeamExpertLimitsUsed": {
+        "properties": {
+          "weekly": { "$ref": "#/components/schemas/UsedOfALimit" },
+          "daily": { "$ref": "#/components/schemas/UsedOfALimit" },
+          "five_hour": { "$ref": "#/components/schemas/UsedOfALimit" }
+        },
+        "type": "object",
+        "required": ["weekly", "daily", "five_hour"],
+        "title": "TeamExpertLimitsUsed",
+        "description": "What the expert has used in the time each limit counts in, whether it has that\nlimit or not. The approval threshold counts in the one its `approval_window`\nnames."
       },
       "TeamExpertList": {
         "properties": {
@@ -51968,6 +52158,24 @@
         "required": ["percent_used", "resets_at"],
         "title": "UsageWindowPublic",
         "description": "Public view of a usage window — only the percentage and reset time.\n\nHides the raw spend and the cap so clients cannot derive per-turn cost\nor reverse-engineer platform margins.  ``percent_used`` is capped at 100."
+      },
+      "UsedOfALimit": {
+        "properties": {
+          "used": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Used",
+            "description": "In credits. A part of one counts as a whole, and a reset or a resume begins at zero again. Null when it can't be read now."
+          },
+          "from_zero_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "From Zero At",
+            "description": "When it next begins at zero by itself."
+          }
+        },
+        "type": "object",
+        "required": ["used", "from_zero_at"],
+        "title": "UsedOfALimit"
       },
       "UserAgentCostRollup": {
         "properties": {

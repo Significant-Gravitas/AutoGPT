@@ -78,10 +78,6 @@ function isLongName(name: string) {
   return [...name].length > LONGEST_NAME_IN_SENTENCE;
 }
 
-function countMembers(count: number) {
-  return `${count} ${count === 1 ? "member" : "members"}`;
-}
-
 const ADMINS_CHANGE_IT = "The owner and admins can change it.";
 
 /** Under the button: who gets what it makes. */
@@ -100,16 +96,25 @@ export function getActionLine(
   const made = action === "duplicate" ? "the duplicate" : "it";
   const may = `can run and change ${made}.`;
   if (!team) {
-    const everyone = `All ${countMembers(organizationMemberCount)} of ${name}`;
+    if (organizationMemberCount === 1) {
+      const alone = `You're the only one at ${name} so far. Everyone who joins`;
+      return isKeptByAdmins ? `${alone} can run ${made}.` : `${alone} ${may}`;
+    }
+    const everyone = `All ${organizationMemberCount} members of ${name}`;
     return isKeptByAdmins
       ? `${everyone} can run ${made}. ${ADMINS_CHANGE_IT}`
       : `${everyone} ${may}`;
   }
   const count = team.memberCount ?? null;
   if (count === null) return `Everyone in ${name} ${may}`;
+  if (count === 1) {
+    return isLongName(name)
+      ? `${name}: you're the only one in it so far.`
+      : `You're the only one in ${name} so far. Everyone who joins ${may}`;
+  }
   return isLongName(name)
-    ? `${name}: its ${countMembers(count)} ${may}`
-    : `The ${countMembers(count)} of ${name} ${may}`;
+    ? `${name}: its ${count} members ${may}`
+    : `The ${count} members of ${name} ${may}`;
 }
 
 /** Under the button of a workflow that has its place already. */
@@ -120,9 +125,10 @@ export function getSavedLine({ name, team, isKeptByAdmins }: WorkPlace) {
       : `For all of ${name}. Anyone here can run and change it.`;
   }
   const count = team.memberCount ?? null;
+  if (count === 1) return `In ${name}. You're the only one in it so far.`;
   return count === null
     ? `In ${name}. Everyone in it can run and change it.`
-    : `In ${name}. Its ${countMembers(count)} can run and change it.`;
+    : `In ${name}. Its ${count} members can run and change it.`;
 }
 
 /** Of a workflow added from the marketplace. It is the person's own entry, in

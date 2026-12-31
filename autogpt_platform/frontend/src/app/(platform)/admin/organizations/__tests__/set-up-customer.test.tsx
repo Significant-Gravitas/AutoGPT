@@ -112,6 +112,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -188,7 +189,7 @@ describe("Setting a customer up", () => {
     ]);
     expect(
       receipt.getByText(
-        "Saved today at 2:14 PM by Dana. Its row stays in the list until they have their plan.",
+        "Saved today at 2:14 PM by Dana. Its row stays in the list and turns to Active when they have their plan.",
       ),
     ).toBeDefined();
     expect(
@@ -430,6 +431,12 @@ describe("Setting a customer up", () => {
         "This account is banned, so nothing is given while it is.",
       ),
     ).toBeDefined();
+    press(panel, "Yes, it's theirs");
+    expect(
+      step("Buyer").getByText(
+        `${EMAIL} · their account, banned, so nothing is given while it is`,
+      ),
+    ).toBeDefined();
   });
 
   it("names each mistake under its field, and doesn't go on with one", async () => {
@@ -496,8 +503,10 @@ describe("Setting a customer up", () => {
     await goToReview(panel);
     press(panel, "Set up Acme");
 
-    expect(await panel.findByText(detail)).toBeDefined();
-    expect(step(name).getByText(detail)).toBeDefined();
+    // The field is called "Invoice" here.
+    const why = detail.replace("payment reference", "invoice");
+    expect(await panel.findByText(why)).toBeDefined();
+    expect(step(name).getByText(why)).toBeDefined();
     // Nothing that was typed is lost.
     if (name === "Buyer") press(panel, "Continue");
     if (name === "Review") press(panel, "Change Plan");
@@ -521,14 +530,13 @@ describe("Setting a customer up", () => {
       await goToReview(panel);
       press(panel, "Set up Acme");
 
+      const why = detail.replace("payment reference", "invoice");
       const field = await panel.findByLabelText(label);
       await waitFor(() => expect(document.activeElement).toBe(field));
-      expect(field.closest('[data-slot="input"]')?.textContent).toContain(
-        detail,
-      );
+      expect(field.closest('[data-slot="input"]')?.textContent).toContain(why);
       expect(panel.queryByRole("alert")).toBeNull();
       type(panel, label, label === "Invoice" ? "INV-1043" : "2027-07-31");
-      expect(panel.queryByText(detail)).toBeNull();
+      expect(panel.queryByText(why)).toBeNull();
     },
   );
 
@@ -617,6 +625,137 @@ describe("Setting a customer up", () => {
       await panel.findByRole("button", { name: "Show that setup" }),
     );
     expect(await findDialog("Acme")).toBeDefined();
+  });
+
+  it("describes the account that the server names, and nothing of the one the check found", async () => {
+    accounts({
+      email: EMAIL,
+      id: "user-old",
+      organizations: [{ ...OWN, owner_user_id: "user-old" }],
+    });
+    const sent = saving(
+      { body: { choice: { account: { ...ACCOUNT, id: "user-new" } } } },
+      { body: { pending: SETUP } },
+    );
+    waiting(() => []);
+    const panel = await openPanel();
+    check(panel);
+    fireEvent.click(
+      await panel.findByRole("button", { name: "Yes, it's theirs" }),
+    );
+    fireEvent.click(panel.getByRole("radio", { name: /^Acme Cleaning/ }));
+    await fillIn(panel, null);
+    press(panel, "Review");
+    press(panel, "Set up Acme Cleaning");
+
+    await panel.findByText("A password");
+    expect(panel.queryByText("Owns Acme Cleaning")).toBeNull();
+    press(panel, "Yes, it's theirs");
+    expect(
+      step("Buyer").getByText(`${EMAIL} · their account, made Mar 4, 2025`),
+    ).toBeDefined();
+    expect(lines(panel).slice(0, 2)).toEqual([
+      ["For", EMAIL, "Their account, made Mar 4, 2025."],
+      [
+        "Organization",
+        "They name it",
+        "The plan waits for the organization they create.",
+      ],
+    ]);
+    press(panel, "Set up this customer");
+    await findDialog(/^Saved\. Acme waits/);
+    expect(sent[1]).toMatchObject({
+      confirmed_account_id: "user-new",
+      organization_id: null,
+      organization_name: null,
+    });
+  });
+
+  it.each([
+    ["that the check found", [{ email: EMAIL }], []],
+    ["that the server named", [], [{ body: { choice: { account: ACCOUNT } } }]],
+  ])(
+    "forgets that an account is theirs when the address changes: one %s",
+    async (_, known, before) => {
+      accounts(...known);
+      const sent = saving(...before, { body: { pending: SETUP } });
+      waiting(() => []);
+      const panel = await openPanel();
+      if (known.length === 0) {
+        await goToReview(panel);
+        press(panel, "Set up Acme");
+      } else {
+        check(panel);
+      }
+      fireEvent.click(
+        await panel.findByRole("button", { name: "Yes, it's theirs" }),
+      );
+      if (known.length > 0) await fillIn(panel);
+
+      press(panel, "Change Buyer");
+      type(panel, "Buyer's email", "sam@globex.test");
+      expect(panel.queryByText("Mar 4, 2025")).toBeNull();
+      if (known.length > 0) {
+        // Also when it changes back.
+        check(panel);
+        await panel.findByText("Is this the buyer's account?");
+      }
+      check(panel, "sam@globex.test");
+      await panel.findByText("No account uses sam@globex.test yet");
+      press(panel, "Continue");
+      press(panel, "Review");
+      press(panel, "Set up Acme");
+      await findDialog(/^Saved\. Acme waits/);
+      expect(sent.at(-1)).toMatchObject({
+        email: "sam@globex.test",
+        confirmed_account_id: null,
+      });
+    },
+  );
+
+  it.each([
+    [
+      "waits",
+      { body: { pending: SETUP } },
+      `Hello,
+
+Your AutoGPT Team plan is ready: 15 seats, through Jun 30, 2027, with $2,500.00 of credits.
+
+1. Sign up at ${window.location.host} with exactly this address: ${EMAIL}
+2. Verify it from the email we send you.
+
+Acme will be there when you sign in, with all of it.
+
+Dana, AutoGPT`,
+    ],
+    [
+      "was given at once",
+      { body: { organization: GIVEN, organization_created: true } },
+      `Hello,
+
+Your AutoGPT Team plan is ready. Sign in at ${window.location.host} with ${EMAIL}.
+
+Acme is there, with the Team plan, 15 seats and $2,500.00 of credits, through Jun 30, 2027. Home asks who is joining you.
+
+Dana, AutoGPT`,
+    ],
+  ])("copies the message of a plan that %s", async (_, answer, message) => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    accounts();
+    saving(answer);
+    waiting(() => []);
+    const panel = await openPanel();
+    await goToReview(panel);
+    press(panel, "Set up Acme");
+    const receipt = await findDialog(/^(Saved\. Acme waits|Acme is ready)/);
+    press(receipt, "Copy message");
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(message));
+    expect(mockToast).toHaveBeenCalledWith({
+      title: `Copied the message for ${EMAIL}`,
+      variant: "success",
+    });
   });
 
   it("doesn't call a save that wasn't answered a failure or a success", async () => {
@@ -740,7 +879,7 @@ describe("Setting a customer up", () => {
     lookAtThePageAgain();
     expect(
       await receipt.findByText(
-        "Saved Dec 23 at 2:14 PM by Dana. Its row stays in the list until they have their plan.",
+        "Saved Dec 23 at 2:14 PM by Dana. Its row stays in the list and turns to Active when they have their plan.",
       ),
     ).toBeDefined();
     expect(receipt.getByRole("button", { name: "Change it" })).toBeDefined();
@@ -757,6 +896,7 @@ describe("Setting a customer up", () => {
     for (const name of ["Change it", "Cancel setup", "Copy message"]) {
       expect(gone.queryByRole("button", { name })).toBeNull();
     }
+    expect(gone.queryByText("Something wrong?")).toBeNull();
     expect(gone.getByText("Business, 15 seats")).toBeDefined();
   });
 });

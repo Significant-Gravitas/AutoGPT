@@ -50,7 +50,7 @@ export function TeamActionButton({
   const words = ACTION_WORDS[action];
   const type = onClick ? "button" : "submit";
 
-  if (!place) {
+  if (!place || teamsFailed) {
     return (
       <div className={cn("flex min-w-0 flex-col gap-2", className)}>
         <Button
@@ -79,14 +79,15 @@ export function TeamActionButton({
         type={type}
         size={size}
         loading={isBusy}
-        disabled={isDisabled || !selection.isReady}
+        disabled={!selection.isReady}
+        primaryDisabled={isDisabled}
         onPrimaryClick={onClick}
         primaryLabel={
           isBusy ? words.busy : <PlaceLabel action={action} place={place} />
         }
         menuAriaLabel="Change the team"
         className="w-full min-w-0"
-        menu={(caret) => (
+        renderMenu={(caret) => (
           <TeamMenu
             title={words.title}
             teams={teams}

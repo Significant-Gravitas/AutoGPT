@@ -208,11 +208,8 @@ test.describe("organization spend journey", () => {
     await expectSlice(people.teamAdmin, org, {
       spendCard: `Where ${alpha.name}'s credits went`,
       spentBy: [`${name.teamAdmin} (you)`, name.alphaMember],
-      heading: "Charges in your teams",
-      charges: [
-        `${name.teamAdmin} (you) · ${alpha.name}`,
-        `${name.alphaMember} · ${alpha.name}`,
-      ],
+      heading: `${alpha.name}'s charges`,
+      charges: [`${name.teamAdmin} (you)`, name.alphaMember],
     });
     await expectSlice(people.orgAdmin, org, {
       spendCard: "Where the credits went",
@@ -248,7 +245,8 @@ interface Slice {
   /** The heading of their charges. */
   heading: string;
   /** Whose work each charge on their Billing page was, and its team; the
-   * team alone on a member's, whose charges are all their own. */
+   * team alone on a member's, whose charges are all their own, and the person
+   * alone in one team's. */
   charges: string[];
 }
 
@@ -291,12 +289,10 @@ async function expectSlice(person: Person, org: Org, slice: Slice) {
 
   const history = page.getByRole("region", { name: slice.heading });
   await expect(history).toBeVisible();
-  const more = history.getByRole("button", { name: "Show more" });
+  await showAll(history);
   await expect
     .poll(
       async () => {
-        // Five show first.
-        if (await more.isVisible()) await more.click();
         return (
           (await history.getByTestId("charged-to").allTextContents())
             // The credits an admin added are on it too.
@@ -309,6 +305,23 @@ async function expectSlice(person: Person, org: Org, slice: Slice) {
       },
     )
     .toEqual([...slice.charges].sort());
+}
+
+/** Opens the whole list, of which five show first. Each click is over once it
+ * brought rows or took the button away. */
+async function showAll(history: Locator) {
+  const more = history.getByRole("button", { name: "Show more" });
+  const rows = history.getByTestId("charged-to");
+  while (await more.isVisible()) {
+    const shown = await rows.count();
+    await more.click();
+    await expect
+      .poll(
+        async () => (await rows.count()) > shown || !(await more.isVisible()),
+        { message: "Show more should bring older charges" },
+      )
+      .toBe(true);
+  }
 }
 
 function escapeRegExp(text: string) {

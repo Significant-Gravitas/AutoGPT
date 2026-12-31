@@ -1,0 +1,82 @@
+import { getGetV2ListChatConnectionsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { AIConnectionOffer } from "@/app/api/__generated__/models/aIConnectionOffer";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
+import { server } from "@/mocks/mock-server";
+
+const DEC_20 = new Date("2026-12-21T00:00:00Z");
+
+/** The states in which the server refuses new work, with the words a control
+ *  that is off carries. */
+export const STOPPED: [OrgPlanResponse["state"], string][] = [
+  ["ended", "Read-only until Acme's plan is renewed"],
+  ["none", "Starts when Acme has a plan"],
+  ["canceled", "Starts when Acme has a plan"],
+];
+
+/** The states in which it refuses nothing. */
+export const RUNNING: OrgPlanResponse["state"][] = [
+  "active",
+  "grace",
+  "not_required",
+];
+
+export const PLAN_LINE = /^Acme's plan ended on Dec 20\. It's read-only/;
+
+export const PLATFORM: AIConnectionOffer = {
+  offer_id: "platform",
+  auth_provider: "platform",
+  provider_family: "anthropic",
+  display_name: "AutoGPT",
+  auth_method: "deployment",
+  credential_id: null,
+  backed_by_label: "",
+  description: "",
+  state: "available",
+  selectable: true,
+  is_default: true,
+  tiers: [],
+  limitations: [],
+};
+
+export const OWN: AIConnectionOffer = {
+  ...PLATFORM,
+  offer_id: "codex",
+  auth_provider: "codex",
+  auth_method: "oauth",
+  credential_id: "cred-1",
+};
+
+/** What the person's next chat runs on: AutoGPT's own models, or an AI
+ *  connection of their own. */
+export function serveChatConnections(hasOwnConnection: boolean) {
+  server.use(
+    getGetV2ListChatConnectionsMockHandler200({
+      offers: hasOwnConnection
+        ? [{ ...PLATFORM, is_default: false }, OWN]
+        : [PLATFORM],
+    }),
+  );
+}
+
+/** Acme's plan, and what the person's chats run on: AutoGPT's own models
+ *  unless `hasOwnConnection`. */
+export function servePlan(
+  state: OrgPlanResponse["state"],
+  { hasOwnConnection = false } = {},
+) {
+  server.use(
+    getGetV2GetOrganizationPlanMockHandler({
+      org_id: "org-acme",
+      state,
+      tier: state === "none" ? null : "BUSINESS",
+      ends_at: state === "none" ? null : DEC_20,
+      full_access_until: state === "none" ? null : DEC_20,
+      seats: null,
+      seats_in_use: null,
+      owner_name: "Nicholas",
+      can_renew: false,
+    }),
+  );
+  serveChatConnections(hasOwnConnection);
+}

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useOrgTeams } from "../../../../useOrgTeams";
 import { useSpendDays } from "../../../../useSpendDays";
 import { useSpendOfDays } from "../../../../useSpendOfDays";
-import { managedTeamNames, teamKey, wholeTeams } from "./spend-scope";
+import { managedTeams, teamKey, wholeTeams } from "./spend-scope";
 import { spendLine } from "./spend-words";
 
 export interface OpenedRow {
@@ -32,7 +32,7 @@ export function useSpendCard(orgName: string) {
     teams,
     cents,
     describeTeam,
-    managedNames: managedTeamNames(orgTeams, teams),
+    managedNames: managedTeams(orgTeams, teams).map(({ name }) => name),
     seesEveryTeam: usage.spend ? usage.spend.view !== "teams" : null,
     line:
       usage.isLoading || usage.cents === null

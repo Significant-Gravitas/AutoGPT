@@ -17,7 +17,7 @@ interface Props {
   type?: "button" | "submit";
   /** The menu the caret opens, around the caret: call `caret` with the props
    *  its trigger needs. */
-  menu: (
+  renderMenu: (
     caret: (
       props: React.ComponentPropsWithoutRef<"button">,
     ) => React.ReactElement,
@@ -27,6 +27,8 @@ interface Props {
   leftIcon?: React.ReactNode;
   loading?: boolean;
   disabled?: boolean;
+  /** Only the action is off; the menu still opens. */
+  primaryDisabled?: boolean;
   primaryAriaLabel?: string;
   menuAriaLabel?: string;
   className?: string;
@@ -43,12 +45,13 @@ export function SplitButton({
   primaryLabel,
   onPrimaryClick,
   type = "button",
-  menu,
+  renderMenu,
   variant = "primary",
   size = "large",
   leftIcon,
   loading = false,
   disabled = false,
+  primaryDisabled = false,
   primaryAriaLabel,
   menuAriaLabel = "More options",
   className,
@@ -65,7 +68,7 @@ export function SplitButton({
         variant={variant}
         size={size}
         loading={loading}
-        disabled={disabled}
+        disabled={disabled || primaryDisabled}
         leftIcon={leftIcon}
         type={type}
         onClick={onPrimaryClick}
@@ -78,7 +81,7 @@ export function SplitButton({
       >
         {primaryLabel}
       </Button>
-      {menu((props) => (
+      {renderMenu((props) => (
         <button
           type="button"
           disabled={disabled || loading}

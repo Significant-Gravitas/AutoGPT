@@ -378,7 +378,7 @@ export function AddToLibraryButton({
         menuAriaLabel="Change the team"
         onPrimaryClick={(event) => handleAdd(primaryTeamId, event)}
         buttonClassName={buttonClassName}
-        menu={(caret) => (
+        renderMenu={(caret) => (
           <TeamMenu
             title="Add to"
             teams={currentTeams.filter(({ id }) => canAddTo(id))}

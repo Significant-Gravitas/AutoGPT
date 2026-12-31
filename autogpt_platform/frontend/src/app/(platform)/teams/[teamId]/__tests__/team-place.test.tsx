@@ -19,9 +19,7 @@ import {
 } from "@/app/api/__generated__/endpoints/library/library.msw";
 import {
   getGetV2GetWorkspaceDetailsMockHandler,
-  getGetV2ListWorkspaceMembersMockHandler,
   getGetV2ListWorkspacesMockHandler,
-  getPostV2LeaveWorkspaceMockHandler,
   getPostV2RecordWorkspaceUseMockHandler,
   getPostV2SelfJoinOpenWorkspaceMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -218,17 +216,6 @@ function teamListUnreadable() {
   );
 }
 
-async function confirmLeave() {
-  await userEvent.click(await screen.findByRole("tab", { name: "Members" }));
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Leave team" }),
-  );
-  const dialog = await screen.findByRole("dialog");
-  await userEvent.click(
-    within(dialog).getByRole("button", { name: "Leave team" }),
-  );
-}
-
 describe("A member's team place", () => {
   it("opens on Chats, and only its chat, file, workflow and run requests name the team", async () => {
     openTeam(DESIGN);
@@ -266,6 +253,26 @@ describe("A member's team place", () => {
     await waitFor(() => expect(usesRecorded()).toHaveLength(1));
   });
 
+  it("shows a workflow running in this team, whatever runs elsewhere", async () => {
+    openTeam(DESIGN);
+    server.use(
+      http.get("/api/proxy/api/executions", ({ request }) =>
+        HttpResponse.json(
+          request.headers.get(TEAM_HEADER_NAME) === DESIGN.id
+            ? [run("RUNNING")]
+            : [],
+        ),
+      ),
+    );
+
+    render(<TeamPlacePage />);
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Workflows" }),
+    );
+
+    expect(await screen.findByText("Running")).toBeDefined();
+  });
+
   it("offers to copy one of its workflows into the team first", async () => {
     openTeam(DESIGN);
     syncMemberTeams(ORG_ID, [GENERAL, DESIGN]);
@@ -285,106 +292,6 @@ describe("A member's team place", () => {
     expect(
       await screen.findByRole("button", { name: "Duplicate to Design" }),
     ).toBeDefined();
-  });
-
-  it("says everyone is in General and offers no Leave there", async () => {
-    openTeam(GENERAL);
-    server.use(
-      getGetV2ListWorkspaceMembersMockHandler([
-        {
-          id: "tm-1",
-          user_id: ME,
-          email: "me@acme.test",
-          name: "Me Myself",
-          is_admin: false,
-          is_billing_manager: false,
-          joined_at: new Date("2026-01-01T00:00:00Z"),
-        },
-      ]),
-    );
-
-    render(<TeamPlacePage />);
-    await userEvent.click(await screen.findByRole("tab", { name: "Members" }));
-
-    expect(
-      await screen.findByText(/^Everyone at Acme is in General/),
-    ).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Leave team" })).toBeNull();
-  });
-
-  it("offers Leave on a team other than General", async () => {
-    openTeam(DESIGN);
-    server.use(getGetV2ListWorkspaceMembersMockHandler([]));
-
-    render(<TeamPlacePage />);
-    await userEvent.click(await screen.findByRole("tab", { name: "Members" }));
-
-    expect(
-      await screen.findByRole("button", { name: "Leave team" }),
-    ).toBeDefined();
-  });
-
-  it("leaving drops the team from their teams, reads it again and goes to All teams", async () => {
-    let left = false;
-    openTeam(() => ({ ...DESIGN, is_member: !left }));
-    syncMemberTeams(ORG_ID, [GENERAL, DESIGN]);
-    server.use(
-      getGetV2ListWorkspaceMembersMockHandler([]),
-      getPostV2LeaveWorkspaceMockHandler(() => {
-        left = true;
-      }),
-      getGetV2ListWorkspacesMockHandler(() => [
-        GENERAL,
-        { ...DESIGN, is_member: !left },
-      ]),
-    );
-
-    render(<TeamPlacePage />);
-    await confirmLeave();
-
-    await waitFor(() => expect(route.push).toHaveBeenCalledWith("/teams"));
-    expect(useOrgTeamStore.getState().teams.map((each) => each.id)).toEqual([
-      GENERAL.id,
-    ]);
-    expect(await screen.findByText("You're not in Design")).toBeDefined();
-  });
-
-  it("goes to All teams after leaving, the team read again, when the team list can't be read", async () => {
-    let left = false;
-    openTeam(() => ({ ...DESIGN, is_member: !left }));
-    server.use(
-      getGetV2ListWorkspaceMembersMockHandler([]),
-      getPostV2LeaveWorkspaceMockHandler(() => {
-        left = true;
-      }),
-    );
-    teamListUnreadable();
-
-    render(<TeamPlacePage />);
-    await confirmLeave();
-
-    await waitFor(() => expect(route.push).toHaveBeenCalledWith("/teams"));
-    expect(await screen.findByText("You're not in Design")).toBeDefined();
-  });
-
-  it("shows a workflow running in this team, whatever runs elsewhere", async () => {
-    openTeam(DESIGN);
-    server.use(
-      http.get("/api/proxy/api/executions", ({ request }) =>
-        HttpResponse.json(
-          request.headers.get(TEAM_HEADER_NAME) === DESIGN.id
-            ? [run("RUNNING")]
-            : [],
-        ),
-      ),
-    );
-
-    render(<TeamPlacePage />);
-    await userEvent.click(
-      await screen.findByRole("tab", { name: "Workflows" }),
-    );
-
-    expect(await screen.findByText("Running")).toBeDefined();
   });
 
   it("doesn't leave a run that finished while the connection was lost as running", async () => {

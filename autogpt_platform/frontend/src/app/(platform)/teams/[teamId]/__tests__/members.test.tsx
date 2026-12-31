@@ -12,6 +12,7 @@ import {
   vi,
 } from "vitest";
 
+import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Toaster } from "@/components/molecules/Toast/toaster";
@@ -35,6 +36,7 @@ import {
   NADIA,
   NICHOLAS,
   PRIYA,
+  orgMember,
   serveTeam,
   signInAs,
   signOut,
@@ -107,9 +109,9 @@ async function rows() {
 
 async function openPerson(name: string) {
   await userEvent.click(
-    await screen.findByRole("button", { name: new RegExp(name) }),
+    await screen.findByRole("button", { name: new RegExp(`^${name}`) }),
   );
-  return within(await screen.findByRole("dialog", { name: new RegExp(name) }));
+  return within(await screen.findByRole("dialog", { name }));
 }
 
 function isOff(button: HTMLElement) {
@@ -170,7 +172,7 @@ describe("The members of a team", () => {
       await screen.findByText("To add someone or change the team, ask Nadia."),
     ).toBeDefined();
     expect(screen.queryByRole("button", { name: "Add people" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Lee Chen/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Lee Chen/ })).toBeNull();
   });
 
   it("names two team admins to ask, and no one when there are more", async () => {
@@ -191,6 +193,15 @@ describe("The members of a team", () => {
     expect(
       await screen.findByText(
         "To add someone or change the team, ask a team admin.",
+      ),
+    ).toBeDefined();
+
+    members = [teamMember(GRACE)];
+    await userEvent.click(screen.getByRole("tab", { name: "Chats" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Members" }));
+    expect(
+      await screen.findByText(
+        "To add someone or change the team, ask Acme's owner or an admin.",
       ),
     ).toBeDefined();
   });
@@ -254,6 +265,34 @@ describe("The members of a team", () => {
     expect(await rows()).toHaveLength(24);
   });
 
+  it.each([
+    ["7 days", "the moment it is sent", "2026-12-23T15:00:30Z"],
+    ["7 days", "a minute before the next day", "2026-12-24T14:59:30Z"],
+    ["6 days", "a minute into the next day", "2026-12-24T15:01:30Z"],
+    ["1 day", "in its last minute", "2026-12-30T15:00:10Z"],
+  ])("says an invitation has %s left %s", async (left, _when, now) => {
+    vi.setSystemTime(new Date(now));
+    await openMembers({
+      invitations: [
+        {
+          id: "i1",
+          email: "mei@acme.test",
+          is_admin: false,
+          is_billing_manager: false,
+          created_at: new Date("2026-12-23T15:00:30Z"),
+          expires_at: new Date("2026-12-30T15:00:30Z"),
+          team_ids: [DESIGN.id],
+        },
+      ],
+    });
+
+    expect(
+      await screen.findByText(
+        `mei@acme.test is invited, with ${left} left. They join Design when they accept.`,
+      ),
+    ).toBeDefined();
+  });
+
   it("keeps the search somebody is using when ten members are left", async () => {
     const people = Array.from({ length: 11 }, (_, index) =>
       teamMember({
@@ -291,7 +330,7 @@ describe("The members of a team", () => {
     const all = screen.getByRole("link", { name: "All 6, in Acme's members" });
     expect(all.getAttribute("href")).toBe("/settings/organization?tab=members");
     expect(screen.queryByRole("button", { name: "Add people" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Lee Chen/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Lee Chen/ })).toBeNull();
   });
 });
 
@@ -363,6 +402,21 @@ describe("Adding people", () => {
     expect(dialog.getByText("Couldn't add")).toBeDefined();
     expect(dialog.getAllByRole("checkbox")).toHaveLength(1);
 
+    server.use(
+      getGetV2ListOrganizationMembersMockHandler([
+        orgMember(PRIYA),
+        orgMember({ id: "user-omar", name: "Omar", email: "omar@acme.test" }),
+      ]),
+    );
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    onTestFinished(() => focusManager.setFocused(undefined));
+    await userEvent.click(
+      await dialog.findByRole("checkbox", { name: "Omar" }),
+    );
+    expect(dialog.getByRole("button", { name: "Add 2 people" })).toBeDefined();
+    await userEvent.click(dialog.getByRole("checkbox", { name: "Omar" }));
+
     isRefusing = false;
     await userEvent.click(dialog.getByRole("button", { name: "Try again" }));
 
@@ -406,6 +460,7 @@ describe("Adding people", () => {
     );
 
     members = [...members, teamMember(PRIYA)];
+    onTestFinished(() => focusManager.setFocused(undefined));
     focusManager.setFocused(false);
     focusManager.setFocused(true);
 
@@ -549,7 +604,7 @@ describe("One member", () => {
 
     await waitFor(() =>
       expect(document.activeElement).toBe(
-        screen.getByRole("button", { name: /Lee Chen/ }),
+        screen.getByRole("button", { name: /^Lee Chen/ }),
       ),
     );
   });
@@ -623,7 +678,7 @@ describe("One member", () => {
       ),
     ).toBeDefined();
     expect(panel.queryByRole("radio")).toBeNull();
-    expect(panel.queryByRole("button", { name: /Remove/ })).toBeNull();
+    expect(panel.queryByRole("button", { name: /^Remove/ })).toBeNull();
   });
 
   it("is removed once what happens to their things is on screen", async () => {

@@ -19,8 +19,11 @@ const SALES_EMAIL = "sales@agpt.co";
 
 export const EMAIL_NEEDS = ["seats", "time", "credits", "other"] as const;
 export type EmailNeed = (typeof EMAIL_NEEDS)[number];
+// Only a link opens the one about deleting: it isn't about the plan.
+export const LINKED_EMAILS = [...EMAIL_NEEDS, "delete"] as const;
+export type LinkedEmail = (typeof LINKED_EMAILS)[number];
 // Without a plan there is one thing to ask for.
-export type EmailTopic = EmailNeed | "setup";
+export type EmailTopic = LinkedEmail | "setup";
 
 const NEED_LABELS: Record<EmailNeed, string> = {
   seats: "More seats",
@@ -56,12 +59,15 @@ export function needOptions(canSeeBalance: boolean) {
 }
 
 export function emailTitle(topic: EmailTopic, orgName: string) {
+  if (topic === "delete") return `Email AutoGPT to delete ${orgName}`;
   return topic === "time"
     ? `Email AutoGPT to renew ${orgName}'s plan`
     : `Email AutoGPT about ${orgName}'s plan`;
 }
 
 export function emailNote(topic: EmailTopic) {
+  if (topic === "delete")
+    return "A person at AutoGPT replies by email. Nothing is deleted until they do.";
   return topic === "other"
     ? "Add your question before you send it."
     : "Nothing is bought here. A person at AutoGPT replies by email and sets it up. This page then shows the new numbers.";
@@ -69,19 +75,30 @@ export function emailNote(topic: EmailTopic) {
 
 export function writeToAutoGPT(args: Args): Message {
   const { topic, plan, orgName, sender } = args;
+  if (topic === "delete")
+    return {
+      to: SALES_EMAIL,
+      subject: `Delete ${orgName} on AutoGPT`,
+      paragraphs: [
+        `Hi, I own ${orgName} on AutoGPT and would like it deleted, with everything in it.`,
+        firstName(sender?.name),
+      ].filter(Boolean),
+    };
   return {
     to: SALES_EMAIL,
-    subject: `${orgName}: ${subjectOf(args)}`,
+    subject: `${orgName}: ${subjectOf({ ...args, topic })}`,
     paragraphs: [
       greeting(sender, orgName),
       ...(topic === "setup" ? [] : [planFacts(plan)]),
-      askFor(args),
+      askFor({ ...args, topic }),
       signOff(firstName(sender?.name)),
     ],
   };
 }
 
-function subjectOf({ topic, plan, amounts }: Args) {
+type PlanArgs = Args & { topic: Exclude<EmailTopic, "delete"> };
+
+function subjectOf({ topic, plan, amounts }: PlanArgs) {
   const ourPlan = `our ${planName(plan)}`;
   switch (topic) {
     case "seats":
@@ -138,7 +155,7 @@ function seatsFact({ seats, seats_in_use: used }: OrgPlanResponse) {
   return `${seats} seats, ${used} ${used > seats ? "in use" : "taken"}`;
 }
 
-function askFor(args: Args): string | AmountSentence {
+function askFor(args: PlanArgs): string | AmountSentence {
   switch (args.topic) {
     case "seats":
       return seatsSentence(args);

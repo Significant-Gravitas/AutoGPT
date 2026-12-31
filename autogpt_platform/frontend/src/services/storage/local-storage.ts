@@ -33,6 +33,7 @@ export enum Key {
   TOP_UP_MODAL_LAST_SHOWN = "top-up-modal-last-shown",
   LOW_CREDIT_BANNER_DISMISSED = "low-credit-banner-dismissed",
   INVITATION_BAR_DISMISSED = "invitation-bar-dismissed",
+  TEAM_PLAN_BAR_DISMISSED = "team-plan-bar-dismissed",
   BUILDER_MOBILE_WARNING_SUPPRESSED = "builder-mobile-warning-suppressed",
   CREATE_SURFACE_TEAMS = "create-surface-teams",
   NEW_WORK_TEAM_NAMES = "new-work-team-names",
@@ -41,6 +42,7 @@ export enum Key {
   GITHUB_STAR_PROMPT_COUNT = "github-star-prompt-count",
   NPS_CHECK = "nps-check",
   RECENT_CHATS_COLLAPSED_GROUPS = "recent-chats.collapsedGroups",
+  ORG_OWNERS_LAST_SEEN = "org-owners-last-seen",
 }
 
 export const storage = createSafeStorage<Key>("local");

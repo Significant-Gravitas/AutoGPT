@@ -129,7 +129,9 @@ export const useSaveGraph = ({
 
           onSuccess?.(data);
           if (showToast) {
-            const place = getWorkPlace(data);
+            // One person's workflow, though kept in a team, isn't the team's.
+            const isShared = data.owner_type && data.owner_type !== "USER";
+            const place = isShared ? getWorkPlace(data) : null;
             toast(
               place
                 ? { title: getDoneMessage("Saved", place) }

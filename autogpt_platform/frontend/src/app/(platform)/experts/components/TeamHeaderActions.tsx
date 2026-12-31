@@ -9,11 +9,13 @@ import { PlanLinkButton } from "./PlanLinkButton";
 interface Props {
   /** The company's plan has ended: nobody can be hired or created. */
   isReadOnly: boolean;
+  /** Tells the Marketplace who the hire is for. */
+  onHire: () => void;
   /** Shows a round search button, for a page that keeps its search folded. */
   search?: { isOpen: boolean; onToggle: () => void };
 }
 
-export function TeamHeaderActions({ isReadOnly, search }: Props) {
+export function TeamHeaderActions({ isReadOnly, onHire, search }: Props) {
   const { createExpert } = useExpertsLabels();
 
   return (
@@ -25,6 +27,7 @@ export function TeamHeaderActions({ isReadOnly, search }: Props) {
         href={MARKETPLACE_EXPERTS_HREF}
         variant="primary"
         isReadOnly={isReadOnly}
+        onClick={onHire}
       >
         Hire expert
       </PlanLinkButton>

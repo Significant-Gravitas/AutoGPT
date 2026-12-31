@@ -1,6 +1,7 @@
 import { getGetV2ListWorkspacesQueryOptions } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { Providers } from "@/app/providers";
 import { useTeamPlacesNav } from "@/components/layout/AppSidebar/components/TeamPlacesNav/useTeamPlacesNav";
+import { CreateOrgDialog } from "@/components/contextual/CreateOrgDialog/CreateOrgDialog";
 import { AccountMenuPlaces } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuPlaces";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useLibraryAgents } from "@/hooks/useLibraryAgents/useLibraryAgents";
@@ -20,7 +21,7 @@ import {
   within,
 } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Opening a team organization, with the account's flags asked for over the
@@ -170,9 +171,10 @@ function App() {
   const { agents } = useLibraryAgents();
   const { teamCount } = useTeamPlacesNav();
   const { enterJoinedOrganization } = useEnterJoinedOrganization();
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
   return (
     <>
-      <AccountMenuPlaces person={{}} onSwitch={() => {}} />
+      <AccountMenuPlaces person={{}} onSwitch={() => {}} onStart={() => {}} />
       <ul aria-label="Workflows">
         {agents.map((agent) => (
           <li key={agent.id}>{agent.name}</li>
@@ -185,6 +187,8 @@ function App() {
       <button onClick={() => void enterJoinedOrganization(OTHER_TEAM.id)}>
         Accept the other invitation
       </button>
+      <button onClick={() => setIsCreateOpen(true)}>Create one</button>
+      <CreateOrgDialog open={isCreateOpen} onOpenChange={setIsCreateOpen} />
       <Toaster />
     </>
   );
@@ -524,10 +528,7 @@ describe("an open still waiting for the flags", () => {
 
 describe("creating a team", () => {
   async function createTeam() {
-    await until(() =>
-      expect(screen.getByTestId("create-organization-button")).toBeDefined(),
-    );
-    fireEvent.click(screen.getByTestId("create-organization-button"));
+    fireEvent.click(screen.getByText("Create one"));
     fireEvent.change(screen.getByLabelText("Name"), {
       target: { value: TEAM.name },
     });

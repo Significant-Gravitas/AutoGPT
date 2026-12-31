@@ -1,27 +1,34 @@
 import { PlayIcon } from "@hugeicons/core-free-icons";
 import NextLink from "next/link";
+import type { ReactNode } from "react";
 
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
 import { Button } from "@/components/atoms/Button/Button";
-import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
-import { formatDayInSentence } from "@/lib/utils/time";
 import { getBuilderHref } from "@/services/org-team/builder";
-import type { Team } from "@/services/org-team/store";
 
 import { GrantCapability } from "../../ShareAgentDialog/helpers";
 
 interface Props {
   grant: ReceivedGrantResponse;
-  /** The team it was shared with, as the person's own list of teams has it. */
-  team: Pick<Team, "name" | "isDefault"> | undefined;
   organizationId: string | null;
+  /** The square of the team its line names first, if it names one. */
+  mark: ReactNode;
+  /** Whose it is, who shared it and since when. */
+  line: ReactNode;
 }
 
-export function SharedWorkflowRow({ grant, team, organizationId }: Props) {
-  const name = grant.graph_name ?? "Shared workflow";
-  const teamName = team?.name ?? "A team";
-  const canRun = grant.capability === GrantCapability.Execute;
+/** A workflow somebody shared with a team. */
+export function SharedWorkflowRow({
+  grant,
+  organizationId,
+  mark,
+  line,
+}: Props) {
+  const name = grant.graph_name || "Shared workflow";
+  // One that starts by itself has nothing to press.
+  const canRun =
+    grant.capability === GrantCapability.Execute && !grant.has_external_trigger;
   const lookInside = `Look inside ${name}`;
   const place = {
     graphId: grant.agent_graph_id,
@@ -100,15 +107,9 @@ export function SharedWorkflowRow({ grant, team, organizationId }: Props) {
         </div>
       </div>
       <div className="flex items-center gap-1.5">
-        <TeamTile
-          teamId={grant.principal_id}
-          name={teamName}
-          isDefault={team?.isDefault ?? false}
-          size="row"
-        />
-        <Text variant="small" tone="secondary" className="min-w-0">
-          <bdi>{teamName}</bdi> can {canRun ? "run" : "view"} it · shared{" "}
-          {formatDayInSentence(grant.created_at, new Date())}
+        {mark}
+        <Text variant="small" tone="secondary" className="min-w-0 break-words">
+          {line}
         </Text>
       </div>
     </li>

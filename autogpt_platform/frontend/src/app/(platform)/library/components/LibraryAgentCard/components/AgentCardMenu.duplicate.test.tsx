@@ -92,8 +92,13 @@ function noteCopies() {
   const sent: (string | null)[] = [];
   server.use(
     getPostV2ForkLibraryAgentMockHandler(({ request }) => {
-      sent.push(request.headers.get("X-Team-Id"));
-      return WORKFLOW;
+      const teamId = request.headers.get("X-Team-Id");
+      sent.push(teamId);
+      return {
+        ...WORKFLOW,
+        owner_type: teamId ? "TEAM" : "ORG",
+        team_id: teamId,
+      };
     }),
   );
   return sent;
@@ -119,6 +124,7 @@ it.each([
   );
 
   await waitFor(() => expect(sent).toEqual(["team-finance"]));
+  expect(await screen.findByText("Duplicated to Finance")).toBeDefined();
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(getLastUsedTeam("org-1")).toBe("team-finance");
 });
@@ -131,8 +137,22 @@ it("starts in General when no team was picked", async () => {
   ).toBeDefined();
 });
 
-it("starts on the team whose page it is on, as new work there does", async () => {
+it("says who gets the copy in a team of one", async () => {
+  useOrgTeamStore.setState((state) => ({
+    teams: state.teams.map((each) => ({ ...each, memberCount: 1 })),
+  }));
+  fireEvent.click(await openMenu({ ...WORKFLOW, team_id: "team-finance" }));
+
+  expect(
+    await screen.findByText(
+      "You're the only one in General so far. Everyone who joins can run and change the duplicate.",
+    ),
+  ).toBeDefined();
+});
+
+it("starts on the team whose page it is on, and remembers it once it is used", async () => {
   setLastUsedTeam("org-1", "team-design");
+  noteCopies();
   fireEvent.click(
     await openMenu({ ...WORKFLOW, team_id: "team-finance" }, "team-finance"),
   );
@@ -140,6 +160,35 @@ it("starts on the team whose page it is on, as new work there does", async () =>
   expect(
     await screen.findByRole("button", { name: "Duplicate to Finance" }),
   ).toBeDefined();
+  expect(getLastUsedTeam("org-1")).toBe("team-design");
+
+  fireEvent.click(screen.getByRole("button", { name: "Duplicate to Finance" }));
+  await screen.findByText("Duplicated to Finance");
+  expect(getLastUsedTeam("org-1")).toBe("team-finance");
+});
+
+it("copies a workflow of another organization beside it, without asking", async () => {
+  const sent: (string | null)[][] = [];
+  server.use(
+    getPostV2ForkLibraryAgentMockHandler(({ request }) => {
+      sent.push([
+        request.headers.get("X-Org-Id"),
+        request.headers.get("X-Team-Id"),
+      ]);
+      return { ...WORKFLOW, organization_id: "org-2", team_id: "team-ops" };
+    }),
+  );
+  fireEvent.click(
+    await openMenu({
+      ...WORKFLOW,
+      organization_id: "org-2",
+      team_id: "team-ops",
+    }),
+  );
+
+  expect(await screen.findByText("Workflow duplicated")).toBeDefined();
+  expect(sent).toEqual([["org-2", "team-ops"]]);
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("says that a company-wide copy is for the whole company", async () => {

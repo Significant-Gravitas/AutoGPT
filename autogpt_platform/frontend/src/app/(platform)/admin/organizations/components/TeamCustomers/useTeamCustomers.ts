@@ -2,11 +2,19 @@
 
 import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
 import type { CustomerSetupResult } from "@/app/api/__generated__/models/customerSetupResult";
+import type { OrgAccessGrantInfo } from "@/app/api/__generated__/models/orgAccessGrantInfo";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import {
+  ACCOUNT_QUERY_PARAM,
+  SET_UP_QUERY_PARAM,
+  SOMEBODY_NEW,
+} from "../../helpers";
+import { useTakeParam } from "../../useTakeParam";
 import { getAdminUsersHref } from "../../../users/helpers";
 import { lookUpUser } from "../../../users/useAdminUserLookup";
+import type { CustomerJob } from "../CustomerRecord/components/CustomerDialogs";
 import type { TabID } from "../CustomerList/helpers";
 import { describeSaved } from "../CustomerSetups/helpers";
 import { needsStaff, type SetupFix } from "../CustomerSetups/states";
@@ -16,8 +24,19 @@ import type { SetupAction } from "../SetupRecord/SetupRecord";
 import { useHeaderFocus } from "./useHeaderFocus";
 import { useStaffToast } from "../../useStaffToast";
 
+interface Organization {
+  id: string;
+  name: string;
+}
+
 type Panel =
-  | { kind: "set-up" }
+  | { kind: "set-up"; email?: string }
+  | {
+      kind: "customer";
+      organization: Organization;
+      job?: CustomerJob;
+      invoice?: string;
+    }
   | { kind: "record"; setupID: string }
   | { kind: "receipt"; saved: Saved };
 
@@ -33,8 +52,12 @@ export function useTeamCustomers() {
   const router = useRouter();
   const waiting = useWaitingSetups();
   const [tab, setTab] = useState<TabID>("all");
+  const [search, setSearch] = useState("");
   const [panel, setPanel] = useState<Panel | null>(null);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
+  const [access, setAccess] = useState<"turn-on" | OrgAccessGrantInfo | null>(
+    null,
+  );
   const receipt = panel?.kind === "receipt" ? panel.saved : null;
   const shownID =
     panel?.kind === "record" ? panel.setupID : receipt?.result.pending?.id;
@@ -46,6 +69,31 @@ export function useTeamCustomers() {
     !shownSetup &&
     waiting.loadedAt > receipt.savedAt.getTime();
   useHeaderFocus(panel !== null && (panel.kind !== "record" || !!shownSetup));
+
+  async function openSetUpFor(userID: string) {
+    if (userID === SOMEBODY_NEW) {
+      setPanel({ kind: "set-up" });
+      return;
+    }
+    const user = await lookUpUser({ kind: "id", value: userID }).catch(
+      () => null,
+    );
+    if (!user) {
+      toast({
+        title: "Couldn't load the account",
+        description: "Type its address instead.",
+        variant: "destructive",
+      });
+    }
+    // Not over what staff opened while it loaded.
+    setPanel((current) => current ?? { kind: "set-up", email: user?.email });
+  }
+
+  // Admin > Users sends staff here to set an account up, by its id.
+  useTakeParam(SET_UP_QUERY_PARAM, (userID) => void openSetUpFor(userID));
+
+  // And to an account's organizations, by its address.
+  useTakeParam(ACCOUNT_QUERY_PARAM, setSearch);
 
   // By the account's id: the address of a page is kept in histories and logs,
   // so a customer's email address stays out of it.
@@ -115,11 +163,28 @@ export function useTeamCustomers() {
     ...waiting,
     tab,
     setTab,
+    search,
+    setSearch,
     receipt,
     isReceiptGone,
     shownSetup,
-    isSettingUp: panel?.kind === "set-up",
-    setUp: () => setPanel({ kind: "set-up" }),
+    settingUp: panel?.kind === "set-up" ? panel : null,
+    setUp: (email?: string) => setPanel({ kind: "set-up", email }),
+    isTurningOn: access === "turn-on",
+    turningOff: access === "turn-on" ? null : access,
+    askToTurnOn: () => setAccess("turn-on"),
+    askToTurnOff: (grant: OrgAccessGrantInfo) => setAccess(grant),
+    closeAccess: () => setAccess(null),
+    setUpInstead: (email?: string) => {
+      setAccess(null);
+      setPanel({ kind: "set-up", email });
+    },
+    customer: panel?.kind === "customer" ? panel : null,
+    openCustomer: (
+      organization: Organization,
+      job?: CustomerJob,
+      invoice?: string,
+    ) => setPanel({ kind: "customer", organization, job, invoice }),
     isRecordOpen: panel?.kind === "record",
     show: (setupID: string) => setPanel({ kind: "record", setupID }),
     closePanel: () => setPanel(null),

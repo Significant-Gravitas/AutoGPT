@@ -9,6 +9,9 @@ from backend.util.llm.request_too_large import is_request_too_large_text
 AUTOPILOT_NAME = "Otto"
 AUTOPILOT_ROLE = "Head of AI"
 
+# What an approval card in a linked channel starts with, until it is answered.
+CARD_MARK = "⏸️"
+
 # The AutoPilot block, and the tool name its turns carry from dispatch to the
 # executor -- which bills them to the credit balance once the plan's AutoPilot
 # allowance is used up (see ``backend.copilot.credit_billing``).

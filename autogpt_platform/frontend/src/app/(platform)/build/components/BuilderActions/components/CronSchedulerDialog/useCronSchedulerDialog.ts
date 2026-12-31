@@ -47,15 +47,17 @@ export function useCronSchedulerDialog({
 
   const userTimezone = useUserTimezone();
   const timezoneDisplay = getTimezoneDisplayName(userTimezone || "UTC");
-  const savedTeamId = useGraphStore((state) =>
-    state.loadedGraph?.id === flowID ? state.loadedGraph?.team_id : null,
-  );
   // The schedule goes with its workflow: the server runs it only there.
+  const teamId = useGraphStore((state) =>
+    flowID && state.loadedGraph?.id === flowID
+      ? (state.loadedGraph.team_id ?? null)
+      : tenantScope.teamId,
+  );
   const place = useWorkPlace(
     flowID
       ? {
           organizationId: tenantScope.organizationId,
-          teamId: tenantScope.teamId ?? savedTeamId,
+          teamId,
         }
       : null,
   );
@@ -64,7 +66,7 @@ export function useCronSchedulerDialog({
     usePostV1CreateExecutionSchedule({
       request: getTenantRequestInit(
         tenantScope.organizationId,
-        tenantScope.teamId,
+        teamId,
         tenantScope.isReady,
       ),
       mutation: {

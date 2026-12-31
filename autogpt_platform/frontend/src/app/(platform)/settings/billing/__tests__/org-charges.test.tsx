@@ -295,11 +295,7 @@ describe("The charges of an organization, by who reads them", () => {
       SAM,
       "Charges for your work in this organization will appear here.",
     ],
-    [
-      "teams",
-      SAM,
-      "Charges for work in your teams, and your own, will appear here.",
-    ],
+    ["teams", SAM, "Charges for work in your teams will appear here."],
     [
       "org",
       NICHOLAS,
@@ -332,6 +328,9 @@ describe("The charges of an organization, by who reads them", () => {
     });
     const retry = await screen.findByRole("button", { name: "Try Again" });
     expect(screen.getByRole("heading", { name: "Team plan" })).toBeDefined();
+    expect(
+      document.querySelector('[data-slot="error-card-detail"]'),
+    ).toBeNull();
 
     server.use(chargesOf("org", [granted]).handler);
     await userEvent.setup().click(retry);

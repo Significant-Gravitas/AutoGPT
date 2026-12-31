@@ -21,7 +21,10 @@ export function describeFailure(error: unknown, unknown: string) {
 
 // A field's own check answers "Value error, email has a character that…".
 function toSentence(message: string) {
-  const plain = message.replace(/^Value error, /, "");
+  const plain = message
+    .replace(/^Value error, /, "")
+    // As its field is called here.
+    .replace(/^This payment reference /, "This invoice ");
   return plain === message
     ? message
     : plain.charAt(0).toUpperCase() + plain.slice(1);

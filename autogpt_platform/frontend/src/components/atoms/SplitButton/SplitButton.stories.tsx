@@ -1,4 +1,10 @@
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { Text } from "@/components/atoms/Text/Text";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/molecules/Popover/Popover";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import {
   DropdownMenu,
@@ -49,7 +55,9 @@ const meta: Meta<typeof SplitButton> = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-const sampleMenu: ComponentProps<typeof SplitButton>["menu"] = (caret) => (
+const sampleMenu: ComponentProps<typeof SplitButton>["renderMenu"] = (
+  caret,
+) => (
   <DropdownMenu>
     <DropdownMenuTrigger asChild>{caret({})}</DropdownMenuTrigger>
     <DropdownMenuContent align="end">
@@ -65,7 +73,7 @@ export const Basic: Story = {
     primaryLabel: "Add to Acme",
     variant: "primary",
     size: "large",
-    menu: sampleMenu,
+    renderMenu: sampleMenu,
   },
   render: function BasicStory(args) {
     return <SplitButton {...args} onPrimaryClick={() => {}} />;
@@ -78,7 +86,7 @@ export const Ghost: Story = {
     variant: "ghost",
     size: "small",
     leftIcon: <Icon icon={PlusSignIcon} size={14} />,
-    menu: sampleMenu,
+    renderMenu: sampleMenu,
   },
   render: function GhostStory(args) {
     return <SplitButton {...args} onPrimaryClick={() => {}} />;
@@ -91,7 +99,7 @@ export const Loading: Story = {
     variant: "primary",
     size: "large",
     loading: true,
-    menu: sampleMenu,
+    renderMenu: sampleMenu,
   },
   render: function LoadingStory(args) {
     return <SplitButton {...args} onPrimaryClick={() => {}} />;
@@ -104,9 +112,38 @@ export const Disabled: Story = {
     variant: "secondary",
     size: "large",
     disabled: true,
-    menu: sampleMenu,
+    renderMenu: sampleMenu,
   },
   render: function DisabledStory(args) {
     return <SplitButton {...args} onPrimaryClick={() => {}} />;
+  },
+};
+
+/** Only the action is off: the arrow still opens its own menu. */
+export const PrimaryDisabledWithOwnMenu: Story = {
+  args: {
+    primaryLabel: "Hire",
+    variant: "secondary",
+    size: "small",
+    primaryDisabled: true,
+    renderMenu: sampleMenu,
+  },
+  render: function PrimaryDisabledStory(args) {
+    return (
+      <SplitButton
+        {...args}
+        onPrimaryClick={() => {}}
+        renderMenu={(caret) => (
+          <Popover>
+            <PopoverTrigger asChild>{caret({})}</PopoverTrigger>
+            <PopoverContent align="end" variant="menu">
+              <Text variant="body" className="p-3">
+                Any content, such as a field.
+              </Text>
+            </PopoverContent>
+          </Popover>
+        )}
+      />
+    );
   },
 };
