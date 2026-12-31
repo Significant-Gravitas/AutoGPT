@@ -25,7 +25,7 @@ export const AUTOPILOT_MODE_OPTIONS: ModeOption[] = [
     value: "auto",
     label: "Auto",
     description:
-      "Does what you ask without stopping. Asks first when something would be hard to undo and you didn't clearly ask for it, like an email, a payment or a public post.",
+      "Works without stopping where it can. Asks first when something would be hard to undo and you didn't clearly ask for it, like an email, a payment or a public post.",
     icon: SecurityCheckIcon,
   },
   {
