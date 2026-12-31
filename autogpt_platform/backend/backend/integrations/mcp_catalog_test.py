@@ -667,6 +667,21 @@ def test_stripe_key_connections_name_the_kind_of_key_to_create():
             ],
         ),
         (
+            "mcp_apicbase",
+            [
+                "https://mcp.apicbase.com/mcp",
+                "https://mcp.au1.apicbase.com/mcp",
+            ],
+        ),
+        (
+            "mcp_vanta",
+            [
+                "https://mcp.vanta.com/mcp",
+                "https://mcp.eu.vanta.com/mcp",
+                "https://mcp.aus.vanta.com/mcp",
+            ],
+        ),
+        (
             "mcp_pandadoc",
             [
                 "https://mcp.pandadoc.com/v1/mcp",
@@ -687,6 +702,43 @@ def test_every_regional_server_address_finds_its_service(name, urls):
     for url in urls:
         found = get_mcp_catalog_entry_for_url(url)
         assert found is not None and found.name == name
+
+
+@pytest.mark.parametrize("name", ["mcp_apicbase", "mcp_vanta"])
+def test_a_regional_service_asks_for_its_region(name):
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert entry.mcp_server.connection_mode == "custom"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+
+
+@pytest.mark.parametrize(
+    "name, url",
+    [
+        ("mcp_bsport", "https://public.production.bsport.io/mcp"),
+        ("mcp_doorloop", "https://app.doorloop.com/mcp"),
+        ("mcp_egnyte", "https://mcp-server.egnyte.com/mcp"),
+        ("mcp_greenhouse", "https://mcp.greenhouse.io/mcp"),
+        ("mcp_properly", "https://platform.getproperly.com/mcp"),
+        # The address TeamViewer's own help page gives.
+        ("mcp_teamviewer", "https://tvone-mcp.azurewebsites.net/mcp"),
+        ("mcp_wheelhouse", "https://mcp.usewheelhouse.com/mcp"),
+    ],
+)
+def test_operations_services_sign_in_at_their_hosted_url(name, url):
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None and entry.name == name
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+
+
+@pytest.mark.parametrize("name", ["mcp_egnyte", "mcp_greenhouse"])
+def test_setup_gives_the_redirect_address_an_admin_must_allow(name):
+    # Both vendors refuse an AI tool until the customer's admin adds this.
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert (
+        "https://platform.agpt.co/auth/integrations/mcp_callback"
+        in entry.mcp_server.setup_instructions
+    )
 
 
 @pytest.mark.parametrize(
