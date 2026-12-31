@@ -15,7 +15,9 @@ import { ANY_INVITATION, INVITATION_PARAM } from "./helpers";
  */
 export function useIsAnsweringInvitation() {
   const [param] = useQueryState(INVITATION_PARAM, parseAsString);
-  const { invitations, isLoading } = useWaitingInvitations();
+  const { invitations, isLoading } = useWaitingInvitations({
+    isWanted: param !== null,
+  });
   const [hasOpened, setHasOpened] = useState(false);
   const isWaiting =
     param === ANY_INVITATION

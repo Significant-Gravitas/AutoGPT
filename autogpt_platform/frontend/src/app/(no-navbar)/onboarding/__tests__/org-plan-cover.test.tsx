@@ -738,6 +738,23 @@ describe("onboarding for someone a team organization's plan covers", () => {
     await waitFor(() => expect(router.replace).toHaveBeenCalled());
   });
 
+  it("asks for no invitations while the address names none", async () => {
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    let isAsked = false;
+    server.use(
+      getGetV2ListPendingInvitationsForCurrentUserMockHandler(() => {
+        isAsked = true;
+        return [];
+      }),
+    );
+    serveAccount({ covered: false });
+    renderWithAddress();
+    await walkToThePlanStepsPlace();
+    await screen.findByTestId("step-subscription");
+    expect(isAsked).toBe(false);
+  });
+
   it("goes on when the page is loaded again on the welcome, whose address names an answered invitation", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     onTestFinished(() => void vi.useRealTimers());
