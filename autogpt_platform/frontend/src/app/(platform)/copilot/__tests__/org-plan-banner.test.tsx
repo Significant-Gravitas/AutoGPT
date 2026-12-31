@@ -16,6 +16,7 @@ import { CopilotPage } from "../CopilotPage";
 const chat = vi.hoisted(() => ({
   organizationId: "",
   newChatOrganizationId: "",
+  isNewChatOrganizationPending: false,
   sessionId: "chat-1" as string | null,
 }));
 
@@ -49,7 +50,7 @@ vi.mock("../useCopilotPage", () => ({
     sessionId: chat.sessionId,
     sessionOrganizationId: chat.organizationId,
     chatOrganizationId: chat.newChatOrganizationId,
-    isUsageOrganizationPending: false,
+    isUsageOrganizationPending: chat.isNewChatOrganizationPending,
     sessionTeamId: null,
     messages: [],
     status: "ready",
@@ -87,6 +88,7 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importActual) => ({
 }));
 
 afterEach(() => {
+  chat.isNewChatOrganizationPending = false;
   vi.useRealTimers();
 });
 
@@ -151,6 +153,18 @@ describe("the plan banner on Home", () => {
     expect(
       await screen.findByText(`${READ_ONLY_REASON} Ask Dana to renew.`),
     ).toBeDefined();
+  });
+
+  test("waits until it is known where an expert's chat runs", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    chat.isNewChatOrganizationPending = true;
+    openChatIn(ACME.id, null, PERSONAL.id);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
+    );
+    expect(await screen.findByTestId("chat-container")).toBeDefined();
+    expect(screen.queryByTestId("org-plan-banner")).toBeNull();
   });
 
   test("is there during the grace days", async () => {
