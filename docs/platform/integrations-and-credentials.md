@@ -78,7 +78,7 @@ You can also add a server that needs an account in **Connect a service**: search
 
 ### In a workflow
 
-In the builder, add the **MCP Tool** block. Enter the server's address in **Server URL** and click **Discover Tools**. If the server needs you to sign in, its sign-in window opens; if it doesn't, click **Sign in & Connect**. Then choose a tool and click **Add Block**.
+In the builder, add the **MCP Tool** block. Enter the server's address in **Server URL** and click **Discover Tools**. If the server needs you to sign in, its sign-in window opens. If the window doesn't open, click **Sign in & Connect**. Then choose a tool and click **Add Block**.
 
 ## Give a block an account
 
