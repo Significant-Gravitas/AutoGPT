@@ -7,9 +7,21 @@ const NEW_YEARS_DAY = new Date(2027, 0, 1, 12, 0);
 
 describe("describeOnce", () => {
   it.each([
-    [new Date(2026, 11, 31, 6, 0), NEW_YEARS_EVE, "Was due once, on Dec 31 at 6:00 AM"],
-    [new Date(2026, 11, 31, 6, 0), NEW_YEARS_DAY, "Was due once, on Dec 31, 2026 at 6:00 AM"],
-    [new Date(2027, 0, 1, 0, 5), NEW_YEARS_EVE, "Once, on Jan 1, 2027 at 12:05 AM"],
+    [
+      new Date(2026, 11, 31, 6, 0),
+      NEW_YEARS_EVE,
+      "Was due once, on Dec 31 at 6:00 AM",
+    ],
+    [
+      new Date(2026, 11, 31, 6, 0),
+      NEW_YEARS_DAY,
+      "Was due once, on Dec 31, 2026 at 6:00 AM",
+    ],
+    [
+      new Date(2027, 0, 1, 0, 5),
+      NEW_YEARS_EVE,
+      "Once, on Jan 1, 2027 at 12:05 AM",
+    ],
     [new Date(2027, 0, 1, 18, 30), NEW_YEARS_DAY, "Once, on Jan 1 at 6:30 PM"],
   ])("%s, read %s", (runAt, now, words) => {
     // Some systems put a narrow space before AM and PM.

@@ -322,7 +322,9 @@ test.each([
 
     // A day keeps that hour, which is over today.
     await userEvent.click(field);
-    await userEvent.click(await screen.findByRole("button", { name: /^Today/ }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Today/ }),
+    );
     expect(await within(dialog).findByText(tooLate)).toBeDefined();
     expect(field.textContent).toMatch(/Dec 31, 2026 6:00\sAM/);
     expect(takeOver.hasAttribute("disabled")).toBe(true);
