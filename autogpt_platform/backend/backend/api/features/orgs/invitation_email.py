@@ -39,7 +39,7 @@ def invitation_join_url(token: str) -> str | None:
 
 
 async def send_invitation_email(
-    invitation: OrgInvitation, join_url: str | None, ttl_days: int
+    invitation: OrgInvitation, join_url: str | None
 ) -> bool:
     """Email *invitation*'s link, *join_url*, to its address. True once the
     mailer took it; False when it couldn't be sent, or there is no link
@@ -51,7 +51,7 @@ async def send_invitation_email(
         )
         return False
     try:
-        email = await _render(invitation, join_url, ttl_days)
+        email = await _render(invitation, join_url)
         await asyncio.to_thread(
             get_quick_notification_manager_client().send_email_or_raise,
             invitation.email,
@@ -74,9 +74,7 @@ async def send_invitation_email(
     return True
 
 
-async def _render(
-    invitation: OrgInvitation, join_url: str, ttl_days: int
-) -> RenderedEmail:
+async def _render(invitation: OrgInvitation, join_url: str) -> RenderedEmail:
     org = await prisma.organization.find_unique(where={"id": invitation.orgId})
     inviter = await prisma.user.find_unique(where={"id": invitation.invitedByUserId})
     return render_org_invitation_email(
@@ -88,6 +86,6 @@ async def _render(
             join_url=join_url,
             is_admin=invitation.isAdmin,
             is_billing_manager=invitation.isBillingManager,
-            expires_in_days=ttl_days,
+            expires_at=invitation.expiresAt,
         )
     )

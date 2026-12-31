@@ -104,6 +104,16 @@ setting a plan by hand locks too: one set meanwhile stays, and the setup waits.
   account that claimed it. If another account has the address by the time it is
   saved, nothing is, and the admin is asked again. A buyer who signs up or signs
   in later is asked nothing: they have to prove the address.
+- **Moving it to another address** (`customer_setup_move.py`) is one write, so one
+  address or the other always has it. What was sold goes along; an organization
+  chosen for the address before doesn't. The new address's account is asked about
+  and refused as in a new setup, with nothing changed until then. The account
+  before loses the access the setup gave it, as when it is canceled. The audit row
+  names both accounts by id, never an address. A stop is about the account it was
+  made for. A move to another open account ends it. It stays when nobody had claimed
+  the setup, so that nothing says whom it was for, and for an account that is closed
+  or banned. An address without an account takes the setup without it: staff chose the
+  address and can stop whoever proves it.
 - **A payment reference adds its credits once,** whichever organization they are
   for. Saving a setup with one that an organization's credits or another waiting
   setup has is refused, saying where it is; so is adding it by hand to a second
@@ -353,7 +363,8 @@ and converting a personal organization, drop the cached copy at once.
   end of it. Without the link's token, the account must have proved its email
   address is its own (its sign-in is marked verified, and is for that address);
   until it has, its list (`GET /api/invitations/pending`) is empty. The list says
-  who sent each one, as the email and its link do.
+  who sent each one, as the email and its link do, and so does the answer to
+  accepting one.
 
 ### Turning it off
 

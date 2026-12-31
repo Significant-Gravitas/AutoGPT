@@ -12,6 +12,7 @@
 * [Marketplace](marketplace.md)
 * [Routines and Reminders](routines.md)
 * [Scheduling & Triggers](scheduling-and-triggers.md)
+* [Start Workflows from Zapier, Make or n8n](zapier-make-n8n.md)
 * [Templates](templates.md)
 * [Credits & Billing](credits-and-billing.md)
 * [Rate Limits](rate-limits.md)
