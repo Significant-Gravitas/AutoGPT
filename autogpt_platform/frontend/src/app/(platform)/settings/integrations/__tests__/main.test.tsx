@@ -743,6 +743,39 @@ describe("SettingsIntegrationsPage — webhook the provider keeps", () => {
   });
 });
 
+describe("SettingsIntegrationsPage — access only the business can end", () => {
+  test("says where to remove the app once a Facebook connection is removed", async () => {
+    server.use(
+      getGetV1ListCredentialsMockHandler([
+        makeCred({ id: "f1", provider: "facebook", title: "Maple Florist" }),
+      ]),
+      getDeleteV1DeleteCredentialsMockHandler({
+        deleted: true,
+        revoked: false,
+      }),
+    );
+
+    render(<SettingsIntegrationsPage />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Delete Maple Florist" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith({
+        title: "Removed Maple Florist",
+        description: expect.stringContaining(
+          "remove it in Meta Business settings, under Connected apps",
+        ),
+        variant: "success",
+        duration: Infinity,
+      }),
+    );
+  });
+});
+
 describe("SettingsIntegrationsPage — delete error path", () => {
   test("a 401 on delete surfaces the failure toast and keeps the row", async () => {
     server.use(
