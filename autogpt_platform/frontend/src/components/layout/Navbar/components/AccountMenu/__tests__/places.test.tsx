@@ -877,6 +877,22 @@ test("on a phone the menu has the invitation of somebody on their own, who has n
   ).toBeNull();
 });
 
+// A menu longer than the screen would put "Log out" out of reach.
+test.each([
+  ["on a phone, for somebody on their own", OWN, [OWN], true],
+  ["on a computer, in an organization", ACME, [OWN, ACME], false],
+])("the menu scrolls when it is long, %s", async (_, active, orgs, isPhone) => {
+  inPlaces(active, orgs);
+  const menu = await openMenu({ isPhone });
+
+  expect([...menu.classList]).toEqual(
+    expect.arrayContaining([
+      "max-h-[var(--radix-popover-content-available-height)]",
+      "overflow-y-auto",
+    ]),
+  );
+});
+
 test("on a phone with a chip, the menu leaves the invitation and the dot to it", async () => {
   iAmInvited(BRIGHTBOOKS);
   inPlaces(ACME, [OWN, ACME]);
