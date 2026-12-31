@@ -367,13 +367,13 @@ describe("/admin/users", () => {
     );
   });
 
-  it("links to the team plans of the account being looked up", async () => {
+  it("links to the organizations of the account being looked up, with their plans", async () => {
     renderPage(`?user=${ALEX.id}`);
 
     const control = await screen.findByTestId("org-access-control");
     expect(
       within(control)
-        .getByRole("link", { name: "Team plans" })
+        .getByRole("link", { name: "Open in Team customers" })
         .getAttribute("href"),
     ).toBe(`/admin/organizations?account=${encodeURIComponent(ALEX.email)}`);
   });

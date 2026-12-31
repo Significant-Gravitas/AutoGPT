@@ -56,7 +56,7 @@ export function OrgAccessControl({ userId }: Props) {
           variant="secondary"
           className="w-fit"
         >
-          Team plans
+          Open in Team customers
         </Link>
       </div>
       <Button

@@ -57,7 +57,12 @@ export function useSetUpCustomer({ setups, initialEmail, onSaved }: Args) {
   const isBuyerSettled = serverAccount
     ? isServerAccountTheirs && !check.waiting
     : check.isSettled;
-  const theirs = serverChoices ?? getChoices(check.account);
+  // What the check found is about another account when the server names one.
+  const account =
+    !serverAccount || serverAccount.id === check.account?.user.id
+      ? check.account
+      : null;
+  const theirs = serverChoices ?? getChoices(account);
   const destination = getDestination(form, isNewOne);
   // With theirs there, a setup that names none of them, or a new one without a
   // name, could go on one that staff didn't mean.
@@ -113,8 +118,8 @@ export function useSetUpCustomer({ setups, initialEmail, onSaved }: Args) {
 
   function answer(choice: SetupChoice) {
     if (choice.account) {
+      forgetAccount();
       setServerAccount(choice.account);
-      setIsServerAccountTheirs(false);
       goTo("buyer");
       return;
     }
@@ -164,6 +169,8 @@ export function useSetUpCustomer({ setups, initialEmail, onSaved }: Args) {
 
   return {
     check: { ...check, change: changeAddress, check: checkAgain },
+    /** What the check found, unless the server names another account. */
+    account,
     serverAccount,
     isBuyerSettled,
     confirmServerAccount: () => {
