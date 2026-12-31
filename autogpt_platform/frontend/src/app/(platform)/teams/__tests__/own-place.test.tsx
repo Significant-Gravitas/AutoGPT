@@ -22,7 +22,13 @@ import {
   type Team,
   useOrgTeamStore,
 } from "@/services/org-team/store";
-import { act, render, screen, within } from "@/tests/integrations/test-utils";
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 import { toast as sonner } from "sonner";
 
 import TeamPlacePage from "../[teamId]/page";
