@@ -172,3 +172,29 @@ test("offers to try again when the other organization can't answer", async () =>
     }),
   ).toBeDefined();
 });
+
+test("one organization that can't answer is enough not to say that the team isn't available", async () => {
+  inAcme();
+  useOrgTeamStore.setState(({ orgs }) => ({
+    orgs: [...orgs, { ...orgs[2], id: "org-globex", name: "Globex" }],
+  }));
+  northwindLists(() => HttpResponse.json([{ ...GENERAL, org_id: NORTHWIND }]));
+  let isDown = true;
+  server.use(
+    http.get("*/api/orgs/org-globex/workspaces", () =>
+      isDown
+        ? HttpResponse.json({ detail: "error" }, { status: 503 })
+        : HttpResponse.json([{ ...GENERAL, org_id: "org-globex" }]),
+    ),
+  );
+  render(<TeamPlacePage />, { queryClient: retriesAtOnce() });
+
+  const again = await screen.findByRole("button", { name: "Try Again" });
+  expect(screen.getByText("We couldn't load this team.")).toBeDefined();
+  expect(screen.queryByText(NOT_AVAILABLE)).toBeNull();
+  // Only once every one of them has answered is it known.
+  isDown = false;
+  await userEvent.click(again);
+
+  expect(await screen.findByText(NOT_AVAILABLE)).toBeDefined();
+});
