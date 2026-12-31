@@ -42,7 +42,9 @@ interface Args {
 
 /** Moves a waiting setup to another address, in one step of the server: when
  * it refuses or asks back, nothing has changed. */
-export function useFixAddress({ setup, setups, onMoved }: Args) {
+export function useFixAddress({ setup: opened, setups, onMoved }: Args) {
+  // Somebody else may have changed or moved it since the dialog opened.
+  const setup = setups.find(({ id }) => id === opened.id) ?? opened;
   const { toast } = useStaffToast();
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();
@@ -66,10 +68,8 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
   const [name, setName] = useState<string | null>(null);
   const [refusedName, setRefusedName] = useState("");
   // Once a move may have been made, back to this one can be what staff want.
-  // Somebody else may have moved it since the dialog opened.
-  const latest = setups.find(({ id }) => id === setup.id) ?? setup;
   const isThereAlready =
-    unanswered.length === 0 && check.checked === normalizeAddress(latest.email);
+    unanswered.length === 0 && check.checked === normalizeAddress(setup.email);
   const isNameAccepted =
     name === null || (name.trim() !== "" && !isSameName(name, refusedName));
   const isChosen = destination?.kind === "theirs" || !!destination?.name.trim();
@@ -127,8 +127,7 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
     const code = getRefusalCode(moveError);
     if (unanswered.includes(email) && code === "setup_has_that_address") {
       // The list may not be loaded again yet. The receipt follows it then.
-      const isListed = latest.email === email;
-      finish(email, { pending: isListed ? latest : { ...setup, email } }, {});
+      finish(email, { pending: { ...setup, email } }, {});
       return;
     }
     if (code === "setup_gone") {
@@ -193,6 +192,8 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
   }
 
   return {
+    /** As it is now. */
+    setup,
     check: { ...check, change: changeAddress },
     question: getQuestion(),
     isSending,

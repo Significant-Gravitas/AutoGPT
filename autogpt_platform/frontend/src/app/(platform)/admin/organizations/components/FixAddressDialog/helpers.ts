@@ -71,28 +71,27 @@ export function describeMaybeAtOnce(
     .join(" ");
 }
 
-/** What a move does at once, or null when the setup waits on as it does. */
+/** What a move does at once, or null when it isn't known, or the server asks
+ * for something first. */
 export function describeGivenAtOnce(
   setup: PendingCustomerSetup,
   account: CheckedAccount | null,
   hasPlace: boolean,
 ) {
   if (!account?.user.emailVerified || account.user.banned) return null;
-  if (!hasPlace && !namesNewOne(setup) && !getPlaceOf(setup, account)) {
-    // With a plan on each of theirs, the server asks for a name first.
-    return getOwned(account).length === 0
-      ? `${account.user.email} has proved this address, and has no organization yet. The setup waits until they create an organization.`
-      : null;
+  const { email } = account.user;
+  const place = hasPlace ? "sure" : getPlace(setup, account);
+  if (place === "refused") return null;
+  if (place === "none") {
+    return `${email} has proved this address, and has no organization yet. The setup waits until they create an organization.`;
   }
   // The server keeps some of those that were stopped until staff give them again.
-  const given =
-    setup.state === PendingCustomerSetupState.access_revoked
-      ? "may be"
-      : setup.credits
-        ? "are"
-        : "is";
+  const isSure =
+    place === "sure" &&
+    setup.state !== PendingCustomerSetupState.access_revoked;
+  const are = setup.credits ? "are" : "is";
   return [
-    `${account.user.email} has proved this address, so ${describeSold(setup)} ${given} given at once.`,
+    `${email} has proved this address, so ${describeSold(setup)} ${isSure ? are : "may be"} given at once.`,
     setup.credits ? "Credits can't be taken back." : null,
   ]
     .filter(Boolean)
@@ -108,10 +107,23 @@ function namesNewOne(setup: PendingCustomerSetup) {
   return setup.organization_id === null && !!setup.organization_name;
 }
 
-// The one it is for, if that is theirs too, or one of theirs without a plan.
-function getPlaceOf(setup: PendingCustomerSetup, account: CheckedAccount) {
-  return (
-    getOwned(account).find((org) => org.org_id === setup.organization_id) ??
-    getOwnedWithoutPlan(account)[0]
-  );
+/** Where the server puts it (place_of in customer_setup_destination.py). It
+ * takes one of theirs only without a plan, and only if they created it, which
+ * isn't said here: that is "unsure". */
+function getPlace(setup: PendingCustomerSetup, account: CheckedAccount) {
+  const owned = getOwned(account);
+  const chosen = owned.find((org) => org.org_id === setup.organization_id);
+  if (chosen) return chosen.plan === null ? "unsure" : "refused";
+  if (namesNewOne(setup)) {
+    const name = toComparable(setup.organization_name);
+    const same = owned.filter((org) => toComparable(org.name) === name);
+    if (same.length === 0) return "sure";
+    return same.some((org) => org.plan === null) ? "unsure" : "refused";
+  }
+  if (getOwnedWithoutPlan(account).length > 0) return "unsure";
+  return owned.length > 0 ? "refused" : "none";
+}
+
+function toComparable(name: string | null) {
+  return name?.trim().toLowerCase();
 }

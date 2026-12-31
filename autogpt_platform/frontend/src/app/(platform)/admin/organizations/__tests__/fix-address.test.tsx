@@ -570,18 +570,43 @@ describe("Fix the address", () => {
 
   it("moves it back to the address before when somebody else moved it meanwhile", async () => {
     accounts();
-    const sent = moving({ body: { pending: SETUP } });
-    let now = [SETUP];
-    const dialog = await openFixAddress(SETUP, () => now);
-    now = [{ ...SETUP, email: THIRD }];
+    const before = { ...SETUP, gave_access: true };
+    const sent = moving({ body: { pending: before } });
+    let now = [before];
+    const dialog = await openFixAddress(before, () => now);
+    now = [{ ...before, email: THIRD }];
     fireEvent(window, new Event("visibilitychange"));
-    expect(await screen.findAllByText(THIRD)).not.toHaveLength(0);
+    expect(await dialog.findByText(THIRD)).toBeDefined();
     type(dialog, "New address", EMAIL);
     press(dialog, "Check");
-    await dialog.findByText(/^The setup moves to/);
-    press(dialog, "Move it");
 
+    // Off for whoever has it now, and not for whom it goes back to.
+    expect(
+      await dialog.findByText(
+        `The setup moves to ${EMAIL}, with the same plan, seats, last day and credits. Organizations turn off for ${THIRD}, except one that has a plan. An account that only changed its address keeps them.`,
+      ),
+    ).toBeDefined();
+    press(dialog, "Move it");
     await waitFor(() => expect(sent).toEqual([{ ...PLAIN, email: EMAIL }]));
+  });
+
+  it("doesn't say that organizations turn off for the address that it moves to", async () => {
+    accounts();
+    const before = { ...SETUP, gave_access: true };
+    const sent = moving({ status: 0 });
+    const dialog = await openFixAddress(before, () => [
+      sent.length > 0 ? { ...before, email: NEW } : before,
+    ]);
+    await check(dialog);
+    expect(dialog.getByText(/Organizations turn off for/)).toBeDefined();
+    press(dialog, "Move it");
+    await dialog.findByText(/^No answer came/);
+
+    // The move was made after all, as the list says now.
+    await waitFor(() =>
+      expect(dialog.queryByText(/Organizations turn off for/)).toBeNull(),
+    );
+    expect(dialog.getByText(/^The setup moves to/)).toBeDefined();
   });
 
   it("has nothing to move for the address that the setup is for", async () => {
@@ -672,15 +697,34 @@ describe("Fix the address", () => {
     ],
     [
       "a setup for one that is theirs too",
-      { organizations: [owned("org-acme", true)] },
+      { organizations: [owned("org-acme", false), owned("org-lab", true)] },
       FOR_THEIRS,
-      `${NEW} has proved this address, so the plan and credits are given at once. Credits can't be taken back.`,
+      `${NEW} has proved this address, so the plan and credits may be given at once. Credits can't be taken back.`,
+    ],
+    [
+      // The server refuses it, and takes no other one instead.
+      "a setup for one that is theirs too and has a plan",
+      { organizations: [owned("org-acme", true), owned("org-lab", false)] },
+      FOR_THEIRS,
+      null,
+    ],
+    [
+      "one that owns another of the name, with a plan",
+      { organizations: [{ ...owned("org-lab", true), name: " acme" }] },
+      SETUP,
+      null,
+    ],
+    [
+      "one that owns another of the name, without a plan",
+      { organizations: [owned("org-lab", false)] },
+      SETUP,
+      `${NEW} has proved this address, so the plan and credits may be given at once. Credits can't be taken back.`,
     ],
     [
       "one that owns another without a plan",
       { organizations: [owned("org-lab", false)] },
       FOR_THEIRS,
-      `${NEW} has proved this address, so the plan and credits are given at once. Credits can't be taken back.`,
+      `${NEW} has proved this address, so the plan and credits may be given at once. Credits can't be taken back.`,
     ],
     [
       // The server asks for a name first.
