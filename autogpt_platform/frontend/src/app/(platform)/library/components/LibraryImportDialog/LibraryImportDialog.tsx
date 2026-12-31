@@ -10,6 +10,8 @@ import { useLibraryUploadAgentDialog } from "../LibraryUploadAgentDialog/useLibr
 import AgentUploadTab from "./components/AgentUploadTab/AgentUploadTab";
 import ExternalWorkflowTab from "./components/ExternalWorkflowTab/ExternalWorkflowTab";
 import { useExternalWorkflowTab } from "./components/ExternalWorkflowTab/useExternalWorkflowTab";
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { Upload03Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -20,9 +22,13 @@ interface Props {
 }
 
 export default function LibraryImportDialog({ isOpen, onOpenChange }: Props) {
-  const upload = useLibraryUploadAgentDialog({ onSuccess: handleClose });
+  const upload = useLibraryUploadAgentDialog({
+    onSuccess: handleClose,
+    verb: "Imported",
+  });
   const importWorkflow = useExternalWorkflowTab();
   const breakpoint = useBreakpoint();
+  const { offReason } = useOrgWork();
   const isPhone = breakpoint === "base" || breakpoint === "sm";
 
   function handleClose() {
@@ -31,6 +37,19 @@ export default function LibraryImportDialog({ isOpen, onOpenChange }: Props) {
     importWorkflow.setUrlValue("");
     upload.teamSelection.forgetCompanyWide();
   }
+
+  const button = (
+    <Button
+      data-testid="import-button"
+      variant={isPhone ? "secondary" : "primary"}
+      className="h-[2.78rem] w-full md:w-[10rem]"
+      size="small"
+      disabled={offReason !== null}
+    >
+      <Icon icon={Upload03Icon} width={18} height={18} />
+      <span>Import</span>
+    </Button>
+  );
 
   return (
     <Dialog
@@ -42,17 +61,15 @@ export default function LibraryImportDialog({ isOpen, onOpenChange }: Props) {
       }}
       onClose={handleClose}
     >
-      <Dialog.Trigger>
-        <Button
-          data-testid="import-button"
-          variant={isPhone ? "secondary" : "primary"}
-          className="h-[2.78rem] w-full md:w-[10rem]"
-          size="small"
-        >
-          <Icon icon={Upload03Icon} width={18} height={18} />
-          <span>Import</span>
-        </Button>
-      </Dialog.Trigger>
+      {offReason ? (
+        <div className="w-full">
+          <ReadOnlyReasonTooltip reason={offReason}>
+            {button}
+          </ReadOnlyReasonTooltip>
+        </div>
+      ) : (
+        <Dialog.Trigger>{button}</Dialog.Trigger>
+      )}
       <Dialog.Content>
         <TabsLine defaultValue="agent">
           <TabsLineList>

@@ -38,6 +38,7 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
     now,
     userID,
     ownerID,
+    makerID,
     mayChange,
     members,
     shown,
@@ -138,6 +139,7 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
                   teamName,
                   ownerOf: member.user_id === ownerID ? orgName : null,
                   isNewTeam: isJustMade(team.created_at, now),
+                  isMaker: member.user_id === makerID,
                   now,
                 })}
                 onOpen={

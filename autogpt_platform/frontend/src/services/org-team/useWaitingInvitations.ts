@@ -12,19 +12,17 @@ const NONE: UserInvitationResponse[] = [];
  */
 export function useWaitingInvitations() {
   const { enabled, ready } = useFlagStatus(Flag.SHOW_ORG_SETTINGS);
-  const { data, isLoading, refetch } =
-    useGetV2ListPendingInvitationsForCurrentUser({
-      query: {
-        enabled: enabled === true,
-        // Home's bars wait for this answer, so a failing one gives up soon.
-        retry: 1,
-        select: (response) => okData(response)?.toSorted(byLastDay),
-      },
-    });
+  const { data, isLoading } = useGetV2ListPendingInvitationsForCurrentUser({
+    query: {
+      enabled: enabled === true,
+      // Home's bars wait for this answer, so a failing one gives up soon.
+      retry: 1,
+      select: (response) => okData(response)?.toSorted(byLastDay),
+    },
+  });
   return {
     invitations: (enabled && data) || NONE,
     isLoading: !ready || isLoading,
-    refetch,
   };
 }
 

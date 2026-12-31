@@ -1,5 +1,6 @@
 "use client";
 
+import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import {
   TabsLine,
@@ -13,6 +14,7 @@ import { LeaveTeamDialog } from "../../../components/LeaveTeamDialog/LeaveTeamDi
 import { TeamSettingsDialog } from "../../../components/TeamSettingsDialog/TeamSettingsDialog";
 import { isTeamTab } from "../../helpers";
 import { NotInTeam } from "../NotInTeam/NotInTeam";
+import { TeamElsewhere } from "../TeamElsewhere/TeamElsewhere";
 import { TeamChatsTab } from "../TeamChatsTab/TeamChatsTab";
 import { TeamMembersTab } from "../TeamMembersTab/TeamMembersTab";
 import { TeamPlaceHeader } from "../TeamPlaceHeader/TeamPlaceHeader";
@@ -44,18 +46,31 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
     dialog,
     setDialog,
     handleLeft,
+    within,
   } = useTeamPlaceView({ orgID, teamID });
+
+  const tabTitle = (
+    <OrganizationTabTitle page={team?.name ?? "Team"} plain="Team" />
+  );
 
   if (isUnavailable) {
     return (
-      <main className={MAIN_CLASS}>
-        <TeamUnavailable />
-      </main>
+      <TeamElsewhere
+        teamID={teamID}
+        within={within}
+        otherwise={
+          <main className={MAIN_CLASS}>
+            {tabTitle}
+            <TeamUnavailable />
+          </main>
+        }
+      />
     );
   }
   if (isError) {
     return (
       <main className={MAIN_CLASS}>
+        {tabTitle}
         <ErrorCard
           context="team"
           responseError={{ message: "We couldn't load this team." }}
@@ -67,6 +82,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
   if (isLoading || !team) {
     return (
       <main className={MAIN_CLASS}>
+        {tabTitle}
         <TeamPlaceSkeleton />
       </main>
     );
@@ -74,6 +90,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
 
   return (
     <main className={MAIN_CLASS}>
+      {tabTitle}
       <TeamPlaceHeader
         team={team}
         orgName={orgName}

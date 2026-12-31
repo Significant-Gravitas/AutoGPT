@@ -290,7 +290,7 @@ test.each([
     await user.clear(name);
     await user.type(name, "Order lookup renamed");
     await user.click(
-      await screen.findByRole("button", { name: "Save Workflow" }),
+      await screen.findByRole("button", { name: "Save workflow" }),
     );
 
     await waitFor(() => expect(saves).toHaveLength(1), NETWORK_WAIT);

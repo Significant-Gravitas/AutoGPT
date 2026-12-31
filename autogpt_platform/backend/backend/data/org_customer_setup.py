@@ -40,7 +40,12 @@ from pydantic import BaseModel, Field, model_validator
 
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.company_profile import CompanyText, fill_company_text
-from backend.data.customer_setup_owner import IS_SETUP_OF_ACCOUNT
+from backend.data.customer_setup_owner import (
+    APPLY,
+    IS_SETUP_OF_ACCOUNT,
+    SETUP_ACTIONS,
+    SETUP_APPLIED,
+)
 from backend.data.db import query_raw_with_schema
 from backend.data.org_access import add_grant
 from backend.data.org_plan import end_has_passed
@@ -180,7 +185,7 @@ async def give_access(
 ) -> None:
     """Turn organizations on for *user_id* through *setup*, now theirs, and
     remember whether that is what turned them on."""
-    gave_access = await add_grant(tx, user_id, admin_id, ACCESS_NOTE)
+    gave_access = await add_grant(tx, user_id, admin_id, ACCESS_NOTE, from_setup=True)
     await OrgCustomerSetup.prisma(tx).update(
         where={"id": setup.id},
         data={"claimedByUserId": user_id, "gaveAccess": gave_access},
@@ -223,7 +228,7 @@ async def apply_setup(
     await enable_for_owner(tx, org_id, user_id, admin_id, ACCESS_NOTE)
     await OrgCustomerSetup.prisma(tx).delete(where={"id": setup.id})
     how = {"created": created, "credits_skipped": credits_skipped}
-    await audit(tx, admin_id, setup.id, "apply", {"user_id": user_id, **how}, org_id)
+    await audit(tx, admin_id, setup.id, APPLY, {"user_id": user_id, **how}, org_id)
     logger.info(f"Customer setup {setup.id} applied to org {org_id}")
     return AppliedSetup(org_id=org_id, **how)
 
@@ -235,7 +240,7 @@ async def applied_setup(setup_id: str) -> AppliedSetup | None:
         where={
             "entityType": AUDIT_ENTITY,
             "entityId": setup_id,
-            "action": "org_customer_setup.apply",
+            "action": SETUP_APPLIED,
         }
     )
     if entry is None or entry.organizationId is None:
@@ -292,7 +297,7 @@ async def audit(
         "actorUserId": admin_user_id,
         "entityType": AUDIT_ENTITY,
         "entityId": setup_id,
-        "action": f"org_customer_setup.{action}",
+        "action": f"{SETUP_ACTIONS}.{action}",
     }
     if org_id is not None:
         data["organizationId"] = org_id
