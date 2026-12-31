@@ -37114,6 +37114,12 @@
               { "type": "null" }
             ],
             "title": "Surface"
+          },
+          "kickoff": {
+            "type": "boolean",
+            "title": "Kickoff",
+            "description": "Have the server send the new expert's hello, for a client that opens no page which sends it. Without a surface, and from Otto's chat, it does anyway.",
+            "default": false
           }
         },
         "type": "object",
