@@ -50,6 +50,14 @@ export function hasEnded(setup: PendingCustomerSetup) {
   return setup.ends_at !== null && setup.ends_at <= new Date();
 }
 
+/** For an account that only the server's question names: whether it has proved
+ * the address isn't said there. */
+export function describeMaybeAtOnce(setup: PendingCustomerSetup) {
+  return setup.credits
+    ? "If they have proved this address, the plan and credits are given at once. Credits can't be taken back."
+    : "If they have proved this address, the plan is given at once.";
+}
+
 /** What a move does at once, or null when the setup waits on. */
 export function describeGivenAtOnce(
   setup: PendingCustomerSetup,

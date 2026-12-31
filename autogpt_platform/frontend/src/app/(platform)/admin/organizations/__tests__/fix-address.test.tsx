@@ -422,6 +422,7 @@ describe("Fix the address", () => {
         screen.getByTestId("customer-row").textContent?.startsWith("AAcme"),
       ).toBe(true),
     );
+    expect(screen.queryByText("Fernhill")).toBeNull();
   });
 
   const ASKED = {
@@ -513,6 +514,69 @@ describe("Fix the address", () => {
         `This setup isn't waiting any more. Either the move went through and ${NEW} or ${THIRD} has the plan and credits now, or it was canceled meanwhile. Look ${NEW} or ${THIRD} up to see.`,
       ),
     ).toBeDefined();
+  });
+
+  it("goes by the server's word that it was moved, before the list is loaded again", async () => {
+    accounts();
+    const sent = moving(
+      { status: 0 },
+      {
+        status: 409,
+        body: {
+          detail: "This setup is for that address already.",
+          code: "setup_has_that_address",
+        },
+      },
+    );
+    const dialog = await openFixAddress(SETUP, () => [SETUP]);
+    await check(dialog);
+    press(dialog, "Move it");
+    await dialog.findByText(/^No answer came/);
+    press(dialog, "Try again");
+
+    expect(
+      await findDialog(`Saved. Acme waits for ${NEW} to sign up.`),
+    ).toBeDefined();
+    expect(sent).toHaveLength(2);
+  });
+
+  it.each([
+    [
+      SETUP,
+      "If they have proved this address, the plan and credits are given at once. Credits can't be taken back.",
+    ],
+    [
+      { ...SETUP, credits: null, credit_reference: null },
+      "If they have proved this address, the plan is given at once.",
+    ],
+  ])(
+    "says what can follow at once before staff confirm an account that only the server named",
+    async (setup, sentence) => {
+      accounts();
+      moving(ASKED);
+      const dialog = await openFixAddress(setup);
+      await check(dialog);
+      expect(dialog.queryByText(sentence)).toBeNull();
+      press(dialog, "Move it");
+
+      await dialog.findByText("Is this the buyer's account?");
+      expect(dialog.getByText(sentence)).toBeDefined();
+    },
+  );
+
+  it("has nothing to move for the address that the setup is for", async () => {
+    accounts();
+    const dialog = await openFixAddress();
+    type(dialog, "New address", EMAIL.toUpperCase());
+    press(dialog, "Check");
+
+    // Until the check is through, nothing can be moved anyway.
+    await dialog.findByText(`No account uses ${EMAIL} yet`);
+    expect(
+      dialog.getByText("The setup waits for this address already."),
+    ).toBeDefined();
+    expect(dialog.queryByText(/^The setup moves to/)).toBeNull();
+    expect(isOff(dialog)).toBe(true);
   });
 
   it("shows in the receipt where somebody else moved it afterwards", async () => {

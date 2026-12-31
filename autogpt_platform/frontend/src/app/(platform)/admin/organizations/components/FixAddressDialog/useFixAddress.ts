@@ -13,6 +13,7 @@ import { describeFailure, getRefusalCode, isRefusal } from "../../failures";
 import { refreshSetups } from "../../refresh";
 import { useSending } from "../../useSending";
 import { useStaffToast } from "../../useStaffToast";
+import { normalizeAddress } from "../AddressCheck/checkAddress";
 import { useAddressCheck } from "../AddressCheck/useAddressCheck";
 import { toUnchangedTerms } from "../CustomerSetups/helpers";
 import {
@@ -64,6 +65,11 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
   /** Null until the server refuses for want of another name. */
   const [name, setName] = useState<string | null>(null);
   const [refusedName, setRefusedName] = useState("");
+  // Once a move may have been made, back to this one can be what staff want.
+  const isThereAlready =
+    unanswered.length === 0 && check.checked === normalizeAddress(setup.email);
+  const isNameAccepted =
+    name === null || (name.trim() !== "" && !isSameName(name, refusedName));
   const isChosen = destination?.kind === "theirs" || !!destination?.name.trim();
 
   function changeAddress(value: string) {
@@ -90,7 +96,11 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
     setDestination(null);
   }
 
-  function finish(email: string, result: CustomerSetupResult, given: object) {
+  function finish(
+    email: string,
+    result: CustomerSetupResult,
+    given: Partial<ChangedCustomerSetup>,
+  ) {
     const terms = toUnchangedTerms(setup);
     if (!terms) return;
     toast({ title: `Moved the setup to ${email}.`, variant: "success" });
@@ -113,13 +123,11 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
       return;
     }
     const code = getRefusalCode(moveError);
-    const moved = setups.find(({ id }) => id === setup.id);
-    if (
-      unanswered.includes(email) &&
-      code === "setup_has_that_address" &&
-      moved?.email === email
-    ) {
-      finish(email, { pending: moved }, {});
+    if (unanswered.includes(email) && code === "setup_has_that_address") {
+      const moved = setups.find(({ id }) => id === setup.id);
+      // The list may not be loaded again yet. The receipt follows it then.
+      const isListed = moved?.email === email;
+      finish(email, { pending: isListed ? moved : { ...setup, email } }, {});
       return;
     }
     if (code === "setup_gone") {
@@ -208,9 +216,10 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
     isReady:
       check.isSettled &&
       askedAbout === null &&
+      !isThereAlready &&
       (choice === null || isChosen) &&
-      name?.trim() !== "" &&
-      (name === null || !isSameName(name, refusedName)),
+      isNameAccepted,
+    isThereAlready,
     move: () => move(),
   };
 }

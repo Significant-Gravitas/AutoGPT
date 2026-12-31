@@ -7,7 +7,11 @@ import { AddressCheck } from "../AddressCheck/AddressCheck";
 import { ORGANIZATION_NAME_MAX_LENGTH } from "../CustomerSetups/helpers";
 import { DestinationPicker } from "../SetupFixes/components/DestinationPicker";
 import { describeNewOne } from "../SetupFixes/newOne";
-import { describeGivenAtOnce, describeSoFar } from "./helpers";
+import {
+  describeGivenAtOnce,
+  describeMaybeAtOnce,
+  describeSoFar,
+} from "./helpers";
 import type { useFixAddress } from "./useFixAddress";
 
 interface Props {
@@ -20,9 +24,8 @@ interface Props {
 export function MoveForm({ setup, fix, onShowSetup }: Props) {
   const { check, askedAbout, choice, name, isSending } = fix;
   const soFar = describeSoFar(fix.unanswered);
-  const atOnce = check.isSettled
-    ? describeGivenAtOnce(setup, check.account)
-    : null;
+  const isSettled = check.isSettled && !fix.isThereAlready;
+  const atOnce = isSettled ? describeGivenAtOnce(setup, check.account) : null;
 
   return (
     <>
@@ -34,7 +37,12 @@ export function MoveForm({ setup, fix, onShowSetup }: Props) {
         nothingYet={soFar}
         onShowWaiting={onShowSetup}
       />
-      {check.isSettled ? (
+      {fix.isThereAlready ? (
+        <Text variant="body" tone="secondary">
+          The setup waits for this address already.
+        </Text>
+      ) : null}
+      {isSettled ? (
         <Text variant="body" tone="secondary" className="break-words">
           {`The setup moves to ${check.checked}, with the same plan, seats, last day and credits.`}
           {setup.gave_access
@@ -53,6 +61,9 @@ export function MoveForm({ setup, fix, onShowSetup }: Props) {
             email={check.checked ?? ""}
             facts={getServerFacts(askedAbout)}
           />
+          <Text variant="body" className="break-words">
+            {describeMaybeAtOnce(setup)}
+          </Text>
           <AccountQuestion
             disabled={isSending}
             nothingYet={soFar}

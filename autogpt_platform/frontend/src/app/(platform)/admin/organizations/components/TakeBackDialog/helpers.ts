@@ -22,7 +22,12 @@ export function describeOwner(
 ): TakenBack {
   const { outcome, kept_because: reasons, status } = answer;
   const isKept = outcome === OrgAccessTakenBackOutcome.kept;
-  const onAgain = describeOnAgain(org, status, !isKept);
+  const wasOff = outcome === OrgAccessTakenBackOutcome.was_off;
+  const onAgain = describeOnAgain(
+    org,
+    status,
+    isKept ? "on" : wasOff ? "off" : "turned off",
+  );
   if (onAgain) return onAgain;
   if (isKept) {
     const why = reasons.map((reason) => describeReason(reason, status, org));
@@ -62,18 +67,26 @@ export function describeOwnerOff(
 }
 
 /** The status is read after the server has decided, so somebody can have come
- * between. *wasOwnerOff* when the decision left the owner without access. */
+ * between. *owner* is how the decision left the owner's own access. */
 function describeOnAgain(
   org: OrgPlanSummary,
   status: OrgAccessStatus,
-  wasOwnerOff = true,
+  owner: "on" | "off" | "turned off" = "turned off",
 ): TakenBack | null {
   const isOrgOn = status.inherited_from.some(
     ({ org_id }) => org_id === org.org_id,
   );
-  const isOwnerOn = wasOwnerOff && status.grant !== null;
+  const isOwnerOn = owner !== "on" && status.grant !== null;
   if (!isOrgOn && !isOwnerOn) return null;
-  const forWhom = [isOrgOn && org.name, isOwnerOn && status.email]
+  // Nothing was turned off for an owner who had none of their own.
+  if (!isOrgOn && owner === "off") {
+    return {
+      text: `${describeOff(org)} They were off for ${status.email} already, but somebody turned them on meanwhile.`,
+      accountID: status.user_id,
+    };
+  }
+  const isTheirsToo = isOwnerOn && owner === "turned off";
+  const forWhom = [isOrgOn && org.name, isTheirsToo && status.email]
     .filter(Boolean)
     .join(" and for ");
   const again = `Organizations were turned off for ${forWhom}, but somebody turned them on again meanwhile.`;

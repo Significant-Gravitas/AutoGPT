@@ -82,6 +82,7 @@ export function SetupRecord({ setup, onFix, onAction, onClose }: Props) {
             </Button>
           )}
           <div className="flex flex-wrap gap-2">
+            {/* A tier that this page doesn't know can't be shown in the receipt. */}
             {setup.tier ? (
               <Button
                 variant="ghost"
