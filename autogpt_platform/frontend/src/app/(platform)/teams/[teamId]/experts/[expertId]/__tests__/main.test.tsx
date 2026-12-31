@@ -171,7 +171,11 @@ beforeEach(() => {
   status = 200;
   server.use(
     getGetV2ListOrganizationMembersMockHandler([
-      { ...member("user-dana", "Dana Reed", false), is_owner: true },
+      {
+        ...member("user-dana", "Dana Reed", false),
+        is_owner: true,
+        is_you: false,
+      },
     ]),
     getGetV2ListWorkspaceMembersMockHandler([
       member("nadia", "Nadia Rahman", true),

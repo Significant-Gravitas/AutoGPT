@@ -16,15 +16,13 @@ import {
 } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 import { useState } from "react";
-import { EditBudgetDialog } from "../../[expertId]/components/EditBudgetDialog/EditBudgetDialog";
 import { getExpertCover } from "../../helpers";
 import { CardStat } from "../CardStats";
 import { ExpertRow } from "../ExpertRow/ExpertRow";
 import { ExpertCardBody } from "../ExpertTeamCard/components/ExpertCardBody";
 import { IntegrationIcons } from "../ExpertTeamCard/components/IntegrationIcons";
 import { SetupStatus } from "../ExpertTeamCard/components/SetupStatus";
-import { describeShare } from "./helpers";
-import { FireTeamExpertDialog } from "./FireTeamExpertDialog";
+import { TeamExpertDialogs } from "./TeamExpertDialogs";
 import { TeamExpertMenu } from "./TeamExpertMenu";
 import { useTeamExpertActions } from "@/services/experts/useTeamExpertActions";
 
@@ -72,23 +70,12 @@ export function TeamExpertItem({
         isReadOnly={isReadOnly}
         onRetry={permissions.can_manage ? actions.retrySetup : undefined}
       />
-      {permissions.can_manage && expert.budgets ? (
-        <EditBudgetDialog
-          expert={{
-            id: expert.id,
-            name: expert.name,
-            // Null is no limit here, which the field says with 0.
-            weekly_budget: expert.budgets.weekly ?? 0,
-            daily_budget: expert.budgets.daily,
-            five_hour_budget: expert.budgets.five_hour,
-          }}
-          team={{ orgID: expert.organization_id, teamID: expert.team_id }}
-          note={describeShare(team)}
-          open={actions.isBudgetOpen}
-          onClose={actions.closeBudget}
-        />
-      ) : null}
-      <FireTeamExpertDialog expert={expert} team={team} actions={actions} />
+      <TeamExpertDialogs
+        expert={expert}
+        team={team}
+        permissions={permissions}
+        actions={actions}
+      />
     </>
   );
 

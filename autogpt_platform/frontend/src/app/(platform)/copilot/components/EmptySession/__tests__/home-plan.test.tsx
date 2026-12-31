@@ -175,6 +175,7 @@ function person(id: string, name: string | null, isOwner = false) {
     email: `${id}@acme.test`,
     name,
     is_owner: isOwner,
+    is_you: id === "sam",
     is_admin: false,
     is_billing_manager: false,
     joined_at: new Date("2026-01-01T00:00:00Z"),
@@ -675,6 +676,30 @@ describe("an organization without a plan", () => {
     );
     expect(screen.queryByText(USAGE_NOTICE)).toBeNull();
   });
+
+  it.each([
+    [
+      planStatus({ state: "ended", owner_name: "dana@acme.test" }),
+      /are saved\. Its owner can renew the plan\.$/,
+    ],
+    [
+      planStatus({ state: "grace", owner_name: "dana@acme.test" }),
+      /Its owner can renew it\.$/,
+    ],
+  ])(
+    "asks the owner to renew, not an address, when the owner has no name",
+    async (status, sentence) => {
+      workInAcme(status);
+      answerMembers(null);
+      openHome({ needsTeamPlan: status.state === "ended" });
+
+      expect(await screen.findByText(sentence)).toBeDefined();
+      expect(
+        await screen.findByRole("button", { name: "Ask the owner to renew" }),
+      ).toBeDefined();
+      expect(screen.queryByText(/dana@acme\.test/)).toBeNull();
+    },
+  );
 
   it("asks the owner, not an address, when the owner has no name", async () => {
     workInAcme(none);
