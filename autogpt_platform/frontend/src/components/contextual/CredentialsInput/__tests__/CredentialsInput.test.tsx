@@ -1414,6 +1414,61 @@ describe("CredentialsInput – a removed connection", () => {
     await waitFor(() => expect(screen.queryByText(/was removed/i)).toBeNull());
   });
 
+  it.each([
+    { result: { deleted: true, revoked: false }, told: true },
+    {
+      result: { deleted: false, need_confirmation: true, message: "In use" },
+      told: false,
+    },
+  ])(
+    "says how to end Facebook's access only once it is deleted: $told",
+    async ({ result, told }) => {
+      const connection = {
+        ...codexCredential,
+        provider: "facebook",
+        title: "Maple Florist",
+      };
+      const deleteCredentials = vi.fn().mockResolvedValue(result);
+      mockUseCredentials.mockReturnValue(
+        makeCredentialsReturn({
+          provider: "facebook",
+          providerName: "Facebook",
+          savedCredentials: [connection],
+          allProviderCredentials: [connection],
+          deleteCredentials,
+        }),
+      );
+      render(
+        <StatefulCredentialsInput
+          initial={{ ...connection, type: "oauth2" }}
+        />,
+      );
+
+      const menuTrigger = screen
+        .getAllByRole("button")
+        .find((button) => button.getAttribute("aria-haspopup") === "menu");
+      if (!menuTrigger) throw new Error("expected the credential actions menu");
+      fireEvent.pointerDown(menuTrigger, { button: 0 });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+
+      if (told) {
+        await waitFor(() =>
+          expect(mockToast).toHaveBeenCalledWith({
+            title: "Disconnected",
+            description: expect.stringContaining(
+              "remove it in Meta Business settings",
+            ),
+            duration: Infinity,
+          }),
+        );
+      } else {
+        expect(await screen.findByText("In use")).toBeDefined();
+        expect(mockToast).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("stays quiet while the provider list is still loading", async () => {
     mockUseCredentials.mockReturnValue(null);
 

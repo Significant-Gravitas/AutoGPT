@@ -2,9 +2,16 @@
 plan, seats and credits, saved under the buyer's email before or after they
 sign up."""
 
+import logging
+
 from autogpt_libs.auth import User, requires_admin_user
 from fastapi import APIRouter, Query, Security
 
+from backend.api.features.orgs.customer_setup_address import (
+    AddressToCheck,
+    CheckedAddress,
+    check_address,
+)
 from backend.api.features.orgs.customer_setup_admin import (
     CustomerSetupResult,
     NewCustomerSetup,
@@ -17,6 +24,8 @@ from backend.api.features.orgs.customer_setup_admin import (
 from backend.api.features.orgs.customer_setup_destination import ChangedCustomerSetup
 from backend.api.features.orgs.customer_setup_move import MovedCustomerSetup, move_setup
 from backend.util.models import MAX_PAGE
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/admin/org-customer-setups",
@@ -50,6 +59,18 @@ async def post_customer_setup(
     plan and the request doesn't say it is for one of them, nothing is saved and
     the answer is what to confirm or choose. Admin-only."""
     return await set_up_customer(admin.user_id, request)
+
+
+@router.post("/check-address", summary="Check a customer's address")
+async def post_address_to_check(
+    request: AddressToCheck,
+    admin: User = Security(requires_admin_user),
+) -> CheckedAddress:
+    """The account that signs in with an address, how it signs in, whether it can take
+    a setup, and its organizations. Saves nothing. Admin-only."""
+    # Never the address.
+    logger.info(f"Admin user {admin.user_id} is checking a customer's address")
+    return await check_address(request.email)
 
 
 @router.put("/{setup_id}", summary="Change a waiting customer setup")
