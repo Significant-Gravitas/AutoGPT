@@ -30,6 +30,8 @@ from backend.api.features.api_keys.routes import router as api_keys_router
 from backend.data.auth.api_key import OAUTH_ONLY_PERMISSIONS, APIKeyPermission
 from backend.data.db import prisma
 from backend.data.org_migration import create_personal_org
+from backend.data.organization_settings import with_company_workflow_managers
+from backend.util.json import SafeJson
 
 from .key_scope_test_support import (
     InProcessScheduler,
@@ -91,7 +93,12 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
     ]
     orgs.extend([personal, theirs])
     company = await prisma.organization.create(
-        data={"name": f"Personal keys {suffix}", "slug": f"personal-keys-{suffix}"}
+        data={
+            "name": f"Personal keys {suffix}",
+            "slug": f"personal-keys-{suffix}",
+            # Its plain members save in its home as well.
+            "settings": SafeJson(with_company_workflow_managers({}, "MEMBERS")),
+        }
     )
     orgs.append(company.id)
     await prisma.orgmember.create(

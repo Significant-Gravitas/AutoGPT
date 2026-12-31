@@ -490,7 +490,7 @@ async def org(server: SpinTestServer, monkeypatch: pytest.MonkeyPatch) -> Org:
         teams=await _workflow(researcher, created.id, research.id),
         persons=persons.id,
         others=await _workflow(design_admin, created.id, design.id),
-        orgs=await _workflow(maker, created.id, None),
+        orgs=await _workflow(org_admin, created.id, None),
     )
     assert await _owners(layout) == {
         layout.teams: (OwnerType.TEAM, None, research.id),

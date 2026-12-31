@@ -34,7 +34,9 @@ from backend.api.external.v1 import routes as v1_routes
 from backend.data import db
 from backend.data import graph as graph_db
 from backend.data.auth import api_key
+from backend.data.organization_settings import with_company_workflow_managers
 from backend.data.tenancy import tenancy_for_new_row
+from backend.util.json import SafeJson
 
 
 class Setup(BaseModel):
@@ -373,6 +375,8 @@ async def _org(name: str, owner: str, *, personal: bool = False) -> str:
             "name": name,
             "slug": f"key-org-scope-{uuid.uuid4().hex[:8]}",
             "isPersonal": personal,
+            # A teammate saves in its home as well.
+            "settings": SafeJson(with_company_workflow_managers({}, "MEMBERS")),
         }
     )
     home = await Team.prisma().create(

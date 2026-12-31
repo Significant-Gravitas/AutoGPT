@@ -41,10 +41,21 @@ On a team's or organization's row, `backend/data/ownership.py` decides
 
 | Action | Org's row (role in the org) | Team's row (role in the team) |
 | --- | --- | --- |
-| view, save a version, activate | `VIEW_RESOURCES` / `CREATE_RESOURCES` | `VIEW_AGENTS` / `CREATE_AGENTS` |
+| view | `VIEW_RESOURCES` | `VIEW_AGENTS` |
+| add, save a version, activate, change the library entry | `CREATE_RESOURCES`, and see "Who manages the organization's own" | `CREATE_AGENTS` |
 | run | `EXECUTE_RESOURCES` | `EXECUTE_AGENTS` |
 | delete, take out of the library | `DELETE_RESOURCES` (owner, admins) | `DELETE_AGENTS` (team admins) |
 | share with another team, see or stop its shares | `DELETE_RESOURCES` (owner, admins) | `DELETE_AGENTS` (team admins) |
+
+**Who manages the organization's own.** Its owner and admins add and change the
+workflows in its home, unless they let every member
+(`company_workflow_managers` on `PATCH /api/orgs/{org_id}`, `ADMINS` or `MEMBERS`,
+kept in `Organization.settings` by `backend/data/organization_settings.py`; a change is
+audit-logged as `COMPANY_WORKFLOW_MANAGERS_CHANGED`). `SharedAction.EDIT` asks it, so it
+holds for every way in: a save, an import, a duplicate, giving one's own to the
+organization, an API key. What members saved there before stays, and whoever the setting
+lets in manages it. Every member sees and runs them, and may duplicate one into a team
+of theirs. Deleting and sharing stay with the owner and admins.
 
 Someone in a team organization who isn't in the team may only look at its
 rows (`team_access` in `autogpt_libs/auth/permissions.py`): the org's owner

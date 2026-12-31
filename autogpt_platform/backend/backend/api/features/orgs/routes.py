@@ -244,6 +244,7 @@ async def update_org(
             memory_hold_buffer=request.memory_hold_buffer,
             members_computers_allowed=request.members_computers_allowed,
             members_screens_allowed=request.members_screens_allowed,
+            company_workflow_managers=request.company_workflow_managers,
         ),
         actor_user_id=ctx.user_id,
     )

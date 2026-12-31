@@ -58,7 +58,7 @@ async def test_one_made_at_the_organizations_home_answers_as_the_organizations(
     api: httpx.AsyncClient, place: Place
 ):
     created = await _create(
-        api, {**place.member.signed_in(), "X-Org-Id": place.org_id}, "upload"
+        api, {**place.owner.signed_in(), "X-Org-Id": place.org_id}, "upload"
     )
 
     assert _ownership(created) == ("ORG", None, place.org_id, None)

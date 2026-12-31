@@ -10,8 +10,10 @@ from prisma.enums import OwnerType, TeamJoinPolicy
 
 from backend.api.features.orgs import db as orgs_db
 from backend.data import ownership
+from backend.data.organization_settings import with_company_workflow_managers
 from backend.data.ownership import SharedAction
 from backend.data.user import get_or_create_user
+from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
 ALLOWED = None
@@ -58,8 +60,25 @@ async def test_who_may_act_on_a_teams_and_an_organizations_rows(
     # The organization's own rows: its role decides. A billing manager is a
     # member like any other, and no more.
     for user_id in (owner, admin, member, teammate, billing):
-        for action in (SharedAction.VIEW, SharedAction.EDIT, SharedAction.RUN):
+        for action in (SharedAction.VIEW, SharedAction.RUN):
             assert await refusal(user_id, None, action) is ALLOWED
+    # Its owner and admins change them, and every member once its settings say so.
+    for user_id in (owner, admin):
+        assert await refusal(user_id, None, SharedAction.EDIT) is ALLOWED
+    for user_id in (member, teammate, billing):
+        assert await refusal(user_id, None, SharedAction.EDIT) == (
+            ownership.ADMINS_MANAGE_IT
+        )
+    for user_id in (outsider, former):
+        assert await refusal(user_id, None, SharedAction.EDIT) == ownership.NOT_A_MEMBER
+    await prisma.models.Organization.prisma().update(
+        where={"id": org.id},
+        data={"settings": SafeJson(with_company_workflow_managers({}, "MEMBERS"))},
+    )
+    for user_id in (owner, admin, member, teammate, billing):
+        assert await refusal(user_id, None, SharedAction.EDIT) is ALLOWED
+    for user_id in (outsider, former):
+        assert await refusal(user_id, None, SharedAction.EDIT) == ownership.NOT_A_MEMBER
     assert await refusal(owner, None, SharedAction.DELETE) is ALLOWED
     assert await refusal(admin, None, SharedAction.DELETE) is ALLOWED
     for user_id in (member, billing):
