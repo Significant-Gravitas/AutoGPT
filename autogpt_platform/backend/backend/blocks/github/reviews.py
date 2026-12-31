@@ -534,49 +534,11 @@ class GithubResolveReviewDiscussionBlock(Block):
         repo_name = parts[1]
 
         # GitHub GraphQL API is needed for resolving/unresolving discussions
-        # First, we need to get the node ID of the comment
         graphql_url = "https://api.github.com/graphql"
 
-        # Query to get the review comment node ID
-        query = """
-        query($owner: String!, $repo: String!, $number: Int!) {
-          repository(owner: $owner, name: $repo) {
-            pullRequest(number: $number) {
-              reviewThreads(first: 100) {
-                nodes {
-                  comments(first: 100) {
-                    nodes {
-                      databaseId
-                      id
-                    }
-                  }
-                  id
-                  isResolved
-                }
-              }
-            }
-          }
-        }
-        """
-
-        variables = {"owner": owner, "repo": repo_name, "number": pr_number}
-
-        response = await api.post(
-            graphql_url, json={"query": query, "variables": variables}
+        thread_id = await GithubResolveReviewDiscussionBlock._find_thread_id(
+            api, graphql_url, owner, repo_name, pr_number, comment_id
         )
-        data = response.json()
-
-        # Find the thread containing our comment
-        thread_id = None
-        for thread in data["data"]["repository"]["pullRequest"]["reviewThreads"][
-            "nodes"
-        ]:
-            for comment in thread["comments"]["nodes"]:
-                if comment["databaseId"] == comment_id:
-                    thread_id = thread["id"]
-                    break
-            if thread_id:
-                break
 
         if not thread_id:
             raise ValueError(f"Comment {comment_id} not found in pull request")
@@ -615,6 +577,114 @@ class GithubResolveReviewDiscussionBlock(Block):
             raise Exception(f"GraphQL error: {result['errors']}")
 
         return True
+
+    @staticmethod
+    async def _graphql(api, graphql_url: str, query: str, variables: dict) -> dict:
+        response = await api.post(
+            graphql_url, json={"query": query, "variables": variables}
+        )
+        data = response.json()
+        if "errors" in data:
+            raise Exception(f"GraphQL error: {data['errors']}")
+        return data.get("data") or {}
+
+    @staticmethod
+    def _next_cursor(connection: dict, cursor: Optional[str]) -> Optional[str]:
+        page_info = connection.get("pageInfo") or {}
+        if not page_info.get("hasNextPage"):
+            return None
+        end_cursor = page_info.get("endCursor")
+        # A missing or repeated cursor would loop forever; stop instead.
+        return end_cursor if end_cursor and end_cursor != cursor else None
+
+    @staticmethod
+    async def _thread_contains(
+        api, graphql_url: str, thread: dict, comment_id: int
+    ) -> bool:
+        comments = thread.get("comments") or {}
+        cursor = None
+        while True:
+            if any(
+                comment.get("databaseId") == comment_id
+                for comment in comments.get("nodes") or []
+            ):
+                return True
+            cursor = GithubResolveReviewDiscussionBlock._next_cursor(comments, cursor)
+            if not cursor:
+                return False
+            query = """
+            query($threadId: ID!, $cursor: String) {
+              node(id: $threadId) {
+                ... on PullRequestReviewThread {
+                  comments(first: 100, after: $cursor) {
+                    nodes { databaseId }
+                    pageInfo { hasNextPage endCursor }
+                  }
+                }
+              }
+            }
+            """
+            data = await GithubResolveReviewDiscussionBlock._graphql(
+                api,
+                graphql_url,
+                query,
+                {"threadId": thread["id"], "cursor": cursor},
+            )
+            comments = (data.get("node") or {}).get("comments") or {}
+
+    @staticmethod
+    async def _find_thread_id(
+        api,
+        graphql_url: str,
+        owner: str,
+        repo_name: str,
+        pr_number: int,
+        comment_id: int,
+    ) -> Optional[str]:
+        query = """
+        query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+          repository(owner: $owner, name: $repo) {
+            pullRequest(number: $number) {
+              reviewThreads(first: 100, after: $cursor) {
+                nodes {
+                  comments(first: 100) {
+                    nodes { databaseId }
+                    pageInfo { hasNextPage endCursor }
+                  }
+                  id
+                  isResolved
+                }
+                pageInfo { hasNextPage endCursor }
+              }
+            }
+          }
+        }
+        """
+        cursor = None
+        while True:
+            data = await GithubResolveReviewDiscussionBlock._graphql(
+                api,
+                graphql_url,
+                query,
+                {
+                    "owner": owner,
+                    "repo": repo_name,
+                    "number": pr_number,
+                    "cursor": cursor,
+                },
+            )
+            pull_request = (data.get("repository") or {}).get("pullRequest")
+            if not pull_request:
+                return None
+            threads = pull_request.get("reviewThreads") or {}
+            for thread in threads.get("nodes") or []:
+                if await GithubResolveReviewDiscussionBlock._thread_contains(
+                    api, graphql_url, thread, comment_id
+                ):
+                    return thread["id"]
+            cursor = GithubResolveReviewDiscussionBlock._next_cursor(threads, cursor)
+            if not cursor:
+                return None
 
     async def run(
         self,
