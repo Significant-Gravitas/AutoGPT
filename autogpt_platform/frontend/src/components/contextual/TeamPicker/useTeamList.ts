@@ -2,20 +2,21 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import { isKey } from "@/lib/keyboard";
-import type { ChatPlaces } from "../../../chatPlace";
-import { getVisibleTeams } from "../helpers";
+import type { Team } from "@/services/org-team/store";
+import { getVisibleTeams } from "./listedTeams";
 
 interface Args {
-  places: ChatPlaces;
-  onClosed: () => void;
+  teams: Team[];
+  selectedId: string | null;
+  onClosed?: () => void;
 }
 
-export function usePlaceList({ places, onClosed }: Args) {
+export function useTeamList({ teams: allTeams, selectedId, onClosed }: Args) {
   const listRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [showsAll, setShowsAll] = useState(false);
-  const teams = getVisibleTeams(places, query, showsAll);
-  const handleClosed = useStableCallback(onClosed);
+  const teams = getVisibleTeams(allTeams, selectedId, query, showsAll);
+  const handleClosed = useStableCallback(() => onClosed?.());
 
   // Focus starts on the picked row. Radix leaves focus that is already inside
   // the content alone, so the search field never opens a phone's keyboard.
@@ -54,7 +55,7 @@ export function usePlaceList({ places, onClosed }: Args) {
   function handleShowAll() {
     const listedBefore = new Set(teams.map((team) => team.id));
     flushSync(() => setShowsAll(true));
-    const first = places.teams.findIndex((team) => !listedBefore.has(team.id));
+    const first = allTeams.findIndex((team) => !listedBefore.has(team.id));
     getRows()[first]?.focus();
   }
 

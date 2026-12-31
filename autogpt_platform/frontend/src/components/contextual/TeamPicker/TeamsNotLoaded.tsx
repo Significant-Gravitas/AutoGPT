@@ -19,7 +19,7 @@ interface Props {
 /** Why a screen that makes something can't save it yet. The screen's own
  *  button is off meanwhile. */
 export function TeamsNotLoaded({
-  message = "We couldn't load your teams.",
+  message = "Couldn't load your teams.",
   onRetry,
   isCompact = false,
   className,

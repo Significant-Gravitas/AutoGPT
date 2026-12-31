@@ -26,9 +26,11 @@ import {
 import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import BackendAPI from "@/lib/autogpt-server-api/client";
+import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { TEAM_HEADER_NAME } from "@/services/org-team/header-names";
+import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   act,
@@ -269,6 +271,27 @@ describe("A member's team place", () => {
     );
 
     expect(await screen.findByText("Running")).toBeDefined();
+  });
+
+  it("offers to copy one of its workflows into the team first", async () => {
+    openTeam(DESIGN);
+    syncMemberTeams(ORG_ID, [GENERAL, DESIGN]);
+
+    render(<TeamPlacePage />);
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Workflows" }),
+    );
+    expect(getLastUsedTeam(ORG_ID)).toBeNull();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "More actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Duplicate workflow" }),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Duplicate to Design" }),
+    ).toBeDefined();
   });
 
   it("doesn't leave a run that finished while the connection was lost as running", async () => {
