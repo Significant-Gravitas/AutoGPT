@@ -12,6 +12,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { SALES_ADDRESS } from "@/services/org-team/plan-status";
 
 import { planAskHref, planAskMessage } from "../helpers";
 import { PinnedFoot } from "./PinnedFoot";
