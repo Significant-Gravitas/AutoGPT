@@ -14,7 +14,7 @@ import {
   type CardStatus,
 } from "../../helpers";
 import { IrreversibleBadge } from "../IrreversibleBadge";
-import { RequestDetails } from "./RequestDetails";
+import { CallDetails } from "./CallDetails";
 import { RuleOptions } from "./RuleOptions";
 
 interface Props {
@@ -47,7 +47,7 @@ export function ApprovalSheet({ item, status, failed, who, onAnswer, onClose }: 
           {open.subject.irreversible ? <IrreversibleBadge /> : null}
           {reason ? <Text style={styles.reason}>{reason}</Text> : null}
         </View>
-        <RequestDetails item={open} />
+        <CallDetails key={open.key} item={open} />
         {failed ? (
           <Text accessibilityLiveRegion="polite" style={styles.error}>
             {"Couldn't confirm your answer. Check the chat before trying again."}
