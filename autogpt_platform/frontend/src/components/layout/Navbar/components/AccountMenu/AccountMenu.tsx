@@ -55,6 +55,9 @@ export function AccountMenu({
     isOn && (!isPhone || (!isChipShown && !isAlone && listState !== "loading"));
   // With no other place there is no chip.
   const isAloneOnPhone = isOn && isPhone && isAlone;
+  // The dot says what the menu holds: a phone's chip has both, where there is
+  // one, and while the places load neither does.
+  const holdsInvitations = showsPlaces || isAloneOnPhone;
   const person = {
     name: isLoading ? undefined : userName,
     handle: userHandle,
@@ -66,7 +69,7 @@ export function AccountMenu({
       <PopoverTrigger asChild>
         <AccountMenuButton
           person={{ name: userName, handle: userHandle, avatarSrc }}
-          isInvited={invitations.length > 0 && !(isPhone && isChipShown)}
+          isInvited={holdsInvitations && invitations.length > 0}
           aria-controls={popupId}
           aria-haspopup="true"
         />

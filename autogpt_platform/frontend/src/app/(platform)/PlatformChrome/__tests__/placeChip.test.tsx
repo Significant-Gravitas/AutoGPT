@@ -353,7 +353,7 @@ test("a waiting invitation puts a dot on the chip and comes first in its sheet",
   openPage("/library");
   expect(
     await screen.findByRole("button", {
-      name: /Acme ?An invitation is waiting$/,
+      name: /^Acme ?An invitation is waiting$/,
     }),
   ).toBeDefined();
   const sheet = await openSheet();
