@@ -7,19 +7,17 @@ export interface ChatDestination {
   teamID: string | null | undefined;
 }
 
-/** Somewhere a new chat can start: a team, or the organization with no team. */
+/** Where a new chat's workflows go: a team, or the organization's home. */
 export interface ChatPlace {
-  /** Null is the organization's home. */
-  teamID: string | null;
   name: string;
-  kind: "organization" | "general" | "private" | "open";
-  /** Null is the organization's home. */
+  /** Null is the organization's home, which a link can lead to and nobody can
+   *  pick. */
   team: Team | null;
 }
 
-/** Everywhere in an organization a chat can start, one of them selected. */
+/** The teams a chat can start in, one of them selected. */
 export interface ChatPlaces {
-  organization: ChatPlace;
-  teams: ChatPlace[];
-  selected: ChatPlace;
+  organizationName: string;
+  teams: Team[];
+  selected: Team;
 }

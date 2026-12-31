@@ -113,11 +113,11 @@ interface ClosedStrip {
 }
 
 /** What closing the strip now is remembered as: for this end date, so that a
- *  later one is told of again, and on this UTC day, as the days left count. */
+ *  later one is told of again, and on this day of the person's own. */
 export function closedNow({ ends_at }: OrgPlanStatus, now: number) {
   return {
     endsAt: ends_at ? new Date(ends_at).toISOString() : "",
-    day: new Date(now).toISOString().slice(0, 10),
+    day: new Date(now).toDateString(),
   };
 }
 
