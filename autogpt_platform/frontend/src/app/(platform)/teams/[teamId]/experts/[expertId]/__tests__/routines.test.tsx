@@ -21,8 +21,19 @@ import {
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  NuqsTestingAdapter,
+  type OnUrlUpdateFunction,
+} from "nuqs/adapters/testing";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import TeamExpertPage from "../page";
 
 const ROUTINES_URL =
@@ -119,9 +130,16 @@ function serveExpert(
   );
 }
 
-function renderPage(search = "?tab=routines") {
+function renderPage(
+  search = "?tab=routines",
+  onUrlUpdate?: OnUrlUpdateFunction,
+) {
   render(
-    <NuqsTestingAdapter searchParams={search} hasMemory>
+    <NuqsTestingAdapter
+      searchParams={search}
+      onUrlUpdate={onUrlUpdate}
+      hasMemory
+    >
       <TeamExpertPage />
     </NuqsTestingAdapter>,
   );
@@ -241,7 +259,7 @@ describe("The Routines tab of a team's expert", () => {
       ),
     ).toBeDefined();
     expect(within(sheet).getByText("Came with Maria")).toBeDefined();
-    expect(within(sheet).getByText("Notion")).toBeDefined();
+    expect(await within(sheet).findByText("Notion")).toBeDefined();
     expect(within(sheet).getByText("Design wiki")).toBeDefined();
 
     await userEvent.click(within(sheet).getByRole("button", { name: "Close" }));
@@ -328,6 +346,16 @@ describe("The Routines tab of a team's expert", () => {
       "nadia",
       "Nadia Rahman no longer manages Design's experts, so it doesn't run.",
     ],
+    [
+      "not_a_manager" as const,
+      "user-lee",
+      "You no longer manage Design's experts, so it doesn't run.",
+    ],
+    [
+      "not_a_manager" as const,
+      "somebody-who-left",
+      "Whoever was responsible no longer manages Design's experts, so it doesn't run.",
+    ],
   ])("says why one that is on doesn't run: %s", async (reason, who, words) => {
     routines = [
       routine("Orphan", { stopped_by: reason, responsible_user_id: who }),
@@ -360,6 +388,39 @@ describe("The Routines tab of a team's expert", () => {
     // Without a "0" beside the heading.
     expect(screen.queryByText("0")).toBeNull();
     expect(await screen.findByText(words)).toBeDefined();
+  });
+
+  it("leaves out who to ask while that isn't known", async () => {
+    serveExpert(MEMBER);
+    server.use(getGetV2ListWorkspaceMembersMockHandler([]));
+    renderPage();
+    const title = await screen.findByText("No routines yet");
+    expect(title.parentElement?.textContent).toBe("No routines yet");
+  });
+
+  it("opens a routine from the bottom on a phone, too", async () => {
+    const width = window.innerWidth;
+    window.innerWidth = 390;
+    onTestFinished(() => {
+      window.innerWidth = width;
+    });
+    routines = [routine("Posts check")];
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Posts check/ }),
+    );
+    const drawer = await screen.findByRole("dialog", { name: "Posts check" });
+    expect(within(drawer).getByText("Do the posts check.")).toBeDefined();
+  });
+
+  it("closes the open routine with its tab", async () => {
+    const urls = vi.fn<OnUrlUpdateFunction>();
+    routines = [routine("Posts check")];
+    renderPage("?tab=routines&routine=gone", urls);
+    await userEvent.click(await screen.findByRole("tab", { name: "Limits" }));
+    await waitFor(() =>
+      expect(urls.mock.lastCall?.[0].queryString).toBe("?tab=limits"),
+    );
   });
 
   it("tries again when only the routines fail to load", async () => {
@@ -417,4 +478,66 @@ describe("The Routines tab of a team's expert", () => {
       expect(tile.textContent).toBe(`Routines${value}${detail}`);
     },
   );
+
+  it("says of one that ran its single time that it is done, and doesn't count it as on", async () => {
+    const at = new Date("2026-12-01T09:00:00Z");
+    routines = [
+      routine("Launch", {
+        crons: [],
+        timezone: null,
+        run_at: at,
+        ran_at: at,
+        enabled: false,
+        responsible_user_id: null,
+      }),
+      routine("Posts check"),
+    ];
+    renderPage("");
+    const tile = await screen.findByRole("button", {
+      name: /^Routines\s*1 on/,
+    });
+    expect(tile.textContent).toBe("Routines1 on1 is done");
+    await userEvent.click(tile);
+    const row = await screen.findByRole("button", { name: /^Launch/ });
+    expect(row.textContent).toMatch(/^LaunchRan once, on .*Done$/);
+  });
+
+  it("says on the Overview that nothing runs while the expert is paused", async () => {
+    serveExpert(MANAGER, { paused_at: new Date("2026-12-28T00:00:00Z") });
+    routines = [routine("One")];
+    renderPage("");
+    const tile = await screen.findByRole("button", {
+      name: /^Routines\s*1 on/,
+    });
+    expect(tile.textContent).toBe(
+      "Routines1 onNothing runs while Maria is paused",
+    );
+  });
+
+  it("says on the Overview when the routines can't be read", async () => {
+    server.use(
+      http.get(ROUTINES_URL, () =>
+        HttpResponse.json({ detail: "Down" }, { status: 500 }),
+      ),
+    );
+    renderPage("");
+    expect(await screen.findByText("Unavailable")).toBeDefined();
+  });
+
+  it("asks nothing about routines for somebody outside the team", async () => {
+    const asked = vi.fn();
+    server.use(
+      http.get(ROUTINES_URL, () => {
+        asked();
+        return HttpResponse.json({ detail: "Join" }, { status: 403 });
+      }),
+    );
+    serveExpert({ ...MEMBER, access: "view" });
+    renderPage("");
+    expect(
+      await screen.findByText("Join Design to see what Maria does."),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^Routines/ })).toBeNull();
+    expect(asked).not.toHaveBeenCalled();
+  });
 });

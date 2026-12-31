@@ -27,7 +27,7 @@ import { SeeExpertsButton, TIME_TO_PRESS_MS } from "./SeeExpertsButton";
 import { getCopilotExpertHref } from "@/services/org-team/builder";
 
 function celebrate(result: HireResult, labels: ExpertsLabels) {
-  toast({
+  const message = toast({
     title: labels.joined(result.expert.name),
     description:
       result.expert.setup_status === "installing"
@@ -35,7 +35,12 @@ function celebrate(result: HireResult, labels: ExpertsLabels) {
         : undefined,
     variant: "success",
     duration: TIME_TO_PRESS_MS,
-    action: <SeeExpertsButton label={labels.seeHired} />,
+    action: (
+      <SeeExpertsButton
+        label={labels.seeHired}
+        onPress={() => message.dismiss()}
+      />
+    ),
   });
 }
 

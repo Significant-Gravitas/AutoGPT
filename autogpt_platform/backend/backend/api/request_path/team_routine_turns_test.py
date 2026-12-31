@@ -22,6 +22,7 @@ from pydantic import SecretStr
 from pytest_mock import MockerFixture
 
 from backend.api.features.experts import team_routine_runs
+from backend.api.features.experts.team_expert_models import TeamExpertRoutine
 from backend.api.features.experts.team_routine_runs import (
     WAIT_FOR_A_CHAT,
     claim_due_team_routines,
@@ -505,9 +506,12 @@ async def test_a_run_nothing_pays_for_is_skipped_and_said(
         await _due(once.id, minutes=1)
         await team_routines.start_due_team_routines()
     row = await _row(once.id)
-    assert ((row.firedAt is None), (row.nextRunAt is not None)) == (
+    assert ((row.enabledAt is not None), (row.nextRunAt is not None)) == (
         (refusal.transient,) * 2
     )
+    # Left out isn't run.
+    assert row.firedAt is None and TeamExpertRoutine.of(row).ran_at is None
+    assert (row.responsibleUserId is not None) is refusal.transient
 
 
 async def test_one_left_out_at_its_old_time_still_runs_at_its_new_one(
@@ -542,6 +546,7 @@ async def test_one_left_out_at_its_old_time_still_runs_at_its_new_one(
     post.assert_awaited_once()
     row = await _row(routine.id)
     assert (row.firedAt, row.runAt, row.nextRunAt) == (None, new, new)
+    assert row.enabledAt is not None
 
 
 # ---------------------------------------------------------------- what it may do

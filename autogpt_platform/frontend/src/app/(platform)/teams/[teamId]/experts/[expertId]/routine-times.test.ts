@@ -20,13 +20,25 @@ describe("describeTimes", () => {
     ["0 9 * * 1,3,5", "Mondays, Wednesdays and Fridays at 9:00 AM"],
     // One from the roster, whose minute isn't picked yet.
     ["H 9 * * 1-5", "Weekdays, between 9:00 and 10:00 AM"],
-    ["H 11 * * 1", "Mondays, between 11:00 and 12:00 PM"],
+    ["H 11 * * 1", "Mondays, between 11:00 AM and 12:00 PM"],
+    ["H 12 * * 1", "Mondays, between 12:00 and 1:00 PM"],
+    ["H 23 * * *", "Every day, between 11:00 PM and 12:00 AM"],
     ["H 9 1 * *", "On day 1 of every month, between 9:00 and 10:00 AM"],
     [
       "H 9,15 * * *",
       "Every day, between 9:00 and 10:00 AM and between 3:00 and 4:00 PM",
     ],
     ["H */2 * * *", "Every 2 hours"],
+    ["H * * * *", "Every hour"],
+    ["H * * * 1-5", "Weekdays, every hour"],
+    ["H 9-17 * * *", "Every hour between 9:00 AM and 6:00 PM"],
+    ["H 9-17/2 * * 1", "Mondays, every 2 hours between 9:00 AM and 6:00 PM"],
+    ["0 9-17/2 * * *", "Every 2 hours from 9:00 AM to 5:00 PM"],
+    ["30 9-17 * * 1-5", "Weekdays, every hour from 9:30 AM to 5:30 PM"],
+    ["15 * * * *", "Every hour at minute 15"],
+    // What can't be said is shown as it is, not with a minute nobody chose.
+    ["H 9-17 1 * *", "Cron Expression: H 9-17 1 * *"],
+    ["H 1,2,5,9,11 * * *", "Cron Expression: H 1,2,5,9,11 * * *"],
     // Over the end of the week.
     ["0 9 * * 1,6-1", "Mondays, Saturdays and Sundays at 9:00 AM"],
     ["0 9 * * 5-7", "Fridays, Saturdays and Sundays at 9:00 AM"],
@@ -55,24 +67,16 @@ describe("describeTimes", () => {
 
   it("says when one that runs once does", () => {
     const now = new Date(2026, 11, 29, 12);
-    const at = (run_at: Date, stopped_by?: "nobody_responsible") =>
-      describeTimes(
-        { crons: [], timezone: null, run_at, stopped_by },
-        "UTC",
-        now,
-      );
+    const at = (run_at: Date, ran_at: Date | null = null) =>
+      describeTimes({ crons: [], timezone: null, run_at, ran_at }, "UTC", now);
     expect(at(new Date(2026, 11, 31, 9))).toBe("Once, on Dec 31 at 9:00 AM");
     expect(at(new Date(2027, 1, 7, 15, 30))).toBe(
       "Once, on Feb 7, 2027 at 3:30 PM",
     );
-    // One that is over may have run. Without anybody responsible it hasn't.
     const over = new Date(2026, 11, 28, 9);
-    expect(at(over)).toBe("Once, on Dec 28 at 9:00 AM");
-    expect(at(over, "nobody_responsible")).toBe(
-      "Was due once, on Dec 28 at 9:00 AM",
-    );
-    expect(at(new Date(2026, 11, 30, 9), "nobody_responsible")).toBe(
-      "Once, on Dec 30 at 9:00 AM",
+    expect(at(over)).toBe("Was due once, on Dec 28 at 9:00 AM");
+    expect(at(over, new Date(2026, 11, 28, 9, 2))).toBe(
+      "Ran once, on Dec 28 at 9:00 AM",
     );
   });
 });
