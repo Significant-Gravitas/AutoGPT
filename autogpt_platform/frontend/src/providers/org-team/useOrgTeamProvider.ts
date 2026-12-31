@@ -13,6 +13,11 @@ import {
   useOrgTeamStore,
 } from "@/services/org-team/store";
 import { useEffect, useRef, useState } from "react";
+import {
+  type LastOrganization,
+  readLastOrganization,
+} from "@/services/org-team/last-organization";
+import { tellOfLostOrganization } from "./tell-of-lost-organization";
 import { useLostOrganizationMessage } from "./useLostOrganizationMessage";
 import { useMemberTeams } from "./useMemberTeams";
 import { usePageChange } from "./usePageChange";
@@ -75,6 +80,8 @@ export function useOrgTeamProvider() {
   const personalScope = useRef<PersonalScope | null>(null);
   // Whose workspace the store holds.
   const openedFor = useRef<string | null>(null);
+  // The organization the server was asked about on this page, once.
+  const askedAbout = useRef<string | null>(null);
   // One lookup of the personal workspace per user and retry, asked for as
   // soon as the user is known so it runs beside the flag request, not after.
   // With organizations on, only a device with nothing saved reads it, for the
@@ -103,6 +110,18 @@ export function useOrgTeamProvider() {
     return personalLookup.current.answer;
   }
 
+  // `last`: the organization this browser had open, which isn't the person's
+  // own nor in the list the server gave them.
+  function tellIfLost(last: LastOrganization, wasOpen: boolean) {
+    if (askedAbout.current === last.id) return;
+    askedAbout.current = last.id;
+    void tellOfLostOrganization({
+      last,
+      wasOpen,
+      isStillWanted: () => openedFor.current === userID,
+    });
+  }
+
   useEffect(() => {
     // While the session is still hydrating, isLoggedIn is transiently false:
     // clearing context then would wipe the query cache mid-flight.
@@ -113,6 +132,8 @@ export function useOrgTeamProvider() {
         // clearContext forgets the personal organization, so the next
         // sign-in asks for it afresh.
         personalLookup.current = null;
+        openedFor.current = null;
+        askedAbout.current = null;
         useOrgTeamStore.getState().clearContext();
       }
       return;
@@ -146,7 +167,7 @@ export function useOrgTeamProvider() {
       if (!accountRefused) setFailedLookup(lookupKey);
     }
 
-    async function openPersonalScope(signedInID: string) {
+    async function openPersonalScope(signedInID: string, wasOpen: boolean) {
       const workspace = await lookUpPersonalWorkspace(lookupKey);
       if (cancelled) return;
       const team = workspace.ok ? workspace.value.defaultTeam : null;
@@ -158,10 +179,12 @@ export function useOrgTeamProvider() {
       // A timed-out flag may yet answer on, so the saved choice is kept, but
       // for the next page load: this one stays in the personal scope it opens
       // here, since chooseOrg prefers the organization already open.
+      const last = collaborationAnswered ? readLastOrganization() : null;
       if (collaborationAnswered) forgetSavedScope();
       personalScope.current = { userID: signedInID, org, team };
       useOrgTeamStore.getState().setPersonalScope(org, team);
       setFailedLookup(null);
+      if (last && last.id !== org.id) tellIfLost(last, wasOpen);
     }
 
     async function openListedOrg() {
@@ -175,6 +198,7 @@ export function useOrgTeamProvider() {
       }
       store.setOrgs(list.value);
       const saved = readSavedOrg();
+      const last = readLastOrganization();
       const fallback = await fallbackOrgs(
         list.value,
         store.activeOrgID,
@@ -192,6 +216,9 @@ export function useOrgTeamProvider() {
       );
       if (target === current) return;
       store.setActiveOrg(target);
+      if (last && !list.value.some((org) => org.id === last.id)) {
+        tellIfLost(last, false);
+      }
       // What loaded before any workspace opened is the personal workspace's.
       if (current === null && !isUnscopedOrg(list.value, target)) {
         resetScopedQueries();
@@ -211,10 +238,9 @@ export function useOrgTeamProvider() {
       const openOrgID = useOrgTeamStore.getState().activeOrgID;
       const isOwnPersonal =
         personal?.userID === userID && personal.org.id === openOrgID;
-      if (openOrgID !== null && !isOwnPersonal) {
-        useOrgTeamStore.getState().dropScope();
-      }
-      void openPersonalScope(userID);
+      const isLeavingOrg = openOrgID !== null && !isOwnPersonal;
+      if (isLeavingOrg) useOrgTeamStore.getState().dropScope();
+      void openPersonalScope(userID, isLeavingOrg);
     }
     return () => {
       cancelled = true;

@@ -210,6 +210,22 @@ describe("useOrgTeamStore", () => {
     expect(useOrgTeamStore.getState().orgLeftOn).toBeNull();
   });
 
+  it("keeps the name of a company's organization while it is open, and never the person's own", () => {
+    const personal = { ...ORG, id: "personal-1", isPersonal: true };
+    useOrgTeamStore.getState().setOrgs([personal, ORG]);
+    useOrgTeamStore.getState().setActiveOrg(personal.id);
+    expect(storage.get(Key.LAST_ORGANIZATION)).toBeNull();
+
+    useOrgTeamStore.getState().setActiveOrg(ORG.id);
+    expect(JSON.parse(storage.get(Key.LAST_ORGANIZATION) ?? "")).toEqual({
+      id: ORG.id,
+      name: ORG.name,
+    });
+
+    useOrgTeamStore.getState().setActiveOrg(personal.id);
+    expect(storage.get(Key.LAST_ORGANIZATION)).toBeNull();
+  });
+
   describe("loseOrg", () => {
     const PERSONAL: Org = {
       ...ORG,
@@ -249,7 +265,7 @@ describe("useOrgTeamStore", () => {
         isLoaded: false,
         switchCount: 1,
         awaitingPersonalOrg: false,
-        lostOrg: { name: ORG.name, isDeleted: false },
+        lostOrg: { name: ORG.name, isDeleted: false, wasOpen: true },
       });
       expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL.id);
       expect(storage.get(Key.ACTIVE_TEAM)).toBeNull();

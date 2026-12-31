@@ -42,7 +42,8 @@ vi.mock("nuqs/adapters/next/app", () => ({
 }));
 
 // A team organization saved by a member who switched to it on dev, where
-// organizations are on. Here they are off, so it must never be used.
+// organizations are on. Here they are off, so it must never be used. The one
+// request that names it asks whether they are still in it.
 const SAVED_ORG = "old-shared-org";
 const SAVED_TEAM = "old-shared-team";
 const PERSONAL_ORG = "personal-1";
@@ -99,9 +100,13 @@ function flagsAnswer(answer: "off" | "none") {
   );
 }
 
+const ASKS_ABOUT_IT = `/api/proxy/api/orgs/${SAVED_ORG}`;
+
 function carryingTheSavedScope() {
   return sent.filter(
-    (request) => request.org === SAVED_ORG || request.team === SAVED_TEAM,
+    (request) =>
+      request.path !== ASKS_ABOUT_IT &&
+      (request.org === SAVED_ORG || request.team === SAVED_TEAM),
   );
 }
 
@@ -142,6 +147,12 @@ beforeEach(() => {
     ),
     http.get("*/api/integrations/credentials", () => HttpResponse.json([])),
     http.get("*/api/credits", () => HttpResponse.json({ credits: 100 })),
+    http.get(`*/api/orgs/${SAVED_ORG}`, () =>
+      HttpResponse.json(
+        { detail: "Organization collaboration is not enabled" },
+        { status: 403 },
+      ),
+    ),
     flagsAnswer("off"),
     // The personal workspace in one answer: the org and its default team.
     http.get("*/api/orgs/default", () =>
@@ -208,11 +219,13 @@ describe("a saved team organization, with organizations off", () => {
     // nothing is fetched again.
     expect(resetQueries).not.toHaveBeenCalled();
     // The workspace opened from the personal organization's one answer.
-    expect(
-      sent
-        .map((request) => request.path)
-        .filter((path) => path.startsWith("/api/proxy/api/orgs")),
-    ).toEqual(["/api/proxy/api/orgs/default"]);
+    await waitFor(() =>
+      expect(
+        sent
+          .map((request) => request.path)
+          .filter((path) => path.startsWith("/api/proxy/api/orgs")),
+      ).toEqual(["/api/proxy/api/orgs/default", ASKS_ABOUT_IT]),
+    );
     expect(screen.getByText("Page content")).toBeDefined();
   });
 
