@@ -7,10 +7,8 @@ import { AddressCheck } from "../AddressCheck/AddressCheck";
 import { ORGANIZATION_NAME_MAX_LENGTH } from "../CustomerSetups/helpers";
 import { DestinationPicker } from "../SetupFixes/components/DestinationPicker";
 import { describeNewOne } from "../SetupFixes/newOne";
-import { describeGivenAtOnce } from "./helpers";
+import { describeGivenAtOnce, describeSoFar } from "./helpers";
 import type { useFixAddress } from "./useFixAddress";
-
-const NOTHING_YET = "Nothing has moved yet.";
 
 interface Props {
   setup: PendingCustomerSetup;
@@ -21,6 +19,7 @@ interface Props {
 /** The new address, and what the server asks before it moves the setup. */
 export function MoveForm({ setup, fix, onShowSetup }: Props) {
   const { check, askedAbout, choice, name, isSending } = fix;
+  const soFar = describeSoFar(fix.unanswered);
   const atOnce = check.isSettled
     ? describeGivenAtOnce(setup, check.account)
     : null;
@@ -32,7 +31,7 @@ export function MoveForm({ setup, fix, onShowSetup }: Props) {
         label="New address"
         check={check}
         disabled={isSending}
-        nothingYet={NOTHING_YET}
+        nothingYet={soFar}
         onShowWaiting={onShowSetup}
       />
       {check.isSettled ? (
@@ -56,7 +55,7 @@ export function MoveForm({ setup, fix, onShowSetup }: Props) {
           />
           <AccountQuestion
             disabled={isSending}
-            nothingYet={NOTHING_YET}
+            nothingYet={soFar}
             onConfirm={() => fix.confirm(askedAbout.id)}
           />
         </div>
@@ -66,7 +65,7 @@ export function MoveForm({ setup, fix, onShowSetup }: Props) {
           <Text variant="body" weight="medium">
             Which organization?
           </Text>
-          {fix.destination ? null : (
+          {fix.destination || fix.unanswered.length > 0 ? null : (
             <Text variant="body" tone="secondary">
               Nothing moves until you choose.
             </Text>

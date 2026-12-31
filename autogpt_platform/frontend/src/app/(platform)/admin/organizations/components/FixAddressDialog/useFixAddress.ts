@@ -52,8 +52,9 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
   const [stop, setStop] = useState<Stop | null>(() =>
     hasEnded(setup) ? LAST_DAY_PASSED : null,
   );
-  /** The address of a move whose answer never came. */
-  const [unanswered, setUnanswered] = useState<string | null>(null);
+  /** The addresses of moves whose answer never came, the latest last: the
+   * setup may be at any of them, also once another address is typed. */
+  const [unanswered, setUnanswered] = useState<string[]>([]);
   /** Whom the server asks about, when the check didn't see that account. */
   const [askedAbout, setAskedAbout] = useState<ExistingAccount | null>(null);
   const [confirmedID, setConfirmedID] = useState<string | null>(null);
@@ -105,7 +106,7 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
     setChoice(null);
     setDestination(null);
     if (!isRefusal(moveError)) {
-      setUnanswered(email);
+      setUnanswered([...unanswered.filter((one) => one !== email), email]);
       setError(
         "No answer came, so it isn't known whether the setup was moved. Try again finds out: a setup that has moved isn't moved twice.",
       );
@@ -114,7 +115,7 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
     const code = getRefusalCode(moveError);
     const moved = setups.find(({ id }) => id === setup.id);
     if (
-      unanswered === email &&
+      unanswered.includes(email) &&
       code === "setup_has_that_address" &&
       moved?.email === email
     ) {
@@ -123,7 +124,7 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
     }
     if (code === "setup_gone") {
       setStop(
-        unanswered
+        unanswered.length > 0
           ? describeGone(setup, unanswered)
           : { why: moveError.message },
       );
@@ -160,9 +161,15 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
           await mutateAsync({ setupId: setup.id, data: { ...given, email } }),
         );
         if (!result) throw new Error("The move's answer has no result");
-        setUnanswered(null);
-        if (result.choice) ask(result.choice);
-        else finish(email, result, given);
+        if (!result.choice) {
+          setUnanswered([]);
+          finish(email, result, given);
+          return;
+        }
+        // It asks only about an address that the setup isn't at. That says
+        // nothing of a move to another one.
+        setUnanswered(unanswered.filter((one) => one !== email));
+        ask(result.choice);
       } catch (moveError) {
         handleFailure(moveError, email, given.organization_name);
       } finally {
@@ -183,7 +190,8 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
     error,
     stop,
     /** Nothing is promised to stay as it is once a move may have happened. */
-    isTriedAlready: error !== null || unanswered !== null,
+    isTriedAlready: error !== null || unanswered.length > 0,
+    unanswered,
     askedAbout,
     confirm: (accountID: string) => {
       setConfirmedID(accountID);

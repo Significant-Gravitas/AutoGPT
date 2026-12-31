@@ -33,7 +33,7 @@ import {
 
 interface Props {
   saved: Saved;
-  /** The setup as it is in the list now, while it waits. */
+  /** The setup as it is in the list, once that was loaded after the save. */
   setup?: PendingCustomerSetup;
   /** It left the list: they have their plan, or somebody canceled it. */
   isGone: boolean;
@@ -110,9 +110,7 @@ export function Receipt({
     );
   }
 
-  // Until the list is loaded again, one that was moved has its old address there.
-  const answered = saved.result.pending;
-  const pending = setup?.email === answered?.email ? setup : answered;
+  const pending = setup ?? saved.result.pending;
   if (!pending) return null;
   return (
     <ReceiptPanel

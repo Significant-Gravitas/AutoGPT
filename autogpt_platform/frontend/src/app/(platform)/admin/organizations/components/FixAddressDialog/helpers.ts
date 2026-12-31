@@ -25,14 +25,25 @@ export const LAST_DAY_PASSED: Stop = {
   why: "The plan's last day has already passed. Change the last day first, then fix the address.",
 };
 
-/** A setup that is gone after a move to *email* that wasn't answered: that
- * move may have given it at once, or somebody canceled it. */
-export function describeGone(setup: PendingCustomerSetup, email: string): Stop {
+/** A setup that is gone after moves to *emails* that weren't answered: one of
+ * them may have given it at once, or somebody canceled it. */
+export function describeGone(
+  setup: PendingCustomerSetup,
+  emails: string[],
+): Stop {
   const what = setup.credits ? "the plan and credits" : "the plan";
+  const who = emails.join(" or ");
   return {
-    why: `This setup isn't waiting any more. Either the move went through and ${email} has ${what} now, or it was canceled meanwhile. Look ${email} up to see.`,
-    lookUp: email,
+    why: `This setup isn't waiting any more. Either the move went through and ${who} has ${what} now, or it was canceled meanwhile. Look ${who} up to see.`,
+    lookUp: emails.at(-1),
   };
+}
+
+/** What a question says of the setup until it is answered. */
+export function describeSoFar(unanswered: string[]) {
+  return unanswered.length > 0
+    ? `It isn't known yet whether the setup was moved to ${unanswered.join(" or ")}.`
+    : "Nothing has moved yet.";
 }
 
 export function hasEnded(setup: PendingCustomerSetup) {

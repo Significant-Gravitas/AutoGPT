@@ -424,6 +424,118 @@ describe("Fix the address", () => {
     );
   });
 
+  const ASKED = {
+    body: {
+      choice: {
+        account: {
+          id: "user-7",
+          created_at: "2026-11-02T10:00:00Z",
+          sign_in_methods: ["credential"],
+          last_signed_in_at: null,
+        },
+      },
+    },
+  };
+  const THIRD = "nicholas@acme.test.example";
+
+  it("keeps an address in mind whose move wasn't answered, while another is asked about", async () => {
+    accounts();
+    const sent = moving({ status: 0 }, ASKED, {
+      status: 404,
+      body: { detail: GONE, code: "setup_gone" },
+    });
+    const dialog = await openFixAddress(SETUP, () =>
+      sent.length > 2 ? [OTHER] : [SETUP, OTHER],
+    );
+    await check(dialog);
+    press(dialog, "Move it");
+    await dialog.findByText(/^No answer came/);
+    await check(dialog, THIRD);
+    press(dialog, "Try again");
+
+    // The question is about the third address, and says nothing of the second.
+    await dialog.findByText("Is this the buyer's account?");
+    expect(
+      dialog.getByText(
+        `If it isn't, their plan and credits go to someone else. It isn't known yet whether the setup was moved to ${NEW}.`,
+      ),
+    ).toBeDefined();
+    expect(dialog.queryByText(/Nothing has moved yet/)).toBeNull();
+    expect(dialog.queryByRole("button", { name: "Keep it" })).toBeNull();
+    press(dialog, "Yes, it's theirs");
+
+    const gone = await findDialog("Fix the address");
+    expect(
+      await gone.findByText(
+        `This setup isn't waiting any more. Either the move went through and ${NEW} has the plan and credits now, or it was canceled meanwhile. Look ${NEW} up to see.`,
+      ),
+    ).toBeDefined();
+    expect(gone.getByRole("button", { name: `Look up ${NEW}` })).toBeDefined();
+  });
+
+  it("forgets it once the server asks about that same address", async () => {
+    accounts();
+    moving({ status: 0 }, ASKED);
+    const dialog = await openFixAddress();
+    await check(dialog);
+    press(dialog, "Move it");
+    await dialog.findByText(/^No answer came/);
+    press(dialog, "Try again");
+
+    expect(
+      await dialog.findByText(
+        "If it isn't, their plan and credits go to someone else. Nothing has moved yet.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("names both addresses when neither move was answered", async () => {
+    accounts();
+    moving(
+      { status: 0 },
+      { status: 0 },
+      {
+        status: 404,
+        body: { detail: GONE, code: "setup_gone" },
+      },
+    );
+    const dialog = await openFixAddress();
+    await check(dialog);
+    press(dialog, "Move it");
+    await dialog.findByText(/^No answer came/);
+    await check(dialog, THIRD);
+    press(dialog, "Try again");
+    await dialog.findByText(/^No answer came/);
+    press(dialog, "Try again");
+
+    expect(
+      await dialog.findByText(
+        `This setup isn't waiting any more. Either the move went through and ${NEW} or ${THIRD} has the plan and credits now, or it was canceled meanwhile. Look ${NEW} or ${THIRD} up to see.`,
+      ),
+    ).toBeDefined();
+  });
+
+  it("shows in the receipt where somebody else moved it afterwards", async () => {
+    accounts();
+    let now = [SETUP];
+    moving({ body: { pending: MOVED } });
+    const dialog = await openFixAddress(SETUP, () => now);
+    await check(dialog);
+    press(dialog, "Move it");
+    await findDialog(`Saved. Acme waits for ${NEW} to sign up.`);
+
+    now = [{ ...SETUP, email: THIRD }];
+    vi.setSystemTime(new Date("2026-12-23T16:00:00Z"));
+    fireEvent(window, new Event("visibilitychange"));
+    const receipt = await findDialog(
+      `Saved. Acme waits for ${THIRD} to sign up.`,
+    );
+    expect(receipt.queryByText(new RegExp(NEW))).toBeNull();
+    press(receipt, "Change it");
+    const change = await findDialog("Change this setup");
+    expect(change.getByText(THIRD)).toBeDefined();
+  });
+
   it("only closes when the setup was gone before the first try", async () => {
     accounts();
     moving({ status: 404, body: { detail: GONE, code: "setup_gone" } });
