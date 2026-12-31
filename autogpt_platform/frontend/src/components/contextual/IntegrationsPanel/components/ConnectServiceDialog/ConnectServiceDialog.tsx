@@ -13,7 +13,12 @@ import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
 import { ListLoading, ListView } from "./components/ListView";
 import { DetailView } from "./components/DetailView/DetailView";
-import { ConnectOwnerProvider, type ConnectOwner } from "./owner/ConnectOwner";
+import {
+  ConnectOwnerProvider,
+  ownerInSentence,
+  type AskWhose,
+  type ConnectOwner,
+} from "./owner/ConnectOwner";
 import { useConnectServiceDialog } from "./useConnectServiceDialog";
 import { useMeasuredHeight } from "./useMeasuredHeight";
 import { duration, ease } from "@/components/styles/motion";
@@ -29,7 +34,7 @@ interface Props {
   initialQuery?: string;
   preferMcp?: boolean;
   /** Asks whose the connection will be. Without it, it is the person's own. */
-  askWhose?: { orgID: string; preset: ConnectOwner | null };
+  askWhose?: AskWhose;
   /** After it was given to a team or the organization, in place of the
    *  dialog's own words. */
   onGiven?: (credential: CredentialsMetaResponse, owner: ConnectOwner) => void;
@@ -38,6 +43,11 @@ interface Props {
 const DEFAULT_TITLE = "Connect a service";
 const DEFAULT_DESCRIPTION =
   "Choose a service to connect your account or view its setup instructions.";
+
+function describeFor(owner: ConnectOwner | null | undefined) {
+  if (!owner || owner.kind === "you") return DEFAULT_DESCRIPTION;
+  return `Choose a service to connect for ${ownerInSentence(owner, "this")}.`;
+}
 
 const TRANSITION = { duration: duration.fast, ease: ease.out };
 const HEIGHT_TRANSITION = {
@@ -61,7 +71,7 @@ export function ConnectServiceDialog({
   open,
   onOpenChange,
   title = DEFAULT_TITLE,
-  description = DEFAULT_DESCRIPTION,
+  description,
   onConnected,
   initialProviderId,
   initialQuery,
@@ -88,6 +98,7 @@ export function ConnectServiceDialog({
     setOwner,
     running,
     setRunning,
+    ownListRead,
   } = useConnectServiceDialog({
     open,
     onOpenChange,
@@ -157,7 +168,9 @@ export function ConnectServiceDialog({
                         providers={providers}
                         popular={popular}
                         onSelect={handleSelect}
-                        description={description}
+                        description={
+                          description ?? describeFor(askWhose?.preset)
+                        }
                       />
                     )}
                   </motion.div>
@@ -176,8 +189,10 @@ export function ConnectServiceDialog({
                         owner={owner}
                         setOwner={setOwner}
                         isAskedFirst={askWhose.preset === null}
+                        isForOthers={askWhose.isForOthers ?? false}
                         running={running}
                         setRunning={setRunning}
+                        ownListRead={ownListRead}
                       >
                         {detail}
                       </ConnectOwnerProvider>

@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { INVITATION_DAYS } from "@/services/org-team/invitation-words";
+import { theOwner } from "@/components/contextual/PlanContact/message";
 
 import { flagsToRole, getRole, type OrgRole } from "../../../../roleAccess";
 import { isExpired, personName, timeLeft } from "../../helpers";
@@ -68,7 +69,7 @@ interface ReadArgs {
   // Null where seats aren't counted.
   freeSeats: number | null;
   isOwner: boolean;
-  ownerName: string;
+  ownerName: string | null;
 }
 
 // What happens to each address, as the server would answer. Seats go in the
@@ -133,9 +134,9 @@ export function readAddresses({
         return {
           email,
           kind: "owner-only",
-          answer: `Only ${ownerName} can invite them again`,
+          answer: `Only ${theOwner(ownerName)} can invite them again`,
           isSent: false,
-          reason: `Not sent. Only ${ownerName} can invite them again.`,
+          reason: `Not sent. Only ${theOwner(ownerName)} can invite them again.`,
         };
       return takeSeat({
         email,

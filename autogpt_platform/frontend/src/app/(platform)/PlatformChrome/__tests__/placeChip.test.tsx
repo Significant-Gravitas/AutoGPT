@@ -92,6 +92,7 @@ function iAm(role: Partial<OrgMemberResponse>) {
         is_owner: false,
         is_admin: false,
         is_billing_manager: false,
+        is_you: true,
         joined_at: new Date("2026-03-03T10:00:00Z"),
         ...role,
       },

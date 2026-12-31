@@ -137,6 +137,7 @@ function person(id: string, name: string, isOwner = false): OrgMemberResponse {
     is_owner: isOwner,
     is_admin: isOwner,
     is_billing_manager: false,
+    is_you: false,
     joined_at: new Date("2026-01-01T00:00:00Z"),
   };
 }

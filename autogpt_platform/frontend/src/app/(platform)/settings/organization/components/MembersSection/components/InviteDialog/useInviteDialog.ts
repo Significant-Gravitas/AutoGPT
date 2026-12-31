@@ -37,7 +37,7 @@ interface Args {
   invitations: InvitationResponse[];
   plan: OrgPlanResponse | undefined;
   isOwner: boolean;
-  ownerName: string;
+  ownerName: string | null;
 }
 
 export function useInviteDialog({

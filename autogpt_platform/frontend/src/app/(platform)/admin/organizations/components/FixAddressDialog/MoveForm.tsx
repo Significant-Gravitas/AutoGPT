@@ -28,7 +28,7 @@ export function MoveForm({ fix, onShowSetup }: Props) {
     ? describeAtOnce({
         setup,
         email: check.checked ?? "",
-        account: askedAbout ? "asked" : check.account,
+        buyer: askedAbout ? "asked" : check.account,
         hasPlace: fix.hasPlace,
       })
     : null;

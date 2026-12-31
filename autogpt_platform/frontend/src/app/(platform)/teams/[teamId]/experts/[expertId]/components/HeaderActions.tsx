@@ -1,12 +1,9 @@
-import {
-  PauseIcon,
-  PencilEdit02Icon,
-  PlayIcon,
-} from "@hugeicons/core-free-icons";
+import { PauseIcon, PlayIcon } from "@hugeicons/core-free-icons";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { EditSoulButton } from "@/app/(platform)/experts/components/SoulDrawer/EditSoulButton";
 import { FireTeamExpertDialog } from "@/app/(platform)/experts/components/TeamSection/FireTeamExpertDialog";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -17,6 +14,7 @@ interface Props {
   expert: TeamExpert;
   team: TeamResponse;
   permissions: TeamExpertPermissions;
+  isSoulWaiting: boolean;
   onEditSoul: () => void;
   onFired: () => void;
 }
@@ -26,6 +24,7 @@ export function HeaderActions({
   expert,
   team,
   permissions,
+  isSoulWaiting,
   onEditSoul,
   onFired,
 }: Props) {
@@ -40,14 +39,7 @@ export function HeaderActions({
       {canManage || canStop ? (
         <div className="flex flex-wrap items-center gap-2">
           {canManage ? (
-            <Button
-              variant="secondary"
-              size="small"
-              leadingIcon={PencilEdit02Icon}
-              onClick={onEditSoul}
-            >
-              Edit Soul
-            </Button>
+            <EditSoulButton isWaiting={isSoulWaiting} onClick={onEditSoul} />
           ) : null}
           {canStop && !isPaused ? (
             <Button
