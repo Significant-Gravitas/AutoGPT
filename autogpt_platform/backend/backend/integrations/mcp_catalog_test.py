@@ -667,6 +667,13 @@ def test_stripe_key_connections_name_the_kind_of_key_to_create():
             ],
         ),
         (
+            "mcp_lawcus",
+            [
+                "https://mcp.us.lawcus.com/mcp",
+                "https://mcp.eu.lawcus.com/mcp",
+            ],
+        ),
+        (
             "mcp_pandadoc",
             [
                 "https://mcp.pandadoc.com/v1/mcp",
@@ -825,6 +832,28 @@ def test_read_only_sign_ins_request_no_write_scope():
     # offline_access is requested.
     marginedge = next(e for e in get_mcp_catalog() if e.name == "mcp_marginedge")
     assert marginedge.mcp_server.oauth_scopes == ["openid", "offline_access"]
+
+
+def test_basecamp_sign_in_requests_full_access_and_asks_to_stay_connected():
+    # Its resource lists mcp, read and full, and only its authorization server
+    # lists offline_access. The consent page lets the person pick read-only.
+    entry = get_mcp_catalog_entry_for_url("https://mcp.basecamp.com/mcp")
+    assert entry is not None and entry.name == "mcp_basecamp"
+    assert entry.mcp_server.oauth_scopes == ["mcp", "read", "full", "offline_access"]
+
+
+def test_lawcus_asks_which_region_hosts_the_firm():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_lawcus")
+    assert entry.mcp_server.connection_mode == "custom"
+    assert [option.label for option in entry.mcp_server.server_url_options] == [
+        "US",
+        "EU",
+    ]
+
+
+def test_moz_local_offers_sign_in_before_its_api_key():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_moz_local")
+    assert entry.mcp_server.auth_methods == ["oauth", "bearer"]
 
 
 def test_planning_center_requests_every_read_scope_and_no_write_scope():
