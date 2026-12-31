@@ -12,6 +12,7 @@ import {
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { useQueryStates, parseAsString } from "nuqs";
 import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
+import { useDropRunLink } from "@/app/(platform)/build/hooks/useDropRunLink";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
@@ -20,6 +21,8 @@ import { getLibraryAgentHref } from "@/services/org-team/builder";
 
 export const TriggerAgentBanner = () => {
   const tenantScope = useBuilderTenantScope();
+  // It starts by itself: there is no run button here.
+  useDropRunLink(true);
   const [{ flowID }] = useQueryStates({
     flowID: parseAsString,
   });

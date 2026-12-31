@@ -446,9 +446,12 @@ describe("Coming from Admin > Users to set an account up", () => {
       }),
     );
     open("kai", [SETUP]);
-    fireEvent.click(await screen.findByRole("button", { name: "Open Acme" }));
-    await findDialog("Acme");
-    answer();
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: "Open Acme" }));
+      await findDialog("Acme");
+    } finally {
+      answer();
+    }
 
     await waitFor(() => expect(isAnswered).toBe(true));
     await waitFor(() => expect(mockToast).toHaveBeenCalled());

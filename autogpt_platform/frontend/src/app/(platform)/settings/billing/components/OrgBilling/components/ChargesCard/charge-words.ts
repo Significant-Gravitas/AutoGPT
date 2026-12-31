@@ -3,9 +3,9 @@ import { differenceInCalendarDays } from "date-fns";
 
 import { formatCents } from "../../../../helpers";
 import {
-  DELETED_TEAM,
   COMPANY_WIDE,
   NOBODY,
+  teamName,
   withYou,
 } from "../../../../org-places";
 import {
@@ -50,6 +50,9 @@ export function noCharges(view: TransactionHistoryView) {
   return EMPTY[view ?? "own"];
 }
 
+// A workflow whose name the server leaves out, without saying why.
+export const UNNAMED_WORKFLOW = "Private workflow";
+
 export function chargeName(charge: Transaction) {
   if (charge.activity_type === "block_usage") return "A step run by hand";
   if (
@@ -57,7 +60,7 @@ export function chargeName(charge: Transaction) {
     !charge.details_hidden &&
     !charge.agent_name
   )
-    return "Private workflow";
+    return UNNAMED_WORKFLOW;
   return activityName(charge);
 }
 
@@ -75,7 +78,7 @@ export function chargedTo(charge: Transaction, view: TransactionHistoryView) {
     return charge.initiated_by_user_id ? (person ?? "") : "";
   return [
     view === "own" ? null : person,
-    charge.team_id ? charge.team_name || DELETED_TEAM : COMPANY_WIDE,
+    charge.team_id ? teamName(charge) : COMPANY_WIDE,
     isRunActive(charge) ? statusLabel(charge.execution_status || "") : null,
   ]
     .filter(Boolean)
