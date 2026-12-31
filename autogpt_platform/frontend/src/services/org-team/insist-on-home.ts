@@ -1,6 +1,6 @@
 import { isKey } from "@/lib/keyboard";
 
-import { stopWithPendingOpen } from "./pending-open";
+import { stopWithNextOpen, stopWithPendingOpen } from "./pending-open";
 import { useOrgTeamStore } from "./store";
 
 const CHECK_MS = 100;
@@ -26,7 +26,7 @@ export function insistOnHome({ isWanted, goHome }: Args) {
 
   // Every write replaces this object, one that leaves the URL as it was too.
   const { state } = window.history;
-  const check = setInterval(() => {
+  const stop = checkUntilTheyAct(() => {
     const isLeaving =
       useOrgTeamStore.getState().leavingPath === leavingPath &&
       window.location.pathname === leavingPath;
@@ -34,7 +34,42 @@ export function insistOnHome({ isWanted, goHome }: Args) {
     if (window.history.state === state) return;
     stop();
     goHome();
-  }, CHECK_MS);
+  });
+  stopWithPendingOpen(stop);
+}
+
+interface LostArgs {
+  // The same person is still signed in.
+  isWanted: () => boolean;
+  homePath: string;
+  goHome: () => void;
+}
+
+/**
+ * For somebody who lost the organization they had open. A link they had
+ * already pressed can still open its page in place of Home, and that page can
+ * write to the URL in turn: this goes Home again after each, until it is
+ * there, another organization is opened, or the person does something
+ * themselves. Answers how to stop it.
+ */
+export function insistOnHomeAfterLoss({
+  isWanted,
+  homePath,
+  goHome,
+}: LostArgs) {
+  let { state } = window.history;
+  const stop = checkUntilTheyAct(() => {
+    if (!isWanted() || window.location.pathname === homePath) return stop();
+    if (window.history.state === state) return;
+    state = window.history.state;
+    goHome();
+  });
+  stopWithNextOpen(stop);
+  return stop;
+}
+
+function checkUntilTheyAct(check: () => void) {
+  const checking = setInterval(check, CHECK_MS);
   const giveUp = setTimeout(stop, HOME_MAX_WAIT_MS);
 
   function stopOnEnter(event: KeyboardEvent) {
@@ -42,7 +77,7 @@ export function insistOnHome({ isWanted, goHome }: Args) {
   }
 
   function stop() {
-    clearInterval(check);
+    clearInterval(checking);
     clearTimeout(giveUp);
     window.removeEventListener("click", stop, true);
     window.removeEventListener("keydown", stopOnEnter, true);
@@ -52,5 +87,5 @@ export function insistOnHome({ isWanted, goHome }: Args) {
   window.addEventListener("click", stop, true);
   window.addEventListener("keydown", stopOnEnter, true);
   window.addEventListener("popstate", stop);
-  stopWithPendingOpen(stop);
+  return stop;
 }

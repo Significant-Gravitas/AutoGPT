@@ -27,6 +27,7 @@ export function useOnboardingPage() {
   const {
     teamPlanWaiting,
     teamPlanOrganizationName,
+    teamPlanAbout,
     steps,
     preparingStep,
     totalSteps,
@@ -179,6 +180,9 @@ export function useOnboardingPage() {
     teamPlanOrganizationName: teamPlanWaiting
       ? teamPlanOrganizationName
       : (laterTeamPlan?.organizationName ?? null),
+    teamPlanAbout: teamPlanWaiting
+      ? teamPlanAbout
+      : (laterTeamPlan?.about ?? null),
     completionError:
       profile.error ??
       (completionError?.userID === user?.id ? completionError?.message : null),

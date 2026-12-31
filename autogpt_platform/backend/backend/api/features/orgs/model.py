@@ -5,11 +5,13 @@ from datetime import datetime
 from email.utils import getaddresses
 from typing import Literal
 
+from prisma.models import OrgCustomerSetup
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.api.features.store import media as store_media
+from backend.copilot.rate_limit import SubscriptionTier
+from backend.data.company_profile import CompanyText
 from backend.util.text_limits import (
-    MAX_DESCRIPTION_LENGTH,
     MAX_EMAIL_LENGTH,
     MAX_ID_LENGTH,
     MAX_LIST_ENTRIES,
@@ -29,7 +31,14 @@ class CreateOrgRequest(BaseModel):
         max_length=MAX_NAME_LENGTH,
         pattern=r"^[a-z0-9][a-z0-9-]*$",
     )
-    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
+    description: CompanyText = Field(
+        default=None,
+        description=(
+            "What the company does. Otto and its experts read it in every chat "
+            "there. Left out, it is what AutoGPT wrote when it set the customer "
+            "up, if anything."
+        ),
+    )
     for_team_plan: bool = Field(
         default=False,
         description=(
@@ -47,7 +56,13 @@ class UpdateOrgRequest(BaseModel):
         max_length=MAX_NAME_LENGTH,
         pattern=r"^[a-z0-9][a-z0-9-]*$",
     )
-    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
+    description: CompanyText = Field(
+        default=None,
+        description=(
+            "What the company does. Otto and its experts read it in every chat "
+            "there. Empty clears it; left out, it stays as it is."
+        ),
+    )
     # Shared-memory hold buffer toggle. None → leave unchanged. Persisted to
     # Organization.settings["memory"]["holdBuffer"] — the exact key
     # copilot/graphiti/tiers.hold_buffer_enabled reads.
@@ -186,6 +201,29 @@ class OrgResponse(BaseModel):
         )
 
 
+class WaitingPlanTerms(BaseModel):
+    """What the team plan set up for someone gives, as they may read it: not
+    AutoGPT's own note, nor its payment reference."""
+
+    tier: SubscriptionTier
+    seats: int
+    ends_at: datetime | None = Field(
+        description="When it ends; null for a plan that runs on."
+    )
+    credits: int = Field(
+        description="Credits the organization starts with, 100 to a dollar."
+    )
+
+    @staticmethod
+    def of(setup: OrgCustomerSetup) -> "WaitingPlanTerms":
+        return WaitingPlanTerms(
+            tier=SubscriptionTier(setup.planTier),
+            seats=setup.seats,
+            ends_at=setup.endsAt,
+            credits=setup.credits or 0,
+        )
+
+
 class DefaultOrgResponse(OrgResponse):
     """The caller's personal organization, with its default team and what the
     caller may do."""
@@ -215,12 +253,21 @@ class DefaultOrgResponse(OrgResponse):
             "than that paywall. Null otherwise, and with organizations off."
         ),
     )
-    team_plan_waiting: bool | None = Field(
+    team_plan_ready: bool | None = Field(
         default=False,
         description=(
             "AutoGPT set up a team plan for the caller, which starts when they "
-            "create their team organization. The paywall offers that first. "
-            "Null when that couldn't be read."
+            "create their team organization. Told to every account that may "
+            "create one. Null when that couldn't be read."
+        ),
+    )
+    team_plan_waiting: bool | None = Field(
+        default=False,
+        description=(
+            "`team_plan_ready`, for a caller who would otherwise meet the "
+            "paywall: no organization's plan covers them and they have none of "
+            "their own. The paywall offers the team plan first. Null when that "
+            "couldn't be read."
         ),
     )
     team_plan_organization_name: str | None = Field(
@@ -229,6 +276,17 @@ class DefaultOrgResponse(OrgResponse):
             "The name that organization has to have, when the plan was set up "
             "for one."
         ),
+    )
+    team_plan_about: str | None = Field(
+        default=None,
+        description=(
+            "What AutoGPT wrote about the company when it set that plan up, to "
+            "start its description from."
+        ),
+    )
+    team_plan_terms: WaitingPlanTerms | None = Field(
+        default=None,
+        description="What that plan gives; null while none is ready.",
     )
 
 
@@ -327,7 +385,15 @@ def _one_address(email: str) -> bool:
     )
 
 
-class InvitationResponse(BaseModel):
+class InvitedTeam(BaseModel):
+    """A team an invitation is for, also to a reader who isn't in it."""
+
+    id: str
+    name: str
+    is_private: bool
+
+
+class _Invitation(BaseModel):
     id: str
     email: str
     is_admin: bool
@@ -336,6 +402,25 @@ class InvitationResponse(BaseModel):
     expires_at: datetime
     created_at: datetime
     team_ids: list[str]
+
+
+class InvitationResponse(_Invitation):
+    """One in the organization's list, which alone says who sent it and names its
+    teams."""
+
+    invited_by: str | None = Field(
+        default=None,
+        description="Who sent it, as the member list names them. Null once their "
+        "account is gone.",
+    )
+    invited_by_user_id: str | None = Field(
+        default=None,
+        description="Who sent it. Removing them from the organization revokes it.",
+    )
+    teams: list[InvitedTeam] = Field(
+        default_factory=list,
+        description="The teams it is for, without those deleted since.",
+    )
 
     @staticmethod
     def from_db(inv) -> "InvitationResponse":
@@ -347,10 +432,11 @@ class InvitationResponse(BaseModel):
             expires_at=inv.expiresAt,
             created_at=inv.createdAt,
             team_ids=inv.teamIds,
+            invited_by_user_id=inv.invitedByUserId,
         )
 
 
-class InvitationCreateResponse(InvitationResponse):
+class InvitationCreateResponse(_Invitation):
     """Returned only by create and resend: includes the token, which the
     invitation's link carries."""
 
@@ -391,6 +477,13 @@ class InvitationCreateResponse(InvitationResponse):
 class InvitationAcceptResponse(BaseModel):
     orgId: str
     message: str
+    invited_by: str | None = Field(
+        default=None,
+        description=(
+            "Who sent the invitation, as the list of one's invitations names "
+            "them. None once their account is gone."
+        ),
+    )
 
 
 InvitationStatus = Literal["pending", "accepted", "revoked", "expired"]
@@ -453,11 +546,18 @@ class UserInvitationResponse(BaseModel):
     org_slug: str
     is_admin: bool
     is_billing_manager: bool
+    invited_by: str | None = Field(
+        default=None,
+        description=(
+            "Who sent it, as its email and its link name them: name, else email. "
+            "None once their account is gone."
+        ),
+    )
     expires_at: datetime
     created_at: datetime
 
     @staticmethod
-    def from_db(inv) -> "UserInvitationResponse":
+    def from_db(inv, invited_by: str | None) -> "UserInvitationResponse":
         return UserInvitationResponse(
             id=inv.id,
             org_id=inv.orgId,
@@ -465,6 +565,7 @@ class UserInvitationResponse(BaseModel):
             org_slug=inv.Org.slug if inv.Org else "",
             is_admin=inv.isAdmin,
             is_billing_manager=inv.isBillingManager,
+            invited_by=invited_by,
             expires_at=inv.expiresAt,
             created_at=inv.createdAt,
         )

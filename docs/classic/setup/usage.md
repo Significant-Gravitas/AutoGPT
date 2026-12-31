@@ -7,26 +7,26 @@ is located.
 
 ## Command Line Interface
 
-Running `poetry run autogpt` (or any of its subcommands) with `--help` lists all the possible
+Running `uv run autogpt` (or any of its subcommands) with `--help` lists all the possible
 sub-commands and arguments you can use:
 
 ```shell
-$ poetry run autogpt --help
+$ uv run autogpt --help
 Usage: autogpt [OPTIONS] COMMAND [ARGS]...
 
 Options:
   --help  Show this message and exit.
 
 Commands:
+  acp     Runs AutoGPT inside a code editor or another program that...
   config  Interactive settings configuration browser.
   run     Sets up and runs an agent, based on the task specified by the...
-  serve   Starts an Agent Protocol compliant AutoGPT server, which creates...
 ```
 
 {% hint style="info" %}
 **For Windows users**
 
-On Windows, you can also use `.\autogpt.bat` in the `original_autogpt` folder instead of `poetry run autogpt`.
+On Windows, you can also use `.\autogpt.bat` in the `original_autogpt` folder instead of `uv run autogpt`.
 Everything else (subcommands, arguments) should work the same.
 {% endhint %}
 
@@ -34,11 +34,10 @@ Everything else (subcommands, arguments) should work the same.
 **Usage with Docker**
 
 For use with Docker, run the examples in the folder with your `docker-compose.yml`
-(`classic/original_autogpt` in a clone of the repository), and replace `poetry run autogpt`
-with `docker compose run --rm auto-gpt`. For `serve`, also add `--service-ports` so its port is published:
+(`classic/original_autogpt` in a clone of the repository), and replace `uv run autogpt`
+with `docker compose run --rm auto-gpt`:
 
 * `docker compose run --rm auto-gpt run --continuous`
-* `docker compose run --rm --service-ports auto-gpt serve`
 
 `--rm` removes the container when AutoGPT stops. To resume agents later, `docker-compose.yml`
 has to mount the workspace's `.autogpt` folder (`/app/.autogpt` by default), as described in
@@ -51,10 +50,10 @@ The `run` sub-command starts AutoGPT with the legacy CLI interface.
 
 <details>
 
-<summary><code>poetry run autogpt run --help</code></summary>
+<summary><code>uv run autogpt run --help</code></summary>
 
 ```shell
-$ poetry run autogpt run --help
+$ uv run autogpt run --help
 Usage: autogpt run [OPTIONS]
 
   Sets up and runs an agent, based on the task specified by the user, or resumes
@@ -111,7 +110,7 @@ This means you can *resume* agents at a later time. See also [agent state](#agen
 
 {% hint style="info" %}
 For legacy reasons, the CLI will default to the `run` subcommand when none is
-specified: running `poetry run autogpt` does the same as `poetry run autogpt run`,
+specified: running `uv run autogpt` does the same as `uv run autogpt run`,
 but this may change in the future.
 {% endhint %}
 
@@ -124,53 +123,99 @@ It is potentially dangerous and may cause your AI to run forever.
 Use at your own risk.
 
 ```shell
-poetry run autogpt run --continuous
+uv run autogpt run --continuous
 ```
 
 To exit the program, press Ctrl+C
 
-### `serve` &ndash; Agent Protocol mode
+### `acp` &ndash; in your code editor
 
-With `serve`, the application exposes an Agent Protocol compliant API, by default on
-`http://localhost:8000`. You can configure the port it is served on with the `AP_SERVER_PORT` environment variable.
-It listens on localhost only unless you set the `AP_SERVER_HOST` environment variable to another address.
-The server has no authentication, so only set `AP_SERVER_HOST=0.0.0.0` on a network you trust.
+With `acp`, AutoGPT works inside another program, like [T3 Code](https://t3.codes) or the code editor [Zed](https://zed.dev). You give it tasks there,
+see each command, and approve what the
+[permission settings](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/README.md#permissions) don't
+already allow. When it writes a file, you usually see a diff, but not if a shell command changes one. This works with every program that supports the
+[Agent Client Protocol](https://agentclientprotocol.com/get-started/clients) (ACP).
+
+**1. Install AutoGPT.** With [uv](https://docs.astral.sh/uv/getting-started/installation/), this takes one command. You don't
+need a copy of the repository:
+
+```shell
+uv tool install "git+https://github.com/Significant-Gravitas/AutoGPT#subdirectory=classic"
+```
+
+`uv tool upgrade autogpt-classic` updates it later.
+
+**2. Tell your program how to start it.** In T3 Code, open **Settings > Providers**, add a provider, and choose
+**Local ACP command**. The executable is `autogpt`, and the only argument is `acp`. In Zed, add this to `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "AutoGPT": {
+      "type": "custom",
+      "command": "autogpt",
+      "args": ["acp"],
+      "env": {}
+    }
+  }
+}
+```
+
+If your program can't find `autogpt`, use the full path. `uv tool dir --bin` shows the folder that it is in.
+
+To run your own copy of the repository instead, use `uv` as the command, with the arguments `run`, `--project`,
+`/path/to/AutoGPT/classic`, `autogpt` and `acp`.
+
+**3. Set your API key** in `~/.autogpt/.env`, or in the environment variables that your program gives AutoGPT (`env`
+above). If a setting is in both, your program's counts. AutoGPT doesn't read a `.env` file in the folder that you open,
+unless that is AutoGPT's own.
+
+A few things to know:
+
+* **Model, reasoning effort and prompt strategy** can be chosen for each conversation, if your program shows such options.
+  [The settings](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/original_autogpt/.env.template) say what
+  they are at the start.
+* **Files:** AutoGPT works in the folder that you have opened. Skills in its `.autogpt/skills` folder are available, like
+  with `autogpt run`.
+* **Permissions and conversations** are kept in `~/.autogpt/acp`, for each folder. They are not in the folder itself, so
+  a project that you have cloned from somebody else can't allow AutoGPT anything. What you allow in `autogpt run` doesn't
+  count here, but what `.autogpt/autogpt.yaml` in the folder denies stays denied.
+* **Earlier conversations** can be opened again if your program supports that.
+* **Stopping** takes effect right away while AutoGPT waits for the model or for you. A shell command that is already
+  running gets to its end first.
+* **MCP servers** that are set up in your program are not available to AutoGPT.
+
+To use AutoGPT from a program of your own, start `autogpt acp` with one of the
+[SDKs for ACP](https://agentclientprotocol.com/libraries/python). It uses stdin and stdout, and logs to stderr.
 
 <details>
 
-<summary><code>poetry run autogpt serve --help</code></summary>
+<summary><code>uv run autogpt acp --help</code></summary>
 
 ```shell
-$ poetry run autogpt serve --help
-Usage: autogpt serve [OPTIONS]
+$ uv run autogpt acp --help
+Usage: autogpt acp [OPTIONS]
 
-  Starts an Agent Protocol compliant AutoGPT server, which creates a custom
-  agent for every task.
+  Runs AutoGPT inside a code editor or another program that supports the Agent
+  Client Protocol (ACP). That program starts this command itself.
 
 Options:
-  --install-plugin-deps           Installs external dependencies for 3rd party
-                                  plugins.
   --debug                         Implies --log-level=DEBUG --log-format=debug
   --log-level [CRITICAL|FATAL|ERROR|WARN|WARNING|INFO|DEBUG|NOTSET]
   --log-format [simple|debug|structured_google_cloud]
                                   Choose a log format; defaults to 'simple'.
                                   Also implies --log-file-format, unless it is
                                   specified explicitly. Using the
-                                  'structured_google_cloud' format disables log
-                                  file output.
+                                  'structured_google_cloud' format disables
+                                  log file output.
   --log-file-format [simple|debug|structured_google_cloud]
                                   Override the format used for the log file
                                   output. Defaults to the application's global
                                   --log-format.
-  -w, --workspace DIRECTORY       Workspace directory for AutoGPT to operate in.
-                                  Defaults to current directory. Agent data will
-                                  be stored in .autogpt/ subdirectory.
   --help                          Show this message and exit.
 ```
 
 </details>
-
-For more information about the API of the application, see [agentprotocol.ai](https://agentprotocol.ai).
 
 ### Arguments
 
@@ -188,18 +233,18 @@ Here are some common arguments you can use when running AutoGPT:
 * Run AutoGPT in a different workspace directory
 
     ```shell
-    poetry run autogpt run --workspace <directory>
+    uv run autogpt run --workspace <directory>
     ```
 
 * Run AutoGPT with a component configuration file
 
     ```shell
-    poetry run autogpt run --component-config-file <filename>
+    uv run autogpt run --component-config-file <filename>
     ```
 
 {% hint style="info" %}
 There are shorthands for some of these flags, for example `-w` for `--workspace`.
-Use `poetry run autogpt run --help` for more information.
+Use `uv run autogpt run --help` for more information.
 {% endhint %}
 
 ## Agent State
@@ -215,9 +260,8 @@ in various ways:
 ## Workspace
 
 Agents can read and write files. This happens in the workspace: the folder you run AutoGPT in,
-or the one you set with `--workspace`. With `serve`, each agent works in its own `workspace` folder,
-which is in `.autogpt/agents/<agent_id>/`. The file commands can't access files outside this folder
-*unless* `RESTRICT_TO_WORKSPACE` is set to `False`.
+or the one you set with `--workspace`. With `acp`, it is the folder you have opened in the other program.
+The file commands can't access files outside this folder *unless* `RESTRICT_TO_WORKSPACE` is set to `False`.
 
 This limit doesn't cover code or shell commands that the agent runs. When AutoGPT runs in Docker,
 `execute_python_code` and `execute_python_file` run the code in AutoGPT's own container, where it
@@ -241,7 +285,7 @@ Follow the step below to enable your logs. You can include these logs when makin
 To print out debug logs:
 
 ```shell
-poetry run autogpt run --debug
+uv run autogpt run --debug
 ```
 
 ## Disabling Commands

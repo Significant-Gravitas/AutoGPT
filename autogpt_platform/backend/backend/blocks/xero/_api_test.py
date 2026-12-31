@@ -289,6 +289,21 @@ async def test_overdue_means_past_due_where_the_organisation_is(block):
     )
 
 
+@pytest.mark.parametrize("block", [XeroFindInvoicesBlock, XeroFindBillsBlock])
+async def test_overdue_fails_when_the_organisation_cannot_be_looked_up(block):
+    """Guessing the day could call something late a day early."""
+    http = Mock()
+    http.request = AsyncMock(return_value=_response(403, {"Title": "Forbidden"}))
+    with (
+        patch.object(XeroClient, "raw_requests", return_value=http),
+        pytest.raises(XeroError, match="refused this request"),
+    ):
+        await _outputs(block, status="overdue")
+
+    asked = [call.args[1] for call in http.request.await_args_list]
+    assert asked == [f"{API_URL}/Organisation"]
+
+
 @pytest.mark.parametrize("status", ["any", "unpaid", "paid", "draft"])
 async def test_other_statuses_do_not_ask_for_the_organisations_date(status: str):
     http = Mock()

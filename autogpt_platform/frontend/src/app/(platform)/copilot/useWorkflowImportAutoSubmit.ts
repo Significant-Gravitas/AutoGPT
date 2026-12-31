@@ -3,6 +3,14 @@ import type { FileUIPart } from "ai";
 import { useEffect, useRef } from "react";
 import { useCopilotUIStore } from "./store";
 
+/** Whether the prompt waiting for this page is one the app asked to send. */
+function isPromptToSend() {
+  return (
+    Boolean(sessionStorage.getItem(COPILOT_PROMPT_KEYS.prompt)) &&
+    sessionStorage.getItem(COPILOT_PROMPT_KEYS.autosubmit) === "true"
+  );
+}
+
 /**
  * Take the prompt the app stashed for this page, or the one in the URL hash
  * (/copilot#prompt=URL-encoded-text). Only a stashed prompt can ask to be
@@ -93,18 +101,24 @@ export function useWorkflowImportAutoSubmit({
   onSend,
   setPendingFileParts,
   isSendLocked = false,
+  isPrefillLocked = isSendLocked,
 }: {
   onSend: (message: string) => Promise<unknown>;
   setPendingFileParts: (parts: FileUIPart[]) => void;
   isSendLocked?: boolean;
+  /** Holds back a prompt that is only prefilled. It must be off once the
+   *  composer takes text, or a late prefill replaces what was typed. */
+  isPrefillLocked?: boolean;
 }) {
   const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
+  const restoreDraft = useCopilotUIStore((s) => s.restoreDraft);
   const hasProcessedUrlPrompt = useRef(false);
 
   // After every commit, not just on mount: a workflow import can stash its
   // prompt once this host is already up, and a later render picks it up.
   useEffect(() => {
-    if (isSendLocked || hasProcessedUrlPrompt.current) return;
+    if (hasProcessedUrlPrompt.current) return;
+    if (isPromptToSend() ? isSendLocked : isPrefillLocked) return;
 
     const urlPrompt = extractPromptFromUrl();
     if (!urlPrompt) return;
@@ -116,7 +130,7 @@ export function useWorkflowImportAutoSubmit({
         setPendingFileParts([urlPrompt.filePart]);
       }
       void onSend(urlPrompt.prompt).catch(() => {
-        setInitialPrompt(urlPrompt.prompt);
+        restoreDraft(urlPrompt.prompt);
       });
     } else {
       setInitialPrompt(urlPrompt.prompt);

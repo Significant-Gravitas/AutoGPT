@@ -10,13 +10,13 @@ import {
   UserIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
-import { Flag } from "@/services/feature-flags/use-get-flag";
 
 export interface SettingsNavItem {
   label: string;
   href: string;
   Icon: IconSvgElement;
-  flag?: Flag;
+  /** Shows only while an organization is open. */
+  isForOrganization?: boolean;
 }
 
 export const settingsNavItems: SettingsNavItem[] = [
@@ -36,7 +36,7 @@ export const settingsNavItems: SettingsNavItem[] = [
     label: "Organization",
     href: "/settings/organization",
     Icon: BuildingIcon,
-    flag: Flag.SHOW_ORG_SETTINGS,
+    isForOrganization: true,
   },
   {
     label: "Integrations",

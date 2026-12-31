@@ -67,11 +67,14 @@ export function toDisplayName(provider: string): string {
     e2b: "E2B",
     heygen: "HeyGen",
     llama_api: "Llama API",
+    xai: "xAI",
     codex: "OpenAI",
     open_router: "Open Router",
     smtp: "SMTP",
     revid: "Rev.ID",
     sam_gov: "SAM.gov",
+    callrail: "CallRail",
+    shipstation: "ShipStation",
   };
 
   if (specialCases[provider]) {

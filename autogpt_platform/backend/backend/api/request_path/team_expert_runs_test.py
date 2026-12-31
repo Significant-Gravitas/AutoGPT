@@ -6,7 +6,7 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -43,12 +43,23 @@ from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.copilot import db as chat_db
 from backend.copilot import tools
 from backend.copilot.constants import step_card_id
-from backend.copilot.expert_context import build_expert_context
+from backend.copilot.expert_context import build_team_workflows_update
 from backend.copilot.gate import subject
 from backend.copilot.gate.effects import Resolved
 from backend.copilot.gate.review import WorkflowStep
-from backend.copilot.model import ChatSession, create_chat_session
-from backend.copilot.tools import helpers, run_agent, run_block
+from backend.copilot.model import (
+    ChatMessage,
+    ChatSession,
+    append_and_save_message,
+    create_chat_session,
+)
+from backend.copilot.service import inject_user_context
+from backend.copilot.tools import (
+    continue_run_block,
+    helpers,
+    run_agent,
+    run_block,
+)
 from backend.copilot.tools.models import ErrorResponse
 from backend.data import execution as execution_db
 from backend.data import expert_spend
@@ -954,19 +965,80 @@ async def test_a_version_a_member_saves_is_checked_as_the_one_before(
     assert len(queue.entries) == 1
 
 
-async def test_the_chat_names_the_workflows_the_team_gave_it(scene: Scene) -> None:
-    await _chat(scene, scene.member)
+async def test_an_open_chat_learns_what_the_team_gives_and_takes(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue
+) -> None:
+    chat = await _chat(scene, scene.member)
     actor = await team_expert_actor(scene.member.user_id, scene.expert_id)
+    begun = await append_and_save_message(
+        chat.session_id, ChatMessage(role="user", content="Hi")
+    )
+    assert begun is not None
     with acting_as(actor):
-        blocks = await build_expert_context(
-            scene.member.user_id,
-            scene.expert_id,
+        await inject_user_context(
+            None,
+            "Hi",
+            chat.session_id,
+            begun.messages,
+            user_id=scene.member.user_id,
+            expert_id=scene.expert_id,
             organization_id=scene.org_id,
             team_id=scene.squad,
             others_read=False,
         )
-    workflows = next(b for b in blocks if b.tag == "expert_workflows")
-    assert scene.graph_id in workflows.items[0]
+    stored = await db.chatmessage.find_first_or_raise(
+        where={"sessionId": chat.session_id}
+    )
+    first_message = stored.content or ""
+    assert scene.graph_id in first_message and first_message.endswith("Hi")
+
+    async def told(first: str) -> str:
+        with acting_as(actor):
+            return await build_team_workflows_update(
+                scene.member.user_id, scene.expert_id, first
+            )
+
+    assert await told(first_message) == ""
+
+    graph_id, listing = await _published(scene.publisher)
+    added = await api.post(
+        scene.path("/workflows"),
+        json={"store_listing_version_id": listing},
+        headers=scene.headers(scene.admin),
+    )
+    assert added.status_code == 200, added.text
+    both = await told(first_message)
+    assert both.startswith("<expert_workflows>\nYour team can change")
+    assert scene.graph_id in both and graph_id in both
+    await _tool(chat, "run_agent", library_agent_id=graph_id, use_defaults=True)
+    assert [entry.graph_id for entry in queue.entries] == [graph_id]
+
+    given = await db.expertworkflow.find_first_or_raise(
+        where={
+            "expertId": scene.expert_id,
+            "LibraryAgent": {"is": {"agentGraphId": scene.graph_id}},
+        }
+    )
+    taken = await api.delete(
+        scene.path(f"/workflows/{given.id}"), headers=scene.headers(scene.admin)
+    )
+    assert taken.status_code == 204, taken.text
+    left = await told(first_message)
+    assert graph_id in left and scene.graph_id not in left
+    assert await told(both) == left
+    # A chat that starts now is told already.
+    assert await told(left) == ""
+    # And the one taken away runs neither from the chat nor where a run is added.
+    refused = await _run(scene, chat)
+    assert refused["error"] == "workflow_not_installed"
+    with pytest.raises(GraphNotAccessibleError, match="team gave it"):
+        await execution_utils.add_graph_execution(
+            graph_id=scene.graph_id,
+            graph_version=1,
+            user_id=scene.member.user_id,
+            expert_id=scene.expert_id,
+        )
+    assert len(queue.entries) == 1
 
 
 async def test_the_weekly_limit_is_shared_and_stops_everybody(
@@ -1216,6 +1288,79 @@ async def test_a_paid_step_in_the_chat_waits_for_the_managers_too(
     )
     assert approved.status_code == 200, approved.text
     assert (await paid())["error"] == "ran"
+
+
+@pytest.mark.parametrize(
+    ("limit", "words", "pauses"),
+    [
+        (
+            "weeklyBudget",
+            "used its credits for this week (60/40), so it is paused",
+            True,
+        ),
+        ("dailyBudget", "used its daily credits (60/40)", False),
+        ("fiveHourBudget", "used its 5-hour credits (60/40)", False),
+    ],
+)
+async def test_a_paid_step_in_the_chat_asks_the_limits_as_a_workflow_does(
+    scene: Scene,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: Literal["weeklyBudget", "dailyBudget", "fiveHourBudget"],
+    words: str,
+    pauses: bool,
+) -> None:
+    """Also with the wait for approval switched off, and for one that was approved
+    before that was spent."""
+    monkeypatch.setattr(spend_approval.settings.config, "enable_credit", True)
+    cost = 10
+    monkeypatch.setattr(helpers, "_pre_run_charge", lambda *_: (cost, {}))
+    ran = AsyncMock(return_value=ErrorResponse(message="ran", error="ran"))
+    for module in (run_block, continue_run_block):
+        monkeypatch.setattr(module, "execute_block", ran)
+    await db.expert.update(
+        where={"id": scene.expert_id}, data={"spendApprovalThreshold": 0, limit: 40}
+    )
+    chat = await _chat(scene, scene.member)
+    block = f"block:{GetCurrentTimeBlock().id}"
+    review_id = f"copilot-node-{GetCurrentTimeBlock().id}:1"
+    await get_or_create_human_review(
+        user_id=scene.member.user_id,
+        node_exec_id=review_id,
+        chat_session_id=chat.session_id,
+        input_data={"trigger": "now"},
+        message="Go?",
+        editable=False,
+    )
+    await db.pendinghumanreview.update_many(
+        where={"nodeExecId": review_id}, data={"status": ReviewStatus.APPROVED}
+    )
+
+    async def both() -> list[dict[str, Any]]:
+        step = {"id": block, "input": {"trigger": "now"}}
+        resumed = await tools.execute_tool(
+            "resume_capability",
+            {"review_id": review_id},
+            chat.user_id,
+            chat,
+            "call",
+            disabled_groups=(),
+            disabled_tools=(),
+        )
+        return [await _capability(chat, step), loads(str(resumed.output))]
+
+    assert [answer["error"] for answer in await both()] == ["ran", "ran"]
+    await add_weekly_spend(scene.expert_id, 60)
+    for answer in await both():
+        assert answer["error"] == "expert_paused", answer
+    expert = await db.expert.find_unique_or_raise(where={"id": scene.expert_id})
+    assert (expert.schedulesPausedAt is not None) is pauses
+    # Whichever of the two asked first.
+    if not pauses:
+        assert words in (await both())[0]["message"]
+    assert ran.await_count == 2
+    # What costs nothing goes on.
+    cost = 0
+    assert (await both())[0]["error"] == "ran"
 
 
 async def test_a_run_waits_for_the_members_yes_when_the_managers_said_to_ask(

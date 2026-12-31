@@ -51,7 +51,8 @@ model AuthSession {
   userId         String
   user           AuthUser @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  MobilePushDevices MobilePushDevice[]
+  MobilePushDevices   MobilePushDevice[]
+  MobileLiveActivities MobileLiveActivity[]
 
   @@index([userId])
   @@map("UserAuthSession")
@@ -253,6 +254,7 @@ model User {
 
 
   ExpertRoutines       ExpertRoutine[]
+  RoutinesResponsible  ExpertRoutine[]          @relation("RoutineResponsible")
   DreamPasses          DreamPass[]
   ScheduledChatStreaks ScheduledChatStreak[]
   MemoryScopeSchedules MemoryScopeSchedule[]
@@ -274,6 +276,7 @@ model User {
   AlertConditions       AlertCondition[]
   PushSubscriptions     PushSubscription[]
   MobilePushDevices     MobilePushDevice[]
+  MobileLiveActivities  MobileLiveActivity[]
   ExpertNotificationMutes ExpertNotificationMute[]
   FeedbackPrompts       FeedbackPrompt[]
   PendingHumanReviews   PendingHumanReview[]
@@ -1114,6 +1117,7 @@ model ChatSession {
 
   SharedChatFiles  SharedChatFile[]
   ChatLinkedShares ChatLinkedShare[]
+  LiveActivities   MobileLiveActivity[]
 
   // A chat several people talk in: everyone in ChatSessionParticipant can
   // read it and message Otto, and each turn runs as whoever sent it.
@@ -1647,6 +1651,34 @@ model MobilePushDevice {
   @@index([authSessionId])
 }
 
+// A running task followed from an iPhone's lock screen (a Live Activity). The
+// phone starts it and sends its APNs push token; the backend pushes the
+// chat's progress to that token until the turn ends.
+model MobileLiveActivity {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Signing out deletes the session, and the row with it.
+  authSessionId String
+  AuthSession   AuthSession @relation(fields: [authSessionId], references: [id], onDelete: Cascade)
+
+  chatSessionId String
+  ChatSession   ChatSession @relation(fields: [chatSessionId], references: [id], onDelete: Cascade)
+
+  // ActivityKit's id for the activity, made on the phone.
+  activityId   String  @unique
+  pushToken    String
+  showPreviews Boolean @default(true)
+
+  @@index([chatSessionId, userId])
+  @@index([userId])
+  @@index([authSessionId])
+}
+
 // A notification switch a person turned off for one expert. No row means
 // on. Keyed by the person, not stored on the expert, because a shared expert
 // notifies each teammate who chats with it. ALL is the per-expert switch; a
@@ -1838,8 +1870,13 @@ model Expert {
   // the schedules.
   dailyBudget       Int?
   fiveHourBudget    Int?
+  // For an expert a team owns: the credits after which its paid work waits for
+  // somebody who manages it to approve more. null = platform default from
+  // config, 0 = never waits.
+  spendApprovalThreshold Int?
   // Set when a budget breach (or archive) paused this expert's schedules
-  // and triggers. Chat is never paused. Cleared by the resume endpoint.
+  // and triggers, or a person did. Its chats go on, but one that a team owns uses
+  // no paid tool in them either. Cleared by the resume endpoint.
   schedulesPausedAt DateTime?
 
   // Set when the owner paused nightly skill learning for this expert. Only
@@ -2043,14 +2080,39 @@ model ExpertRoutine {
   // several for one provider, chosen in the chat that set the routine up. A
   // pinned account that is gone fails the step instead of switching accounts.
   credentialPins        Json?
+  // The tool filter (CopilotPermissions) its jobs fire under, written each
+  // time it is switched on. Switching off deletes the jobs, so this is what a
+  // routine switched back on takes its filter from. Null: no filter.
+  permissions           Json?
   // Mirrors AgentPreset.deactivatedByExpertArchive: re-hire resumes exactly
   // what archiving paused, never one the owner had switched off themselves.
   pausedByExpertArchive Boolean   @default(false)
+
+  // The time zone its `crons` are in for a team's expert: that of whoever set
+  // them, so the hour stays when somebody else becomes responsible. Null for a
+  // person's own expert, whose jobs say it.
+  timezone          String?
+  // When one of a team's expert runs next. It has no scheduler jobs: one check a
+  // minute claims what is due by moving this on. Null while it is off, and for a
+  // person's own.
+  nextRunAt DateTime?
+  // Which of the connections a team's expert was given its runs may use, by
+  // `IntegrationCredential.id`: picked when it is switched on, none unless said.
+  // One the expert no longer has gives nothing.
+  connectionIds     String[]  @default([])
+  // For a team's expert, whichever of the managers of the team's experts
+  // switched it on, or last changed what it does while it was on. It runs on
+  // their usage in the organization. Null for a person's own expert, and once
+  // their account is erased.
+  responsibleUserId String?
+  Responsible       User?   @relation("RoutineResponsible", fields: [responsibleUserId], references: [id], onDelete: SetNull)
 
   @@unique([expertId, key])
   @@index([expertId, createdAt, id])
   @@index([userId, createdAt, id])
   @@index([userId, organizationId])
+  @@index([responsibleUserId])
+  @@index([nextRunAt])
 }
 
 // The runs a scheduled chat (an Expert routine or a follow-up) has failed the
@@ -4420,6 +4482,8 @@ model OrgAccessGrant {
   // The admin who granted it; kept when that account goes away.
   grantedByUserId String
   note            String?
+  // A customer's setup gave it, and no admin has turned it on by hand since.
+  fromSetup       Boolean  @default(false)
   createdAt       DateTime @default(now())
 }
 
@@ -4461,6 +4525,9 @@ model OrgCustomerSetup {
   // one of this name. With neither, the one they create.
   organizationId   String?
   organizationName String?
+  // What the company does, for its organization's description; the note above
+  // is AutoGPT's own.
+  about            String?
 
   // The admin who saved it last; kept when that account goes away.
   setByUserId     String

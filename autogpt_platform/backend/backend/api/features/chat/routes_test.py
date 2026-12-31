@@ -305,6 +305,22 @@ def test_update_title_empty_rejected(
     assert response.status_code == 422
 
 
+def test_update_title_nul_rejected(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    """Titles containing NUL must be rejected with 422, not misreported
+    as 404 when Postgres refuses the UPDATE."""
+    mock_update = _mock_update_session_title(mocker, success=False)
+    response = client.patch(
+        "/sessions/sess-1/title",
+        json={"title": "Mic\u0000unavailable"},
+    )
+    assert response.status_code == 422
+    assert "Title contains an invisible character" in response.text
+    mock_update.assert_not_called()
+
+
 # ─── Update title: session not found or wrong user → 404 ──────────────
 
 
@@ -430,6 +446,7 @@ def _mock_stream_internals(
         is_multiplayer=False,
     )
     mock_session.metadata.team_expert = False
+    mock_session.is_on_someone_elses_computer.return_value = False
     mock_session.metadata.llm_auth_provider = llm_auth_provider
     mock_session.metadata.llm_credential_id = (
         "cred-codex" if llm_auth_provider == "codex" else None
@@ -4311,6 +4328,7 @@ def _mock_stream_queue_internals(
     if session_exists:
         mock_session = mocker.MagicMock()
         mock_session.metadata.team_expert = False
+        mock_session.is_on_someone_elses_computer.return_value = False
         mock_session.id = "sess-1"
         mock_session.expert_id = None
         # A chat in the user's personal organization.
@@ -7322,6 +7340,7 @@ def _session_like(expert_id: str | None):
         box_teams_expert_id=None,
         metadata=ChatSessionMetadata(),
         archived_at=None,
+        is_on_someone_elses_computer=MagicMock(return_value=False),
     )
 
 

@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs";
 import { LinkSquare01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { Text } from "@/components/atoms/Text/Text";
 import { Link } from "./Link";
 
 const meta: Meta<typeof Link> = {
@@ -89,6 +90,11 @@ export const External: Story = {
   },
 };
 
+/** Inside a small line of text. */
+export const Small: Story = {
+  render: renderSmall,
+};
+
 // Link with icon
 export const WithIcon: Story = {
   args: {
@@ -109,6 +115,18 @@ export const AllVariants: Story = {
 };
 
 // Render functions as function declarations
+function renderSmall() {
+  return (
+    <Text variant="small" tone="secondary">
+      This address already has an account.{" "}
+      <Link href="/login" variant="secondary" size="small">
+        Sign in
+      </Link>{" "}
+      to open your invitation.
+    </Text>
+  );
+}
+
 function renderVariantComparison() {
   return (
     <div className="space-y-4">

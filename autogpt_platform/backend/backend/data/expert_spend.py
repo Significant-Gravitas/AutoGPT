@@ -7,6 +7,9 @@ CreditTransaction joined through AgentGraphExecution.expertId — these
 counters are a cache, safe to lose (a lost key under-counts one window's
 spend, which only ever errs in the user's favor).
 
+A chat turn's cost counts too, except for an expert a team owns: its limits are in
+the organization's credits, which thinking doesn't use.
+
 Every charge lands in three buckets: the ISO week the weekly budget
 enforces, the UTC day, and a 5-hour window. The 5-hour windows run back to
 back from the Unix epoch, so every one is exactly five hours long and their
@@ -217,12 +220,14 @@ async def approve_spend(expert_id: str, window: SpendWindow) -> bool:
     return True
 
 
-async def spend_approved(expert_id: str, window: SpendWindow) -> bool:
-    """Whether more spend was approved in the current window; False when that
-    can't be read, as nobody is known to have said yes."""
+async def spend_approved(
+    expert_id: str, window: SpendWindow, now: datetime | None = None
+) -> bool:
+    """Whether more spend was approved in the window *now* falls in; False when
+    that can't be read, as nobody is known to have said yes."""
     try:
         redis = await get_redis_async()
-        key = _approved_key(spend_key(expert_id, window))
+        key = _approved_key(spend_key(expert_id, window, now))
         return await redis.get(key) is not None
     except Exception as e:
         logger.warning(
@@ -239,9 +244,17 @@ async def get_weekly_spend(expert_id: str) -> int:
 async def get_spend(
     expert_id: str, window: SpendWindow, now: datetime | None = None
 ) -> int:
-    """Current-window spend in whole credits; 0 on any read failure (errs
-    open — a gate must not block runs because Redis hiccuped). Clamped to
-    non-negative, as a guard against any counter left below zero.
+    """:func:`read_spend`, with 0 for one that can't be read (errs open — a gate
+    must not block runs because Redis hiccuped)."""
+    return await read_spend(expert_id, window, now) or 0
+
+
+async def read_spend(
+    expert_id: str, window: SpendWindow, now: datetime | None = None
+) -> int | None:
+    """Current-window spend in whole credits; None on any read failure, for
+    whoever shows it. Clamped to non-negative, as a guard against any counter left
+    below zero.
 
     Chat turns add fractions of a credit, and part of a credit counts as a
     whole one, as billing charges it (``credit_billing.credits_for``): 3.6
@@ -262,7 +275,7 @@ async def get_spend(
         logger.warning(
             f"Failed to read spend for expert #{expert_id}: " f"{type(e).__name__}: {e}"
         )
-        return 0
+        return None
 
 
 async def get_reset_count(

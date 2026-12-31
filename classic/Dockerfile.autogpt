@@ -14,46 +14,37 @@ RUN apt-get update && apt-get install -y \
     curl jq wget git \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# Set environment variables
-ENV PIP_NO_CACHE_DIR=yes \
-    PYTHONUNBUFFERED=1 \
+# Set environment variables. The virtual environment is outside of /app, so that it
+# stays when that is mounted from somewhere else.
+ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    POETRY_HOME="/opt/poetry" \
-    POETRY_VIRTUALENVS_PATH="/venv" \
-    POETRY_VIRTUALENVS_IN_PROJECT=0 \
-    POETRY_NO_INTERACTION=1
+    UV_NO_CACHE=1 \
+    UV_PROJECT_ENVIRONMENT=/venv \
+    UV_PYTHON_DOWNLOADS=never \
+    PATH="/venv/bin:$PATH"
 
-# Install and configure Poetry
-RUN curl -sSL https://install.python-poetry.org | python3 -
-ENV PATH="$POETRY_HOME/bin:$PATH"
-RUN poetry config installer.max-workers 10
+# Keep this the same as in .github/actions/classic-setup
+COPY --from=ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 /uv /bin/
 
 WORKDIR /app
-COPY pyproject.toml poetry.lock README.md ./
-
-# Include all package directories so poetry install can resolve path dependencies
-COPY forge/ ./forge/
-COPY original_autogpt/ ./original_autogpt/
-COPY direct_benchmark/ ./direct_benchmark/
-
-# The server must listen on all interfaces to be reachable through a published port
-ENV AP_SERVER_HOST=0.0.0.0
+COPY pyproject.toml uv.lock README.md ./
 
 # Set the entrypoint
-ENTRYPOINT ["poetry", "run", "autogpt"]
+ENTRYPOINT ["autogpt"]
 CMD []
 
 # dev build -> include everything
 FROM autogpt-base AS autogpt-dev
-RUN poetry install --no-cache --no-root \
-    && rm -rf $(poetry env info --path)/src
-ONBUILD RUN mkdir -p ./data
 
 # release build -> include bare minimum
 FROM autogpt-base AS autogpt-release
-RUN poetry install --no-cache --no-root --without dev \
-    && rm -rf $(poetry env info --path)/src
-ONBUILD RUN mkdir -p ./data
+ENV UV_NO_DEV=1
 
 FROM autogpt-${BUILD_TYPE} AS autogpt
-RUN poetry install --only-root
+# First the dependencies, because they change less often than the sources
+RUN uv sync --locked --no-install-project
+COPY forge/ ./forge/
+COPY original_autogpt/ ./original_autogpt/
+COPY direct_benchmark/ ./direct_benchmark/
+RUN uv sync --locked
+RUN mkdir -p ./data

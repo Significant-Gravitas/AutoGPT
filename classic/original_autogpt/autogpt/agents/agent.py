@@ -4,7 +4,7 @@ import asyncio
 import inspect
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Optional
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Optional
 
 import sentry_sdk
 from pydantic import Field
@@ -46,7 +46,7 @@ from forge.components.user_interaction import UserInteractionComponent
 from forge.components.watchdog import WatchdogComponent
 from forge.components.web import WebPlaywrightComponent, WebSearchComponent
 from forge.components.web.playwright_browser import WebPlaywrightConfiguration
-from forge.file_storage.base import FileStorage
+from forge.file_storage import FileStorage, FileStorageBackendName, get_storage
 from forge.llm.prompting.schema import ChatPrompt
 from forge.llm.prompting.utils import dump_prompt
 from forge.llm.providers import (
@@ -66,6 +66,7 @@ from forge.models.action import (
 )
 from forge.models.config import Configurable
 from forge.permissions import CommandPermissionManager
+from forge.utils.const import FINISH_COMMAND
 from forge.utils.exceptions import (
     AgentException,
     AgentFinished,
@@ -74,8 +75,11 @@ from forge.utils.exceptions import (
     UnknownCommandError,
 )
 
-from .prompt_strategies.lats import LATSActionProposal
-from .prompt_strategies.multi_agent_debate import DebateActionProposal
+from .prompt_strategies.lats import LATSActionProposal, LATSPromptStrategy
+from .prompt_strategies.multi_agent_debate import (
+    DebateActionProposal,
+    MultiAgentDebateStrategy,
+)
 from .prompt_strategies.one_shot import (
     OneShotAgentActionProposal,
     OneShotAgentPromptStrategy,
@@ -88,7 +92,12 @@ from .prompt_strategies.reflexion import (
     ReflexionActionProposal,
     ReflexionPromptStrategy,
 )
-from .prompt_strategies.rewoo import ReWOOActionProposal, ReWOOPromptStrategy
+from .prompt_strategies.rewoo import (
+    ReWOOActionProposal,
+    ReWOOPhase,
+    ReWOOPromptStrategy,
+    UseCachedActionException,
+)
 from .prompt_strategies.tree_of_thoughts import (
     ToTActionProposal,
     TreeOfThoughtsPromptStrategy,
@@ -105,19 +114,26 @@ AnyActionProposal = (
     | DebateActionProposal
 )
 
+AnyPromptStrategy = (
+    OneShotAgentPromptStrategy
+    | PlanExecutePromptStrategy
+    | ReWOOPromptStrategy
+    | ReflexionPromptStrategy
+    | TreeOfThoughtsPromptStrategy
+    | LATSPromptStrategy
+    | MultiAgentDebateStrategy
+)
+
 if TYPE_CHECKING:
     from autogpt.app.config import AppConfig
 
 logger = logging.getLogger(__name__)
 
-EXPLAIN_BRIEFLY = (
-    'Fields such as "thoughts" and "reasoning" are a short explanation of your action '
-    "for the user. Do not write out your internal reasoning in them."
-)
-
 
 class AgentConfiguration(BaseAgentConfiguration):
-    pass
+    prompt_strategy: Optional[str] = None
+    reasoning_effort: Optional[str] = None
+    """What the user chose for this agent, if it is not what the app config says"""
 
 
 class AgentSettings(BaseAgentSettings):
@@ -131,6 +147,10 @@ class AgentSettings(BaseAgentSettings):
     """(STATE) The action history of the agent."""
 
     context: AgentContext = Field(default_factory=AgentContext)
+
+
+def _ignore(*_: Any) -> None:
+    pass
 
 
 class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
@@ -152,6 +172,13 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
 
         self.llm_provider = llm_provider
         self.app_config = app_config
+        self.on_command_start: Callable[[AssistantFunctionCall], None] = _ignore
+        """Hears about each command of a reply. CancelledError keeps it from starting"""
+        self.on_command_end: Callable[
+            [AssistantFunctionCall, ActionSuccessResult | ActionErrorResult], None
+        ] = _ignore
+        """Hears about each result, even if the user stops the agent after that. This
+        includes commands that were denied, which never start. `finish` has none."""
 
         # Create or use provided execution context
         if execution_context:
@@ -162,12 +189,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                 llm_provider, file_storage, app_config
             )
 
-        # Create prompt strategy and inject execution context
-        self.prompt_strategy = self._create_prompt_strategy(app_config)
-        # Multi-step strategies have set_execution_context; one_shot doesn't
-        set_ctx = getattr(self.prompt_strategy, "set_execution_context", None)
-        if set_ctx is not None:
-            set_ctx(self.execution_context)
+        self.use_prompt_strategy(self._create_prompt_strategy(app_config))
 
         self.commands: list[Command] = []
 
@@ -190,10 +212,16 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         # CLI mode: file storage rooted at workspace (not .autogpt)
         # Agents work directly in cwd; in server mode, they're sandboxed
         cli_mode = file_storage.root == app_config.workspace
+        state_storage = None
+        if app_config.state_dir:
+            state_storage = get_storage(
+                FileStorageBackendName.LOCAL, app_config.state_dir / settings.agent_id
+            )
         self.file_manager = FileManagerComponent(
             file_storage,
             settings,
             workspace_root=app_config.workspace if cli_mode else None,
+            state_storage=state_storage,
         )
         self.code_executor = CodeExecutorComponent(
             self.file_manager.workspace,
@@ -208,7 +236,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         self.web_search = WebSearchComponent()
         self.web_browser = WebPlaywrightComponent(
             llm_provider,
-            app_config.app_data_dir,
+            self.file_manager.workspace,
             WebPlaywrightConfiguration(llm_name=app_config.fast_llm),
         )
         self.context = ContextComponent(self.file_manager.workspace, settings.context)
@@ -239,6 +267,25 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         )
 
         self.event_history = settings.history
+
+    def use_prompt_strategy(self, strategy: AnyPromptStrategy) -> None:
+        """Use this strategy, and inject the execution context into it."""
+        self.prompt_strategy = strategy
+        # Multi-step strategies have set_execution_context; one_shot doesn't
+        set_ctx = getattr(strategy, "set_execution_context", None)
+        if set_ctx is not None:
+            set_ctx(self.execution_context)
+
+    def apply_config(self) -> None:
+        """Use the model and the prompt strategy that the app config has now."""
+        self.config.smart_llm = self.app_config.smart_llm
+        self.history.config.max_tokens = self.send_token_limit
+        strategy = self._create_prompt_strategy(self.app_config)
+        if type(strategy) is type(self.prompt_strategy):
+            # Keep its plan. Only this depends on the model.
+            self.prompt_strategy.config.use_prefill = strategy.config.use_prefill
+        else:
+            self.use_prompt_strategy(strategy)
 
     def _create_root_execution_context(
         self,
@@ -291,27 +338,21 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         directives.resources += resources
         directives.constraints += constraints
         directives.best_practices += best_practices
-        if self.llm.keeps_reasoning_private:
-            directives.constraints.append(EXPLAIN_BRIEFLY)
 
         # Get commands
         self.commands = await self.run_pipeline(CommandProvider.get_commands)
         self._remove_disabled_commands()
 
-        # Prepare messages (lazy compression) - skip if strategy will use cached actions
-        # ReWOO EXECUTING phase doesn't need messages, so skip compression
-        skip_message_prep = False
+        # ReWOO EXECUTING phase uses cached actions, so it doesn't need messages. Don't
+        # compress the history for it, and leave user feedback for the next prompt.
+        # (`is`, because phases of other strategies with the same name are equal to it)
+        messages: list[ChatMessage] = []
+        user_feedback = [*self.event_history.pending_user_feedback]
         current_phase = getattr(self.prompt_strategy, "current_phase", None)
-        if current_phase is not None:
-            from .prompt_strategies.rewoo import ReWOOPhase
-
-            skip_message_prep = current_phase == ReWOOPhase.EXECUTING
-
-        if not skip_message_prep and hasattr(self, "history"):
-            await self.history.prepare_messages()
-
-        # Get messages
-        messages = await self.run_pipeline(MessageProvider.get_messages)
+        if current_phase is not ReWOOPhase.EXECUTING:
+            if hasattr(self, "history"):
+                await self.history.prepare_messages()  # lazy compression
+            messages = await self.run_pipeline(MessageProvider.get_messages)
 
         include_os_info = (
             self.code_executor.config.execute_local_commands
@@ -319,55 +360,63 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             else False
         )
 
-        # Try to build prompt - some strategies (like ReWOO in EXECUTING phase)
-        # may raise UseCachedActionException to skip LLM calls
-        try:
-            prompt: ChatPrompt = self.prompt_strategy.build_prompt(
-                messages=messages,
-                task=self.state.task,
-                ai_profile=self.state.ai_profile,
-                ai_directives=directives,
-                commands=function_specs_from_commands(self.commands),
-                include_os_info=include_os_info,
-            )
-        except Exception as e:
-            # Check if this is a UseCachedActionException from ReWOO
-            # We use string comparison to avoid import cycles
-            if type(e).__name__ == "UseCachedActionException":
+        self.prompt_strategy.config.asks_for_thoughts = (
+            not self.llm.keeps_reasoning_private
+        )
+
+        output: Optional[AnyActionProposal] = None
+        # Replies can be for the strategy, like a plan, and not have an action yet
+        while output is None:
+            # Try to build prompt - some strategies (like ReWOO in EXECUTING phase)
+            # may raise UseCachedActionException to skip LLM calls
+            try:
+                prompt: ChatPrompt = self.prompt_strategy.build_prompt(
+                    messages=messages,
+                    task=self.state.task,
+                    ai_profile=self.state.ai_profile,
+                    ai_directives=directives,
+                    commands=function_specs_from_commands(self.commands),
+                    include_os_info=include_os_info,
+                )
+            except UseCachedActionException as e:
                 # ReWOO EXECUTING phase - use pre-planned action, skip LLM call
                 logger.debug("Using cached action from ReWOO plan (no LLM call)")
-                output = e.action_proposal  # type: ignore
+                output = e.action_proposal
                 # Register the action with history (same as complete_and_parse does)
                 # This is required so execute() can later register the result
                 await self.run_pipeline(AfterParse.after_parse, output)
-                self.config.cycle_count += 1
-                return output
-            # Re-raise other exceptions
-            raise
+            else:
+                logger.debug(f"Executing prompt:\n{dump_prompt(prompt)}")
+                try:
+                    output = await self.complete_and_parse(prompt)
+                except BaseException:  # also if this is cancelled
+                    # The model gets it again in the next prompt
+                    self.event_history.pending_user_feedback = user_feedback
+                    raise
 
-        logger.debug(f"Executing prompt:\n{dump_prompt(prompt)}")
-        output = await self.complete_and_parse(prompt)
         self.config.cycle_count += 1
-
         return output
 
     async def complete_and_parse(
         self, prompt: ChatPrompt, exception: Optional[Exception] = None
-    ) -> AnyActionProposal:
+    ) -> Optional[AnyActionProposal]:
         if exception:
             prompt.messages.append(ChatMessage.user(f"Error: {exception}"))
 
         # Build thinking/reasoning kwargs from app config
         thinking_kwargs: dict[str, Any] = {}
         if hasattr(self, "app_config") and self.app_config:
-            if self.app_config.thinking_budget_tokens:
+            if (
+                self.app_config.thinking_budget_tokens
+                and self.llm.supports_extended_thinking
+            ):
                 thinking_kwargs["thinking_budget_tokens"] = (
                     self.app_config.thinking_budget_tokens
                 )
             if self.app_config.reasoning_effort:
                 thinking_kwargs["reasoning_effort"] = self.app_config.reasoning_effort
 
-        response: ChatModelResponse[AnyActionProposal] = (
+        response: ChatModelResponse[Optional[AnyActionProposal]] = (
             await self.llm_provider.create_chat_completion(
                 prompt.messages,
                 model_name=self.llm.name,
@@ -379,7 +428,8 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         )
         result = response.parsed_result
 
-        await self.run_pipeline(AfterParse.after_parse, result)
+        if result is not None:
+            await self.run_pipeline(AfterParse.after_parse, result)
 
         return result
 
@@ -420,14 +470,14 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                         "Try a different approach. These commands are on the allow "
                         f"list: {allowed or 'none'}."
                     )
+                    self.on_command_end(tool, ActionErrorResult(reason=denials[i]))
             if len(denials) == len(tools):
                 reasons = "\n".join(dict.fromkeys(denials.values()))
                 return await self.do_not_execute(proposal, reasons)
 
         result, finished = await self._execute_tools(tools, denials)
 
-        self._tell_strategy(proposal, result)
-        await self.run_pipeline(AfterExecute.after_execute, result)
+        await self.register_result(proposal, result)
 
         # If user provided feedback along with approval, append it to history
         # so the agent sees it in the next iteration
@@ -445,8 +495,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
     ) -> ActionResult:
         result = ActionInterruptedByHuman(feedback=user_feedback)
 
-        self._tell_strategy(denied_proposal, result)
-        await self.run_pipeline(AfterExecute.after_execute, result)
+        await self.register_result(denied_proposal, result)
 
         # Store feedback so it also appears as a prominent user message
         # in the next prompt (in addition to the tool result)
@@ -457,11 +506,35 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
 
         return result
 
-    def _tell_strategy(self, proposal: ActionProposal, result: ActionResult) -> None:
-        """Tell the strategy what came of an action, so that it can adjust its plan."""
+    async def register_result(
+        self, proposal: ActionProposal, result: ActionResult
+    ) -> None:
+        """Take note of what came of a proposal. `execute` does this by itself."""
+        # Strategies need to know, so that they can adjust their plan
         record_execution = getattr(self.prompt_strategy, "record_execution", None)
         if record_execution is not None:
             record_execution(proposal, result)
+
+        await self.run_pipeline(AfterExecute.after_execute, result)
+
+    def start_next_task(self, task: str) -> None:
+        """Take on another task of the user, after finishing the last one.
+
+        The history keeps what the user has asked for and when. Otherwise it would look
+        like the agent had done all of it without being asked.
+        """
+        history = self.event_history
+        if not history[-1].result:  # finish was the only command
+            history.register_result(
+                ActionSuccessResult(outputs="The user has read it.")
+            )
+        history.first_task = history.first_task or self.state.task
+        history.append_user_message(task)
+
+        self.state.task = task
+        # A plan for the last task would be misleading. one_shot has no plan.
+        if reset_strategy := getattr(self.prompt_strategy, "reset", None):
+            reset_strategy()
 
     async def _execute_tool(self, tool_call: AssistantFunctionCall) -> Any:
         """Execute the command and return the result
@@ -505,8 +578,10 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         ) -> ActionSuccessResult | ActionErrorResult | AgentFinished:
             if i in denials:
                 return ActionErrorResult(reason=denials[i])
+            self.on_command_start(tool)
+            result: ActionSuccessResult | ActionErrorResult
             try:
-                return ActionSuccessResult(outputs=await self._execute_tool(tool))
+                result = ActionSuccessResult(outputs=await self._execute_tool(tool))
             except AgentFinished as e:
                 return e
             except AgentTerminated:
@@ -514,7 +589,9 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             except AgentException as e:
                 logger.warning(f"{tool} raised an error: {e}")
                 sentry_sdk.capture_exception(e)
-                return ActionErrorResult.from_exception(e)
+                result = ActionErrorResult.from_exception(e)
+            self.on_command_end(tool, result)
+            return result
 
         if len(tools) > 1:
             logger.info(f"Executing {len(tools)} tools in parallel")
@@ -538,25 +615,42 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             else:
                 results.append(ActionSuccessResult(outputs=outcome.message))
 
-        # Leave out the longest outputs if there is too much for the prompt. The reason
-        # to finish is not for the prompt, but for the user.
-        sizes = [
-            (
-                0
-                if isinstance(outcome, AgentFinished)
-                else self.llm_provider.count_tokens(str(outcome), self.llm.name)
-            )
-            for outcome in outcomes
+        return self.combine_for_prompt(tools, results), None if failed else finished
+
+    def combine_for_prompt(
+        self,
+        tools: list[AssistantFunctionCall],
+        results: list[ActionSuccessResult | ActionErrorResult],
+    ) -> ActionSuccessResult | ActionErrorResult:
+        """Combine what came of tools that were called at once.
+
+        This leaves out the longest outputs if there is too much for the prompt.
+        """
+        results = results.copy()
+        limit = self.send_token_limit // 3
+        texts = [
+            # The reason to finish is not for the prompt, but for the user
+            "" if tool.name == FINISH_COMMAND else str(result)
+            for tool, result in zip(tools, results, strict=True)
         ]
-        while sum(sizes) > self.send_token_limit // 3:
+        # Each token has at least one byte. So this mostly doesn't need the tokenizer,
+        # which first has to be downloaded.
+        sizes = [len(text.encode(errors="surrogatepass")) for text in texts]
+        if sum(sizes) > limit:
+            count_tokens = self.llm_provider.count_tokens
+            try:
+                sizes = [count_tokens(text, self.llm.name) for text in texts]
+            except Exception as e:
+                # The agent has to know what it has done, so this leaves out more
+                logger.warning(f"Could not count the tokens of the results: {e}")
+        while sum(sizes) > limit:
             longest = sizes.index(max(sizes))
             sizes[longest] = 0
             results[longest] = ActionErrorResult(
                 reason="Command returned too much output. "
                 "Do not execute this command again with the same arguments."
             )
-
-        return combine_results(tools, results), None if failed else finished
+        return combine_results(tools, results)
 
     def _get_command(self, command_name: str) -> Command:
         for command in reversed(self.commands):
@@ -587,7 +681,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                 seen_names.update(command.names)
         return list(reversed(obscured_commands))
 
-    def _create_prompt_strategy(self, app_config: AppConfig):
+    def _create_prompt_strategy(self, app_config: AppConfig) -> AnyPromptStrategy:
         """Create the appropriate prompt strategy based on configuration.
 
         Args:
@@ -620,11 +714,6 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             return ReflexionPromptStrategy(ref_config, logger)
 
         elif strategy_name == "tree_of_thoughts":
-            if self.llm.keeps_reasoning_private:
-                logger.warning(
-                    f"{self.llm.name} refuses the prompts of tree_of_thoughts, because "
-                    "they ask for its reasoning. Use another strategy."
-                )
             tot_config = TreeOfThoughtsPromptStrategy.default_configuration.model_copy(
                 deep=True
             )
@@ -632,15 +721,11 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             return TreeOfThoughtsPromptStrategy(tot_config, logger)
 
         elif strategy_name == "lats":
-            from .prompt_strategies.lats import LATSPromptStrategy
-
             lats_config = LATSPromptStrategy.default_configuration.model_copy(deep=True)
             lats_config.use_prefill = use_prefill
             return LATSPromptStrategy(lats_config, logger)
 
         elif strategy_name == "multi_agent_debate":
-            from .prompt_strategies.multi_agent_debate import MultiAgentDebateStrategy
-
             debate_config = MultiAgentDebateStrategy.default_configuration.model_copy(
                 deep=True
             )

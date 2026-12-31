@@ -31,6 +31,7 @@ from pydantic import Field
 
 from forge.config.ai_directives import AIDirectives
 from forge.config.ai_profile import AIProfile
+from forge.json.parsing import extract_dict_from_json
 from forge.llm.prompting import ChatPrompt, LanguageModelClassification
 from forge.llm.providers.schema import (
     AssistantChatMessage,
@@ -43,11 +44,13 @@ from forge.models.json_schema import JSONSchema
 from forge.models.utils import ModelWithSummary
 
 from .base import (
+    FREE_FORMAT_INSTRUCTION,
     BaseMultiStepPromptStrategy,
     BasePromptStrategyConfiguration,
     Reflection,
     ReflexionMemory,
-    get_called_tools,
+    get_response_format,
+    read_reply,
 )
 
 
@@ -146,8 +149,7 @@ class ReflexionPromptConfiguration(BasePromptStrategyConfiguration):
         "Consider any relevant lessons from previous attempts shown below.\n"
         "Apply what you've learned to avoid repeating mistakes.\n\n"
         "{reflections_section}"
-        "Provide your thoughts in the required JSON format, including which "
-        "lessons you're applying, then invoke the appropriate command."
+        "Then invoke the appropriate command."
     )
 
     DEFAULT_REFLECT_INSTRUCTION: str = (
@@ -165,15 +167,13 @@ class ReflexionPromptConfiguration(BasePromptStrategyConfiguration):
 
     # Verbal reflection instruction (from Reflexion paper - free-form reflections)
     DEFAULT_VERBAL_REFLECT_INSTRUCTION: str = (
-        "Reflect on your last action in natural language.\n\n"
+        "This is what came of your last action.\n\n"
         "Action: {action_name}({action_args})\n"
         "Result: {result}\n"
         "Evaluator Feedback: {evaluator_feedback}\n\n"
-        "Write a brief reflection covering:\n"
-        "- What happened and whether the goal was achieved\n"
-        "- What went wrong (if anything)\n"
-        "- What specific changes to make in the next attempt\n\n"
-        "Be concise and actionable. Focus on lessons learned."
+        "Write down the lesson from this for the rest of the task, in one to three "
+        "sentences: what went wrong (if anything), and what to do differently.\n\n"
+        "Reply with only the lesson, and don't invoke any command yet."
     )
 
     DEFAULT_CHOOSE_ACTION_INSTRUCTION: str = (
@@ -223,9 +223,6 @@ class ReflexionPromptStrategy(BaseMultiStepPromptStrategy):
         self.last_result: Optional[str] = None
         self.last_evaluation: Optional[EvaluationResult] = None
         self.retry_count: int = 0
-        self._response_schema = JSONSchema.from_dict(
-            ReflexionActionProposal.model_json_schema()
-        )
         self._reflection_schema = JSONSchema.from_dict(
             ReflectionOutput.model_json_schema()
         )
@@ -381,14 +378,15 @@ class ReflexionPromptStrategy(BaseMultiStepPromptStrategy):
         for_reflection: bool = False,
     ) -> tuple[str, str]:
         """Build the system prompt."""
-        if for_reflection:
+        if for_reflection and self._get_reflection_format() == "verbal":
+            response_fmt_instruction, response_prefill = FREE_FORMAT_INSTRUCTION, ""
+        elif for_reflection:
             response_fmt_instruction = self._reflection_format_instruction()
             response_prefill = '{\n    "action_summary":'
         else:
-            (
-                response_fmt_instruction,
-                response_prefill,
-            ) = self._response_format_instruction()
+            response_fmt_instruction, response_prefill = get_response_format(
+                ReflexionActionProposal, self.config.asks_for_thoughts
+            )
 
         phase_desc = (
             "You are reflecting on your last action to extract lessons for improvement."
@@ -410,30 +408,6 @@ class ReflexionPromptStrategy(BaseMultiStepPromptStrategy):
 
         return (
             "\n\n".join(filter(None, system_prompt_parts)).strip("\n"),
-            response_prefill,
-        )
-
-    def _response_format_instruction(self) -> tuple[str, str]:
-        """Generate response format instruction for proposal phase."""
-        schema = self._response_schema.model_copy(deep=True)
-
-        assert schema.properties
-        if "use_tool" in schema.properties:
-            del schema.properties["use_tool"]
-
-        response_format = re.sub(
-            r"\n\s+",
-            "\n",
-            schema.to_typescript_object_interface("AssistantResponse"),
-        )
-        response_prefill = f'{{\n    "{list(schema.properties.keys())[0]}":'
-
-        return (
-            (
-                f"YOU MUST ALWAYS RESPOND WITH A JSON OBJECT OF THE FOLLOWING TYPE:\n"
-                f"{response_format}"
-                "\n\nYOU MUST ALSO INVOKE A TOOL!"
-            ),
             response_prefill,
         )
 
@@ -516,6 +490,8 @@ class ReflexionPromptStrategy(BaseMultiStepPromptStrategy):
 
     def _get_reflection_format(self) -> Literal["structured", "verbal"]:
         """Determine the reflection format to use."""
+        if not self.config.asks_for_thoughts:
+            return "verbal"
         if self.config.reflection_format == "auto":
             # Auto mode: use verbal if there was an evaluation, structured otherwise
             return "verbal" if self.last_evaluation is not None else "structured"
@@ -573,168 +549,83 @@ class ReflexionPromptStrategy(BaseMultiStepPromptStrategy):
                 *messages,
                 ChatMessage.user(verbal_instruction),
             ],
-            prefill_response="Reflection: ",
             functions=commands,
         )
 
     def parse_response_content(
         self,
         response: AssistantChatMessage,
-    ) -> ReflexionActionProposal:
-        """Parse the LLM response."""
-        self.logger.debug(
-            "LLM response content:"
-            + (
-                f"\n{response.content}"
-                if "\n" in response.content
-                else f" '{response.content}'"
-            )
-        )
+    ) -> Optional[ReflexionActionProposal]:
+        """Parse the LLM response. Replies with a lesson can come without an action."""
+        self.logger.debug(f"LLM response content:\n{response.content}")
 
-        assistant_reply_dict = self.read_reply(response, ReflexionThoughts)
-        self.logger.debug(
-            "Parsing object extracted from LLM response:\n"
-            f"{json.dumps(assistant_reply_dict, indent=4)}"
-        )
-
-        assistant_reply_dict.update(get_called_tools(response))
-
-        # If we're in reflection phase, process the reflection
+        lesson = ""
         if self.current_phase == ReflexionPhase.REFLECTING:
-            # Check if this is a verbal reflection
-            reflection_format = self._get_reflection_format()
-            if not response.content:
-                self.logger.debug("Reflexion: The reply has no reflection to store")
-            elif reflection_format == "verbal":
-                # Extract verbal reflection text from response
-                # It starts after "Reflection: " prefix
-                verbal_text = response.content
-                if verbal_text.startswith("Reflection:"):
-                    verbal_text = verbal_text[len("Reflection:") :].strip()
-                self._process_reflection(assistant_reply_dict, verbal_text=verbal_text)
+            if response.content.strip():
+                lesson = self._process_reflection(response.content.strip())
             else:
-                self._process_reflection(assistant_reply_dict)
-            # After reflection, move back to proposing
-            self.current_phase = ReflexionPhase.PROPOSING
+                self.logger.debug("Reflexion: The reply has no reflection to store")
+            if lesson or response.tool_calls:
+                # After reflection, move back to proposing
+                self.current_phase = ReflexionPhase.PROPOSING
+            if lesson and not response.tool_calls:
+                return None
 
         # Phase and reflection_context are stored in strategy state, not in the proposal
-
-        # Ensure thoughts has all required fields for ReflexionThoughts model
-        thoughts = assistant_reply_dict.get("thoughts", {})
-        if not isinstance(thoughts, dict):
-            thoughts = {}
-        # Set defaults for all required fields
-        if "observations" not in thoughts:
-            thoughts["observations"] = thoughts.get("text", "")
-        if "reasoning" not in thoughts:
-            thoughts["reasoning"] = ""
-        if "self_reflection" not in thoughts:
-            thoughts["self_reflection"] = thoughts.get("reasoning", "")
-        if "self_criticism" not in thoughts:
-            thoughts["self_criticism"] = thoughts.get("criticism", "")
-        if "plan" not in thoughts:
-            thoughts["plan"] = thoughts.get("plan", [])
-            if isinstance(thoughts["plan"], str):
-                thoughts["plan"] = [thoughts["plan"]] if thoughts["plan"] else []
-        if "lessons_applied" not in thoughts:
-            thoughts["lessons_applied"] = []
-        assistant_reply_dict["thoughts"] = thoughts
-
-        parsed_response = ReflexionActionProposal.model_validate(assistant_reply_dict)
+        fields = read_reply(response, ReflexionThoughts)
+        if lesson:
+            fields["thoughts"]["reasoning"] = lesson
+        parsed_response = ReflexionActionProposal.model_validate(fields)
         parsed_response.raw_message = response.model_copy()
 
         return parsed_response
 
-    def _process_reflection(
-        self, response_dict: dict[str, Any], verbal_text: Optional[str] = None
-    ) -> None:
-        """Process a reflection response and store in memory.
+    def _process_reflection(self, content: str) -> str:
+        """Process a reflection response and store it in memory.
 
-        Args:
-            response_dict: Parsed JSON response (for structured reflections)
-            verbal_text: Raw verbal reflection text (for verbal format)
+        Returns:
+            The lesson to show to the user
         """
-        reflection_format = self._get_reflection_format()
+        last_action = self.last_action or {"name": "unknown", "arguments": {}}
+        evaluation = self.last_evaluation
 
-        if reflection_format == "verbal" and verbal_text:
+        structured: Optional[dict[str, Any]] = None
+        if self._get_reflection_format() == "structured":
+            try:
+                structured = extract_dict_from_json(content)
+            except ValueError:
+                self.logger.debug("Reflexion: The reflection is not in JSON")
+
+        if structured is None:
             # Verbal reflection format (from Reflexion paper)
-            # Extract evaluation score if available
-            evaluation_score = (
-                self.last_evaluation.score if self.last_evaluation else None
-            )
-            success = self.last_evaluation.success if self.last_evaluation else True
+            lesson = content.removeprefix("Reflection:").strip()
+            success = evaluation.success if evaluation else True
+            should_retry = not success
+            details: dict[str, Any] = {
+                "result_summary": self.last_result or "",
+                "verbal_reflection": lesson,
+                "reflection_format": "verbal",
+            }
+        else:
+            lesson = structured.get("lesson_learned", "")
+            what_failed = str(structured.get("what_failed") or "")
+            success = what_failed.lower() in ("", "nothing", "none", "n/a")
+            should_retry = structured.get("should_retry", False)
+            details = {
+                "result_summary": structured.get("result_analysis")
+                or structured.get("action_summary", ""),
+                "what_went_wrong": "" if success else what_failed,
+                "what_to_do_differently": lesson,
+            }
 
-            reflection = Reflection(
-                action_name=(
-                    self.last_action.get("name", "unknown")
-                    if self.last_action
-                    else "unknown"
-                ),
-                action_arguments=(
-                    self.last_action.get("arguments", {}) if self.last_action else {}
-                ),
-                result_summary=self.last_result or "",
-                verbal_reflection=verbal_text,
-                reflection_format="verbal",
-                evaluation_score=evaluation_score,
-                success=success,
-                timestamp=datetime.now(),
-            )
-
-            self.memory.add_reflection(reflection)
-            self.logger.debug(
-                f"Stored verbal reflection: {reflection.to_prompt_text()}"
-            )
-
-            # Handle retry logic based on evaluation
-            if not success and self.retry_count < self.config.max_retry_attempts:
-                self.retry_count += 1
-                self.logger.info(
-                    f"Evaluation suggests retry (attempt {self.retry_count})"
-                )
-            else:
-                self.retry_count = 0
-            return
-
-        # Structured reflection format (original behavior)
-        action_summary = response_dict.get("action_summary", "")
-        result_analysis = response_dict.get("result_analysis", "")
-        what_failed = response_dict.get("what_failed", "")
-        lesson_learned = response_dict.get("lesson_learned", "")
-        # root_cause is extracted but not used in the current implementation
-        # It could be added to the Reflection model in the future
-        _ = response_dict.get("root_cause", "")
-        should_retry = response_dict.get("should_retry", False)
-
-        # Determine success
-        success = not what_failed or what_failed.lower() in (
-            "",
-            "nothing",
-            "none",
-            "n/a",
-        )
-
-        # Include evaluation score if available
-        evaluation_score = self.last_evaluation.score if self.last_evaluation else None
-
-        # Create and store reflection
         reflection = Reflection(
-            action_name=(
-                self.last_action.get("name", "unknown")
-                if self.last_action
-                else "unknown"
-            ),
-            action_arguments=(
-                self.last_action.get("arguments", {}) if self.last_action else {}
-            ),
-            result_summary=result_analysis or action_summary,
-            what_went_wrong=what_failed if not success else "",
-            what_to_do_differently=lesson_learned,
+            action_name=last_action["name"],
+            action_arguments=last_action["arguments"],
             success=success,
-            evaluation_score=evaluation_score,
+            evaluation_score=evaluation.score if evaluation else None,
             timestamp=datetime.now(),
+            **details,
         )
-
         self.memory.add_reflection(reflection)
         self.logger.debug(f"Stored reflection: {reflection.to_prompt_text()}")
 
@@ -744,6 +635,8 @@ class ReflexionPromptStrategy(BaseMultiStepPromptStrategy):
             self.logger.info(f"Reflection suggests retry (attempt {self.retry_count})")
         else:
             self.retry_count = 0
+
+        return lesson
 
     def record_action(self, action_name: str, action_arguments: dict[str, Any]) -> None:
         """Record the action being taken for later reflection."""
@@ -776,13 +669,16 @@ class ReflexionPromptStrategy(BaseMultiStepPromptStrategy):
             self.last_evaluation = EvaluationResult(
                 success=success,
                 score=0.9 if success else 0.1,
-                feedback="Explicit success/failure provided",
+                feedback="It succeeded" if success else "It failed",
             )
 
-        if self.config.always_reflect or not success:
-            if success and not self.config.reflect_on_success:
-                # Skip reflection for successful actions if configured
-                return
+        reflect_on_success = (
+            self.config.always_reflect
+            and self.config.reflect_on_success
+            # A verbal reflection takes a reply of its own, so save it for failures
+            and self._get_reflection_format() == "structured"
+        )
+        if not success or reflect_on_success:
             self.current_phase = ReflexionPhase.REFLECTING
 
     def record_execution(self, proposal: ActionProposal, result: ActionResult) -> None:

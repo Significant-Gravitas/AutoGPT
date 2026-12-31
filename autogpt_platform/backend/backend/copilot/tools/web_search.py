@@ -36,6 +36,7 @@ from openai.types.chat import ChatCompletion
 from backend.copilot.config import ChatConfig
 from backend.copilot.credit_billing import tool_spend_refusal
 from backend.copilot.model import ChatSession
+from backend.copilot.session_permissions import is_unwatched_run
 from backend.copilot.token_tracking import persist_and_record_usage
 
 from .base import BaseTool
@@ -147,6 +148,8 @@ class WebSearchTool(BaseTool):
     ) -> ToolResponseBase:
         query = (query or "").strip()
         session_id = session.session_id if session else None
+        # Research reads many pages by itself, and costs about a hundred times as much.
+        deep = deep and not (session and is_unwatched_run(session))
         if not query:
             return ErrorResponse(
                 message="Please provide a non-empty search query.",

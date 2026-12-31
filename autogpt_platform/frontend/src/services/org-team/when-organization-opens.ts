@@ -1,6 +1,7 @@
 import { isWorkspaceOpen, useOrgTeamStore } from "./store";
 
 const OPEN_MAX_WAIT_MS = 10_000;
+const TEAMS_MAX_WAIT_MS = 10_000;
 
 /**
  * Whether the active organization, `orgID`, opens: false as soon as another
@@ -19,6 +20,27 @@ export function whenOrganizationOpens(orgID: string) {
       else if (isWorkspaceOpen(state)) settle(true);
     }
     const timer = setTimeout(() => settle(false), OPEN_MAX_WAIT_MS);
+    const unsubscribe = useOrgTeamStore.subscribe(check);
+    check();
+  });
+}
+
+/**
+ * Settles once the active organization's teams, `orgID`'s, have loaded or
+ * failed to, another takes its place, or TEAMS_MAX_WAIT_MS has passed.
+ */
+export function whenTeamsLoad(orgID: string) {
+  return new Promise<void>((resolve) => {
+    function settle() {
+      clearTimeout(timer);
+      unsubscribe();
+      resolve();
+    }
+    function check() {
+      const { activeOrgID, isLoaded } = useOrgTeamStore.getState();
+      if (activeOrgID !== orgID || isLoaded) settle();
+    }
+    const timer = setTimeout(settle, TEAMS_MAX_WAIT_MS);
     const unsubscribe = useOrgTeamStore.subscribe(check);
     check();
   });

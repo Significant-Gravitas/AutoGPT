@@ -221,7 +221,7 @@ describe("migration notice with production first-visit tutorials", () => {
     });
     expect(screen.queryAllByRole("dialog", { hidden: true })).toHaveLength(0);
     expect(context.postedStep).not.toHaveBeenCalled();
-    context.pathname = "/team";
+    context.pathname = "/experts";
     refresh();
     await screen.findByRole("dialog", { name: "Your agents have moved" });
     expectOnlyDialog("Your agents have moved");

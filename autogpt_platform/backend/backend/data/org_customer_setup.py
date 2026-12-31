@@ -39,7 +39,13 @@ from prisma.models import AccountDeletionRequest, AuditLog, OrgCustomerSetup
 from pydantic import BaseModel, Field, model_validator
 
 from backend.copilot.rate_limit import SubscriptionTier
-from backend.data.customer_setup_owner import IS_SETUP_OF_ACCOUNT
+from backend.data.company_profile import CompanyText, fill_company_text
+from backend.data.customer_setup_owner import (
+    APPLY,
+    IS_SETUP_OF_ACCOUNT,
+    SETUP_ACTIONS,
+    SETUP_APPLIED,
+)
 from backend.data.db import query_raw_with_schema
 from backend.data.org_access import add_grant
 from backend.data.org_plan import end_has_passed
@@ -89,6 +95,13 @@ class CustomerSetupTerms(OrgPlanTerms):
             "name: their only one without a plan, or the one they create."
         ),
     )
+    about: CompanyText = Field(
+        default=None,
+        description=(
+            "What the company does, for its description. The customer reads it "
+            "and can change it. One that already says something keeps that."
+        ),
+    )
 
     @model_validator(mode="after")
     def _whole(self) -> "CustomerSetupTerms":
@@ -100,6 +113,7 @@ class CustomerSetupTerms(OrgPlanTerms):
         else:
             self.credit_reference = None
         self.organization_name = (self.organization_name or "").strip() or None
+        self.about = self.about or None
         if (self.credits is None) != (self.credit_reference is None):
             raise ValueError("Give credits and their payment reference together")
         if self.organization_id is not None and self.organization_name is not None:
@@ -116,6 +130,7 @@ class CustomerSetupTerms(OrgPlanTerms):
             "creditReference": self.credit_reference,
             "organizationName": self.organization_name,
             "organizationId": self.organization_id,
+            "about": self.about,
         }
 
 
@@ -170,7 +185,7 @@ async def give_access(
 ) -> None:
     """Turn organizations on for *user_id* through *setup*, now theirs, and
     remember whether that is what turned them on."""
-    gave_access = await add_grant(tx, user_id, admin_id, ACCESS_NOTE)
+    gave_access = await add_grant(tx, user_id, admin_id, ACCESS_NOTE, from_setup=True)
     await OrgCustomerSetup.prisma(tx).update(
         where={"id": setup.id},
         data={"claimedByUserId": user_id, "gaveAccess": gave_access},
@@ -178,10 +193,17 @@ async def give_access(
 
 
 async def apply_setup(
-    tx: Prisma, setup: OrgCustomerSetup, org_id: str, user_id: str, *, created: bool
+    tx: Prisma,
+    setup: OrgCustomerSetup,
+    org_id: str,
+    user_id: str,
+    *,
+    created: bool,
+    with_about: bool = True,
 ) -> AppliedSetup:
     """Put all of *setup*, held by :func:`lock_setup`, on *org_id*, and remove
-    it, so it is never applied again. Its audit entry tells the admin how it
+    it, so it is never applied again. Without *with_about*, all but its text
+    about the company. Its audit entry tells the admin how it
     went (:func:`applied_setup`)."""
     admin_id = setup.setByUserId
     await write_org_plan(
@@ -201,10 +223,12 @@ async def apply_setup(
             tx, org_id, admin_id, setup.credits, setup.creditReference, note=None
         )
         credits_skipped = not granted.granted
+    if with_about:
+        await fill_company_text(tx, org_id, setup.about, admin_id)
     await enable_for_owner(tx, org_id, user_id, admin_id, ACCESS_NOTE)
     await OrgCustomerSetup.prisma(tx).delete(where={"id": setup.id})
     how = {"created": created, "credits_skipped": credits_skipped}
-    await audit(tx, admin_id, setup.id, "apply", {"user_id": user_id, **how}, org_id)
+    await audit(tx, admin_id, setup.id, APPLY, {"user_id": user_id, **how}, org_id)
     logger.info(f"Customer setup {setup.id} applied to org {org_id}")
     return AppliedSetup(org_id=org_id, **how)
 
@@ -216,7 +240,7 @@ async def applied_setup(setup_id: str) -> AppliedSetup | None:
         where={
             "entityType": AUDIT_ENTITY,
             "entityId": setup_id,
-            "action": "org_customer_setup.apply",
+            "action": SETUP_APPLIED,
         }
     )
     if entry is None or entry.organizationId is None:
@@ -273,7 +297,7 @@ async def audit(
         "actorUserId": admin_user_id,
         "entityType": AUDIT_ENTITY,
         "entityId": setup_id,
-        "action": f"org_customer_setup.{action}",
+        "action": f"{SETUP_ACTIONS}.{action}",
     }
     if org_id is not None:
         data["organizationId"] = org_id

@@ -35,6 +35,8 @@ const TEXT_KEYS = new Set([
   "org_name",
   "named",
   "team_plan_organization_name",
+  "team_plan_about",
+  "about",
 ]);
 
 /**

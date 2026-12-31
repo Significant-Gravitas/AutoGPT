@@ -47,7 +47,8 @@ class AppConfig(BaseConfig):
     # Application Settings #
     ########################
     workspace: Path = Path.cwd()
-    app_data_dir: Path = workspace / ".autogpt"
+    state_dir: Optional[Path] = None
+    """Has a folder for each agent with its state, if that is not in the workspace"""
     skip_news: bool = False
     skip_reprompt: bool = False
     authorise_key: str = UserConfigurable(default="y", from_env="AUTHORISE_COMMAND_KEY")
@@ -139,7 +140,6 @@ class ConfigBuilder(Configurable[AppConfig]):
 
         config = cls.build_agent_configuration()
         config.workspace = workspace
-        config.app_data_dir = workspace / ".autogpt"
 
         smart_llm, fast_llm = _get_default_models()
         if not os.getenv("SMART_LLM"):

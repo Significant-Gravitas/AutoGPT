@@ -236,7 +236,7 @@ test.describe("experts journey", () => {
     });
     const drawerCard = onboardingCard(drawer);
     await test.step("on Team, Chat opens its chat at the waiting card, and a new chat finds it again", async () => {
-      await page.goto("/team");
+      await page.goto("/experts");
       await teamCard(page, expert.name)
         .getByRole("button", { name: "Chat", exact: true })
         .click();
@@ -318,7 +318,7 @@ test.describe("experts journey", () => {
 
     try {
       await test.step("the expert's page schedules a workflow only once its input is given", async () => {
-        await page.goto(`/team/${expert.id}?tab=schedules`);
+        await page.goto(`/experts/${expert.id}?tab=schedules`);
         await page
           .getByRole("button", { name: "Create schedule" })
           .first()
@@ -389,7 +389,7 @@ test.describe("experts journey", () => {
       });
 
       await test.step("letting it go archives it and pauses what was still running", async () => {
-        await page.goto("/team");
+        await page.goto("/experts");
         await teamCard(page, expert.name)
           .getByTestId("expert-card-actions")
           .click();

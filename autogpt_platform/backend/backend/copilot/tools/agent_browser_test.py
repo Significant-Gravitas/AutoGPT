@@ -15,12 +15,15 @@ from urllib.parse import urlparse
 import pytest
 
 from backend.copilot.executor.processor import _CANCEL_GRACE_SECONDS
+from backend.copilot.gate.seen_page import SeenPage
 from backend.copilot.model import ChatSession
 from backend.data.workspace import WorkspaceFile
+from backend.util.request import BlockedHostError, UnresolvableHostError
 from backend.util.request_test_helpers import trust_endpoints
 from backend.util.workspace import WorkspaceManager
 
 from .agent_browser import (
+    _MAX_SNAPSHOT_CHARS,
     BrowserActTool,
     BrowserNavigateTool,
     BrowserScreenshotTool,
@@ -28,9 +31,12 @@ from .agent_browser import (
     _ensure_session,
     _fire_and_forget_save,
     _has_local_session,
+    _labels,
     _restore_browser_state,
     _run,
     _save_browser_state,
+    _Snapshot,
+    _snapshot,
     close_browser_daemon,
     close_browser_session,
 )
@@ -70,6 +76,15 @@ def _reset_and_mock_state(monkeypatch):
     monkeypatch.setattr(
         "backend.copilot.tools.agent_browser._fire_and_forget_save", MagicMock()
     )
+    # ``browser_page_test`` has the tests of the page that is kept.
+    monkeypatch.setattr(
+        "backend.copilot.gate.seen_page.keep",
+        AsyncMock(side_effect=lambda _, url, *__, **___: SeenPage(url=url)),
+    )
+    monkeypatch.setattr(
+        "backend.copilot.gate.seen_page.last", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr("backend.copilot.gate.seen_page.forget", AsyncMock())
     yield
     _mod._alive_sessions.clear()
     _mod._session_locks.clear()
@@ -126,15 +141,13 @@ class TestSsrfViaValidateUrl:
     async def test_blocked_ip_returns_blocked_url_error(self):
         """validate_url_host raises ValueError → tool returns blocked_url ErrorResponse."""
         with patch(_VALIDATE_URL, new_callable=AsyncMock) as mock_validate:
-            mock_validate.side_effect = ValueError(
-                "Access to blocked IP 10.0.0.1 is not allowed."
-            )
+            mock_validate.side_effect = BlockedHostError("Not allowed.")
             result = await self.tool._execute(
                 user_id="user1", session=self.session, url="http://internal.corp"
             )
         assert isinstance(result, ErrorResponse)
         assert result.error == "blocked_url"
-        assert "10.0.0.1" in result.message
+        assert result.message == "Not allowed."
 
     @pytest.mark.asyncio
     async def test_invalid_scheme_returns_blocked_url_error(self):
@@ -149,9 +162,7 @@ class TestSsrfViaValidateUrl:
     @pytest.mark.asyncio
     async def test_unresolvable_host_returns_blocked_url_error(self):
         with patch(_VALIDATE_URL, new_callable=AsyncMock) as mock_validate:
-            mock_validate.side_effect = ValueError(
-                "Unable to resolve IP address for hostname bad.invalid"
-            )
+            mock_validate.side_effect = UnresolvableHostError()
             result = await self.tool._execute(
                 user_id="user1", session=self.session, url="https://bad.invalid"
             )
@@ -198,7 +209,7 @@ class TestSsrfViaValidateUrl:
             )
         assert isinstance(result, ErrorResponse)
         assert result.error == "blocked_url"
-        assert "private IP address 127.0.0.1" in result.message
+        assert "127.0.0.1 could not be found, or is on a private" in result.message
         mock_run.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -215,7 +226,7 @@ class TestSsrfViaValidateUrl:
                 with patch(
                     "backend.copilot.tools.agent_browser._snapshot",
                     new_callable=AsyncMock,
-                    return_value="",
+                    return_value=_Snapshot(text=""),
                 ):
                     await self.tool._execute(
                         user_id="user1",
@@ -364,7 +375,7 @@ class TestBrowserNavigateExecute:
                 with patch(
                     "backend.copilot.tools.agent_browser._snapshot",
                     new_callable=AsyncMock,
-                    return_value="[snapshot]",
+                    return_value=_Snapshot(text="[snapshot]"),
                 ):
                     result = await self.tool._execute(
                         user_id="user1",
@@ -399,7 +410,7 @@ class TestBrowserNavigateExecute:
                 with patch(
                     "backend.copilot.tools.agent_browser._snapshot",
                     new_callable=AsyncMock,
-                    return_value="",
+                    return_value=_Snapshot(text=""),
                 ):
                     await self.tool._execute(
                         user_id="user1",
@@ -526,7 +537,7 @@ class TestBrowserActExecute:
             with patch(
                 "backend.copilot.tools.agent_browser._snapshot",
                 new_callable=AsyncMock,
-                return_value="[updated-snapshot]",
+                return_value=_Snapshot(text="[updated-snapshot]"),
             ):
                 result = await self.tool._execute(
                     user_id="user1", session=self.session, **kwargs
@@ -874,8 +885,9 @@ def chat_workspace(monkeypatch) -> dict[str, WorkspaceFile]:
     files: dict[str, WorkspaceFile] = {}
 
     def capture(session_name: str, *args: str, **kwargs) -> tuple:
-        with open(args[-1], "wb") as f:
-            f.write(b"\x89PNG\r\n\x1a\n" + b"\x00" * 100)
+        if args[0] == "screenshot":
+            with open(args[-1], "wb") as f:
+                f.write(b"\x89PNG\r\n\x1a\n" + b"\x00" * 100)
         return _run_result(rc=0)
 
     async def create_workspace_file(*, file_id: str, **row) -> WorkspaceFile:
@@ -974,45 +986,66 @@ class TestAuthCheck:
 
 
 class TestSnapshot:
-    @pytest.mark.asyncio
-    async def test_snapshot_truncation(self):
-        from .agent_browser import _MAX_SNAPSHOT_CHARS, _snapshot
-
-        big_text = "x" * (_MAX_SNAPSHOT_CHARS + 1000)
+    async def _shown(self, **output):
         with patch(
             "backend.copilot.tools.agent_browser._run",
             new_callable=AsyncMock,
-            return_value=_run_result(rc=0, stdout=big_text),
+            return_value=_run_result(**output),
         ):
-            result = await _snapshot("test-session")
-        assert len(result) <= _MAX_SNAPSHOT_CHARS
-        assert "truncated" in result.lower()
+            return await _snapshot("test-session")
 
     @pytest.mark.asyncio
-    async def test_snapshot_failure(self):
-        from .agent_browser import _snapshot
+    async def test_a_short_page_is_shown_whole_with_what_has_a_ref(self):
+        refs = {"e1": {"role": "button", "name": "Submit"}}
+        shown = {"snapshot": '- button "Submit" [ref=e1]\n', "refs": refs}
 
-        with patch(
-            "backend.copilot.tools.agent_browser._run",
-            new_callable=AsyncMock,
-            return_value=_run_result(rc=1, stderr="daemon died"),
-        ):
-            result = await _snapshot("test-session")
-        assert "snapshot failed" in result
+        page = await self._shown(rc=0, stdout=json.dumps({"data": shown}))
+
+        assert page.text == '- button "Submit" [ref=e1]'
+        assert page.refs == refs
 
     @pytest.mark.asyncio
-    async def test_snapshot_short_content_not_truncated(self):
-        from .agent_browser import _snapshot
+    async def test_a_long_page_is_cut_and_keeps_all_of_its_refs(self):
+        refs = {f"e{n}": {"role": "link", "name": "More"} for n in range(400)}
+        shown = {"snapshot": "x" * (_MAX_SNAPSHOT_CHARS + 1000), "refs": refs}
 
-        short = "button @e1 Submit"
-        with patch(
-            "backend.copilot.tools.agent_browser._run",
-            new_callable=AsyncMock,
-            return_value=_run_result(rc=0, stdout=short),
-        ):
-            result = await _snapshot("test-session")
-        assert result == short
-        assert "truncated" not in result
+        page = await self._shown(rc=0, stdout=json.dumps({"data": shown}))
+
+        assert len(page.text) <= _MAX_SNAPSHOT_CHARS
+        assert "truncated" in page.text.lower()
+        assert len(page.refs) == 400
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "output",
+        [
+            {"rc": 1, "stderr": "daemon died"},
+            {"rc": 1, "stdout": '{"error": "daemon died", "success": false}'},
+            {"rc": 0, "stdout": "no json"},
+            {"rc": 0, "stdout": '{"data": null}'},
+            {"rc": 0, "stdout": '{"data": {"snapshot": "- link"}}'},
+        ],
+    )
+    async def test_a_page_that_cannot_be_read_names_nothing(self, output):
+        page = await self._shown(**output)
+
+        assert page.text.startswith("[snapshot failed")
+        assert page.refs == {}
+        assert output["rc"] == 0 or "daemon died" in page.text
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "no json",
+        '{"data": null, "error": "no page", "success": false}',
+        '{"data": {"path": "/tmp/shot.png"}}',
+        '{"data": {"annotations": null}}',
+        '{"data": {"annotations": ["Submit"]}}',
+    ],
+)
+def test_a_screenshot_whose_labels_cannot_be_read_names_nothing(stdout):
+    assert _labels(stdout) == {}
 
 
 # ---------------------------------------------------------------------------
@@ -1540,6 +1573,11 @@ class TestRestoreBrowserState:
 
 
 class TestEnsureSession:
+    @pytest.fixture
+    def forget(self):
+        with patch("backend.copilot.gate.seen_page.forget", AsyncMock()) as forget:
+            yield forget
+
     @pytest.mark.asyncio
     async def test_skips_probe_when_cached(self):
         from . import agent_browser as _mod
@@ -1556,7 +1594,7 @@ class TestEnsureSession:
         mock_run.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_adds_to_cache_when_daemon_alive(self):
+    async def test_adds_to_cache_when_daemon_alive(self, forget):
         from . import agent_browser as _mod
 
         session = make_session("alive-sess")
@@ -1568,9 +1606,10 @@ class TestEnsureSession:
             await _ensure_session("alive-sess", "user1", session)
 
         assert "alive-sess" in _mod._alive_sessions
+        assert forget.await_count == 0
 
     @pytest.mark.asyncio
-    async def test_restores_and_caches_when_daemon_dead(self):
+    async def test_restores_and_caches_when_daemon_dead(self, forget):
         from . import agent_browser as _mod
 
         session = make_session("dead-sess")
@@ -1588,6 +1627,8 @@ class TestEnsureSession:
 
         mock_restore.assert_called_once_with("dead-sess", "user1", session)
         assert "dead-sess" in _mod._alive_sessions
+        # Nothing that was done on the page is left on it.
+        forget.assert_awaited_once_with("chat:dead-sess")
 
     @pytest.mark.asyncio
     async def test_no_cache_when_restore_fails(self):
@@ -1989,7 +2030,7 @@ class TestStatePersistenceIntegration:
                 with patch(
                     "backend.copilot.tools.agent_browser._snapshot",
                     new_callable=AsyncMock,
-                    return_value="",
+                    return_value=_Snapshot(text=""),
                 ):
                     result = await tool._execute(
                         user_id="user1",
@@ -2053,7 +2094,7 @@ class TestStatePersistenceIntegration:
                 with patch(
                     "backend.copilot.tools.agent_browser._snapshot",
                     new_callable=AsyncMock,
-                    return_value="",
+                    return_value=_Snapshot(text=""),
                 ):
                     result = await tool._execute(
                         user_id=None,
@@ -2085,7 +2126,7 @@ class TestStatePersistenceIntegration:
             with patch(
                 "backend.copilot.tools.agent_browser._snapshot",
                 new_callable=AsyncMock,
-                return_value="",
+                return_value=_Snapshot(text=""),
             ):
                 result = await tool._execute(
                     user_id="user1",

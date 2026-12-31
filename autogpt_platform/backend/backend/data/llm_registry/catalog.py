@@ -57,6 +57,7 @@ def _build_catalog() -> CatalogPayload:
             CatalogProvider(name="open_router", display_name="OpenRouter"),
             CatalogProvider(name="openai", display_name="OpenAI"),
             CatalogProvider(name="v0", display_name="v0 by Vercel"),
+            CatalogProvider(name="xai", display_name="xAI"),
         ],
         creators=[
             CatalogCreator(name="amazon", display_name="Amazon"),
@@ -1904,6 +1905,29 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             CatalogModel(
+                slug="moonshotai/kimi-k3.2-flash",
+                display_name="Kimi K3.2 Flash",
+                provider="open_router",
+                creator="moonshot-ai",
+                context_window=1048576,
+                supports_image_input=True,
+                max_output_tokens=943718,
+                price_tier=1,
+                supports_tools=True,
+                supports_reasoning=True,
+                # Moonshot AI's own OpenRouter route: $0.30/$1.20 per Mtok,
+                # cache read $0.006/1M -- live listing 2026-12-25.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=45.0,
+                    output_credits_per_1m=180.0,
+                    cache_read_credits_per_1m=0.9,
+                    provider_input_usd_per_1m=0.30,
+                    provider_output_usd_per_1m=1.20,
+                    provider_cache_read_usd_per_1m=0.006,
+                ),
+            ),
+            CatalogModel(
                 slug="nousresearch/hermes-3-llama-3.1-405b",
                 display_name="Hermes 3 Llama 3.1 405B",
                 provider="open_router",
@@ -2223,6 +2247,36 @@ def _build_catalog() -> CatalogPayload:
                     output_credits_per_1m=900.0,
                     cache_read_credits_per_1m=60.0,
                 ),
+            ),
+            # Direct xAI models run only on the user's own key, so they cost no
+            # platform credits. xAI charges double from 200k prompt tokens, so
+            # prompts stop at 180k in case its tokenizer counts more than our
+            # estimate.
+            CatalogModel(
+                slug="grok-4.7",
+                display_name="Grok 4.7 (xAI key)",
+                provider="xai",
+                creator="xai",
+                context_window=500000,
+                max_input_tokens=180000,
+                price_tier=3,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                cost=CatalogModelCost(run_credits=0),
+            ),
+            CatalogModel(
+                slug="grok-4.3",
+                display_name="Grok 4.3 (xAI key)",
+                provider="xai",
+                creator="xai",
+                context_window=1000000,
+                max_input_tokens=180000,
+                price_tier=2,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                cost=CatalogModelCost(run_credits=0),
             ),
             CatalogModel(
                 slug="x-ai/grok-4.20-multi-agent",

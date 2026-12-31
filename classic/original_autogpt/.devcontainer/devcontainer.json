@@ -26,7 +26,7 @@
     "vscode": {
       // Set *default* container specific settings.json values on container create.
       "settings": {
-        "python.defaultInterpreterPath": "/usr/local/bin/python",
+        "python.defaultInterpreterPath": "/home/vscode/venv/bin/python",
         "python.testing.pytestEnabled": true,
         "python.testing.unittestEnabled": false
       },
@@ -46,11 +46,11 @@
   // "forwardPorts": [],
 
   // Use 'postCreateCommand' to run commands after the container is created.
-  // "postCreateCommand": "poetry install",
+  // "postCreateCommand": "uv sync",
 
   // Set `remoteUser` to `root` to connect as root instead. More info: https://aka.ms/vscode-remote/containers/non-root.
   "remoteUser": "vscode",
 
   // Add the freshly containerized repo to the list of safe repositories
-  "postCreateCommand": "git config --global --add safe.directory /workspace/AutoGPT && poetry install"
+  "postCreateCommand": "git config --global --add safe.directory /workspace/AutoGPT && uv sync"
 }

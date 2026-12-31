@@ -90,6 +90,9 @@ class CapabilityEntry(BaseModel):
     answers_to: tuple[frozenset[str], ...] = ()
     # An expert already on the user's team, as opposed to a roster template.
     hired: bool = False
+    # An MCP server that reaches many tools its own list does not name, listed
+    # apart from the direct matches (see ``gateways.select_gateways``).
+    gateway: bool = False
 
     def listing(self) -> dict[str, object]:
         """Compact form for a search result (about 40-60 tokens)."""

@@ -284,7 +284,7 @@ from backend.util.background import spawn_background_task
 from backend.util.exceptions import InsufficientBalanceError, NotFoundError
 from backend.util.sandbox_limits import SandboxLimitError
 from backend.util.settings import Settings
-from backend.util.text_limits import MAX_TITLE_LENGTH, IDText
+from backend.util.text_limits import MAX_TITLE_LENGTH, UNSAVEABLE_CHARACTER, IDText
 
 settings = Settings()
 
@@ -733,6 +733,11 @@ class UpdateSessionTitleRequest(BaseModel):
     @field_validator("title")
     @classmethod
     def title_must_not_be_blank(cls, v: str) -> str:
+        # Postgres text columns cannot store NUL; letting it through makes
+        # the UPDATE fail and the route misreport the owner's own session
+        # as not found (404) instead of rejecting the invalid title (422).
+        if "\x00" in v:
+            raise ValueError(f"Title {UNSAVEABLE_CHARACTER}")
         stripped = v.strip()
         if not stripped:
             raise ValueError("Title must not be blank")
@@ -1580,7 +1585,9 @@ async def create_session(
         id=session.session_id,
         created_at=session.started_at.isoformat(),
         user_id=session.user_id,
-        metadata=PublicChatSessionMetadata.from_internal(session.metadata),
+        metadata=PublicChatSessionMetadata.from_internal(
+            session.metadata, for_creator=True
+        ),
         expert_id=session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
@@ -2395,7 +2402,9 @@ async def get_session(
         oldest_sequence=page.oldest_sequence,
         total_prompt_tokens=total_prompt,
         total_completion_tokens=total_completion,
-        metadata=PublicChatSessionMetadata.from_internal(page.session.metadata),
+        metadata=PublicChatSessionMetadata.from_internal(
+            page.session.metadata, for_creator=page.session.user_id == user_id
+        ),
         expert_id=page.session.expert_id,
         organization_id=page.session.organization_id,
         team_id=page.session.team_id,

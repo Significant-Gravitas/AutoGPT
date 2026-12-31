@@ -158,6 +158,7 @@ def mock_sessions(monkeypatch, deleted_sessions):
         # Without this the MagicMock answers any origin assertion truthily, so
         # a test for origin propagation would pass with the kwarg dropped.
         sess.metadata.origin = kwargs.get("origin")
+        sess.metadata.for_workflow = kwargs.get("for_workflow")
         sess.metadata.handed_off_from_expert_id = kwargs.get(
             "handed_off_from_expert_id"
         )
@@ -488,6 +489,21 @@ class TestTransfer:
             prompt="own the weekly summary",
         )
         assert mock_sessions[0].metadata.origin == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("for_workflow", [True, False])
+    async def test_a_workflows_chat_opens_a_thread_of_that_kind(
+        self, for_workflow, roster, mock_turn, mock_sessions
+    ):
+        parent = _session(expert_id="expert-a")
+        parent.metadata.for_workflow = for_workflow
+        await HandoffToExpertTool()._execute(
+            user_id="alice",
+            session=parent,
+            expert_id="expert-b",
+            prompt="own the weekly summary",
+        )
+        assert mock_sessions[0].metadata.for_workflow is for_workflow
 
     @pytest.mark.asyncio
     async def test_the_result_carries_the_tree_state(
@@ -854,7 +870,14 @@ class TestExpertToolGate:
     experts_enabled=False for user_id=None)."""
 
     def test_flag_off_disables_every_team_group(self) -> None:
-        expected = ["experts", "expert_admin", "delegation", "expert_resources"]
+        expected = [
+            "experts",
+            "expert_admin",
+            "delegation",
+            "expert_resources",
+            "routines",
+            "routine_run",
+        ]
         assert (
             expert_tool_disabled_groups(experts_enabled=False, expert_id=None)
             == expected
@@ -866,13 +889,14 @@ class TestExpertToolGate:
 
     def test_plain_session_loses_expert_session_tools(self) -> None:
         assert expert_tool_disabled_groups(experts_enabled=True, expert_id=None) == [
-            "experts"
+            "experts",
+            "routine_run",
         ]
 
     def test_expert_session_loses_staffing_tools(self) -> None:
         assert expert_tool_disabled_groups(
             experts_enabled=True, expert_id="expert-a"
-        ) == ["expert_admin"]
+        ) == ["expert_admin", "routine_run"]
 
 
 class TestExecuteToolEnforcesDisabledGroups:
