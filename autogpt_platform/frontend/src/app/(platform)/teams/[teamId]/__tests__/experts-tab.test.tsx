@@ -169,6 +169,13 @@ describe("A team's Experts tab", () => {
         screen.getByRole("button", { name: "Hire expert" }),
       ).toHaveProperty("disabled", true),
     );
+    // Connecting is off too, with its own sentence and no link.
+    expect(
+      await screen.findByRole("button", { name: "Connect for Design" }),
+    ).toHaveProperty("disabled", true);
+    expect(
+      screen.getByText(/so nothing new can be connected until it's renewed\./),
+    ).toBeDefined();
     // One line, by the button that is off.
     expect(
       await screen.findByText(/^Acme's plan ended on .+\. It's read-only/),
