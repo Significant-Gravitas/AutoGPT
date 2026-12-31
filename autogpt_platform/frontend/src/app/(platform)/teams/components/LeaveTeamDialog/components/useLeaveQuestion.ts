@@ -33,7 +33,7 @@ interface Args {
 
 export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
   const refreshTeams = useRefreshTeams(orgID);
-  const { userID, owner } = useTeamRights(orgID);
+  const { userID, owner, isLoading: isOwnerLoading } = useTeamRights(orgID);
   const place = { orgID, teamID: team.id };
   const chats = useTeamChats(place);
   const files = useTeamFileCount(place);
@@ -123,6 +123,7 @@ export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
       chats.isLoading ||
       files.isLoading ||
       own.isLoading ||
+      isOwnerLoading ||
       !hasExpertsLoaded,
     heir: owner && owner.user_id !== userID ? firstName(owner) : null,
     isLeaving,

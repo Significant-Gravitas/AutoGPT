@@ -48,9 +48,11 @@ export function findMaker(members: TeamMemberResponse[]) {
   return first?.user_id ?? null;
 }
 
-/** Whether a team was made just now, by a clock that ticks once a minute. */
+/** Whether a team was made just now. `now` is up to a minute behind; further
+ *  behind than that, the computer's clock is wrong and can't tell. */
 export function isJustMade(createdAt: Date, now: number) {
-  return now - new Date(createdAt).getTime() < 2 * MINUTE;
+  const age = now - new Date(createdAt).getTime();
+  return age > -MINUTE && age < 2 * MINUTE;
 }
 
 /** The grey line under a member's name. */
@@ -63,10 +65,17 @@ export function describeMember({
   isMaker,
   now,
 }: MemberLine) {
+  const owner = ownerOf && !isYou ? `owner of ${ownerOf}` : null;
   if (isNewTeam) {
     const line = isMaker ? "made it just now" : "added just now";
-    if (member.is_admin) return `Team admin · ${line}`;
-    return line[0].toUpperCase() + line.slice(1);
+    return [
+      member.is_admin
+        ? `Team admin · ${line}`
+        : line[0].toUpperCase() + line.slice(1),
+      owner,
+    ]
+      .filter(Boolean)
+      .join(" · ");
   }
   const day = formatDay(member.joined_at, now);
   if (isYou) {
@@ -74,7 +83,7 @@ export function describeMember({
   }
   return [
     member.is_admin ? `Team admin · since ${day}` : `Since ${day}`,
-    ownerOf ? `owner of ${ownerOf}` : null,
+    owner,
   ]
     .filter(Boolean)
     .join(" · ");

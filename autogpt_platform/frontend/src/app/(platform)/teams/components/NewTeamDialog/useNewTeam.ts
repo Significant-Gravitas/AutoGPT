@@ -52,10 +52,12 @@ export function useNewTeam({ orgID, onClose }: Args) {
       query: { select: okData },
     },
   );
-  const everyone = useGetV2ListOrganizationMembers(orgID, {
+  // Read already: that is how the page knows the person may make a team. A
+  // later read that fails leaves them here.
+  const { data: everyone } = useGetV2ListOrganizationMembers(orgID, {
     query: { select: okData },
   });
-  const people = (everyone.data ?? []).filter(
+  const people = (everyone ?? []).filter(
     (person) => person.user_id !== user?.id,
   );
   // Somebody ticked may have left the organization since.
@@ -107,7 +109,7 @@ export function useNewTeam({ orgID, onClose }: Args) {
     }
     const picked = people.filter((person) => ticked.includes(person.user_id));
     const left = await addPeople({ orgID, teamID: team.id, people: picked });
-    setNotAdded(team.id, left);
+    setNotAdded(team.id, { people: left, total: picked.length + 1 });
     if (!left.length) {
       toast({
         title: `${team.name} is ready`,
@@ -115,7 +117,7 @@ export function useNewTeam({ orgID, onClose }: Args) {
         variant: "success",
       });
     }
-    await refreshTeams(team.id);
+    await refreshTeams(team.id, { untilListed: true });
     onClose();
     router.push(`${getTeamHref(team.id)}?tab=members`);
   }
@@ -134,9 +136,6 @@ export function useNewTeam({ orgID, onClose }: Args) {
     joinPolicy,
     setJoinPolicy,
     people,
-    isLoadingPeople: everyone.isLoading,
-    isPeopleError: everyone.isError,
-    refetchPeople: everyone.refetch,
     ticked,
     setTicked,
     isCreating,

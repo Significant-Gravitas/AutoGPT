@@ -1,4 +1,4 @@
-import { focusManager } from "@tanstack/react-query";
+import { QueryClient, focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -40,6 +40,7 @@ import {
   teamMember,
 } from "../[teamId]/__tests__/place";
 import TeamPlacePage from "../[teamId]/page";
+import { useNotAddedStore } from "../notAddedStore";
 import AllTeamsPage from "../page";
 import { DESIGN, GENERAL } from "./fixtures";
 
@@ -68,13 +69,19 @@ let refused: string[];
 let hiring: TeamResponse | null;
 let members: TeamMemberResponse[];
 
-/** Acme, where a team can be made and filled. */
-function serveAcme(people = EVERYONE) {
-  serveTeam();
+function serveOrgMembers(people: typeof EVERYONE) {
   server.use(
     http.get("/api/proxy/api/orgs/:orgId/members", () =>
       HttpResponse.json(people.map(orgMember)),
     ),
+  );
+}
+
+/** Acme, where a team can be made and filled. */
+function serveAcme(people = EVERYONE) {
+  serveTeam();
+  serveOrgMembers(people);
+  server.use(
     http.get(TEAMS_PATH, () =>
       HttpResponse.json([GENERAL, DESIGN, ...(hiring ? [hiring] : [])]),
     ),
@@ -141,7 +148,42 @@ async function tick(
   }
 }
 
+/** Everything the page asked for has been answered. */
+async function settled(queryClient: QueryClient) {
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+}
+
+/** The new team's page, on its members. */
+function openMembers() {
+  render(
+    <NuqsTestingAdapter searchParams="?tab=members" hasMemory>
+      <TeamPlacePage />
+    </NuqsTestingAdapter>,
+  );
+}
+
+/** Makes Hiring with Lee, whom the server refuses, and opens its members. */
+async function makeTeamWithoutLee() {
+  refused = [LEE.id];
+  const dialog = await openNewTeam();
+  await goToPeople(dialog);
+  await tick(dialog, "Lee Chen");
+  await userEvent.click(
+    dialog.getByRole("button", { name: "Create team with 2 members" }),
+  );
+  await waitFor(() => expect(route.push).toHaveBeenCalled());
+  openMembers();
+  expect(await screen.findByText("Lee couldn't be added")).toBeDefined();
+}
+
+function readAgain() {
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+}
+
 beforeEach(() => {
+  useNotAddedStore.setState(useNotAddedStore.getInitialState(), true);
+  useOrgTeamStore.setState(useOrgTeamStore.getInitialState(), true);
   sent = [];
   refused = [];
   hiring = null;
@@ -151,7 +193,10 @@ beforeEach(() => {
   serveAcme();
 });
 
-afterEach(signOut);
+afterEach(() => {
+  focusManager.setFocused(undefined);
+  signOut();
+});
 
 describe("New team", () => {
   it.each([
@@ -162,9 +207,11 @@ describe("New team", () => {
     ["a member", GRACE, false],
   ])("is for %s: %s", async (_who, person, isOffered) => {
     signInAs(person);
-    render(<AllTeamsPage />);
+    const queryClient = new QueryClient();
+    render(<AllTeamsPage />, { queryClient });
 
     await screen.findByRole("region", { name: "Your teams" });
+    await settled(queryClient);
     if (isOffered) {
       expect(
         await screen.findByRole("button", { name: "New team" }),
@@ -200,13 +247,16 @@ describe("New team", () => {
 
   it("doesn't open from the link for someone who can't make a team", async () => {
     signInAs(GRACE);
+    const queryClient = new QueryClient();
     render(
       <NuqsTestingAdapter searchParams="?new=1" hasMemory>
         <AllTeamsPage />
       </NuqsTestingAdapter>,
+      { queryClient },
     );
 
     await screen.findByRole("region", { name: "Your teams" });
+    await settled(queryClient);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -257,8 +307,8 @@ describe("New team", () => {
     );
   });
 
-  it("counts more than three people, and names nobody for a team of one", async () => {
-    let dialog = await openNewTeam();
+  it("counts more than three people", async () => {
+    const dialog = await openNewTeam();
     await goToPeople(dialog);
     await tick(
       dialog,
@@ -272,19 +322,72 @@ describe("New team", () => {
     );
     expect(await screen.findByText("4 people can open it now.")).toBeDefined();
 
-    hiring = null;
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await userEvent.click(
-      await screen.findByRole("button", { name: "New team" }),
-    );
-    dialog = within(await screen.findByRole("dialog"));
+    expect(sent).toHaveLength(5);
+  });
+
+  it("names nobody for a team of one", async () => {
+    const dialog = await openNewTeam();
     await goToPeople(dialog, "Solo");
+    await dialog.findByRole("checkbox", { name: "Lee Chen" });
     await userEvent.click(dialog.getByRole("button", { name: "Create team" }));
+
     expect(await screen.findByText("Solo is ready")).toBeDefined();
+    expect(screen.queryByText(/can open it now/)).toBeNull();
+    expect(sent).toHaveLength(1);
+  });
+
+  it("adds five people at a time", async () => {
+    const crowd = Array.from({ length: 7 }, (_, index) => ({
+      id: `p${index}`,
+      name: `Person ${index}`,
+      email: `p${index}@acme.test`,
+    }));
+    serveAcme([NICHOLAS, ...crowd]);
+    const batch = Promise.withResolvers<void>();
+    onTestFinished(() => batch.resolve());
+    let asked = 0;
+    server.use(
+      http.post(`${TEAMS_PATH}/:wsId/members`, async () => {
+        asked += 1;
+        await batch.promise;
+        return HttpResponse.json(teamMember(LEE));
+      }),
+    );
+    const dialog = await openNewTeam();
+    await goToPeople(dialog);
+    await tick(dialog, ...crowd.map((person) => person.name));
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Create team with 8 members" }),
+    );
+    await waitFor(() => expect(asked).toBe(5));
+
+    batch.resolve();
+
+    expect(await screen.findByText("7 people can open it now.")).toBeDefined();
+    expect(asked).toBe(7);
+  });
+
+  it("keeps the people and the ticks when reading them again fails", async () => {
+    let failures = 0;
+    const dialog = await openNewTeam();
+    await goToPeople(dialog);
+    await tick(dialog, "Lee Chen");
+    server.use(
+      http.get("/api/proxy/api/orgs/:orgId/members", () => {
+        failures += 1;
+        return HttpResponse.json({ detail: "no" }, { status: 500 });
+      }),
+    );
+    readAgain();
+    await waitFor(() => expect(failures).toBeGreaterThan(0));
+
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Create team with 2 members" }),
+    );
+    expect(await screen.findByText("Lee can open it now.")).toBeDefined();
   });
 
   it("drops from the ticked ones somebody who has left the organization", async () => {
-    onTestFinished(() => focusManager.setFocused(undefined));
     const dialog = await openNewTeam();
     await goToPeople(dialog);
     await tick(dialog, "Grace Kim", "Lee Chen");
@@ -345,14 +448,15 @@ describe("New team", () => {
     );
     const dialog = await openNewTeam();
     await goToPeople(dialog);
-    await userEvent.click(
-      await dialog.findByRole("button", { name: "Create team" }),
-    );
+    await dialog.findByRole("checkbox", { name: "Lee Chen" });
+    await userEvent.click(dialog.getByRole("button", { name: "Create team" }));
 
     expect(
       await dialog.findByText("Another team is called Hiring."),
     ).toBeDefined();
-    expect(dialog.getByLabelText("Name")).toBeDefined();
+    expect(dialog.getByLabelText<HTMLInputElement>("Name").value).toBe(
+      "Hiring",
+    );
     expect(route.push).not.toHaveBeenCalled();
   });
 
@@ -374,6 +478,8 @@ describe("New team", () => {
 
       expect(await screen.findByText("Failed to create team")).toBeDefined();
       expect(screen.getByText(detail)).toBeDefined();
+      expect(route.push).not.toHaveBeenCalled();
+      expect(sent).toEqual([]);
       expect(
         await dialog.findByRole("button", {
           name: "Create team with 2 members",
@@ -407,11 +513,7 @@ describe("New team", () => {
     await waitFor(() => expect(route.push).toHaveBeenCalled());
     expect(screen.queryByText("Hiring is ready")).toBeNull();
 
-    render(
-      <NuqsTestingAdapter searchParams="?tab=members" hasMemory>
-        <TeamPlacePage />
-      </NuqsTestingAdapter>,
-    );
+    openMembers();
     expect(await screen.findByText("Lee couldn't be added")).toBeDefined();
     expect(
       screen.getByText(/Hiring was made with 2 of its 3 members/),
@@ -419,48 +521,82 @@ describe("New team", () => {
     expect(screen.getByText("Team admin · made it just now")).toBeDefined();
     expect(screen.getByText("Added just now")).toBeDefined();
 
+    sent = [];
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByText("Lee still couldn't be added"),
+    ).toBeDefined();
+
     refused = [];
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
 
     await waitFor(() =>
-      expect(screen.queryByText("Lee couldn't be added")).toBeNull(),
+      expect(screen.queryByText(/couldn't be added/)).toBeNull(),
     );
     expect(await screen.findByText("Lee Chen")).toBeDefined();
+    expect(sent).toEqual([LEE.id, LEE.id]);
   });
 
   it("doesn't miss somebody again who got in another way and was then removed", async () => {
-    refused = [LEE.id];
-    const dialog = await openNewTeam();
-    await goToPeople(dialog);
-    await tick(dialog, "Lee Chen");
-    await userEvent.click(
-      dialog.getByRole("button", { name: "Create team with 2 members" }),
-    );
-    await waitFor(() => expect(route.push).toHaveBeenCalled());
-    onTestFinished(() => focusManager.setFocused(undefined));
-    render(
-      <NuqsTestingAdapter searchParams="?tab=members" hasMemory>
-        <TeamPlacePage />
-      </NuqsTestingAdapter>,
-    );
-    expect(await screen.findByText("Lee couldn't be added")).toBeDefined();
+    await makeTeamWithoutLee();
 
     const [maker] = members;
     members = [
       maker,
       teamMember(LEE, { is_admin: true, joined_at: new Date() }),
     ];
-    focusManager.setFocused(false);
-    focusManager.setFocused(true);
+    readAgain();
     expect(
       await screen.findByText("Team admin · added just now"),
     ).toBeDefined();
     expect(screen.queryByText("Lee couldn't be added")).toBeNull();
 
     members = [maker];
-    focusManager.setFocused(false);
-    focusManager.setFocused(true);
+    readAgain();
     await waitFor(() => expect(screen.queryByText("Lee Chen")).toBeNull());
     expect(screen.queryByText("Lee couldn't be added")).toBeNull();
+  });
+
+  it("no longer misses somebody who left the organization", async () => {
+    await makeTeamWithoutLee();
+
+    serveOrgMembers(EVERYONE.filter((person) => person !== LEE));
+    readAgain();
+
+    await waitFor(() =>
+      expect(screen.queryByText("Lee couldn't be added")).toBeNull(),
+    );
+  });
+
+  it("puts the note away when asked", async () => {
+    await makeTeamWithoutLee();
+
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+
+    expect(screen.queryByText("Lee couldn't be added")).toBeNull();
+  });
+
+  it("keeps the organization's owner recognizable in a new team", async () => {
+    signInAs(ELENA);
+    hiring = { ...DESIGN, id: HIRING, name: "Hiring", created_at: new Date() };
+    members = [
+      teamMember(ELENA, { is_admin: true, joined_at: new Date() }),
+      teamMember(NICHOLAS, { joined_at: new Date(Date.now() + 1000) }),
+    ];
+    openMembers();
+
+    expect(
+      await screen.findByText("Added just now · owner of Acme"),
+    ).toBeDefined();
+  });
+
+  it("calls nothing new when the computer's clock is far behind", async () => {
+    const later = new Date(Date.now() + 3_600_000);
+    hiring = { ...DESIGN, id: HIRING, name: "Hiring", created_at: later };
+    members = [teamMember(NICHOLAS, { is_admin: true, joined_at: later })];
+    openMembers();
+
+    expect(await screen.findByText(/^Team admin · in Hiring since/)).toBeDefined();
+    expect(screen.queryByText(/just now/)).toBeNull();
   });
 });
