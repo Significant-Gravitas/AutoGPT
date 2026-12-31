@@ -38,7 +38,7 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertPermissions,
     UsedOfALimit,
 )
-from backend.api.features.experts.team_expert_pause import pause_of
+from backend.api.features.experts.team_expert_pause import pauses_of
 from backend.api.features.experts.team_expert_writes import (
     EXPERT_NOT_FOUND,
     TEAM_NOT_FOUND,
@@ -79,7 +79,7 @@ async def list_team_experts(
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
     services = await _connected_services(standing, rows)
-    pauses = await asyncio.gather(*(_pause_for(standing, row) for row in rows))
+    pauses = await _pauses_for(standing, rows)
     waiting = await _need_someone_responsible(standing, rows)
     return TeamExpertList(
         experts=[
@@ -88,9 +88,9 @@ async def list_team_experts(
                 standing,
                 services.get(row.id, []),
                 needs_someone_responsible=row.id in waiting,
-                pause=pause,
+                pause=pauses.get(row.id),
             )
-            for row, pause in zip(rows, pauses)
+            for row in rows
         ],
         permissions=await permissions_of(user_id, standing),
     )
@@ -119,7 +119,7 @@ async def get_team_expert(
         needs_someone_responsible=bool(
             await _need_someone_responsible(standing, [row])
         ),
-        pause=await _pause_for(standing, row),
+        pause=(await _pauses_for(standing, [row])).get(row.id),
     )
     # What is used and whether it waits for approval are of the same moment.
     now = expert_spend.spend_now()
@@ -328,11 +328,11 @@ async def _chat_refusal(user_id: str, expert_id: str, *, chats: bool) -> str | N
     )
 
 
-async def _pause_for(
-    standing: TeamExpertStanding, row: prisma.models.Expert
-) -> PauseOfTeamExpert | None:
+async def _pauses_for(
+    standing: TeamExpertStanding, rows: list[prisma.models.Expert]
+) -> dict[str, PauseOfTeamExpert]:
     """Not read for somebody who isn't told."""
-    return None if standing.only_looks else await pause_of(row)
+    return {} if standing.only_looks else await pauses_of(rows)
 
 
 async def _limits_used(expert_id: str, now: datetime) -> TeamExpertLimitsUsed:

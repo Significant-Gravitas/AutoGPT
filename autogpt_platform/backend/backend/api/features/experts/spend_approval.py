@@ -34,6 +34,7 @@ from backend.data.expert_access import owner_access_where, team_expert_at_work_w
 from backend.data.expert_spend import (
     SpendWindow,
     get_spend,
+    read_spends,
     spend_approved,
     window_start,
 )
@@ -153,6 +154,28 @@ async def approval_needed_by_team(
     if past is None or await spend_approved(expert.id, approval_window(), now):
         return None
     return past
+
+
+async def approvals_needed_by_teams(
+    experts: list[prisma.models.Expert], now: datetime
+) -> dict[str, tuple[int, int]]:
+    """:func:`approval_needed_by_team` of all of them, read at once; only of those that
+    wait for it."""
+    if not settings.config.enable_credit:
+        return {}
+    thresholds = {
+        expert.id: threshold
+        for expert in experts
+        if (threshold := threshold_of(expert)) is not None
+    }
+    spends = await read_spends(list(thresholds), approval_window(), now)
+    return {
+        expert_id: (spend.spent, thresholds[expert_id])
+        for expert_id, spend in spends.items()
+        if spend.spent is not None
+        and spend.spent >= thresholds[expert_id]
+        and not spend.approved
+    }
 
 
 def threshold_of(expert: prisma.models.Expert | None) -> int | None:
