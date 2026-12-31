@@ -121,9 +121,9 @@ class TeamExpertBudgets(BaseModel):
 
 
 class UsedOfALimit(BaseModel):
-    used: int = Field(
+    used: int | None = Field(
         description="In credits. A part of one counts as a whole, and a reset or a "
-        "resume begins at zero again."
+        "resume begins at zero again. Null when it can't be read now."
     )
     from_zero_at: datetime = Field(description="When it next begins at zero by itself.")
 
@@ -242,7 +242,7 @@ class TeamExpert(BaseModel):
         if row.organizationId is None or row.teamId is None:
             raise ValueError(f"Expert #{row.id} is not a team's")
         expert = to_model(row)
-        only_looks = standing.access is ExpertAccess.VIEW and not standing.may_stop
+        only_looks = standing.only_looks
         return TeamExpert(
             id=row.id,
             organization_id=row.organizationId,

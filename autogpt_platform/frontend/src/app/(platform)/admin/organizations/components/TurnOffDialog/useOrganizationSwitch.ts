@@ -13,7 +13,9 @@ import { refreshOrganizations } from "../../refresh";
 import { useSending } from "../../useSending";
 
 /** Turns organizations on or off for one organization, whoever owns it. */
-export function useOrganizationSwitch(org: OrgPlanSummary) {
+export function useOrganizationSwitch(
+  org: Pick<OrgPlanSummary, "org_id" | "name">,
+) {
   const { toast } = useStaffToast();
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();

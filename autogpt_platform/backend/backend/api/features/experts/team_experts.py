@@ -12,6 +12,7 @@ see, and NotAuthorizedError when they may see it and their role refuses.
 """
 
 import asyncio
+from datetime import datetime
 
 import prisma.models
 from prisma.types import ExpertUpdateManyMutationInput
@@ -23,8 +24,12 @@ from backend.api.features.experts.routine_responsibility import (
     Managers,
     why_nobody,
 )
-from backend.api.features.experts.spend_approval import approval_needed_by_team
+from backend.api.features.experts.spend_approval import (
+    approval_needed_by_team,
+    approval_window,
+)
 from backend.api.features.experts.team_expert_models import (
+    PauseOfTeamExpert,
     TeamExpert,
     TeamExpertBudgetUpdate,
     TeamExpertDetail,
@@ -74,7 +79,7 @@ async def list_team_experts(
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
     services = await _connected_services(standing, rows)
-    pauses = await asyncio.gather(*(pause_of(row) for row in rows))
+    pauses = await asyncio.gather(*(_pause_for(standing, row) for row in rows))
     waiting = await _need_someone_responsible(standing, rows)
     return TeamExpertList(
         experts=[
@@ -114,16 +119,24 @@ async def get_team_expert(
         needs_someone_responsible=bool(
             await _need_someone_responsible(standing, [row])
         ),
-        pause=await pause_of(row),
+        pause=await _pause_for(standing, row),
+    )
+    # What is used and whether it waits for approval are of the same moment.
+    now = expert_spend.spend_now()
+    limits_used = (
+        await _limits_used(expert_id, now) if expert.budgets is not None else None
     )
     return TeamExpertDetail(
         expert=expert,
-        limits_used=await _limits_used(expert_id) if expert.budgets else None,
+        limits_used=limits_used,
         permissions=await permissions_of(user_id, standing),
         # Said to those who see its limits.
         waits_for_spend_approval=(
-            expert.budgets is not None
-            and await approval_needed_by_team(row) is not None
+            limits_used is not None
+            and await approval_needed_by_team(
+                row, spent=_in_the_approval_window(limits_used) or 0, now=now
+            )
+            is not None
         ),
     )
 
@@ -315,12 +328,17 @@ async def _chat_refusal(user_id: str, expert_id: str, *, chats: bool) -> str | N
     )
 
 
-async def _limits_used(expert_id: str) -> TeamExpertLimitsUsed:
-    now = expert_spend.spend_now()
+async def _pause_for(
+    standing: TeamExpertStanding, row: prisma.models.Expert
+) -> PauseOfTeamExpert | None:
+    """Not read for somebody who isn't told."""
+    return None if standing.only_looks else await pause_of(row)
 
+
+async def _limits_used(expert_id: str, now: datetime) -> TeamExpertLimitsUsed:
     async def used(window: expert_spend.SpendWindow) -> UsedOfALimit:
         return UsedOfALimit(
-            used=await expert_spend.get_spend(expert_id, window, now),
+            used=await expert_spend.read_spend(expert_id, window, now),
             from_zero_at=expert_spend.window_end(window, now),
         )
 
@@ -328,6 +346,10 @@ async def _limits_used(expert_id: str) -> TeamExpertLimitsUsed:
         used("week"), used("day"), used("fivehour")
     )
     return TeamExpertLimitsUsed(weekly=weekly, daily=daily, five_hour=five_hour)
+
+
+def _in_the_approval_window(limits: TeamExpertLimitsUsed) -> int | None:
+    return (limits.weekly if approval_window() == "week" else limits.daily).used
 
 
 async def _connected_services(
