@@ -397,8 +397,11 @@ const MultiSelectorItem = forwardRef<
     value: string;
     /** What typing matches, where the value is an id (`field` only). */
     searchText?: string;
+    /** Drawn like a row that is off, but it still reacts: one that is ticked
+     *  and can only be taken off (`field` only). */
+    isDimmed?: boolean;
   } & React.ComponentPropsWithoutRef<typeof CommandPrimitive.Item>
->(({ className, value, searchText, children, ...props }, ref) => {
+>(({ className, value, searchText, isDimmed, children, ...props }, ref) => {
   const {
     value: Options,
     onValueChange,
@@ -422,6 +425,7 @@ const MultiSelectorItem = forwardRef<
         {...props}
         value={value}
         isPicked={isIncluded}
+        isDimmed={isDimmed}
         onSelect={callBoth(props.onSelect, () => {
           onValueChange(value);
           setInputValue("");

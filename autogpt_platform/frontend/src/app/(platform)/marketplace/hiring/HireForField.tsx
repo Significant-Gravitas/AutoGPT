@@ -18,7 +18,7 @@ import { whoManages } from "@/services/experts/team-managers";
 import type { Org } from "@/services/org-team/store";
 import { describeChip } from "./HireChip";
 import { OwnPicture } from "./OwnPicture";
-import { type HireFor, isFree } from "./useHireFor";
+import { type HireFor, isFree, isUnanswered } from "./useHireFor";
 import type { HiringTeam } from "./useHiringTeams";
 
 interface Props {
@@ -56,12 +56,16 @@ export function HireForField({
   );
 
   function renderTeam(option: HiringTeam) {
+    // One that hasn't answered can't be ticked, but it can be taken off.
+    const isStuck =
+      isUnanswered(option) && hireFor.pickedIDs.includes(option.team.id);
     return (
       <MultiSelectorItem
         key={option.team.id}
         value={option.team.id}
         searchText={option.team.name}
-        disabled={!isFree(option)}
+        disabled={!isFree(option) && !isStuck}
+        isDimmed={isStuck}
       >
         <HiringTeamRow
           expertName={expertName}

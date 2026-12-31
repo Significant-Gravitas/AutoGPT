@@ -8,7 +8,7 @@ export function isFree({ mayHire, hasExpert }: HiringTeam) {
   return mayHire && !hasExpert;
 }
 
-function isUnanswered({ isLoading, isFailed }: HiringTeam) {
+export function isUnanswered({ isLoading, isFailed }: HiringTeam) {
   return isLoading || isFailed;
 }
 
@@ -103,18 +103,13 @@ export function useHireFor({ templateID, isYours }: Args) {
     pick: (ids: string[]) => {
       if (!company) return;
       // The ticks hold for every expert: one that this expert can't take now
-      // stays for the others. A team that couldn't be asked goes with the first
-      // choice made after that.
+      // stays for the others.
       const offered = [
         ...(isYours ? [] : [JUST_YOU]),
         ...possible.map(({ team }) => team.id),
       ];
-      const failed = possible.filter(({ isFailed }) => isFailed);
       const kept = wanted.filter((id) => !offered.includes(id));
-      const picked = ids.filter((id) =>
-        failed.every(({ team }) => team.id !== id),
-      );
-      choose({ orgID: company.id, ids: [...kept, ...picked] });
+      choose({ orgID: company.id, ids: [...kept, ...ids] });
     },
   };
 }

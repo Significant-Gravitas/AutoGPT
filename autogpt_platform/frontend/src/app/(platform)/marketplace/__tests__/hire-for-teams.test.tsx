@@ -506,21 +506,46 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     });
 
     it.each([
+      ["the person", "Just you", "Hire for Platform"],
+      ["another team", "Design", "Hire for you and 2 teams"],
+    ])("stays when %s is ticked or not", async (_, name, label) => {
+      const { panel } = await findRefused();
+      await tick(name);
+      const hire = await within(panel).findByRole("button", { name: label });
+      expect(hire.hasAttribute("disabled")).toBe(true);
+      expect(within(panel).getByText(/^Couldn't check Platform/)).toBeDefined();
+      expect(
+        within(panel).getByRole("button", { name: "Remove Platform" }),
+      ).toBeDefined();
+    });
+
+    it.each([
       [
-        "taken off",
+        "its chip",
         () =>
           userEvent.click(
             screen.getByRole("button", { name: "Remove Platform" }),
           ),
-        "Hire",
       ],
-      ["passed over", () => tick("Design"), "Hire for you and Design"],
-    ])("leaves it out once it is %s", async (_, choose, label) => {
+      ["its row", () => tick("Platform")],
+      [
+        "its row with the keyboard",
+        async () => {
+          await userEvent.type(screen.getByRole("combobox"), "platf");
+          await userEvent.keyboard("{Enter}");
+        },
+      ],
+    ])("goes only when it is taken off by %s", async (_, takeOff) => {
       const { panel } = await findRefused();
-      await choose();
-      const hire = await within(panel).findByRole("button", { name: label });
+      await takeOff();
+      const hire = await within(panel).findByRole("button", { name: "Hire" });
       expect(hire.hasAttribute("disabled")).toBe(false);
       expect(within(panel).queryByText(/^Couldn't check Platform/)).toBeNull();
+      // Off, it can't be ticked again.
+      await tick("Platform");
+      expect(
+        within(panel).queryByRole("button", { name: "Remove Platform" }),
+      ).toBeNull();
     });
   });
 
