@@ -1220,26 +1220,28 @@ asks for its computer and folder again. See
 
 ### Limiting how much runs at once
 
-Each computer decides how many commands it runs at the same time, and how
-busy its processor may be before it starts another. Set them in the config
-file or the environment; with none set, the computer behaves as it always
-did.
+A computer runs four commands at once, from all its chats together. One more
+waits for its turn, in the order it came, for up to 30 seconds. The wait takes
+nothing off the time the command may run, and commands that run or wait keep
+no chat from the computer's files. Change this in the config file or the
+environment:
 
 | Setting | Environment | What it does |
 |---|---|---|
-| `max_concurrent_commands` | `AUTOGPT_SHIM_MAX_CONCURRENT_COMMANDS` | At most this many commands run at once (10 by default). |
-| `max_cpu_percent` | `AUTOGPT_SHIM_MAX_CPU_PERCENT` | New commands wait while the processor's load, smoothed over a few seconds, is above this many percent (1 to 100; off by default). |
-| `command_wait_seconds` | `AUTOGPT_SHIM_COMMAND_WAIT_SECONDS` | How long a command that can't start yet waits, in the order it came, before it is turned away (0 to 300; 0 turns it away at once, as before). The wait counts against the command's timeout, and a command is turned away rather than started with less than a second left to run. |
+| `max_concurrent_commands` | `AUTOGPT_SHIM_MAX_CONCURRENT_COMMANDS` | At most this many commands run at once (4 by default, which is also the most AutoGPT allows). |
+| `command_wait_seconds` | `AUTOGPT_SHIM_COMMAND_WAIT_SECONDS` | How long a command that can't start yet waits before it is turned away (30 by default, which is also the most AutoGPT allows; 0 turns it away at once). |
+| `max_cpu_percent` | `AUTOGPT_SHIM_MAX_CPU_PERCENT` | New commands also wait while the processor's load, smoothed over a few seconds, is above this many percent (1 to 100; off by default). |
 
-Both limits apply together: a new command needs a free place and a load under
+With a ceiling on the load, a new command needs a free place and a load under
 the ceiling. While the processor has room, commands start as they come. Once
 its load is within the last quarter below the ceiling, those that can wait
 start about a second apart, so that each start shows in the load before the
 next. A command that waits too long is turned away with a message that
 says which limit held it (`SHIM_OVERLOADED`, `details.reason` is
 `command_commands_limit` or `command_load_limit`), so the chat can try again.
+One whose chat is stopped while it waits is dropped and never runs.
 Work that is already running is never stopped when a limit changes or the load
-rises. Several chats on one computer share the same limits.
+rises.
 
 `autogpt-shim status` shows how many commands are running and waiting, and the
 processor's load next to its ceiling when one is set. Where the load can't be

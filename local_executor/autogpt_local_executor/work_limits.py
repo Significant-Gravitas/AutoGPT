@@ -1,9 +1,10 @@
 """How much work this computer takes on at once: a line for commands to wait
 in, and a limit on how busy the processor may be before a new command starts.
 
-Both are the owner's, set in the config file or the environment
-(`max_concurrent_commands`, `command_wait_seconds`, `max_cpu_percent`) and
-off by default, so a computer with none of them set behaves as it always did.
+Every computer has the line: so many commands run at once, and one more waits
+a while for its turn. The limit on the processor is off unless the owner sets
+one. Both are the owner's to change, in the config file or the environment
+(`max_concurrent_commands`, `command_wait_seconds`, `max_cpu_percent`).
 Work that is running is never touched: a limit only decides whether new work
 starts now, waits, or is turned away with a reason.
 
@@ -239,6 +240,12 @@ class WorkLimits:
     def waiting(self) -> int:
         return len(self._waiters) + self._waiting_for_load
 
+    def set_limit(self, limit: int) -> None:
+        """How many run at once from now on. More than that already running
+        run on, and none starts until they are fewer."""
+        self.limit = limit
+        self._wake()
+
     def load_percent(self) -> float | None:
         return self._load.percent()
 
@@ -255,86 +262,64 @@ class WorkLimits:
 
         `max_wait` caps the owner's wait for this command: the caller has a
         deadline of its own and is owed an answer before it."""
-        turned, _ = await self.admit(max_wait)
-        return turned
-
-    async def admit(self, max_wait: float | None = None) -> tuple[Turned | None, bool]:
-        """`acquire`, and whether the command had to wait for its turn."""
         loop = asyncio.get_running_loop()
         wait = self.wait_seconds if max_wait is None else min(self.wait_seconds, max_wait)
         give_up = loop.time() + max(wait, 0.0)
         arrival = self._next_arrival
         self._next_arrival += 1
-        got_a_place, queued = await self._take_a_place(give_up)
-        if not got_a_place:
+        if not await self._take_a_place(give_up):
             if (
                 self.max_cpu_percent is not None
                 and self._waiting_for_load
                 and self.running == self._waiting_for_load
             ):
-                load = self._load.percent()
-                shown = "" if load is None else f" (the processor is at {load:.0f}%)"
-                return (
-                    Turned(
-                        "load",
-                        "This computer is busy: its owner set commands to wait while "
-                        f"the processor is over {self.max_cpu_percent}%{shown}. "
-                        "Try again shortly.",
-                    ),
-                    queued,
-                )
-            return (
-                Turned(
-                    "commands",
-                    "This computer is already running as many commands as it is set "
-                    f"to ({self.limit}). Try again shortly.",
-                ),
-                queued,
+                return self._too_busy()
+            return Turned(
+                "commands",
+                "This computer is already running as many commands as it is set "
+                f"to ({self.limit}). Try again shortly.",
             )
         try:
-            admitted, load_queued = await self._wait_for_load(give_up, arrival)
-            queued = queued or load_queued
+            admitted = await self._wait_for_load(give_up, arrival)
         except BaseException:
             # Cancelled while waiting for the load: the place is not the
             # caller's to release, as it was never handed over.
             self.release()
             raise
         if admitted:
-            return None, queued
+            return None
         self.release()
+        return self._too_busy()
+
+    def _too_busy(self) -> Turned:
         load = self._load.percent()
         shown = "" if load is None else f" (the processor is at {load:.0f}%)"
-        return (
-            Turned(
-                "load",
-                "This computer is busy: its owner set commands to wait while the "
-                f"processor is over {self.max_cpu_percent}%{shown}. Try again shortly.",
-            ),
-            True,
+        return Turned(
+            "load",
+            "This computer is busy: its owner set commands to wait while the "
+            f"processor is over {self.max_cpu_percent}%{shown}. Try again shortly.",
         )
 
     def release(self) -> None:
         self.running = max(self.running - 1, 0)
         self._wake()
 
-    async def _take_a_place(self, give_up: float) -> tuple[bool, bool]:
-        """(whether a place was taken, whether it was waited for)."""
+    async def _take_a_place(self, give_up: float) -> bool:
+        """Whether a place was free, or became free by `give_up`."""
         if self.running < self.limit and not self._waiters:
             self.running += 1
-            return True, False
+            return True
         loop = asyncio.get_running_loop()
         if give_up - loop.time() <= 0:
-            return False, False
+            return False
         waiter: asyncio.Future[None] = loop.create_future()
         self._waiters.append(waiter)
         try:
             async with asyncio.timeout_at(give_up):
                 await waiter
         except TimeoutError:
-            if waiter.done() and not waiter.cancelled():
-                # Handed a place just as the time ran out: it is the command's.
-                return True, True
-            return False, True
+            # Handed a place just as the time ran out: it is the command's.
+            return waiter.done() and not waiter.cancelled()
         except BaseException:
             if waiter.done() and not waiter.cancelled():
                 # Handed a place just as the wait ended: pass it on.
@@ -343,7 +328,7 @@ class WorkLimits:
         finally:
             with contextlib.suppress(ValueError):
                 self._waiters.remove(waiter)
-        return True, True
+        return True
 
     def _wake(self) -> None:
         while self._waiters and self.running < self.limit:
@@ -352,11 +337,11 @@ class WorkLimits:
                 self.running += 1
                 waiter.set_result(None)
 
-    async def _wait_for_load(self, give_up: float, arrival: int) -> tuple[bool, bool]:
-        """(whether the command may start, whether it had to wait)."""
+    async def _wait_for_load(self, give_up: float, arrival: int) -> bool:
+        """Whether the load let the command start by `give_up`."""
         cap = self.max_cpu_percent
         if cap is None:
-            return True, False
+            return True
         loop = asyncio.get_running_loop()
         # One line for the load as for the places: a command starts only when
         # every one that came before it has started or given up, so a later
@@ -364,7 +349,6 @@ class WorkLimits:
         ticket = (arrival, object())
         self._insert_load_ticket(ticket)
         self._waiting_for_load += 1
-        waited = False
         try:
             while True:
                 moved = self._line_moved
@@ -387,10 +371,9 @@ class WorkLimits:
                             invalidate = getattr(self._load, "invalidate", None)
                             if near and callable(invalidate):
                                 invalidate()
-                            return True, waited
+                            return True
                 if left <= 0:
-                    return False, waited
-                waited = True
+                    return False
                 pause = min(self._poll, left)
                 if hold > 0:
                     pause = min(pause, hold)

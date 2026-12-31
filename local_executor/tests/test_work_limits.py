@@ -1,9 +1,11 @@
-"""The owner's limits on commands: a line to wait in, and a ceiling on the
-processor's load. Both off by default, and neither touches work that runs."""
+"""The limits on commands: a line to wait in, which every computer has, and a
+ceiling on the processor's load, which the owner sets. Neither touches work
+that runs."""
 
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 
 import pytest
@@ -50,13 +52,14 @@ def _limits(limit: int = 1, **kwargs) -> WorkLimits:
     return limits
 
 
-# --- the limits are off unless the owner sets them ------------------------
+# --- what a computer does unless its owner says otherwise ------------------
 
 
-def test_no_limit_is_set_by_default() -> None:
+def test_a_command_waits_for_its_turn_by_default_and_the_load_holds_none() -> None:
     config = ShimConfig()
+    assert config.max_concurrent_commands == 4
+    assert config.command_wait_seconds == 30
     assert config.max_cpu_percent is None
-    assert config.command_wait_seconds == 0
 
 
 @pytest.mark.parametrize("value", [0, 101, -5])
@@ -128,6 +131,22 @@ async def test_a_command_that_waits_too_long_is_turned_away_with_a_reason() -> N
 
 
 @pytest.mark.asyncio
+async def test_a_place_that_comes_as_the_wait_ends_is_the_commands() -> None:
+    """The loop is held up past both, so the place is handed over and the wait
+    ends in one step of it. Turned away then, the command would leave with a
+    place that nobody gives back."""
+    limits = _limits(1, wait_seconds=0.1)
+    assert await limits.acquire() is None
+    waiting = asyncio.create_task(limits.acquire())
+    await asyncio.sleep(0)
+    asyncio.get_running_loop().call_later(0.02, limits.release)
+    time.sleep(0.2)
+
+    assert await asyncio.wait_for(waiting, 30) is None
+    assert (limits.running, limits.waiting) == (1, 0)
+
+
+@pytest.mark.asyncio
 async def test_a_cancelled_waiter_leaves_the_line_and_loses_no_place() -> None:
     limits = _limits(1, wait_seconds=5)
     assert await limits.acquire() is None
@@ -148,13 +167,25 @@ async def test_lowering_the_limit_does_not_end_running_commands() -> None:
     limits = _limits(3, wait_seconds=0.05)
     for _ in range(3):
         assert await limits.acquire() is None
-    limits.limit = 1
+    limits.set_limit(1)
     assert limits.running == 3  # nothing was stopped
     turned = await limits.acquire()
     assert turned is not None
     for _ in range(3):
         limits.release()
     assert await limits.acquire() is None
+
+
+@pytest.mark.asyncio
+async def test_raising_the_limit_starts_those_that_wait() -> None:
+    limits = _limits(1, wait_seconds=300)
+    assert await limits.acquire() is None
+    waiting = asyncio.gather(*(limits.acquire() for _ in range(3)))
+    await asyncio.sleep(0.02)
+    assert limits.waiting == 3
+    limits.set_limit(4)
+    assert await asyncio.wait_for(waiting, 30) == [None] * 3
+    assert limits.running == 4
 
 
 # --- the load limit ----------------------------------------------------------
@@ -331,22 +362,34 @@ async def test_commands_start_together_while_the_processor_has_room(load: int | 
     it fails: on an idle computer nobody waits, whoever started just before."""
     limits = WorkLimits(10, wait_seconds=300, max_cpu_percent=80, poll_seconds=120)
     limits._load = _Fixed(load)
-    together = asyncio.gather(*(limits.admit() for _ in range(4)))
-    assert await asyncio.wait_for(together, 30) == [(None, False)] * 4
-    assert await asyncio.wait_for(limits.admit(max_wait=1), 30) == (None, False)
+    together = asyncio.gather(*(limits.acquire() for _ in range(4)))
+    assert await asyncio.wait_for(together, 30) == [None] * 4
+    assert await asyncio.wait_for(limits.acquire(max_wait=1), 30) is None
 
 
 @pytest.mark.asyncio
 async def test_a_backlog_that_finds_room_again_is_not_held_after_its_first_start() -> None:
     """Near the limit commands start one at a time; once the load has dropped,
     the rest of them start together."""
+    poll = 2.0
     load = _Fixed(79)
-    limits = WorkLimits(10, wait_seconds=300, max_cpu_percent=80, poll_seconds=0.2)
+    limits = WorkLimits(10, wait_seconds=300, max_cpu_percent=80, poll_seconds=poll)
     limits._load = load
-    assert await limits.admit() == (None, False)
+    started: list[float] = []
+
+    async def command() -> None:
+        assert await limits.acquire() is None
+        started.append(asyncio.get_running_loop().time())
+
+    before = asyncio.get_running_loop().time()
+    assert await limits.acquire() is None
     load.value = 5
-    rest = asyncio.gather(*(limits.admit() for _ in range(3)))
-    assert await asyncio.wait_for(rest, 30) == [(None, True)] * 3
+    await asyncio.wait_for(asyncio.gather(*(command() for _ in range(3))), 30)
+
+    # Held a poll by the first start, and then no further apart than it takes
+    # to start them: not a poll each.
+    assert started[0] - before > poll / 2
+    assert started[-1] - started[0] < poll / 2
 
 
 @pytest.mark.asyncio
@@ -355,17 +398,6 @@ async def test_a_command_that_will_not_wait_does_not_wait_for_a_poll() -> None:
     limits._load = _Fixed(10)
     assert await limits.acquire() is None
     assert await asyncio.wait_for(limits.acquire(), 1) is None
-
-
-@pytest.mark.asyncio
-async def test_a_command_is_not_queued_when_it_starts_at_once() -> None:
-    limits = WorkLimits(1, wait_seconds=5, poll_seconds=0.01)
-    assert await limits.admit() == (None, False)
-    waiting = asyncio.create_task(limits.admit())
-    await asyncio.sleep(0.02)
-    limits.release()
-    assert await asyncio.wait_for(waiting, 2) == (None, True)
-    limits.release()
 
 
 def test_the_load_is_stale_until_a_reading_after_invalidate_is_usable() -> None:

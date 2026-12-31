@@ -233,8 +233,9 @@ the audit key can forge records.
 ### Layer 4: Rate Limiting (Shim-Side)
 Shim enforces:
 - Max 60 commands per minute across all child chats on the machine
-- Max 10 concurrent commands across all child chats, additionally bounded by
-  the machine-wide negotiated `max_concurrent`
+- Max 4 concurrent commands across all child chats, additionally bounded by
+  the machine-wide negotiated `max_concurrent`; one more waits for its turn
+  for up to 30 seconds
 - Max 10 MiB per file read/write by default; text responses reserve JSON framing headroom
 - Max 10 screenshots per minute across all child chats (computer use)
 
