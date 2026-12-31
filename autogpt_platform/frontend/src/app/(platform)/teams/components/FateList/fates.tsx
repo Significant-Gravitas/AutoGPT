@@ -27,7 +27,11 @@ const KEPT = "They stay with the team";
 const KEYS_STOP = "Anything built on them stops working.";
 
 /** What was counted of the person's own, or that there is none of it. */
-export type CountedFate = Pick<Fate, "text" | "mark">;
+export type CountedFate = Pick<Fate, "text" | "mark" | "detail">;
+
+export function line(text: string, isAny: boolean): CountedFate {
+  return { text, mark: isAny ? "Deleted" : null };
+}
 
 interface Leaving {
   teamID: string;
@@ -38,6 +42,8 @@ interface Leaving {
   experts: CountedFate;
   // False only when the person is known to have none for this team.
   mayHaveKeys: boolean;
+  // Nobody else is in the team, so nobody keeps what they made there.
+  isAlone: boolean;
 }
 
 export function fatesOfLeaving({
@@ -47,6 +53,7 @@ export function fatesOfLeaving({
   files,
   experts,
   mayHaveKeys,
+  isAlone,
 }: Leaving): Fate[] {
   return [
     { icon: Chatting01Icon, ...chats },
@@ -90,8 +97,8 @@ export function fatesOfLeaving({
     {
       icon: WorkflowIcon,
       text: `Workflows you made in ${teamName}`,
-      mark: "Kept",
-      detail: KEPT,
+      mark: isAlone ? "Deleted" : "Kept",
+      detail: isAlone ? "Nobody else is in the team to keep them" : KEPT,
     },
   ];
 }

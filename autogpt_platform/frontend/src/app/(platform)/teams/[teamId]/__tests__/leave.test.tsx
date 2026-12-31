@@ -2,11 +2,13 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { TEAM_HEADER_NAME } from "@/services/org-team/header-names";
 import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
@@ -165,6 +167,67 @@ describe("Leaving a team", () => {
     expect(await screen.findByText("You're not in Design")).toBeDefined();
   });
 
+  it("names the keys of the team that is left, even a suspended one", async () => {
+    useOrgTeamStore.setState({ activeTeamID: GENERAL.id });
+    openPage();
+    server.use(
+      http.get("/api/proxy/api/api-keys", ({ request }) =>
+        HttpResponse.json(
+          request.headers.get(TEAM_HEADER_NAME) === DESIGN.id
+            ? [
+                apiKey({
+                  team_id_restriction: DESIGN.id,
+                  status: "SUSPENDED",
+                }),
+              ]
+            : [],
+        ),
+      ),
+    );
+
+    expect(await lines(await openLeave())).toContain(
+      "API keys you made for DesignAnything built on them stops working.Deleted",
+    );
+  });
+
+  it("names experts the person fired, which may have been here", async () => {
+    openPage({ experts: [expert("Alex")] });
+    server.use(
+      getListExpertIdentitiesMockHandler([
+        expert("Alex"),
+        { ...expert("Quinn"), is_archived: true },
+      ]),
+    );
+    expect(await lines(await openLeave())).toContain(
+      "Alex, your own expert hereAnd any you fired hereDeleted",
+    );
+  });
+
+  it("doesn't say there are no experts when the person fired one", async () => {
+    openPage();
+    server.use(
+      getListExpertIdentitiesMockHandler([
+        { ...expert("Quinn"), is_archived: true },
+      ]),
+    );
+    expect(await lines(await openLeave())).toContain(
+      "Any experts you fired hereDeleted",
+    );
+  });
+
+  it("promises no workflows to a team nobody else is in", async () => {
+    openPage({
+      team: { ...DESIGN, member_count: 1 },
+      members: [teamMember(GRACE)],
+    });
+    const dialog = await openLeave();
+
+    expect(
+      await dialog.findByText("Nobody else is in the team to keep them"),
+    ).toBeDefined();
+    expect(dialog.queryByText("Kept")).toBeNull();
+  });
+
   it("doesn't name keys that go on working", async () => {
     openPage({
       keys: [
@@ -310,12 +373,42 @@ describe("A team's only team admin", () => {
 
     expect(await screen.findByText("Grace is now a team admin")).toBeDefined();
     expect(sent).toEqual([`admin ${GRACE.id}`]);
+    await dialog.findByRole("heading", { name: "Leave Design?" });
     await userEvent.click(
       await dialog.findByRole("button", { name: "Stay in Design" }),
     );
     expect(
       await screen.findByRole("button", { name: "Leave Design" }),
     ).toBeDefined();
+  });
+
+  it("stays the only one, and says so, when making somebody else one fails", async () => {
+    openPage({ team: { ...DESIGN, is_team_admin: true } });
+    server.use(
+      http.patch(`${TEAM_PATH}/members/:uid`, () =>
+        HttpResponse.json({ detail: "Try again in a minute" }, { status: 503 }),
+      ),
+    );
+    const dialog = await openLeave("Pick the next team admin");
+    await userEvent.click(dialog.getByRole("radio", { name: "Grace Kim" }));
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Make Grace a team admin" }),
+    );
+
+    expect(
+      await screen.findByText("Couldn't make Grace a team admin"),
+    ).toBeDefined();
+    const still = within(
+      screen.getByRole("dialog", { name: "Who is Design's next team admin?" }),
+    );
+    expect(
+      still.getByRole<HTMLInputElement>("radio", { name: "Grace Kim" }).checked,
+    ).toBe(true);
+    expect(
+      still.getByRole<HTMLButtonElement>("button", {
+        name: "Make Grace a team admin",
+      }).disabled,
+    ).toBe(false);
   });
 
   it("can still leave when there is another", async () => {

@@ -30,7 +30,7 @@ export function LeaveTeamDialog({
   onClose,
   onLeft,
 }: Props) {
-  const { state, members } = useLeaveState({ orgID, team });
+  const { state, members, isAlone } = useLeaveState({ orgID, team });
   const [isBusy, setIsBusy] = useState(false);
   const teamName = teamInSentence(team.name);
   const stay = isLongTeamName(team.name)
@@ -84,6 +84,7 @@ export function LeaveTeamDialog({
           <LeaveQuestion
             orgID={orgID}
             team={team}
+            isAlone={isAlone}
             stay={stay}
             onStay={onClose}
             onBusy={setIsBusy}
