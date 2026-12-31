@@ -272,6 +272,16 @@ async def _folder_parents(*folder_ids: str) -> dict[str, str | None]:
     }
 
 
+async def _cancel_unfinished(*tasks: asyncio.Task | None) -> None:
+    """Cancel and await every task that hasn't finished, so none outlives the
+    test. A no-op once the test has gathered them all."""
+    owned = [task for task in tasks if task is not None]
+    for task in owned:
+        if not task.done():
+            task.cancel()
+    await asyncio.gather(*owned, return_exceptions=True)
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_an_opposite_move_waits_on_the_lock_until_the_first_has_written(
     server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
@@ -302,11 +312,11 @@ async def test_an_opposite_move_waits_on_the_lock_until_the_first_has_written(
         except TimeoutError:
             pytest.fail("the opposite move never waited on the folder-move lock")
         assert not second.done()
+        release_first.set()
+        outcomes = await asyncio.gather(first, second, return_exceptions=True)
     finally:
         release_first.set()
-        outcomes = await asyncio.gather(
-            first, *([second] if second else []), return_exceptions=True
-        )
+        await _cancel_unfinished(first, second)
 
     assert isinstance(outcomes[0], library_model.LibraryFolder), outcomes
     assert isinstance(outcomes[1], FolderValidationError), outcomes
@@ -343,8 +353,7 @@ async def test_two_opposite_moves_checked_together_cannot_store_a_loop(
                 return_when=asyncio.FIRST_COMPLETED,
             )
         finally:
-            for wait in waits:
-                wait.cancel()
+            await _cancel_unfinished(*waits)
         if not done:
             pytest.fail("the opposite move neither checked nor waited on the lock")
 
@@ -367,13 +376,16 @@ async def test_two_opposite_moves_checked_together_cannot_store_a_loop(
     first = asyncio.create_task(
         db.move_folder(a.id, user_id, target_parent_id=b.id, **mine)
     )
-    async with asyncio.timeout(_LOCK_WAIT_BOUND_SECONDS):
-        await pause.wait()
-    outcomes = await asyncio.gather(
-        first,
-        db.move_folder(b.id, user_id, target_parent_id=a.id, **mine),
-        return_exceptions=True,
-    )
+    second: asyncio.Task | None = None
+    try:
+        async with asyncio.timeout(_LOCK_WAIT_BOUND_SECONDS):
+            await pause.wait()
+        second = asyncio.create_task(
+            db.move_folder(b.id, user_id, target_parent_id=a.id, **mine)
+        )
+        outcomes = await asyncio.gather(first, second, return_exceptions=True)
+    finally:
+        await _cancel_unfinished(first, second)
 
     moved = [o for o in outcomes if isinstance(o, library_model.LibraryFolder)]
     refused = [o for o in outcomes if isinstance(o, FolderValidationError)]
