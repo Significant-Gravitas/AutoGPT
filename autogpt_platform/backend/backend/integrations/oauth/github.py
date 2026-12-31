@@ -2,12 +2,38 @@ from time import time
 from typing import ClassVar, Optional
 from urllib.parse import urlencode
 
-from backend.data.model import OAuth2Credentials
+from backend.data.model import Credentials, OAuth2Credentials
 from backend.integrations.providers import ProviderName, provider_key
 from backend.util.request import Requests
 
 from .base import BaseOAuthHandler, parse_granted_scopes
 from .refresh_failure import OAuthTokenRequestError
+
+# Metadata key for the client ID of the app a stored sign-in came from.
+GITHUB_CLIENT_ID_KEY = "github_client_id"
+# GitHub App user tokens start with this; OAuth App and personal tokens do not.
+_APP_TOKEN_PREFIX = "ghu_"
+
+
+def is_github_app_token(credentials: Credentials) -> bool:
+    return isinstance(credentials, OAuth2Credentials) and (
+        credentials.access_token.get_secret_value().startswith(_APP_TOKEN_PREFIX)
+    )
+
+
+def from_another_github_app(
+    new: OAuth2Credentials, existing: OAuth2Credentials
+) -> bool:
+    """True when *new* is a GitHub App sign-in and *existing* did not come from
+    the same app. It reaches only that app's installs, so equal scope lists
+    don't show that it covers *existing*."""
+    if not is_github_app_token(new):
+        return False
+    issuer = existing.metadata.get(GITHUB_CLIENT_ID_KEY)
+    if issuer is None and is_github_app_token(existing) and not existing.scopes:
+        # Saved before the issuer was recorded, and offered to no block.
+        return False
+    return issuer != new.metadata.get(GITHUB_CLIENT_ID_KEY)
 
 
 class GitHubOAuthHandler(BaseOAuthHandler):
@@ -53,7 +79,8 @@ class GitHubOAuthHandler(BaseOAuthHandler):
         self, code: str, scopes: list[str], code_verifier: Optional[str]
     ) -> OAuth2Credentials:
         return await self._request_tokens(
-            {"code": code, "redirect_uri": self.redirect_uri}
+            {"code": code, "redirect_uri": self.redirect_uri},
+            requested_scopes=scopes,
         )
 
     async def revoke_tokens(self, credentials: OAuth2Credentials) -> bool:
@@ -91,6 +118,7 @@ class GitHubOAuthHandler(BaseOAuthHandler):
         self,
         params: dict[str, str],
         current_credentials: Optional[OAuth2Credentials] = None,
+        requested_scopes: Optional[list[str]] = None,
     ) -> OAuth2Credentials:
         request_body = {
             "client_id": self.client_id,
@@ -111,6 +139,15 @@ class GitHubOAuthHandler(BaseOAuthHandler):
                 error_code=error if isinstance(error, str) else None,
             )
 
+        if not current_credentials and self._app_serves_none_of(
+            token_data, requested_scopes
+        ):
+            raise ValueError(
+                "A GitHub App sign-in can't provide the access this needs "
+                f"({', '.join(requested_scopes or [])}). "
+                "Use a personal access token instead."
+            )
+
         username = await self._request_username(token_data["access_token"])
 
         now = int(time())
@@ -123,7 +160,11 @@ class GitHubOAuthHandler(BaseOAuthHandler):
             # the existing record is the only description of the grant.
             scopes=parse_granted_scopes(
                 token_data.get("scope"),
-                fallback=current_credentials.scopes if current_credentials else [],
+                fallback=(
+                    current_credentials.scopes
+                    if current_credentials
+                    else self._app_token_scopes(token_data)
+                ),
             ),
             # Refresh token and expiration intervals are only given if token expiration
             # is enabled in the GitHub App's settings.
@@ -138,10 +179,56 @@ class GitHubOAuthHandler(BaseOAuthHandler):
                 if (expires_in := token_data.get("refresh_token_expires_in", None))
                 else None
             ),
+            metadata={
+                **(current_credentials.metadata if current_credentials else {}),
+                GITHUB_CLIENT_ID_KEY: self.client_id,
+            },
         )
         if current_credentials:
             new_credentials.id = current_credentials.id
         return new_credentials
+
+    # The scopes the installer's GitHub App grant can serve: Contents, Issues,
+    # Pull requests, Webhooks, Checks, Commit statuses, Discussions and
+    # Workflows (read and write), Administration and Metadata (read), and the
+    # Starring account permission. Keep this in step with the permission list in
+    # installer/setup-autogpt.sh and docs/platform/installer.md. A user token
+    # cannot use OAuth scopes outside it (notifications, …).
+    _APP_TOKEN_SCOPES = frozenset(
+        {"repo", "public_repo", "repo:status", "read:user", "user:email"}
+    )
+
+    @staticmethod
+    def _app_token_scopes(token_data: dict) -> list[str]:
+        """The scopes to record for a first-time GitHub App sign-in.
+
+        A GitHub App user token (`ghu_...`) comes back with no scopes at all:
+        what it can reach is set by the app's permissions and by the repos the
+        app is installed on, whatever the sign-in asked for. So every one
+        records all the app serves, which keeps a later sign-in from looking
+        narrower than the connection it renews, and nothing outside that, so
+        the connection is not offered to a block it cannot run. An OAuth App
+        token reports its real scopes, which are kept.
+        """
+        if not GitHubOAuthHandler._is_app_token(token_data):
+            return []
+        return sorted(GitHubOAuthHandler._APP_TOKEN_SCOPES)
+
+    @staticmethod
+    def _app_serves_none_of(
+        token_data: dict, requested_scopes: Optional[list[str]]
+    ) -> bool:
+        """True for an App token when scopes were asked for and it can serve
+        none: saving it would only add an empty connection on each retry."""
+        return (
+            bool(requested_scopes)
+            and GitHubOAuthHandler._is_app_token(token_data)
+            and GitHubOAuthHandler._APP_TOKEN_SCOPES.isdisjoint(requested_scopes or [])
+        )
+
+    @staticmethod
+    def _is_app_token(token_data: dict) -> bool:
+        return str(token_data.get("access_token", "")).startswith(_APP_TOKEN_PREFIX)
 
     async def _request_username(self, access_token: str) -> str | None:
         url = "https://api.github.com/user"

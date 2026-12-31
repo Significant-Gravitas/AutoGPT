@@ -20,7 +20,10 @@ from backend.blocks.wordpress._oauth import WordPressOAuthHandler
 from backend.data.model import OAuth2Credentials
 from backend.integrations.credentials_store import IntegrationCredentialsStore
 from backend.integrations.oauth.base import parse_granted_scopes
-from backend.integrations.oauth.github import GitHubOAuthHandler
+from backend.integrations.oauth.github import (
+    GITHUB_CLIENT_ID_KEY,
+    GitHubOAuthHandler,
+)
 from backend.integrations.oauth.reddit import RedditOAuthHandler
 from backend.integrations.oauth.todoist import TodoistOAuthHandler
 from backend.integrations.oauth.twitter import TwitterOAuthHandler
@@ -194,6 +197,51 @@ async def test_github_exchange_stores_the_narrower_granted_set():
 
 
 @pytest.mark.asyncio
+async def test_github_app_sign_in_records_what_the_app_serves():
+    """A GitHub App user token (`ghu_`) reports no scopes; what it can reach is
+    set by the app's permissions and installs, whatever was asked for."""
+    with mock_requests(
+        "backend.integrations.oauth.github",
+        post=[
+            {
+                "access_token": "ghu_abc",
+                "refresh_token": "ghr_abc",
+                "expires_in": 28800,
+                "scope": "",
+            }
+        ],
+        get=[{"login": "alice"}],
+    ):
+        credentials = await GitHubOAuthHandler(*CLIENT).exchange_code_for_tokens(
+            "code", ["repo", "gist", "notifications"], None
+        )
+
+    assert credentials.scopes == [
+        "public_repo",
+        "read:user",
+        "repo",
+        "repo:status",
+        "user:email",
+    ]
+    assert credentials.refresh_token is not None
+
+
+@pytest.mark.asyncio
+async def test_github_oauth_app_with_no_scopes_is_not_given_the_requested_ones():
+    """An OAuth App token (`gho_`) that reports nothing really has nothing."""
+    with mock_requests(
+        "backend.integrations.oauth.github",
+        post=[{"access_token": "gho_abc", "scope": ""}],
+        get=[{"login": "alice"}],
+    ):
+        credentials = await GitHubOAuthHandler(*CLIENT).exchange_code_for_tokens(
+            "code", ["repo"], None
+        )
+
+    assert credentials.scopes == []
+
+
+@pytest.mark.asyncio
 async def test_first_save_of_a_narrower_grant_is_a_create_not_an_update(mocker):
     """First save never reaches `update_creds`, so its narrowing refusal can't fire."""
     store = IntegrationCredentialsStore()
@@ -338,3 +386,58 @@ def linear_credentials(scopes: list[str]) -> OAuth2Credentials:
         scopes=scopes,
         username="alice",
     )
+
+
+@pytest.mark.asyncio
+async def test_github_app_sign_in_is_refused_when_it_can_serve_no_requested_scope():
+    """An App token with no usable scope would be saved as one more empty
+    "GitHub" connection on every retry, so nothing is stored."""
+    with mock_requests(
+        "backend.integrations.oauth.github",
+        post=[{"access_token": "ghu_x", "scope": ""}],
+        get=[{"login": "alice"}],
+    ):
+        with pytest.raises(ValueError, match="notifications"):
+            await GitHubOAuthHandler(*CLIENT).exchange_code_for_tokens(
+                "code", ["notifications"], None
+            )
+
+
+@pytest.mark.asyncio
+async def test_github_app_sign_in_from_settings_records_what_the_app_serves():
+    """Settings asks for no scopes, and the token reaches the same either way."""
+    with mock_requests(
+        "backend.integrations.oauth.github",
+        post=[{"access_token": "ghu_x", "scope": ""}],
+        get=[{"login": "alice"}],
+    ):
+        credentials = await GitHubOAuthHandler(*CLIENT).exchange_code_for_tokens(
+            "code", [], None
+        )
+
+    assert credentials.scopes == [
+        "public_repo",
+        "read:user",
+        "repo",
+        "repo:status",
+        "user:email",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_github_sign_in_and_refresh_keep_the_issuing_client():
+    handler = GitHubOAuthHandler(*CLIENT)
+    with mock_requests(
+        "backend.integrations.oauth.github",
+        post=[
+            {"access_token": "ghu_x", "refresh_token": "ghr_x", "scope": ""},
+            {"access_token": "ghu_y", "refresh_token": "ghr_y", "scope": ""},
+        ],
+        get=[{"login": "alice"}, {"login": "alice"}],
+    ):
+        signed_in = await handler.exchange_code_for_tokens("code", ["repo"], None)
+        signed_in.metadata["kept"] = True
+        refreshed = await handler._refresh_tokens(signed_in)
+
+    assert signed_in.metadata[GITHUB_CLIENT_ID_KEY] == CLIENT[0]
+    assert refreshed.metadata == {GITHUB_CLIENT_ID_KEY: CLIENT[0], "kept": True}
