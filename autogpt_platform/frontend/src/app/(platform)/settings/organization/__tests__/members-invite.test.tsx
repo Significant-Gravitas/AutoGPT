@@ -26,7 +26,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import OrganizationSettingsPage from "../page";
 import {
+  OWNER_MEMBER,
   ADMIN_MEMBER,
+  BILLING_MEMBER,
   DEFAULT_TEAM,
   ENGINEERING_TEAM,
   MARKETING_TEAM,
@@ -635,6 +637,38 @@ describe("Sending", () => {
     ]);
   });
 
+  it("keeps the links when the page can't be read again", async () => {
+    let hasSent = false;
+    const readAgain = vi.fn();
+    mockOrg({ members: [OWNER_MEMBER] });
+    server.use(
+      http.get("*/api/orgs/:orgId/members", () => {
+        if (!hasSent) return HttpResponse.json([OWNER_MEMBER]);
+        readAgain();
+        return HttpResponse.json({ detail: "Down" }, { status: 500 });
+      }),
+    );
+    serveInvitations((email) => {
+      hasSent = true;
+      return made(email);
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const dialog = await openInvite({ queryClient });
+    await userEvent.type(field(dialog), "hana@acme.test ");
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Send invitation" }),
+    );
+    await screen.findByRole("dialog", { name: "Invitation sent" });
+    await waitFor(() => expect(readAgain).toHaveBeenCalled());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const sentTo = within(
+      screen.getByRole("dialog", { name: "Invitation sent" }),
+    );
+    expect(sentTo.getByRole("button", { name: /^Copy link/ })).toBeDefined();
+  });
+
   it("offers no seat when the plan can't be read again", async () => {
     mockOrg({ plan: { ...TEAM_PLAN, seats: 3, seats_in_use: 2 } });
     let hasSent = false;
@@ -1186,6 +1220,37 @@ describe("An invitation, opened", () => {
         "Sending it again emails a new link, but they still can't join until the plan is renewed.",
       ),
     ).toBeDefined();
+  });
+
+  it.each([
+    [
+      MEI,
+      [ADMIN_MEMBER],
+      "Olivia and the admins can send it again or take it back.",
+    ],
+    [MEI, [], "Olivia can send it again or take it back."],
+    [LAPSED, [ADMIN_MEMBER], "Olivia and the admins can send it again."],
+    [
+      { ...MEI, is_admin: true },
+      [ADMIN_MEMBER],
+      "Only Olivia can send this again or take it back, because it gives a role.",
+    ],
+    [
+      LAPSED_BILLING,
+      [ADMIN_MEMBER],
+      "Only Olivia can send this again, because it gives a role.",
+    ],
+  ])("is only read by a billing manager", async (opened, admins, line) => {
+    mockOrg({
+      members: membersViewedAs(BILLING_MEMBER, admins),
+      orgInvitations: [opened],
+    });
+    const panel = await openInvitation(opened.email);
+    expect(panel.getByText(line)).toBeDefined();
+    expect(panel.queryByText(/seat/)).not.toBeNull();
+    expect(
+      panel.getAllByRole("button").map((button) => button.textContent),
+    ).toEqual(["Close"]);
   });
 
   it("names the day it was sent again", async () => {

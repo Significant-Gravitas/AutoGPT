@@ -6,7 +6,6 @@ import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import Avatar, { AvatarFallback } from "@/components/atoms/Avatar/Avatar";
 
 import { formatDate, memberRoleLabel, personName } from "../../helpers";
-import { hasBilling } from "../../plan";
 import { SidePanel } from "../SidePanel";
 import { ContactPerson } from "./components/ContactPerson";
 import { ManagePerson } from "./components/ManagePerson";
@@ -65,7 +64,7 @@ export function PersonPanel({
           orgName={org.name}
           member={member}
           ownerName={ownerName}
-          hasBilling={hasBilling(plan)}
+          plan={plan}
           isAlone={isAlone}
           onLeave={onLeave}
         />

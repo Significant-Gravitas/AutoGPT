@@ -20,11 +20,14 @@ export function useLastSeenOwner({ orgId, members, currentMember }: Args) {
   const userId = currentMember?.user_id ?? "";
   const place = `${orgId}:${userId}`;
   const ownerId = members.find((member) => member.is_owner)?.user_id;
-  const [seen, setSeen] = useState(() => readOwners()[place]);
+  const [kept, setKept] = useState(() => readLastSeen(place));
+  const lastSeen = kept.place === place ? kept : readLastSeen(place);
+  if (lastSeen !== kept) setKept(lastSeen);
+  const seen = lastSeen.ownerId;
   const isNewOwner =
     ownerId === userId && seen !== undefined && seen !== userId;
   const shown = isNewOwner ? undefined : ownerId;
-  if (shown && shown !== seen) setSeen(shown);
+  if (shown && shown !== seen) setKept({ place, ownerId: shown });
 
   useEffect(() => {
     if (!shown || !userId) return;
@@ -39,8 +42,12 @@ export function useLastSeenOwner({ orgId, members, currentMember }: Args) {
     previousOwner: isNewOwner
       ? members.find((member) => member.user_id === seen)
       : undefined,
-    dismiss: () => setSeen(userId),
+    dismiss: () => setKept({ place, ownerId: userId }),
   };
+}
+
+function readLastSeen(place: string): { place: string; ownerId?: string } {
+  return { place, ownerId: readOwners()[place] };
 }
 
 function readOwners() {
