@@ -1495,6 +1495,15 @@ def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name)
     assert not needs_review("get_renamed_tool", catalog_server=True, server_url=url)
 
 
+@pytest.mark.parametrize("tool", ["vibe_edit_rows", "vibe_edit_tables"])
+def test_duda_vibe_edits_that_can_delete_ask_first(tool):
+    # Duda's reference says they insert, update and delete.
+    server = next(e for e in get_mcp_catalog() if e.name == "mcp_duda").mcp_server
+    for option in server.server_url_options:
+        assert mcp_tool_effect(option.url, tool) == "irreversible"
+        assert needs_review(tool, catalog_server=True, server_url=option.url)
+
+
 def test_no_catalogued_server_is_limited_to_read_access():
     for entry in get_mcp_catalog():
         server = entry.mcp_server
