@@ -1,5 +1,5 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
-import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -8,8 +8,9 @@ import {
   STOPPED,
   servePlan,
 } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 
+import { renderPage } from "../../__tests__/render-page";
 import TeamPlacePage from "../page";
 import {
   GRACE,
@@ -38,11 +39,9 @@ type Place = NonNullable<Parameters<typeof serveTeam>[0]>;
 function openPage(place: Place, ...plan: Plan) {
   serveTeam(place);
   servePlan(...plan);
-  render(
-    <NuqsTestingAdapter hasMemory>
-      <TeamPlacePage />
-    </NuqsTestingAdapter>,
-  );
+  const queryClient = new QueryClient();
+  renderPage(<TeamPlacePage />, { queryClient });
+  return queryClient;
 }
 
 async function box(name: string) {
@@ -60,9 +59,24 @@ function whatIsOff() {
     });
 }
 
-beforeEach(() => signInAs(GRACE));
+/** The page once everything it asked for is on screen, the plan included. */
+async function settled(queryClient: QueryClient) {
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+}
 
-afterEach(signOut);
+beforeEach(() => {
+  // The day the plan ended gets its year once that is over.
+  vi.useFakeTimers({
+    now: new Date("2026-12-23T15:00:00Z"),
+    toFake: ["Date"],
+  });
+  signInAs(GRACE);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  signOut();
+});
 
 describe("A team's page once the plan has stopped", () => {
   it.each(STOPPED)(
@@ -102,9 +116,10 @@ describe("A team's page once the plan has stopped", () => {
   it.each(RUNNING)(
     "switches nothing off while work can start (%s)",
     async (state) => {
-      openPage({ experts: [expert("Alex")] }, state);
+      const queryClient = openPage({ experts: [expert("Alex")] }, state);
 
       expect(await screen.findByText("No workflows yet")).toBeDefined();
+      await settled(queryClient);
       expect(screen.queryByTestId("read-only-reason")).toBeNull();
       expect(
         screen.queryByRole("button", { name: /^Ask Nicholas/ }),
