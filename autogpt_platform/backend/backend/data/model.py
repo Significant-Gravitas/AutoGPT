@@ -666,6 +666,11 @@ class UserIntegrations(BaseModel):
 CP = TypeVar("CP", bound=ProviderName)
 CT = TypeVar("CT", bound=CredentialsType)
 
+# A combined workflow credential field is named after its providers, and saved
+# presets and triggers hold their credentials under that name. A provider added
+# to a block's existing choices goes here, so the fields keep their names.
+_PROVIDERS_LEFT_OUT_OF_FIELD_NAMES = (ProviderName.XAI.value,)
+
 
 def is_credentials_field_name(field_name: str) -> bool:
     return field_name == "credentials" or field_name.endswith("_credentials")
@@ -852,8 +857,13 @@ class CredentialsFieldInfo(BaseModel, Generic[CP, CT]):
 
             # Generate the key for the combined result
             providers_key, supported_types_key = key
+            named_providers = [
+                provider
+                for provider in providers_key
+                if provider not in _PROVIDERS_LEFT_OUT_OF_FIELD_NAMES
+            ]
             group_key = (
-                "-".join(sorted(providers_key))
+                "-".join(sorted(named_providers or providers_key))
                 + "_"
                 + "-".join(sorted(supported_types_key))
                 + "_credentials"

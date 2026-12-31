@@ -4643,9 +4643,20 @@ def test_llm_block_union_is_left_intact_without_model():
         "open_router",
         "openai",
         "v0",
+        "xai",
     }
     assert types == {"api_key"}
     assert required is True
+
+
+def test_a_fixed_xai_model_gets_its_own_slot():
+    from backend.blocks.llm import AITextGeneratorBlock
+
+    node = _node("n1", AITextGeneratorBlock().id, {"prompt": "hi", "model": "grok-4.7"})
+
+    slots = _slots(_graph_with([node]))
+
+    assert slots == {"xai_api_key_credentials": ({"xai"}, {"api_key"}, True)}
 
 
 def test_llm_block_with_model_discriminates_normally():

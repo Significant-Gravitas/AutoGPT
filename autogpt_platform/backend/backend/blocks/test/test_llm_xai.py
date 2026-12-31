@@ -42,6 +42,11 @@ def test_openrouter_grok_models_stay_on_openrouter():
 
 
 @pytest.mark.parametrize("slug", DIRECT_MODELS)
+def test_prompts_stop_below_xais_long_prompt_price(slug):
+    assert llm.LLMModel(slug).max_input_tokens == 200_000
+
+
+@pytest.mark.parametrize("slug", DIRECT_MODELS)
 def test_no_block_charges_credits_for_a_call_on_the_users_own_key(slug):
     priced = [
         cost

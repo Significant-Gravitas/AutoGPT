@@ -267,6 +267,16 @@ describe("filterProviders", () => {
     expect(filterProviders(providers, "   ")).toEqual(providers);
   });
 
+  test("keeps a connected xAI key when searching for Grok", () => {
+    const xai = {
+      id: "xai",
+      name: "xAI",
+      credentials: [makeView({ id: "x1", title: "Work" })],
+    };
+
+    expect(filterProviders([...providers, xai], "grok")).toEqual([xai]);
+  });
+
   test("matches by provider name case-insensitively", () => {
     const result = filterProviders(providers, "github");
     expect(result.map((p) => p.id)).toEqual(["github"]);
