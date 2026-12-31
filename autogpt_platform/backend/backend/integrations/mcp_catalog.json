@@ -1254,7 +1254,7 @@
     "mcp_server": {
       "server_url": "https://mcp.api.honeybook.com/mcp",
       "documentation_url": "https://help.honeybook.com/en/articles/16381018-set-up-the-honeybook-connector",
-      "setup_instructions": "Sign in with your HoneyBook login and approve access. Changes happen at once, with no preview or undo, and a file sent to a client can't be pulled back, so check each change before you approve it.",
+      "setup_instructions": "Sign in with your HoneyBook login and approve access. Changes happen at once, with no preview or undo, and a file sent to a client can't be pulled back.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
@@ -1315,8 +1315,8 @@
     "description": "Search and read documents and workspaces, create workspaces and folders, and upload, move or update documents in iManage Work.",
     "mcp_server": {
       "server_url": "https://cloudimanage.com/mcp/work",
-      "documentation_url": "https://docs.imanage.com/ai/mcpserver-user-help/en-US/Introduction_to_iManage_MCP_Server.html",
-      "setup_instructions": "For iManage Work at cloudimanage.com; it isn't available for imanage.work. An iManage administrator must first add AutoGPT's web address, https://platform.agpt.co, in iManage Control Center under Extensions → MCP Settings → MCP Clients. Then sign in to iManage and approve access. You can reach only the documents your iManage account can.",
+      "documentation_url": "https://docs.imanage.com/ai/mcpserver-admin-help/en-US/Selecting_or_adding_MCP_clients.html",
+      "setup_instructions": "For iManage Work at cloudimanage.com; it isn't available for imanage.work. An iManage administrator must first add your AutoGPT web address (https://platform.agpt.co on AutoGPT Cloud) in iManage Control Center under Extensions → MCP Settings → MCP Clients. Then sign in to iManage and approve access. You can reach only the documents your iManage account can.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
@@ -1496,7 +1496,7 @@
     "description": "Look up matters, contacts, leads, tasks and reports, log time, and create and send invoices in Lawcus.",
     "mcp_server": {
       "documentation_url": "https://support.lawcus.com/en/articles/18570547-how-to-connect-lawcus-to-claude-and-chatgpt-using-mcp",
-      "setup_instructions": "You need the Lawcus Elite plan. Choose the region where your Lawcus account is hosted, sign in, select one firm and approve access. If your firm limits sign-in by IP address, an admin must turn on Exempt AI assistants (MCP) from this IP list for your role. The connection has your Lawcus permissions and can send invoices to clients and record account transactions, so check each change before you approve it.",
+      "setup_instructions": "You need the Lawcus Elite plan. Choose the region where your Lawcus account is hosted, sign in, select one firm and approve access. If your firm limits sign-in by IP address, an admin must turn on Exempt AI assistants (MCP) from this IP list for your role. The connection has your Lawcus permissions and can send invoices to clients and record account transactions.",
       "connection_mode": "custom",
       "auth_methods": [
         "oauth"
@@ -2599,7 +2599,7 @@
     "mcp_server": {
       "server_url": "https://mcp.wodify.com",
       "documentation_url": "https://help.wodify.com/hc/en-us/articles/40770982829335-Connect-an-AI-Assistant-with-the-Wodify-MCP-Server",
-      "setup_instructions": "You need a Wodify Accelerate or Ultimate plan; email support@wodify.com if yours doesn't include this. Sign in to Wodify and approve access. Answers come from the data in Wodify's Custom Reporting. The connection can also make changes in your Wodify account, so check each one before you approve it.",
+      "setup_instructions": "You need a Wodify Accelerate or Ultimate plan; email support@wodify.com if yours doesn't include this. Sign in to Wodify and approve access. Answers come from the data in Wodify's Custom Reporting. The connection can also make changes in your Wodify account.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
