@@ -120,7 +120,7 @@ describe("Workflows once the plan has stopped", () => {
 
   test.each([
     ["ended", true],
-    ["paid", false],
+    ["active", false],
   ] as const)(
     "a workflow another team shared, with the plan %s: Run is off: %s",
     async (state, isOff) => {
