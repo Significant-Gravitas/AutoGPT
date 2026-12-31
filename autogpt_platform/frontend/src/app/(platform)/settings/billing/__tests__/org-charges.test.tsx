@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
 import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 
@@ -22,6 +24,7 @@ import {
   planOf,
   PRIYA,
   SAM,
+  teamOf,
   TODAY,
 } from "./org-billing-fixtures";
 
@@ -37,33 +40,29 @@ beforeEach(() => {
 
 afterEach(closeOrgBilling);
 
-// Somebody has used credits, so the list is of the days picked.
-const SOME_USE: OrgSpend = {
-  view: "org",
-  total_spent: 71,
-  transaction_count: 1,
-  teams: [
-    {
-      team_id: "team-growth",
-      team_name: "Growth",
-      includes_everyone: true,
-      total_spent: 71,
-      transaction_count: 1,
-      people: [
-        {
-          user_id: SAM.user_id,
-          name: SAM.name,
-          is_you: true,
-          total_spent: 71,
-          transaction_count: 1,
-        },
-      ],
-    },
-  ],
-};
+function usedBy(
+  { user_id, name }: OrgMemberResponse,
+  isYou: boolean,
+): OrgSpend {
+  const spent = { total_spent: 71, transaction_count: 1 };
+  return {
+    view: "org",
+    ...spent,
+    teams: [
+      {
+        team_id: "team-growth",
+        team_name: "Growth",
+        includes_everyone: true,
+        ...spent,
+        people: [{ user_id, name, is_you: isYou, ...spent }],
+      },
+    ],
+  };
+}
 
+// The viewer has used credits, so the list is of the days picked.
 function openUsed(args: Parameters<typeof openOrgBilling>[0]) {
-  return openOrgBilling({ spend: SOME_USE, ...args });
+  return openOrgBilling({ spend: usedBy(args.viewer, true), ...args });
 }
 
 const samsRun = {
@@ -340,6 +339,78 @@ describe("The charges of an organization, by who reads them", () => {
     });
   });
 
+  it("goes by who the server takes the viewer for, not by who is signed in", async () => {
+    const { asked, handler } = chargesOf("org", [samsRun]);
+    openUsed({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      search: "?tab=you",
+      handlers: [handler],
+      beforeRender: () =>
+        useAuthStore.setState({
+          user: { id: "user-staff", email: "staff@example.com" } as User,
+        }),
+    });
+    await findCharges("Your charges");
+    expect(asked.map((query) => query.get("initiated_by_user_id"))).toEqual([
+      NICHOLAS.user_id,
+    ]);
+  });
+
+  it("keeps the others' charges out while it can't be told who the viewer is", async () => {
+    const { asked, handler } = chargesOf("org", [
+      samsRun,
+      {
+        ...samsRun,
+        id: "own-run",
+        agent_name: "Invoice reader",
+        initiated_by_user_id: NICHOLAS.user_id,
+        initiated_by_name: NICHOLAS.name,
+        initiated_by_you: true,
+      },
+    ]);
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      search: "?tab=you",
+      handlers: [
+        handler,
+        http.get("*/api/orgs/:orgId/spend", () =>
+          HttpResponse.json({ detail: "down" }, { status: 503 }),
+        ),
+      ],
+    });
+    const card = await findCharges("Your charges");
+    expect(card.getByText("Invoice reader")).toBeDefined();
+    expect(card.queryByText("Lead enrichment")).toBeNull();
+    expect(asked.at(-1)?.get("initiated_by_user_id")).toBeNull();
+  });
+
+  it("looks for no older charges of someone whose work never used anything", async () => {
+    const { handler } = chargesOf(
+      "org",
+      Array.from({ length: 7 }, (_, index) => ({
+        ...samsRun,
+        id: `run-${index}`,
+      })),
+    );
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      spend: usedBy(SAM, false),
+      search: "?tab=you",
+      handlers: [handler],
+    });
+    const card = await findCharges("Your charges");
+    expect(card.getByText("No charges yet.")).toBeDefined();
+    expect(
+      card.getByText(
+        "Charges for your work in this organization will appear here.",
+      ),
+    ).toBeDefined();
+    expect(card.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
   it("says when there is none in the days picked", async () => {
     openUsed({
       viewer: NICHOLAS,
@@ -393,15 +464,15 @@ describe("The charges of an organization, by who reads them", () => {
   });
 
   it("narrows nothing where no credits were ever used", async () => {
+    const { asked, handler } = chargesOf("org", [granted]);
     openOrgBilling({
       viewer: NICHOLAS,
       plan: planOf(),
-      handlers: [chargesOf("org", [granted]).handler],
+      handlers: [handler],
     });
-    const card = within(
-      await screen.findByRole("region", { name: "Latest charges" }),
-    );
-    expect(await card.findByText("Newest first")).toBeDefined();
+    const card = await findCharges("Latest charges");
+    expect(asked).toHaveLength(1);
+    expect(card.getByText("Newest first")).toBeDefined();
     expect(await card.findByText("Credits granted")).toBeDefined();
     expect(card.queryByRole("button", { name: "Show earlier" })).toBeNull();
   });
@@ -418,7 +489,7 @@ describe("The charges of an organization, by who reads them", () => {
     ]);
   });
 
-  const EMPTY: [string, OrgMemberResponse, string][] = [
+  const EMPTY: [OrgSpend["view"], OrgMemberResponse, string][] = [
     [
       "own",
       SAM,
@@ -437,6 +508,10 @@ describe("The charges of an organization, by who reads them", () => {
       openOrgBilling({
         viewer,
         plan: viewer.is_owner ? planOf() : planForMember(),
+        spend: { view, total_spent: 0, transaction_count: 0, teams: [] },
+        teams: [
+          teamOf("team-growth", "Growth", { is_team_admin: view === "teams" }),
+        ],
         handlers: [chargesOf(view, []).handler],
       });
 

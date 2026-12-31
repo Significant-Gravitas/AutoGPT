@@ -36,21 +36,23 @@ const EMPTY: Record<View, { title: string; detail: string }> = {
   billing: NOTHING_IN_ORG,
 };
 
-const NOT_AMONG_THE_NEWEST = {
-  title: "None of the newest charges were in your teams.",
-  detail: "Older ones may be.",
-};
-
 export function noCharges({
   view,
   days,
+  onlyThose,
   hasOlder,
 }: {
   view: TransactionHistoryView;
   days: SpendDays | null;
+  // What the list was narrowed to after the server sent it.
+  onlyThose: "in your teams" | "yours" | null;
   hasOlder: boolean;
 }) {
-  if (hasOlder) return NOT_AMONG_THE_NEWEST;
+  if (hasOlder && onlyThose)
+    return {
+      title: `None of the newest charges were ${onlyThose}.`,
+      detail: "Older ones may be.",
+    };
   if (days) return { title: `No charges from ${days.label}.`, detail: null };
   return EMPTY[view ?? "own"];
 }

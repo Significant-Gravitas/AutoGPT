@@ -24,9 +24,9 @@ import { useOrgSpendPage } from "./useOrgSpendPage";
 // Billing's page without everything about a plan, from the same pieces.
 export function OrgSpend() {
   const spend = useOrgSpendPage();
-  const { orgName, managedTeams: teams } = spend;
+  const { orgName, managing } = spend;
 
-  if (spend.isLoading)
+  if (managing.state === "loading")
     return (
       <Page sentence={null} isSentenceLoading>
         <Skeleton className="h-72 w-full rounded-2xl" />
@@ -49,9 +49,10 @@ export function OrgSpend() {
       />
     </div>
   );
-  if (!spend.seesEverything && !teams)
+  if (!spend.seesEverything && managing.state === "none")
     return <Page sentence={ownSentence(orgName)}>{own}</Page>;
 
+  const teams = managing.state === "none" ? undefined : managing;
   return (
     <Page sentence={teams ? TEAMS_SENTENCE : everyonesSentence(orgName)}>
       <BillingSides
@@ -63,7 +64,7 @@ export function OrgSpend() {
         <div className="flex flex-col gap-5">
           <SpendAndCharges
             orgName={orgName}
-            teams={teams ?? undefined}
+            managing={teams}
             scrollsIntoView={false}
           />
           <ClosingLine>

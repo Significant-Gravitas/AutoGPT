@@ -1,7 +1,6 @@
 import { useState } from "react";
 
-import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
-
+import type { Managing } from "./components/OrgBilling/helpers";
 import {
   managedTeams,
   wholeTeams,
@@ -15,8 +14,13 @@ type Spend = Pick<
 >;
 
 // The teams the viewer manages, by the server's word: a team's own billing
-// manager sees its spend too.
-export function useManagedTeams({ seesTeams, ever, isScopeKnown }: Spend) {
+// manager is known by its spend alone, so they can be named only once the spend
+// of all days was read.
+export function useManagedTeams({
+  seesTeams,
+  ever,
+  isScopeKnown,
+}: Spend): Managing {
   const { teams, isAnswered } = useOrgTeams();
 
   // Until it is, a tab's name and the closing line could still change. Known
@@ -26,18 +30,11 @@ export function useManagedTeams({ seesTeams, ever, isScopeKnown }: Spend) {
   const isKnown = isScopeKnown && (!seesTeams || isAnswered);
   if (isKnown && !wasKnown) setWasKnown(true);
 
-  // Null for someone who manages none, or whose teams can't be named: a team's
-  // own billing manager is known by its spend alone, and there never was any.
-  // Empty while the spend of all days can't be read: one of their teams may be
-  // missing then, so none is named and nothing left out.
-  function whichTeams(spendOfAllDays: OrgSpend | undefined) {
-    if (!spendOfAllDays) return [];
-    const managed = managedTeams(teams, wholeTeams(spendOfAllDays));
-    return managed.length > 0 ? managed : null;
-  }
-
-  return {
-    managedTeams: seesTeams ? whichTeams(ever) : null,
-    isManagingKnown: isKnown || wasKnown,
-  };
+  if (!isKnown && !wasKnown) return { state: "loading" };
+  if (!seesTeams) return { state: "none" };
+  if (!ever) return { state: "unnamed" };
+  const managed = managedTeams(teams, wholeTeams(ever));
+  return managed.length > 0
+    ? { state: "named", teams: managed }
+    : { state: "none" };
 }

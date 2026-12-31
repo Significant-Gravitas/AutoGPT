@@ -14,18 +14,17 @@ export function useOrgSpendPage() {
   );
   // No plan has a say here.
   const spend = useSpendPart({ plan: undefined, isPlanLoading: false });
-  const { managedTeams, isManagingKnown } = useManagedTeams(spend);
+  const managing = useManagedTeams(spend);
   const [tab, setTab] = useQueryState("tab", parseAsString);
   // The server's word on whose spend this person sees.
   const view = spend.month?.view;
 
   return {
     orgName,
-    isLoading: !isManagingKnown,
     isError: spend.month === undefined,
     retry: spend.retryMonth,
     seesEverything: view === "org" || view === "billing",
-    managedTeams,
+    managing,
     side: (tab === "you" ? "you" : "org") as BillingSide,
     setSide: (side: string) => void setTab(side === "you" ? "you" : null),
   };

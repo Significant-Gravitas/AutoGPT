@@ -44,6 +44,7 @@ export function useSpendCard({ orgName, spendDays }: Args) {
         : spendLine({ ...usage, cents, days: spendDays.days, orgName }),
     isEmpty: usage.isEmpty,
     isNeverUsed: usage.isNeverUsed,
+    isReady: usage.isReady,
     isError: usage.isError,
     retry: usage.retry,
     opened,

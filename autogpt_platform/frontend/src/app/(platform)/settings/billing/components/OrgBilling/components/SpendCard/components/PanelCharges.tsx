@@ -14,7 +14,7 @@ import {
 import type { ManagedTeam } from "../../../helpers";
 import {
   historyPart,
-  isInTeams,
+  isListed,
   shownInRows,
   type ChargesScope,
 } from "../../ChargesCard/charges-scope";
@@ -33,7 +33,7 @@ export function PanelCharges({ scope, days, teams }: Props) {
   const now = new Date(useNowMinute());
   const history = useTransactionHistoryCard(historyPart(scope, days));
   const charges = history.transactions
-    .filter((charge) => !teams || isInTeams(charge, teams))
+    .filter((charge) => isListed(charge, { scope, teams }))
     .slice(0, SHOWN);
   if (!history.isLoading && !history.isError && charges.length === 0)
     return null;

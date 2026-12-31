@@ -529,7 +529,7 @@ describe("builder Run while the workflow it runs is still loading", () => {
         await screen.findByTestId("save-control-name-input"),
         "Smoke Run Agent",
       );
-      await user.click(screen.getByRole("button", { name: "Save Workflow" }));
+      await user.click(screen.getByRole("button", { name: "Save workflow" }));
       await waitFor(
         () => expect(backend.requests[request]).toBeGreaterThan(0),
         NETWORK_WAIT,
