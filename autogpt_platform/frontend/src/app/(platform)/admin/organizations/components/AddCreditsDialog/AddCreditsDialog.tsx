@@ -87,7 +87,8 @@ export function AddCreditsDialog({ org, onClose }: Props) {
       ) : null}
       <dl className="flex flex-col divide-y divide-separator rounded-xl border border-border-base px-4">
         <Sum label={`${org.name} has now`} value={formatDollars(org.balance)} />
-        {adding.notice ? null : (
+        {/* The balance may have them already when no answer came. */}
+        {adding.notice || adding.isUnknown ? null : (
           <>
             <Sum label="You add" value={formatDollars(credits ?? 0)} />
             <Sum

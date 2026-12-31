@@ -11,6 +11,10 @@ import { describeFailure, isRefusal } from "../../failures";
 import { refreshOrganizations } from "../../refresh";
 import { useSending } from "../../useSending";
 
+// How the server's refusals begin that say where the invoice's credits are
+// (org_plan_admin.py): not here.
+const IS_ABOUT_INVOICE = /^This payment reference (was|is) /;
+
 interface Args {
   org: OrgPlanSummary;
   onClose: () => void;
@@ -66,14 +70,20 @@ export function useAddCredits({ org, onClose }: Args) {
         });
         onClose();
       } catch (addError) {
-        if (isRefusal(addError)) {
+        const isRefused = isRefusal(addError);
+        // Signed out, for one: that says nothing of the try before.
+        const isSettled = isRefused && IS_ABOUT_INVOICE.test(addError.message);
+        if (isRefused && (!isUnknown || isSettled)) {
           setIsUnknown(false);
           setError(describeFailure(addError, ""));
           return;
         }
         setIsUnknown(true);
+        const unknown = `No answer came, so it isn't known whether the ${formatDollars(credits)} was added. Try again finds out: ${reference} adds its credits once, so nothing is added twice.`;
         setError(
-          `No answer came, so it isn't known whether the ${formatDollars(credits)} was added. Try again finds out: ${reference} adds its credits once, so nothing is added twice.`,
+          isRefused
+            ? `${unknown} The last try was refused, which doesn't settle it: ${describeFailure(addError, "")}`
+            : unknown,
         );
       } finally {
         refreshOrganizations(queryClient);
