@@ -634,6 +634,20 @@ describe("when sharing fails", () => {
   });
 });
 
+it("doesn't wait for the organization's members to offer teams", async () => {
+  let answer = () => {};
+  acme.holdMembers = new Promise((resolve) => (answer = resolve));
+  openBox();
+
+  expect(await pillNames()).toContain("Add Design, 5 members");
+  expect(screen.getByText("Platform's workflow")).toBeDefined();
+
+  answer();
+  expect(
+    await screen.findByText("Platform's workflow, made by Lee Chen"),
+  ).toBeDefined();
+});
+
 describe("with organizations off", () => {
   it("closes, shows nothing and asks the server nothing", async () => {
     vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "false");

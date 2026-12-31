@@ -19,6 +19,7 @@ import {
   inTeam,
   NOW,
   openBox,
+  openTerms,
   PLATFORM,
   rowOf,
   seedPerson,
@@ -129,6 +130,21 @@ describe("a member the server lets neither share nor see who has it", () => {
     acme.teamMembers = members;
     openBox();
     expect(await screen.findByRole("heading", { name: words })).toBeDefined();
+  });
+
+  it("calls somebody without a name by the start of their email", async () => {
+    acme.teamMembers = [
+      inTeam("lee", null, true),
+      inTeam("nicholas", "Nicholas"),
+    ];
+    openBox();
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "lee or Nicholas can share this",
+      }),
+    ).toBeDefined();
+    expect(people()[0]).toContain("lee@acme.com");
   });
 
   it("calls the organization's owner and admins by their role in General", async () => {
@@ -342,13 +358,8 @@ describe("a workflow nobody can share", () => {
     ).toHaveLength(grants.length);
   });
 
-  it.each([
-    ["its owner, whom the server would let", null],
-    ["a member, whom it refuses", { failsWith: 403 }],
-  ])(
-    "says everyone has the organization's own, to %s",
-    async (_who, listing) => {
-      acme.listing = listing;
+  describe("because it belongs to the whole organization", () => {
+    beforeEach(() => {
       acme.versions = [
         version(1, day(11, 2), {
           is_active: true,
@@ -356,17 +367,81 @@ describe("a workflow nobody can share", () => {
           team_id: null,
         }),
       ];
-      openBox();
+    });
 
+    const WHOSE = "It belongs to all of Acme, not to one team.";
+
+    async function saysEveryoneHasIt(whose = WHOSE) {
       expect(
         await screen.findByText("Everyone at Acme can already use this."),
       ).toBeDefined();
-      expect(
-        screen.getByText("It belongs to all of Acme, not to one team."),
-      ).toBeDefined();
+      expect(await screen.findByText(whose)).toBeDefined();
+    }
+
+    it.each([
+      ["its owner, when no team has it beside that", null],
+      ["a member, whom the server refuses the list", { failsWith: 403 }],
+    ])("says everyone has it, and no more, to %s", async (_who, listing) => {
+      if (listing) acme.grants = [grant("sales")];
+      acme.listing = listing;
+      openBox();
+
+      await saysEveryoneHasIt();
       offersNoSharing();
-    },
-  );
+    });
+
+    it("lists a team it was shared with before, so that can still be stopped", async () => {
+      acme.grants = [grant("sales", { agent_graph_version: 1 })];
+      openBox();
+
+      await saysEveryoneHasIt(
+        `${WHOSE} You can still stop sharing with the teams above.`,
+      );
+      expect(
+        (await rowOf("Sales")).compareDocumentPosition(
+          screen.getByText("Everyone at Acme can already use this."),
+        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(screen.queryByRole("region", { name: "Add a team" })).toBeNull();
+
+      await openTerms("Sales");
+      fireEvent.click(
+        await screen.findByRole("menuitem", {
+          name: "Stop sharing with Sales",
+        }),
+      );
+      await waitFor(async () =>
+        expect((await rowOf("Sales")).textContent).toContain(
+          "No longer has this workflow",
+        ),
+      );
+      expect(acme.stops).toEqual(["grant-sales"]);
+      await saysEveryoneHasIt();
+    });
+
+    it("says so when it can't tell whether a team has it beside that", async () => {
+      acme.listing = { failsWith: 500 };
+      openBox();
+
+      expect(
+        await screen.findByText("We couldn't load who has this."),
+      ).toBeDefined();
+      expect(screen.queryByText(/^Everyone at Acme/)).toBeNull();
+    });
+  });
+
+  it("says that only its owner can, for a person's own workflow", async () => {
+    acme.listing = { failsWith: 403 };
+    acme.versions = { failsWith: 404 };
+    openBox({ ...WORKFLOW, owner_type: "USER" } as LibraryAgent);
+
+    expect(
+      await screen.findByText(
+        "Only this workflow's owner, or an organization owner or admin, can share it.",
+      ),
+    ).toBeDefined();
+    offersNoSharing();
+  });
 
   const FROM_MARKETPLACE = {
     ...WORKFLOW,

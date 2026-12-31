@@ -4,7 +4,10 @@ import type { Team } from "@/services/org-team/store";
 
 export interface Sharer {
   userId: string;
+  /** Their name, or their email when they gave none. */
   name: string;
+  /** What a sentence calls them. */
+  firstName: string;
   /** Why they can: their role, and that they made it. */
   why: string;
 }
@@ -22,8 +25,9 @@ export function whoCanShare(args: {
   const { team, teamMembers, orgMembers, makerId, organizationName } = args;
   const admins: Sharer[] = [];
   const others: Sharer[] = [];
+  const byUserId = new Map(orgMembers.map((each) => [each.user_id, each]));
   for (const member of teamMembers) {
-    const inOrg = orgMembers.find(({ user_id }) => user_id === member.user_id);
+    const inOrg = byUserId.get(member.user_id);
     const orgRole = inOrg?.is_owner
       ? `Owner of ${organizationName}, in ${team.name}`
       : inOrg?.is_admin
@@ -33,9 +37,11 @@ export function whoCanShare(args: {
     const isTeamAdmin = member.is_admin && !(team.isDefault && orgRole);
     const role = isTeamAdmin ? `Team admin of ${team.name}` : orgRole;
     if (!role) continue;
+    const name = member.name?.trim();
     (isTeamAdmin ? admins : others).push({
       userId: member.user_id,
-      name: member.name?.trim() || member.email,
+      name: name || member.email,
+      firstName: name ? name.split(/\s+/)[0] : member.email.split("@")[0],
       why: member.user_id === makerId ? `${role} · made this workflow` : role,
     });
   }
@@ -45,7 +51,7 @@ export function whoCanShare(args: {
 /** "Lee can share this", "Lee or Nicholas can share this", "Lee, Nicholas or
  *  2 others can share this". */
 export function headline(sharers: Sharer[]) {
-  const firstNames = sharers.map(({ name }) => name.split(/\s+/)[0]);
+  const firstNames = sharers.map(({ firstName }) => firstName);
   const names = sharers.map(({ name }, i) =>
     firstNames.indexOf(firstNames[i]) === firstNames.lastIndexOf(firstNames[i])
       ? firstNames[i]

@@ -21,6 +21,8 @@ interface Props {
   /** The team the workflow belongs to. */
   team: Team;
   orgMembers: OrgMemberResponse[];
+  /** Without them an owner or admin in the team would be left out. */
+  isLoadingOrgMembers: boolean;
   makerId: string | null;
   organizationName: string;
 }
@@ -31,6 +33,7 @@ export function WhoCanShare({
   graphId,
   team,
   orgMembers,
+  isLoadingOrgMembers,
   makerId,
   organizationName,
 }: Props) {
@@ -53,7 +56,8 @@ export function WhoCanShare({
     organizationName,
   });
 
-  if (isLoading) return <Skeleton className="h-32 w-full" />;
+  if (isLoading || isLoadingOrgMembers)
+    return <Skeleton className="h-32 w-full" />;
 
   return (
     <div className="flex flex-col gap-4">

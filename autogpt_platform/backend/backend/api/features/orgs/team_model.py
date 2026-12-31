@@ -15,6 +15,19 @@ from backend.util.text_limits import (
 ExpertManagers = Literal["ADMINS", "MEMBERS"]
 
 
+TeamNameTaken = Literal["team_name_taken"]
+
+
+class TeamRefusal(BaseModel):
+    """Why a team can't be made or changed as asked."""
+
+    detail: str
+    code: TeamNameTaken | None = Field(
+        default=None,
+        description="Set when another team has the name; absent for any other reason.",
+    )
+
+
 class CreateTeamRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=MAX_NAME_LENGTH)
     description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)

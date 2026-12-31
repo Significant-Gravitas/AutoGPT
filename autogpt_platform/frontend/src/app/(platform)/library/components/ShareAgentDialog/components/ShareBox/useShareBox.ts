@@ -90,10 +90,7 @@ export function useShareBox(orgId: string, agent: LibraryAgent) {
       (versionsError.status === 403 || versionsError.status === 404)
     );
   const isLoading =
-    grantsQuery.isLoading ||
-    teamsQuery.isLoading ||
-    versionsQuery.isLoading ||
-    membersQuery.isLoading;
+    grantsQuery.isLoading || teamsQuery.isLoading || versionsQuery.isLoading;
   const listing = grantsQuery.data;
   const grants = listing?.grants ?? [];
   const teams = (teamsQuery.data ?? []).map(normalizeTeam);
@@ -148,9 +145,12 @@ export function useShareBox(orgId: string, agent: LibraryAgent) {
     }),
     grants,
     teams,
+    mayShare: listing?.may_share ?? false,
     members,
+    isLoadingMembers: membersQuery.isLoading,
     versions,
     owner,
+    ownerType,
     isRetrying:
       grantsQuery.isFetching ||
       teamsQuery.isFetching ||
