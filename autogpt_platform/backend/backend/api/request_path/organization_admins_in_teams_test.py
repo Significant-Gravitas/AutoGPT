@@ -375,7 +375,11 @@ async def _connection_answers(
     connection = f"/{kept.json()['id']}"
     headers = company.headers(person)
 
+    before = await _saved_connections(company, person)
     added = await _add_connection(api, company, person, company.squad)
+    new = await _saved_connections(company, person) - before
+    # A refused one is saved nowhere: not for the team, nor as their own.
+    assert new == ({added.json()["id"]} if added.status_code == 201 else set())
     own = APIKeyCredentials(provider="openai", api_key=SecretStr("sk-mine"))
     await set_user_credentials(person.user_id, [own], company.org_id)
     given = await _give(api, company, person, own.id)
@@ -400,6 +404,20 @@ async def _connection_answers(
         "uses": uses,
         "remove": removed.status_code,
     }
+
+
+async def _saved_connections(company: Company, person: Account) -> set[str]:
+    """Every one in the organization, and of theirs anywhere."""
+    rows = await prisma.integrationcredential.find_many(
+        where={
+            "OR": [
+                {"organizationId": company.org_id},
+                {"ownerId": person.user_id},
+                {"createdByUserId": person.user_id},
+            ]
+        }
+    )
+    return {row.id for row in rows}
 
 
 async def _give(
