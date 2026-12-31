@@ -193,6 +193,7 @@ describe("Usage notice", () => {
   it.each([
     ["before the setting has answered", { isResolved: false }],
     ["when the setting can't be read", { isError: true }],
+    ["when the setting says payments are off", {}],
   ])("on a hosted build, keeps the usage link %s", async (_when, setting) => {
     env.cloud = true;
     Object.assign(payments, { enabled: false, ...setting });
