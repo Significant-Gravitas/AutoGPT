@@ -62,6 +62,13 @@ function holdSave(status: number) {
   return { isAsked, answer };
 }
 
+function getMessages() {
+  return toast.mock.calls.map(([{ title, description }]) => [
+    title,
+    description,
+  ]);
+}
+
 beforeEach(() => {
   toast.mockClear();
 });
@@ -114,29 +121,39 @@ test.each([
   answer();
   await act(() => saving);
 
-  expect(
-    toast.mock.calls.map(([{ title, description }]) => [title, description]),
-  ).toEqual([says]);
+  expect(getMessages()).toEqual([says]);
   expect(onClose).toHaveBeenCalledTimes(closes);
 });
 
-test("stays open with what was typed while it saved", async () => {
-  const { isAsked, answer } = holdSave(200);
-  const { result, onClose } = renderSoul();
-  act(() => result.current.updateField("voice_preferences", "Crisp."));
-  let saving = Promise.resolve();
-  act(() => {
-    saving = result.current.save(SUBMIT);
-  });
-  await isAsked;
-  act(() => result.current.updateField("voice_preferences", "Friendly."));
-  answer();
-  await act(() => saving);
+test.each([
+  ["saved", 200, "Soul saved", undefined],
+  [
+    "couldn't be saved",
+    500,
+    "Couldn't save Soul",
+    "Your edits are still here. Please try again.",
+  ],
+])(
+  "stays open with what was typed meanwhile when it %s",
+  async (_, status, title, description) => {
+    const { isAsked, answer } = holdSave(status);
+    const { result, onClose } = renderSoul();
+    act(() => result.current.updateField("voice_preferences", "Crisp."));
+    let saving = Promise.resolve();
+    act(() => {
+      saving = result.current.save(SUBMIT);
+    });
+    await isAsked;
+    act(() => result.current.updateField("voice_preferences", "Friendly."));
+    answer();
+    await act(() => saving);
 
-  expect(onClose).not.toHaveBeenCalled();
-  expect(result.current.soul.voice_preferences).toBe("Friendly.");
-  // It can be saved in turn.
-  await waitFor(() =>
-    expect(result.current).toMatchObject({ isPending: false, canSave: true }),
-  );
-});
+    expect(getMessages()).toEqual([[title, description]]);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(result.current.soul.voice_preferences).toBe("Friendly.");
+    // It can be saved in turn.
+    await waitFor(() =>
+      expect(result.current).toMatchObject({ isPending: false, canSave: true }),
+    );
+  },
+);
