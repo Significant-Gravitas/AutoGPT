@@ -58,7 +58,10 @@ export function TeamCustomers() {
         onFix={customers.fix}
         onSetUp={() => customers.setUp()}
       />
-      <FindCustomer onOpen={customers.openCustomer} />
+      <FindCustomer
+        onOpen={customers.openCustomer}
+        onFound={customers.openFound}
+      />
       <AdminSection
         title="Turn organizations on"
         description="Access only, with no plan. Find the account by the email it signs in with."

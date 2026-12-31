@@ -13,10 +13,12 @@ import { useFindCustomer } from "./useFindCustomer";
 
 interface Props {
   onOpen: (org: OrgPlanSummary) => void;
+  /** The only one there is, without a press. */
+  onFound: (org: OrgPlanSummary) => void;
 }
 
-export function FindCustomer({ onOpen }: Props) {
-  const find = useFindCustomer(onOpen);
+export function FindCustomer({ onOpen, onFound }: Props) {
+  const find = useFindCustomer(onFound);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -67,7 +69,7 @@ export function FindCustomer({ onOpen }: Props) {
   );
 }
 
-interface FoundProps extends Props {
+interface FoundProps extends Pick<Props, "onOpen"> {
   find: ReturnType<typeof useFindCustomer>;
 }
 
@@ -99,8 +101,6 @@ function Found({ find, onOpen }: FoundProps) {
     );
   }
   const { organizations } = found;
-  // The record of the only one is open already.
-  if (organizations.length === 1) return null;
   if (organizations.length === 0) {
     return (
       <Text variant="body" tone="secondary" className="break-words">

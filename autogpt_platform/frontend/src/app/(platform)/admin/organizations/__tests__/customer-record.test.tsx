@@ -186,6 +186,38 @@ describe("Find a customer", () => {
   });
 });
 
+describe("An answer that comes late", () => {
+  it("doesn't take away the form that staff opened meanwhile, and is there to open afterwards", async () => {
+    serve(() => acme());
+    let answer = () => {};
+    const isHeld = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    server.use(
+      http.get(ORGS, async () => {
+        await isHeld;
+        return HttpResponse.json([acme()]);
+      }),
+    );
+    renderPage(EMAIL);
+    press(screen, "Set up a customer");
+    const form = await findDialog("Set up a customer");
+    type(form, "Buyer's email", "sam@globex.test");
+    answer();
+
+    expect(
+      await screen.findByText(`${EMAIL} is in 1 team organization.`),
+    ).toBeDefined();
+    expect(form.getByLabelText("Buyer's email")).toHaveProperty(
+      "value",
+      "sam@globex.test",
+    );
+    press(form, "Close");
+    press(screen, "Open Acme");
+    expect(await findDialog("Acme")).toBeDefined();
+  });
+});
+
 describe("A customer's record", () => {
   it("shows the plan, the seats, the last day, the balance and the note", async () => {
     const record = await openAcme();
@@ -663,6 +695,19 @@ describe("Taking a setup back", () => {
     const dialog = await openTakeBack();
     await dialog.findByText(/^Turns organizations off for/);
     owned = ["Acme", "Cleaning"];
+    await takeBack(dialog);
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    expect(steps).toEqual(["plan", "organization"]);
+  });
+
+  it("leaves the account's switch alone when somebody saved another setup for the owner meanwhile", async () => {
+    let setups: (typeof SETUP)[] = [];
+    const { steps } = serveSteps(() => status(FROM_SETUP));
+    const dialog = await openTakeBack();
+    waiting(() => setups);
+    await dialog.findByText(/^Turns organizations off for/);
+    setups = [SETUP];
     await takeBack(dialog);
 
     await waitFor(() => expect(mockToast).toHaveBeenCalled());

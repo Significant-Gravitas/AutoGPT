@@ -129,6 +129,9 @@ export function useTeamCustomers() {
     settingUp: panel?.kind === "set-up" ? panel : null,
     setUp: (email?: string) => setPanel({ kind: "set-up", email }),
     customer: panel?.kind === "customer" ? panel : null,
+    // An answer that comes late doesn't take away what staff opened meanwhile.
+    openFound: (org: OrgPlanSummary) =>
+      setPanel((current) => current ?? { kind: "customer", org }),
     openCustomer: (org: OrgPlanSummary, job?: CustomerJob, invoice?: string) =>
       setPanel({ kind: "customer", org, job, invoice }),
     isRecordOpen: panel?.kind === "record",

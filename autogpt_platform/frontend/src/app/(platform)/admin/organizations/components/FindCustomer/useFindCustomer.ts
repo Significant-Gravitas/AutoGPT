@@ -14,7 +14,7 @@ type Found =
   | { kind: "failed"; email: string }
   | { kind: "organizations"; email: string; organizations: OrgPlanSummary[] };
 
-export function useFindCustomer(onOpen: (org: OrgPlanSummary) => void) {
+export function useFindCustomer(onFound: (org: OrgPlanSummary) => void) {
   const [email, setEmail] = useState("");
   const [found, setFound] = useState<Found | null>(null);
   const { isSending, send } = useSending();
@@ -30,7 +30,7 @@ export function useFindCustomer(onOpen: (org: OrgPlanSummary) => void) {
         );
         if (!organizations) throw new Error("The organizations didn't load");
         setFound({ kind: "organizations", email: address, organizations });
-        if (organizations.length === 1) onOpen(organizations[0]);
+        if (organizations.length === 1) onFound(organizations[0]);
       } catch (error) {
         const isNobody = error instanceof ApiError && error.status === 404;
         setFound(
