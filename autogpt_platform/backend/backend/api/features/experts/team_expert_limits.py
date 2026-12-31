@@ -4,14 +4,10 @@ is refused at one. See `docs/engineering/tracking-plan.md`."""
 
 import asyncio
 import logging
-from typing import Literal
 
 import prisma.models
 
-from backend.api.features.experts.errors import (
-    ACTIVE_EXPERT_LIMIT,
-    LIFETIME_RAISED_EXPERT_LIMIT,
-)
+from backend.api.features.experts.errors import TEAM_EXPERT_LIMITS, TeamExpertLimit
 from backend.data.expert_access import TeamExpertStanding, team_experts_where
 from backend.data.redis_client import get_redis_async
 from backend.util.funnel_analytics import emit_funnel_event
@@ -19,12 +15,6 @@ from backend.util.posthog_events import PostHogEvent
 
 logger = logging.getLogger(__name__)
 
-# At work: not archived. Made: by the team itself, archived ones included.
-LimitKind = Literal["at_work", "made"]
-LIMITS: dict[LimitKind, int] = {
-    "at_work": ACTIVE_EXPERT_LIMIT,
-    "made": LIFETIME_RAISED_EXPERT_LIMIT,
-}
 NEAR_PERCENT = 80
 REPORTED_FOR_SECONDS = 30 * 24 * 60 * 60
 REPORT_TIMEOUT_SECONDS = 1
@@ -42,7 +32,7 @@ async def report_near_limits(user_id: str, standing: TeamExpertStanding) -> None
 
 
 def report_limit_hit(
-    user_id: str, standing: TeamExpertStanding, kind: LimitKind, count: int
+    user_id: str, standing: TeamExpertStanding, kind: TeamExpertLimit, count: int
 ) -> None:
     """*user_id* is refused another expert for the team."""
     _emit(PostHogEvent.TEAM_EXPERTS_LIMIT_HIT, user_id, standing, kind, count)
@@ -50,7 +40,7 @@ def report_limit_hit(
 
 async def _report_near_limits(user_id: str, standing: TeamExpertStanding) -> None:
     experts = team_experts_where(standing)
-    counts: dict[LimitKind, int] = {
+    counts: dict[TeamExpertLimit, int] = {
         "at_work": await prisma.models.Expert.prisma().count(
             where={**experts, "isArchived": False}
         ),
@@ -59,38 +49,36 @@ async def _report_near_limits(user_id: str, standing: TeamExpertStanding) -> Non
         ),
     }
     for kind, count in counts.items():
-        if count * 100 < LIMITS[kind] * NEAR_PERCENT:
+        if count * 100 < TEAM_EXPERT_LIMITS[kind] * NEAR_PERCENT:
             continue
-        if await _not_reported_yet(standing.team_id, kind):
-            _emit(PostHogEvent.TEAM_EXPERTS_NEAR_LIMIT, user_id, standing, kind, count)
+        redis = await get_redis_async()
+        reported = near_limit_key(standing.team_id, kind)
+        if await redis.exists(reported):
+            continue
+        # Kept only once it is on its way: a report sent twice, by two hires at once or
+        # when this can't be kept, does less harm than one that is never sent.
+        if _emit(PostHogEvent.TEAM_EXPERTS_NEAR_LIMIT, user_id, standing, kind, count):
+            await redis.set(reported, "1", ex=REPORTED_FOR_SECONDS)
 
 
-async def _not_reported_yet(team_id: str, kind: LimitKind) -> bool:
-    redis = await get_redis_async()
-    return bool(
-        await redis.set(
-            f"team_experts_near_limit:{team_id}:{kind}",
-            "1",
-            nx=True,
-            ex=REPORTED_FOR_SECONDS,
-        )
-    )
+def near_limit_key(team_id: str, kind: TeamExpertLimit) -> str:
+    return f"team_experts_near_limit:{team_id}:{kind}"
 
 
 def _emit(
     event: PostHogEvent,
     user_id: str,
     standing: TeamExpertStanding,
-    kind: LimitKind,
+    kind: TeamExpertLimit,
     count: int,
-) -> None:
-    emit_funnel_event(
+) -> bool:
+    return emit_funnel_event(
         user_id,
         event,
         {
             "limit_kind": kind,
             "count": count,
-            "limit": LIMITS[kind],
+            "limit": TEAM_EXPERT_LIMITS[kind],
             "team_id": standing.team_id,
             "organization_id": standing.organization_id,
         },
