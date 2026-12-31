@@ -310,3 +310,16 @@ async def test_history_is_compacted_below_xais_long_context_price(
     assert compress.await_args_list[0].kwargs["target_tokens"] == (
         service.compaction_target_for_window(180_000)
     )
+
+
+def test_a_team_with_no_credits_at_all_is_told_it_is_out_of_credits() -> None:
+    body = {
+        "error": "Your newly created team doesn't have any credits or licenses yet."
+    }
+    error = PermissionDeniedError(
+        "403",
+        response=httpx.Response(403, request=httpx.Request("POST", "https://x")),
+        body=body,
+    )
+
+    assert "out of credits" in service._humanize_baseline_error(error, "xai")

@@ -80,7 +80,8 @@ function GrokConnectionDialog({
   const [forceMessage, setForceMessage] = useState<string | null>(null);
   const { remove, isPending: isDisconnecting } = useDeleteIntegration();
   const credentialId = connection.credential_id;
-  const keyName = credential?.title ?? "xAI API key";
+  // With several keys the server's name for the row carries the key's title.
+  const keyName = credential?.title ?? connection.display_name;
 
   async function disconnect(force = false) {
     if (!credentialId) return;

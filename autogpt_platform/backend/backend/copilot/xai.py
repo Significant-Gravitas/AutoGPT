@@ -49,7 +49,10 @@ def xai_out_of_credits(exc: BaseException) -> bool:
     if not isinstance(exc, (PermissionDeniedError, RateLimitError)):
         return False
     said = str(exc.body).lower()
-    return "used all available credits" in said or "spending limit" in said
+    return any(
+        phrase in said
+        for phrase in ("used all available credits", "any credits", "spending limit")
+    )
 
 
 def xai_error_message(exc: BaseException) -> str | None:

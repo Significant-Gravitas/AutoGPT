@@ -399,6 +399,28 @@ describe("Grok picked for a Local PC chat", () => {
     expect(requestBody).not.toHaveProperty("llm_credential_id");
   });
 
+  it("follows the budget of the connection the chat will really use", async () => {
+    useCopilotUIStore.setState({
+      copilotLlmAuth: {
+        authProvider: "xai",
+        credentialId: "credential-xai",
+      },
+    });
+
+    const session = renderChatSession({
+      kind: "local",
+      machineID: "machine-1",
+      machineLabel: "Workstation",
+      connectionID: "connection-1",
+      browseID: "browse-1",
+      directoryRef: "directory-1",
+      displayPath: "C:\\Projects",
+    });
+
+    expect(session.result.current.chatLlmAuthProvider).toBe("platform");
+    useCopilotUIStore.setState({ copilotLlmAuth: null });
+  });
+
   it("says in words that Grok can't run there", async () => {
     server.use(
       http.post(SESSIONS_URL, () =>

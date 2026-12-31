@@ -240,7 +240,8 @@ def _kind_of(
         # that one, and retries the other.
         if auth_provider == "codex" and not quota_spent(exc.response.headers, exc.body):
             return ProviderFailureKind.TRANSIENT
-        # xAI's 429 is only ever requests arriving too fast.
+        # Spent credits were named above, so this 429 is requests arriving
+        # too fast.
         if auth_provider == "xai":
             return ProviderFailureKind.TRANSIENT
         return ProviderFailureKind.USAGE_LIMIT

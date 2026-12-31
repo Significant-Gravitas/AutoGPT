@@ -665,8 +665,12 @@ export function useChatSession({
   // new chat the one it will start on (null until that is known).
   const chatLlmAuthProvider = sessionId
     ? sessionLlmAuthProvider
-    : (resolveCopilotLLMAuthSelection(chatTransports, copilotLlmAuth)
-        ?.authProvider ?? null);
+    : (resolveCopilotLLMAuthSelection(
+        executionTarget?.kind === "local"
+          ? chatTransports?.filter((t) => t.auth_provider !== "xai")
+          : chatTransports,
+        copilotLlmAuth,
+      )?.authProvider ?? null);
 
   // The expert this session actually belongs to, straight off the session
   // response rather than the URL — the ?expertId= param only describes what
