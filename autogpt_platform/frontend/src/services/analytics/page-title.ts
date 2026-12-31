@@ -10,16 +10,26 @@ export const PLAIN_TITLE_ATTRIBUTE = "data-plain-title";
  * and the ads tag takes no other title.
  */
 function answerWithPlainTitle() {
-  const title = Object.getOwnPropertyDescriptor(Document.prototype, "title");
+  const native = findTitleProperty();
+  if (!native) return;
   Object.defineProperty(document, "title", {
     configurable: true,
     enumerable: true,
     // The first one in the document is the tab's.
     get: () =>
       document.querySelector("title")?.getAttribute(PLAIN_TITLE_ATTRIBUTE) ??
-      title?.get?.call(document),
-    set: (text: string) => title?.set?.call(document, text),
+      native.get?.call(document),
+    set: (text: string) => native.set?.call(document, text),
   });
+}
+
+function findTitleProperty() {
+  let owner: object | null = Object.getPrototypeOf(document);
+  while (owner) {
+    const property = Object.getOwnPropertyDescriptor(owner, "title");
+    if (property) return property;
+    owner = Object.getPrototypeOf(owner);
+  }
 }
 
 // As this loads, so before anything that needs the attribute can render.
