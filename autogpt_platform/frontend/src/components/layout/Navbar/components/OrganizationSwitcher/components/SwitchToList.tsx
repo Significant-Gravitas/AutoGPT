@@ -52,8 +52,9 @@ export function SwitchToList({ person, onSwitch, onStart }: Props) {
       <InvitationRows onPick={onSwitch} />
       {listState === "loading" ? <LoadingRows /> : null}
       {listState === "failed" ? <CouldNotLoad /> : null}
-      {listState === "ready" ? (
-        <div className="flex flex-col gap-0.5">
+      <div className="flex flex-col gap-0.5">
+        {listState === "ready" ? (
+          <>
           {organizations
             .filter((org) => org.id !== active?.id)
             .map((org) => (
@@ -89,9 +90,10 @@ export function SwitchToList({ person, onSwitch, onStart }: Props) {
               onClick={() => handleSwitch(switchToOwnPlace, ownPlace)}
             />
           ) : null}
-          <StartOrganizationRow onStart={onStart} />
-        </div>
-      ) : null}
+          </>
+        ) : null}
+        <StartOrganizationRow onStart={onStart} />
+      </div>
     </div>
   );
 }

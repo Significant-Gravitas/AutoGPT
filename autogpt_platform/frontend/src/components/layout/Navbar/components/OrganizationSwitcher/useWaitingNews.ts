@@ -8,12 +8,10 @@ import { useOrganizationPlaces } from "./useOrganizationPlaces";
 export function useWaitingNews() {
   const { invitations } = useWaitingInvitations();
   const offer = useStartOffer();
-  // The plan's row comes with the list of places, an invitation's without it.
-  const hasPlanRow =
-    useOrganizationPlaces().listState === "ready" && offer?.kind === "plan";
+  const { hasStartRow } = useOrganizationPlaces();
   const news = [
     invitations.length > 0 && "An invitation is waiting.",
-    hasPlanRow && PLAN_READY,
+    hasStartRow && offer?.kind === "plan" && PLAN_READY,
   ].filter(Boolean);
   return news.length > 0 ? news.join(" ") : null;
 }
