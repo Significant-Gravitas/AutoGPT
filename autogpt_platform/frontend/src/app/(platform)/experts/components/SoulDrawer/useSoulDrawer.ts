@@ -78,12 +78,8 @@ export function useSoulDrawer({ expert, onClose }: Args) {
 }
 
 function isSameSoul(one: ExpertSoulUpdate, other: ExpertSoulUpdate) {
-  return (
-    one.name === other.name &&
-    one.identity === other.identity &&
-    one.voice_preferences === other.voice_preferences &&
-    one.boundaries === other.boundaries
-  );
+  const fields = Object.keys(one) as (keyof ExpertSoulUpdate)[];
+  return fields.every((field) => one[field] === other[field]);
 }
 
 function soulFromExpert(expert: Expert): ExpertSoulUpdate {
