@@ -2,7 +2,7 @@ import { Building03Icon } from "@hugeicons/core-free-icons";
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { PLAN_READY } from "@/components/contextual/StartOrganization/useStartOffer";
+import { PLAN_READY } from "@/components/contextual/StartOrganization/helpers";
 
 import { PlaceOnCard } from "./PlaceOnCard";
 

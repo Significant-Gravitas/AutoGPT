@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { needsPlan } from "@/components/contextual/StartOrganization/helpers";
 import {
   useWaitingPlan,
   type WaitingPlan,
@@ -9,9 +10,9 @@ import { Key, storage } from "@/services/storage/local-storage";
 
 export function usePlanBar() {
   // Without payments the dialog says nothing of plans, so neither does Home.
-  const { isPaymentEnabled, isResolved, isError } = usePlatformPayment();
+  const payment = usePlatformPayment();
   const waiting = useWaitingPlan();
-  const plan = isPaymentEnabled || isError ? waiting.plan : null;
+  const plan = needsPlan(payment) ? waiting.plan : null;
   const [hidden, setHidden] = useState(() =>
     storage.get(Key.TEAM_PLAN_BAR_DISMISSED),
   );
@@ -24,7 +25,7 @@ export function usePlanBar() {
 
   return {
     plan,
-    isLoading: waiting.isLoading || (waiting.plan !== null && !isResolved),
+    isLoading: waiting.isLoading || (waiting.plan !== null && !payment.isResolved),
     isVisible: plan !== null && hidden !== markOf(plan),
     handleHide,
   };

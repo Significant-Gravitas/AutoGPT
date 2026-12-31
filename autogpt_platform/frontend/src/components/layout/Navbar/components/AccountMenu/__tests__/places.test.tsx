@@ -525,12 +525,18 @@ test("a name too long for a button stands whole in the card alone", async () => 
 });
 
 test.each([
-  ["a plan that waits", true, "Create organizationYour team plan is ready."],
-  ["no plan", false, ASK],
+  [
+    "with a plan that waits",
+    true,
+    true,
+    "Create organizationYour team plan is ready.",
+  ],
+  ["with no plan", true, false, ASK],
+  ["with no plan, though they may not create one", false, false, ASK],
 ])(
-  "the last row, with %s, is there whoever may create",
-  async (_, isPlanReady, words) => {
-    mayCreate(false, isPlanReady);
+  "the last row says what the person can do, %s",
+  async (_, canCreate, isPlanReady, words) => {
+    mayCreate(canCreate, isPlanReady);
     inPlaces(ACME, [OWN, ACME]);
     await openMenu();
 
@@ -621,8 +627,19 @@ test("an organization created from the menu opens, and its dialog is gone", asyn
   expect(created).toBe(1);
 });
 
-test("a plan that couldn't be read isn't taken for none", async () => {
-  mayCreate(true, null);
+test.each([
+  ["the server couldn't read it", () => mayCreate(true, null)],
+  [
+    "the answer is an error",
+    () =>
+      server.use(
+        http.get("*/api/orgs/default", () =>
+          HttpResponse.json({ detail: "error" }, { status: 500 }),
+        ),
+      ),
+  ],
+])("a plan isn't taken for none when %s", async (_, fail) => {
+  fail();
   inPlaces(ACME, [OWN, ACME]);
   await openMenu();
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
@@ -636,6 +653,18 @@ test("a plan that couldn't be read isn't taken for none", async () => {
   expect(words([await screen.findByTestId("start-organization-row")])).toEqual([
     ASK,
   ]);
+});
+
+test("a long line is cut, but what the last row offers is read whole", async () => {
+  mayCreate(true);
+  inPlaces(ACME, [OWN, ACME, NORTHWIND]);
+  await openMenu();
+  const offer = await screen.findByText(/^To work with other people/);
+
+  expect(offer.classList.contains("truncate")).toBe(false);
+  expect(screen.getByText("7 members").classList.contains("truncate")).toBe(
+    true,
+  );
 });
 
 test("the button doesn't speak of a plan that the menu doesn't show", async () => {

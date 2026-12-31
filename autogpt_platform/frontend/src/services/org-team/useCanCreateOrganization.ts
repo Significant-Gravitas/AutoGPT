@@ -16,6 +16,8 @@ export function useCanCreateOrganization() {
   const { data } = useGetV2GetPersonalOrganizationContext({
     query: {
       enabled: isOn,
+      // As `useWaitingPlan`, which reads the same answer.
+      retry: false,
       select: (res) =>
         res.status === 200 && res.data.can_create_organization === true,
     },

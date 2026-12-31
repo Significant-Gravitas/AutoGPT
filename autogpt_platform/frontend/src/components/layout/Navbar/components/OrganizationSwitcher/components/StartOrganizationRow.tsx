@@ -23,6 +23,7 @@ export function StartOrganizationRow({ onStart }: Props) {
       }
       name={offer.name}
       line={offer.line}
+      wrapsLine
       onClick={onStart}
       data-testid="start-organization-row"
     />

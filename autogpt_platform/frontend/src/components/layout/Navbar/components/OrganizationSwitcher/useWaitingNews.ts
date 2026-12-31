@@ -1,7 +1,5 @@
-import {
-  PLAN_READY,
-  useStartOffer,
-} from "@/components/contextual/StartOrganization/useStartOffer";
+import { PLAN_READY } from "@/components/contextual/StartOrganization/helpers";
+import { useStartOffer } from "@/components/contextual/StartOrganization/useStartOffer";
 import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
 
 /** What the orange dot stands for, in words for those who can't see it; null

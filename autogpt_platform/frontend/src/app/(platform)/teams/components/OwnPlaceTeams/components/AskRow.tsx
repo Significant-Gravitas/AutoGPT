@@ -2,7 +2,7 @@ import { ArrowRight01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import type { StartOffer } from "@/components/contextual/StartOrganization/useStartOffer";
+import type { StartOffer } from "@/components/contextual/StartOrganization/helpers";
 
 interface Props {
   offer: StartOffer;

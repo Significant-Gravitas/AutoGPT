@@ -62,6 +62,21 @@ vi.mock("next/navigation", async (importOriginal) => {
   };
 });
 
+// Its two retries take their time; a test about their end says it itself.
+const payment = vi.hoisted(() => ({
+  current: null as null | Record<string, boolean>,
+}));
+vi.mock("@/hooks/usePlatformPayment", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/usePlatformPayment")>();
+  return {
+    usePlatformPayment: () => {
+      const answer = actual.usePlatformPayment();
+      return payment.current ?? answer;
+    },
+  };
+});
+
 const ACME: Org = {
   id: "org-acme",
   name: "Acme",
@@ -171,6 +186,7 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
   route.search = "";
   route.teamId = DESIGN.id;
+  payment.current = null;
   window.history.replaceState(null, "", "/teams");
   useAuthStore.setState({
     user: { id: "user-sam", email: "sam@acme.com" } as never,
@@ -369,6 +385,27 @@ describe("All teams in your own place", () => {
     expect(
       await screen.findByRole("dialog", { name: "Create organization" }),
     ).toBeDefined();
+  });
+
+  it("lets them ask too when it can't be read whether payments are on", async () => {
+    payment.current = {
+      isPaymentEnabled: false,
+      isResolved: true,
+      isPending: false,
+      isError: true,
+    };
+    inOwnPlace();
+    render(<AllTeamsPage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Ask for a team plan/ }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", {
+        name: "No team plan is set up for you yet",
+      }),
+    ).toBeDefined();
+    expect(screen.queryByRole("link", { name: "Go to Home" })).toBeNull();
   });
 
   it("keeps the dialog open while the row that opened it goes", async () => {
