@@ -29,43 +29,47 @@ export interface RoutineRun {
   ended_at: string | null;
 }
 
+/** The expert a routine belongs to; null for Otto's own. */
+type OwnerID = string | null;
+
 export const routineKeys = {
-  list: (expertID: string) => ["experts", expertID, "routines"] as const,
-  runs: (expertID: string, routineID: string) =>
+  list: (expertID: OwnerID) => ["experts", expertID, "routines"] as const,
+  runs: (expertID: OwnerID, routineID: string) =>
     ["experts", expertID, "routines", routineID, "runs"] as const,
 };
 
-function routinesPath(expertID: string, route = "") {
+function routinesPath(expertID: OwnerID, route = "") {
+  if (expertID === null) return `/api/routines${route}`;
   return `/api/experts/${encodeURIComponent(expertID)}/routines${route}`;
 }
 
-function routinePath(expertID: string, routineID: string, route = "") {
+function routinePath(expertID: OwnerID, routineID: string, route = "") {
   return routinesPath(expertID, `/${encodeURIComponent(routineID)}${route}`);
 }
 
-export function listRoutines(expertID: string) {
+export function listRoutines(expertID: OwnerID) {
   return apiRequest<Routine[]>(routinesPath(expertID));
 }
 
 /** A 409 means it has questions to answer in chat first; a 400 that it can't run as it is. */
-export function enableRoutine(expertID: string, routineID: string) {
+export function enableRoutine(expertID: OwnerID, routineID: string) {
   return apiRequest<Routine>(routinePath(expertID, routineID, "/enable"), {
     method: "POST",
   });
 }
 
-export function disableRoutine(expertID: string, routineID: string) {
+export function disableRoutine(expertID: OwnerID, routineID: string) {
   return apiRequest<Routine>(routinePath(expertID, routineID, "/disable"), {
     method: "POST",
   });
 }
 
 /** A 503 is safe to try again. */
-export function deleteRoutine(expertID: string, routineID: string) {
+export function deleteRoutine(expertID: OwnerID, routineID: string) {
   return apiRequest<void>(routinePath(expertID, routineID), { method: "DELETE" });
 }
 
 /** Newest first. */
-export function listRoutineRuns(expertID: string, routineID: string) {
+export function listRoutineRuns(expertID: OwnerID, routineID: string) {
   return apiRequest<RoutineRun[]>(routinePath(expertID, routineID, "/runs"));
 }

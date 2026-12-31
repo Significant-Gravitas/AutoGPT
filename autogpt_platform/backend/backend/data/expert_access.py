@@ -64,11 +64,17 @@ class TeamExpertStanding(BaseModel):
     organization_id: str
     team_id: str
     access: ExpertAccess
-    # Hire, change, pause and archive them.
+    # Hire, change, pause and archive them: in the team, its admins, every
+    # member if the team is set that way, and the organization's owner and admins.
     may_manage: bool
     # Pause and archive them, which the organization's owner and admins may do
     # without being in the team.
     may_stop: bool
+
+    @property
+    def only_looks(self) -> bool:
+        """At a team they aren't in, without a say in its experts either."""
+        return self.access is ExpertAccess.VIEW and not self.may_stop
 
 
 def expert_access(
@@ -111,8 +117,11 @@ async def team_expert_standing(
         return None
     in_team = roles.access is TeamAccess.MEMBER
     team_admin = in_team and roles.is_team_admin
-    may_manage = team_admin or (
-        in_team and roles.team.expertManagers == TeamExpertManagers.MEMBERS
+    runs_the_organization = roles.org.is_org_owner or roles.org.is_org_admin
+    may_manage = in_team and (
+        team_admin
+        or runs_the_organization
+        or roles.team.expertManagers == TeamExpertManagers.MEMBERS
     )
     if team_admin:
         access = ExpertAccess.TEAM_ADMIN
@@ -123,7 +132,7 @@ async def team_expert_standing(
         team_id=team_id,
         access=access,
         may_manage=may_manage,
-        may_stop=may_manage or roles.org.is_org_owner or roles.org.is_org_admin,
+        may_stop=may_manage or runs_the_organization,
     )
 
 

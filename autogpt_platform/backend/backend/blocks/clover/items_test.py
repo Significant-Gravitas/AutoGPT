@@ -120,6 +120,47 @@ async def test_only_what_runs_low_can_be_asked_for(clover):
     assert clover.filters(ITEMS) == [["lowStock=true"], []]
 
 
+async def test_low_stock_is_judged_by_the_items_own_level(clover):
+    """Clover's filter decides only when it leaves the level or count out."""
+
+    def counted(id: str, quantity: float | None, level: float | None):
+        stock = {"quantity": quantity, "stockAlertThreshold": level}
+        return item(id, itemStock=stock)
+
+    clover.on_list(
+        ITEMS,
+        counted("PLENTY", 18, 5),
+        counted("AT-LEVEL", 5, 5),
+        counted("BELOW", 2.5, 5),
+        counted("OVERSOLD", -1, 0),
+        counted("NO-LEVEL", 0, None),
+        counted("NOT-COUNTED", None, 5),
+        item("NO-STOCK", itemStock=None),
+    )
+
+    low = await find(low_stock_only=True)
+    named = await find(low_stock_only=True, search="coffee")
+
+    assert [i["id"] for i in low["items"]] == [
+        "AT-LEVEL",
+        "BELOW",
+        "OVERSOLD",
+        "NO-LEVEL",
+        "NOT-COUNTED",
+        "NO-STOCK",
+    ]
+    assert named["items"] == low["items"]
+
+
+async def test_low_stock_comes_a_page_at_a_time(clover):
+    clover.on_list(ITEMS, *[item(f"LOW-{n}", itemStock=None) for n in range(5)])
+
+    first = await find(low_stock_only=True, page_size=2)
+
+    assert [i["id"] for i in first["items"]] == ["LOW-0", "LOW-1"]
+    assert (first["has_more"], first["next_cursor"]) == (True, "2")
+
+
 @pytest.mark.parametrize("level", [5, 0])
 async def test_setting_stock_replaces_the_count_and_keeps_the_warning_level(
     clover, level

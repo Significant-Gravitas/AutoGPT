@@ -65,6 +65,8 @@ const nextConfig = {
     ];
   },
   // These /profile pages have no page left for the layout's redirect to run on.
+  // /team is the Experts page's old address: emails, notifications, saved links
+  // and what the server sends still use it.
   async redirects() {
     return [
       {
@@ -75,6 +77,11 @@ const nextConfig = {
       {
         source: "/profile/integrations",
         destination: "/settings/integrations",
+        permanent: false,
+      },
+      {
+        source: "/team/:path*",
+        destination: "/experts/:path*",
         permanent: false,
       },
     ];

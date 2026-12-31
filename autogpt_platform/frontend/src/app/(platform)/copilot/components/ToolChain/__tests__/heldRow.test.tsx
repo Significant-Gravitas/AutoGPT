@@ -10,8 +10,7 @@ import {
 import { realCard, realCards } from "../../ApprovalQueue/__tests__/fixtures";
 import { HeldOutcomesContext } from "../../ChatMessagesContainer/HeldOutcomesContext";
 import { ChainRowView } from "../ChainRowView";
-import { applyHeldOutcome } from "../heldRow";
-import { toChainRow } from "../helpers";
+import { applyHeldOutcome, toChainRow } from "./withTeamLabels";
 import { ToolChain } from "../ToolChain";
 import { useHeldAnswersStore } from "../../ApprovalQueue/heldAnswersStore";
 
@@ -315,7 +314,7 @@ const HELD_BASH: MessagePart = {
     tool_name: "bash_exec",
     reason: "Ask First is on.",
     review_id: "copilot-node-gate-bash_exec:sh1",
-    ask: "Run a command in the sandbox",
+    ask: "Run a command on a cloud computer",
   },
 } as MessagePart;
 
@@ -392,7 +391,7 @@ test("an approved command's row opens to the command it was approved to run, as 
       }),
     });
   expect(isShown(command())).toBe(false);
-  openRow(/Run a command in the sandbox/);
+  openRow(/Run a command on a cloud computer/);
   expect(isShown(command())).toBe(true);
 });
 
@@ -614,7 +613,7 @@ test("a settled call's row words its arguments as its card does", () => {
       tool_name: "bash_exec",
       reason: "Ask First is on.",
       review_id: review.node_exec_id,
-      ask: "Run a command in the sandbox",
+      ask: "Run a command on a cloud computer",
     },
   } as MessagePart;
   heldRowView(
@@ -627,7 +626,7 @@ test("a settled call's row words its arguments as its card does", () => {
       "Nothing ran",
     ),
   );
-  openRow(/Didn't run a command in the sandbox/);
+  openRow(/Didn't run a command on a cloud computer/);
   expect(isShown(screen.getByText("Time limit"))).toBe(true);
   expect(isShown(screen.getByText("1 minute"))).toBe(true);
 });
@@ -643,7 +642,7 @@ function refused(output: Record<string, unknown>): MessagePart {
       tool_name: "bash_exec",
       reason: "An automatic check stopped this call.",
       review_id: null,
-      ask: "Run a command in the sandbox",
+      ask: "Run a command on a cloud computer",
       object: null,
       ...output,
     },
@@ -663,7 +662,7 @@ test.each([
     heldRowView(refused({ stopped }), new Map());
 
     expect(screen.getByText("Stopped")).toBeDefined();
-    openRow(/Didn't run a command in the sandbox/);
+    openRow(/Didn't run a command on a cloud computer/);
     expect(isShown(screen.getByText(new RegExp(why)))).toBe(true);
     expect(isShown(screen.getByText("npm run ship"))).toBe(true);
     expect(
@@ -697,7 +696,7 @@ test("a call no card could be opened for still says that", () => {
   heldRowView(refused({ stopped: null }), new Map());
 
   expect(screen.getByText("Not run")).toBeDefined();
-  openRow(/Couldn't ask about run a command in the sandbox/);
+  openRow(/Couldn't ask about run a command on a cloud computer/);
   expect(isShown(screen.getByText(/couldn't open an approval for this/))).toBe(
     true,
   );

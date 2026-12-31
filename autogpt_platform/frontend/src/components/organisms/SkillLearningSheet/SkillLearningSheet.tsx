@@ -1,6 +1,6 @@
 "use client";
 
-import { ExpertSidePanel } from "@/app/(platform)/team/components/ExpertSidePanel/ExpertSidePanel";
+import { ExpertSidePanel } from "@/app/(platform)/experts/components/ExpertSidePanel/ExpertSidePanel";
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";

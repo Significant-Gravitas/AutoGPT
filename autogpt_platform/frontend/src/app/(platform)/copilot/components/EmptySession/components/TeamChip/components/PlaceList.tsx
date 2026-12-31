@@ -2,9 +2,12 @@ import { ArrowRight01Icon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
-import type { ChatPlace, ChatPlaces } from "../../../chatPlace";
+import { formatTeamSize } from "@/components/molecules/TeamRow/helpers";
+import { TeamChoice } from "@/components/molecules/TeamRow/TeamChoice";
+import { TeamRow } from "@/components/molecules/TeamRow/TeamRow";
+import type { Team } from "@/services/org-team/store";
+import type { ChatPlaces } from "../../../chatPlace";
 import { hasManyTeams } from "../helpers";
-import { PlaceRow } from "./PlaceRow";
 import { usePlaceList } from "./usePlaceList";
 
 const PRIVACY_NOTE = "Only you see the chat, wherever it starts.";
@@ -14,7 +17,7 @@ interface Props {
   places: ChatPlaces;
   /** A drawer names itself, so its title is not repeated here. */
   isDrawer: boolean;
-  onSelect: (teamID: string | null) => void;
+  onSelect: (teamID: string) => void;
   /** The list has left the screen, its closing animation over. */
   onClosed: () => void;
 }
@@ -28,23 +31,25 @@ export function PlaceList({
 }: Props) {
   const { listRef, query, setQuery, teams, handleKeyDown, handleShowAll } =
     usePlaceList({ places, onClosed });
-  const { organization, selected } = places;
+  const { selected } = places;
   const teamCount = places.teams.length;
-  const tabStop = [...teams, organization].includes(selected)
-    ? selected
-    : (teams[0] ?? organization);
+  const tabStop = teams.includes(selected) ? selected : teams[0];
 
-  function renderRow(place: ChatPlace) {
+  function renderRow(team: Team) {
     return (
-      <PlaceRow
-        key={place.teamID ?? "organization"}
-        place={place}
-        organizationName={organization.name}
-        isSelected={place.teamID === selected.teamID}
-        isTabStop={place === tabStop}
+      <TeamChoice
+        key={team.id}
+        isSelected={team.id === selected.id}
         isDrawer={isDrawer}
-        onSelect={onSelect}
-      />
+        tabIndex={team === tabStop ? 0 : -1}
+        data-place-option
+        onSelect={() => onSelect(team.id)}
+      >
+        <TeamRow
+          team={team}
+          detail={formatTeamSize(team, places.organizationName)}
+        />
+      </TeamChoice>
     );
   }
 
@@ -90,8 +95,6 @@ export function PlaceList({
             <Icon icon={ArrowRight01Icon} size={16} tone="secondary" />
           </button>
         )}
-        <div className="my-2 h-px bg-separator" />
-        {renderRow(organization)}
       </div>
       {!isDrawer && (
         <div className="mt-2 flex items-center gap-1.5 border-t border-separator px-2 pt-2 pb-1">

@@ -157,6 +157,11 @@ function ChatHostView({
     dismissRateLimit();
   }
 
+  // Home tells of the plan of the organization the new chat runs in, which is
+  // another one than the page's for an expert hired there.
+  const isHomeAboutThisOrganization =
+    isUsageOrganizationPending || chatOrganizationId === sessionOrganizationId;
+
   return (
     <ChatUsageOrganizationContext value={chatOrganizationId}>
       <CopilotTenantScopeProvider
@@ -168,6 +173,7 @@ function ChatHostView({
           controls, while there are none. */}
         <OrgPlanBanner
           organizationId={sessionOrganizationId}
+          isToldOnHome={!sessionId && isHomeAboutThisOrganization}
           className="mx-4 mt-3 peer-empty:mt-4 max-lg:peer-empty:mt-16"
         />
         <ConversationOrganization organizationId={sessionOrganizationId} />

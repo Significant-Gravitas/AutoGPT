@@ -285,6 +285,22 @@ export async function invite(owner: OrgAPI, email: string) {
   return ((await invited.json()) as { token: string }).token;
 }
 
+/** Sends the invitation that waits for `email` again, as its owner does, which
+ * gives it a new link and ends the old one. */
+export async function sendInvitationAgain(owner: OrgAPI, email: string) {
+  const path = `/orgs/${owner.org.id}/invitations`;
+  const listed = await owner.get(path);
+  expect(listed.ok(), `listing invitations: ${listed.status()}`).toBe(true);
+  const waiting = (await listed.json()) as { id: string; email: string }[];
+  const invitation = waiting.find((each) => each.email === email);
+  expect(invitation, `the invitation for ${email} should wait`).toBeDefined();
+  const sent = await owner.post(`${path}/${invitation?.id}/resend`);
+  expect(
+    sent.ok(),
+    `sending the invitation again: ${sent.status()} ${await sent.text()}`,
+  ).toBe(true);
+}
+
 /** Invites `member` and accepts as them, through the API. */
 export async function addMember(owner: OrgAPI, member: Person) {
   const token = await invite(owner, member.user.email);

@@ -22,6 +22,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from pika.spec import BasicProperties
 from prisma.enums import ReviewStatus
 
 from backend.copilot import stream_registry
@@ -29,6 +30,7 @@ from backend.copilot.active_turns import acquire_turn_slot
 from backend.copilot.executor import manager as executor_manager
 from backend.copilot.executor.manager import CoPilotExecutor
 from backend.copilot.executor.utils import (
+    COPILOT_LOCK_WAIT_ROUTING_KEY,
     CoPilotExecutionEntry,
     dispatch_turn,
     get_session_released_key,
@@ -124,7 +126,8 @@ async def test_a_turn_dropped_unrun_ends_and_a_redelivered_running_one_does_not(
         chunks = await _chunks_until_finish(second)
         tail.set()
 
-    assert pod.dropped == [first, second]
+    assert pod.waiting == [first]
+    assert pod.dropped == [second]
     assert while_running is not None
     assert (while_running.turn_id, while_running.status) == (first, "running")
     assert [c["type"] for c in chunks] == ["error", "finish"]
@@ -224,6 +227,7 @@ class _Pod:
         self.bodies: list[bytes] = []
         self.turns: list[CoPilotExecutionEntry] = []
         self.dropped: list[str] = []
+        self.waiting: list[str] = []
         self.executor = CoPilotExecutor()
         self.executor._executor = ThreadPoolExecutor(max_workers=2)
         self.channel = SimpleNamespace(
@@ -231,6 +235,7 @@ class _Pod:
             connection=SimpleNamespace(add_callback_threadsafe=lambda cb: cb()),
             basic_ack=lambda _tag: None,
             basic_nack=self._nack,
+            basic_publish=self._publish,
         )
 
     @classmethod
@@ -265,7 +270,7 @@ class _Pod:
         self.executor._handle_run_message(
             self.channel,
             SimpleNamespace(delivery_tag=len(self.bodies)),
-            None,
+            BasicProperties(),
             body,
         )
 
@@ -290,6 +295,10 @@ class _Pod:
             if not busy and not self.executor.active_tasks:
                 return
             await asyncio.sleep(0.1)
+
+    def _publish(self, *, routing_key: str, body: bytes, **_message: Any) -> None:
+        assert routing_key == COPILOT_LOCK_WAIT_ROUTING_KEY
+        self.waiting.append(json.loads(body)["turn_id"])
 
     def _nack(self, tag: int, requeue: bool) -> None:
         if not requeue:

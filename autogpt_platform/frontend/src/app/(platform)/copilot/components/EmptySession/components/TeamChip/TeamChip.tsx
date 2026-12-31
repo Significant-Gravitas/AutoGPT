@@ -1,24 +1,26 @@
 "use client";
 
-import { ArrowDown01Icon, LockIcon } from "@hugeicons/core-free-icons";
+import { ArrowDown01Icon, SquareLock01Icon } from "@hugeicons/core-free-icons";
 import { forwardRef, type ComponentPropsWithoutRef } from "react";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/molecules/Popover/Popover";
+import { isPrivateTeam } from "@/components/molecules/TeamRow/helpers";
 import { cn } from "@/lib/utils";
+import type { Team } from "@/services/org-team/store";
 import { CHIP_CLASS } from "../../../ChatInput/helpers";
 import { PlaceList } from "./components/PlaceList";
-import { PlaceTile } from "./components/PlaceTile";
-import type { ChatPlace, ChatPlaces } from "../../chatPlace";
+import type { ChatPlaces } from "../../chatPlace";
 import { useTeamChip } from "./useTeamChip";
 
 interface Props {
   places: ChatPlaces;
-  onSelect: (teamID: string | null) => void;
+  onSelect: (teamID: string) => void;
   /** The field that takes focus after a pick. */
   composerID: string;
   onOpenChange?: (isOpen: boolean) => void;
@@ -62,7 +64,7 @@ export function TeamChip({
     return (
       <>
         <ChipButton
-          place={places.selected}
+          team={places.selected}
           className={className}
           disabled={isDisabled}
           aria-haspopup="dialog"
@@ -85,7 +87,7 @@ export function TeamChip({
     <Popover open={isOpen} onOpenChange={setIsOpen}>
       <PopoverTrigger asChild>
         <ChipButton
-          place={places.selected}
+          team={places.selected}
           className={className}
           disabled={isDisabled}
         />
@@ -106,16 +108,16 @@ export function TeamChip({
 }
 
 interface ChipButtonProps extends ComponentPropsWithoutRef<"button"> {
-  place: ChatPlace;
+  team: Team;
 }
 
 const ChipButton = forwardRef<HTMLButtonElement, ChipButtonProps>(
-  function ChipButton({ place, className, ...props }, ref) {
+  function ChipButton({ team, className, ...props }, ref) {
     return (
       <button
         ref={ref}
         type="button"
-        aria-label={`Starting in ${place.name}. Change where this chat starts`}
+        aria-label={`Starting in ${team.name}. Change where this chat starts`}
         {...props}
         className={cn(
           CHIP_CLASS,
@@ -123,12 +125,16 @@ const ChipButton = forwardRef<HTMLButtonElement, ChipButtonProps>(
           className,
         )}
       >
-        <PlaceTile place={place} />
-        {place.kind === "private" && (
-          <Icon icon={LockIcon} size={14} tone="secondary" />
+        <TeamTile
+          teamId={team.id}
+          name={team.name}
+          isDefault={team.isDefault}
+        />
+        {isPrivateTeam(team) && (
+          <Icon icon={SquareLock01Icon} size={14} tone="secondary" />
         )}
         <span dir="auto" className="min-w-0 truncate">
-          {place.name}
+          {team.name}
         </span>
         <Icon
           icon={ArrowDown01Icon}

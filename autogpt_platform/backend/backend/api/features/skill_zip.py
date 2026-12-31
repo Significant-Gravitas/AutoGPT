@@ -22,6 +22,7 @@ from backend.copilot.tools.skills import (
     validate_package,
 )
 from backend.util.zip_member import (
+    UnsupportedZipCompression,
     ZipMemberError,
     ZipMemberTooLarge,
     check_members_disjoint,
@@ -45,16 +46,16 @@ def package_from_zip(data: bytes) -> SkillPackage:
     try:
         archive = open_zip(io.BytesIO(data))
     except ZipMemberError as exc:
-        raise SkillPackageError(str(exc)) from exc
+        raise SkillPackageError(f"{exc}; zip the folder again and upload it") from exc
     with archive:
         try:
             check_members_disjoint(archive)
         except ZipMemberError as exc:
-            raise SkillPackageError(str(exc)) from exc
+            raise SkillPackageError(
+                f"{exc}; zip the folder again and upload it"
+            ) from exc
         members = _unwrapped(_checked_members(archive.infolist()))
         root = members.pop(ROOT_SKILL_MD)
-        # A member's CRC is verified as it decompresses, so a corrupt archive
-        # opens cleanly and fails here.
         # The declared sizes are the archive's own claim, so the package total
         # is held against the bytes each read actually produced.
         unpacked = 0
@@ -107,8 +108,12 @@ def _read(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
             f"{MAX_PACKAGE_FILE_BYTES} bytes",
             over_limit=True,
         ) from exc
+    except UnsupportedZipCompression as exc:
+        raise SkillPackageError(
+            f"{exc}; zip the folder again with deflate and upload it"
+        ) from exc
     except ZipMemberError as exc:
-        raise SkillPackageError(str(exc)) from exc
+        raise SkillPackageError(f"{exc}; zip the folder again and upload it") from exc
 
 
 _ENCRYPTED_FLAG = 0x1

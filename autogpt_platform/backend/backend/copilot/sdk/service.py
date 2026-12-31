@@ -42,12 +42,14 @@ from claude_agent_sdk import (
     ResultError,
     ResultMessage,
     StreamEvent,
+    SystemMessage,
     TextBlock,
     ThinkingBlock,
     ToolResultBlock,
     ToolUseBlock,
+    UserMessage,
 )
-from claude_agent_sdk.types import SystemPromptPreset
+from claude_agent_sdk.types import RateLimitEvent, SystemPromptPreset
 from pydantic import BaseModel
 
 from backend.api.features.local_executor.gating import is_computer_use_enabled
@@ -316,6 +318,7 @@ from ..transcript import (
 from ..transcript_builder import TranscriptBuilder, TranscriptSnapshot
 from .cli_version import require_verbatim_prompts_cli
 from .compaction import (
+    CompactionResult,
     CompactionStats,
     CompactionTracker,
     filter_compaction_messages,
@@ -475,6 +478,25 @@ async def _measure_sdk_compaction(
     return True, compacted, stats
 
 
+def _emit_compaction_events(
+    events: Sequence[StreamBaseResponse], state: "_RetryState"
+) -> list[StreamBaseResponse]:
+    """Close any open adapter blocks before yielding compaction events."""
+    if not events:
+        return []
+    out: list[StreamBaseResponse] = []
+    # Compaction events end with StreamFinishStep; open blocks must
+    # close before it (see ``SDKResponseAdapter.end_open_blocks``).
+    state.adapter.end_open_blocks(out)
+    # Compaction events bypass the adapter, so sync step state
+    # when a StreamFinishStep is present — otherwise the adapter
+    # will skip StreamStartStep on the next AssistantMessage.
+    if any(isinstance(ev, StreamFinishStep) for ev in events):
+        state.adapter.step_open = False
+    out.extend(events)
+    return out
+
+
 async def _consume_sdk_until_done(
     client: ClaudeSDKClient,
     ctx: "_StreamContext",
@@ -549,6 +571,10 @@ async def _consume_sdk_until_done(
                 _append_error_marker(
                     ctx.session, loop_state.stream_error_msg, retryable=True
                 )
+                for ev in _emit_compaction_events(
+                    ctx.compaction.abort_sdk_compaction(), state
+                ):
+                    yield ev
                 yield StreamError(
                     errorText=loop_state.stream_error_msg,
                     code=loop_state.stream_error_code,
@@ -834,23 +860,32 @@ async def _consume_sdk_until_done(
 
             _record_result_usage(sdk_msg, state, ctx.log_prefix)
 
-        # Emit compaction end if SDK finished compacting.
-        # Sync TranscriptBuilder with the CLI's active context.
-        measured, compacted, end_stats = await _measure_sdk_compaction(ctx, state)
-        compact_result = await ctx.compaction.emit_end_if_ready(ctx.session, end_stats)
-        if compact_result.events:
-            # Compaction events end with StreamFinishStep; open blocks must
-            # close before it (see ``SDKResponseAdapter.end_open_blocks``).
-            pre_close: list[StreamBaseResponse] = []
-            state.adapter.end_open_blocks(pre_close)
-            # Compaction events bypass the adapter, so sync step state
-            # when a StreamFinishStep is present — otherwise the adapter
-            # will skip StreamStartStep on the next AssistantMessage.
-            if any(isinstance(ev, StreamFinishStep) for ev in compact_result.events):
-                state.adapter.step_open = False
-            for r in pre_close:
-                yield r
-        for ev in compact_result.events:
+        # Settle SDK-internal compaction once the CLI signals completion via
+        # ``compact_boundary``.  Other ``SystemMessage`` events (such as
+        # ``status`` when compaction begins), trailing partial ``StreamEvent``
+        # frames, and ``RateLimitEvent`` retries keep the cycle open.  So does a
+        # ``UserMessage``: the CLI compacts right after a tool result, which can
+        # still be queued when the hook fires.  The model answering without a
+        # boundary means compaction did not succeed, and retires the row
+        # without persisting a summary.
+        measured = False
+        compacted: list[dict] | None = None
+        if isinstance(sdk_msg, SystemMessage):
+            if sdk_msg.subtype == "compact_boundary":
+                measured, compacted, end_stats = await _measure_sdk_compaction(
+                    ctx, state
+                )
+                compact_result = await ctx.compaction.emit_end_if_ready(
+                    ctx.session, end_stats
+                )
+            else:
+                compact_result = CompactionResult()
+        elif isinstance(sdk_msg, (StreamEvent, RateLimitEvent, UserMessage)):
+            compact_result = CompactionResult()
+        else:
+            abort_events = ctx.compaction.abort_sdk_compaction()
+            compact_result = CompactionResult(events=abort_events)
+        for ev in _emit_compaction_events(compact_result.events, state):
             yield ev
         entries_replaced = False
         if compact_result.just_ended:
@@ -1037,7 +1072,7 @@ async def _consume_sdk_until_done(
         if not isinstance(sdk_msg, StreamEvent):
             loop_state.msgs_since_flush += 1
         now = time.monotonic()
-        if not _intermediate_flush_blocked(acc, state.adapter) and (
+        if not _intermediate_flush_blocked(acc, state.adapter, ctx.compaction) and (
             loop_state.msgs_since_flush >= _FLUSH_MESSAGE_THRESHOLD
             or (now - loop_state.last_flush_time) >= _FLUSH_INTERVAL_SECONDS
         ):
@@ -1121,7 +1156,9 @@ _FLUSH_MESSAGE_THRESHOLD = 10
 
 
 def _intermediate_flush_blocked(
-    acc: "_StreamAccumulator", adapter: SDKResponseAdapter
+    acc: "_StreamAccumulator",
+    adapter: SDKResponseAdapter,
+    compaction: CompactionTracker | None = None,
 ) -> bool:
     """Whether the periodic mid-turn session flush must be held off.
 
@@ -1140,6 +1177,9 @@ def _intermediate_flush_blocked(
       row without ``tool_calls``; the later attach could never reach the DB,
       orphaning the ``tool`` result (no call row → the tool card vanishes on
       reload).
+    - ``has_open_compaction`` — a synthetic SDK compaction row is open on the
+      stream but has neither persisted nor retired, so a checkpoint here would
+      make a resuming client miss the opening call's identity.
     - ``has_open_block`` — text/reasoning is still streaming, so the row would
       be locked at a truncated length.
 
@@ -1154,7 +1194,13 @@ def _intermediate_flush_blocked(
     has_unsealed_assistant = (
         acc.has_appended_assistant and not acc.accumulated_tool_calls
     )
-    return has_pending_tools or has_unsealed_assistant or _has_open_block(adapter)
+    has_open_compaction = compaction is not None and compaction.has_open_row
+    return (
+        has_pending_tools
+        or has_unsealed_assistant
+        or has_open_compaction
+        or _has_open_block(adapter)
+    )
 
 
 def _has_open_block(adapter: SDKResponseAdapter) -> bool:
@@ -5411,24 +5457,19 @@ async def _detach_turn_local_executor_unshielded(
 
 
 class _ScreenTools(BaseModel):
-    """The turn's tools for the screen of the computer it runs on: ``computer_use`` and
-    ``recording`` say which groups Otto gets."""
+    """Which tools for the screen of its computer a turn has. Where the chat's
+    organization keeps Otto off the screen it has them too, so that Otto can say why:
+    each call answers with the organization's reason instead of running."""
 
-    # What the computer, the account and the person's answers give the chat, which
-    # is what a call that waited goes by.
-    has_computer_use: bool = False
-    has_recording: bool = False
-    # The chat's organization keeps Otto off the screen, or could not be asked:
-    # the turn has neither group.
+    computer_use: bool = False
+    recording: bool = False
+    # The organization keeps Otto off the screen, or could not be asked.
     refused: bool = False
 
     @property
-    def computer_use(self) -> bool:
-        return self.has_computer_use and not self.refused
-
-    @property
-    def recording(self) -> bool:
-        return self.has_recording and not self.refused
+    def may_use_computer(self) -> bool:
+        """Whether computer use is there to be used, not only to say why it isn't."""
+        return self.computer_use and not self.refused
 
     def held_handlers(
         self,
@@ -5436,12 +5477,10 @@ class _ScreenTools(BaseModel):
         local_pc_computer_tool_names: frozenset[str] | None = None,
         hidden_tool_names: frozenset[str] = frozenset(),
     ) -> dict[str, McpHandler]:
-        """What runs a call the user approved after an earlier turn. One the
-        organization refuses by now goes to its handler too, which says why:
-        without one it reads as a tool that no longer exists."""
+        """What runs a call the user approved after an earlier turn."""
         return held_call_handlers(
-            use_local_pc_computer=self.has_computer_use,
-            use_recording=self.has_recording,
+            use_local_pc_computer=self.computer_use,
+            use_recording=self.recording,
             local_pc_computer_tool_names=local_pc_computer_tool_names,
             hidden_tool_names=hidden_tool_names,
         )
@@ -5453,12 +5492,15 @@ async def _screen_tools(
     """Each handler asks everything here again at its own call."""
     if not isinstance(sandbox, LocalPCShim):
         return _ScreenTools()
+    refused = await screens_refused_to_otto(session.organization_id) is not None
     return _ScreenTools(
-        refused=await screens_refused_to_otto(session.organization_id) is not None,
-        has_computer_use=await _offers_local_pc_computer(sandbox, session, user_id),
+        refused=refused,
+        computer_use=await _offers_local_pc_computer(
+            sandbox, session, user_id, refused=refused
+        ),
         # Behind its own flag, off by default. The shim connects only for users
         # the LOCAL_PC_EXECUTOR flag lets in.
-        has_recording="recording" in (sandbox.capabilities or [])
+        recording="recording" in (sandbox.capabilities or [])
         and await is_feature_enabled(
             Flag.WORKFLOW_RECORDING, user_id or "anonymous", default=False
         ),
@@ -5469,10 +5511,14 @@ async def _offers_local_pc_computer(
     sandbox: Any | None,
     session: ChatSession,
     user_id: str | None,
+    *,
+    refused: bool = False,
 ) -> bool:
     """Whether the turn has the computer-use tools. Where a card asks, wherever
     the computer offers them, from the chat's first turn: each call then asks.
-    Where the pop-up asks, once its answer is yes."""
+    Where the pop-up asks, once its answer is yes. *refused* by the organization,
+    wherever the computer offers them too: the pop-up never opens there, and each
+    call says so."""
     if not (
         user_id
         and isinstance(sandbox, LocalPCShim)
@@ -5484,8 +5530,9 @@ async def _offers_local_pc_computer(
     scope = guard_scope(guard, sandbox.capability_set)
     if scope is None:
         return False
-    asking = await how_it_asks(user_id, session, scope)
-    return asking.may_use and sandbox.connection_guard_matches(guard)
+    # A refusal allows nothing: it keeps the tools so that each call can say why.
+    offered = refused or (await how_it_asks(user_id, session, scope)).may_use
+    return offered and sandbox.connection_guard_matches(guard)
 
 
 async def _maybe_prepend_skills_update(
@@ -6423,13 +6470,13 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
         # Compute the computer-use and workflow-recording gates once — reused
         # for both the MCP-tool registration (below) and the CLI beta env var
-        # (further down). Both need a chat whose organization lets Otto use its
-        # members' screens.
-        # Computer use: its flag + a chat that asks on a card or has the
-        # pop-up's yes + the active executor is a LocalPCShim that advertised
-        # the ``computer_use`` capability in HELLO. If any check fails, the LLM
-        # still sees no local_pc_* tools registered, and the CLI subprocess gets
-        # the OpenRouter-safe default env
+        # (further down).
+        # Computer use: its flag + a chat that asks on a card, has the pop-up's
+        # yes or belongs to an organization that keeps Otto off the screen (each
+        # call then says so) + the active executor is a LocalPCShim that
+        # advertised the ``computer_use`` capability in HELLO. If any check
+        # fails, the LLM still sees no local_pc_* tools registered, and the CLI
+        # subprocess gets the OpenRouter-safe default env
         # (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
         # Recording: its flag (default off, per-user rollout) + the shim's
         # ``recording`` capability.
@@ -6536,12 +6583,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             fallback_model = _resolve_fallback_model()
 
         # Opt the CLI subprocess into the Anthropic ``computer-use-2025-11-24``
-        # beta (via ANTHROPIC_BETAS) under the same gate that exposes the
-        # local_pc_* MCP tools. build_sdk_env applies the final
-        # OpenRouter-compatibility guard internally — OpenRouter rejects
-        # Anthropic beta headers, so OpenRouter mode keeps the strip flag
-        # regardless of what we pass here.
-        if use_local_pc_computer:
+        # beta (via ANTHROPIC_BETAS) where the turn may use the local_pc_* MCP
+        # tools, not where they are there only to say that the organization
+        # refuses. build_sdk_env applies the final OpenRouter-compatibility
+        # guard internally — OpenRouter rejects Anthropic beta headers, so
+        # OpenRouter mode keeps the strip flag regardless of what we pass here.
+        if screen_tools.may_use_computer:
             logger.info(
                 "[LocalPC] [%s] computer-use beta enabled for CLI subprocess",
                 session_id[:12],
@@ -6553,7 +6600,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             user_id=user_id,
             sdk_cwd=sdk_cwd,
             model=_resolve_env_model(sdk_model, fallback_model),
-            enable_computer_use_beta=use_local_pc_computer,
+            enable_computer_use_beta=screen_tools.may_use_computer,
             codex_gateway_url=(codex_gateway.base_url if codex_gateway else None),
             codex_gateway_token=(codex_gateway.auth_token if codex_gateway else None),
             stand_in_model_url=stand_in_model_url,
