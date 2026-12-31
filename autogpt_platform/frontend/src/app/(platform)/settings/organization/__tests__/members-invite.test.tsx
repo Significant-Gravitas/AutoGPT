@@ -485,11 +485,14 @@ describe("Sending", () => {
       dialog.getByRole("button", { name: "Send 2 invitations" }),
     );
 
-    expect(await dialog.findByText("Sending 1 of 2")).toBeDefined();
-    expect(dialog.queryByRole("button", { name: "Close" })).toBeNull();
-    await userEvent.keyboard("{Escape}");
-    expect(dialog.getByText("Sending 1 of 2")).toBeDefined();
-    release();
+    try {
+      expect(await dialog.findByText("Sending 1 of 2")).toBeDefined();
+      expect(dialog.queryByRole("button", { name: "Close" })).toBeNull();
+      await userEvent.keyboard("{Escape}");
+      expect(dialog.getByText("Sending 1 of 2")).toBeDefined();
+    } finally {
+      release();
+    }
     await screen.findByRole("dialog", { name: "2 invitations sent" });
   });
 
@@ -591,6 +594,26 @@ describe("Sending", () => {
     expect(results(dialog)).toEqual([
       "hana@acme.testNot sent. Acme Inc has sent 60 invitations this hour. Try again later.",
     ]);
+  });
+
+  it("tries nobody else once the hourly limit is reached, and takes nothing back", async () => {
+    mockOrg({ orgInvitations: [LAPSED] });
+    const requests = serveInvitations(() =>
+      refuse(429, "Rate limit exceeded (60 requests per 3600s)."),
+    );
+    const dialog = await openInvite();
+    await userEvent.type(field(dialog), `hana@acme.test ${LAPSED.email} `);
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Send 2 invitations" }),
+    );
+    await screen.findByRole("dialog", { name: "None were sent" });
+    expect(results(dialog)).toEqual(
+      ["hana@acme.test", LAPSED.email].map(
+        (email) =>
+          `${email}Not sent. Acme Inc has sent 60 invitations this hour. Try again later.`,
+      ),
+    );
+    expect(requests).toEqual([{ email: "hana@acme.test", ...AS_MEMBER }]);
   });
 
   it("starts over for more people", async () => {
