@@ -11,6 +11,7 @@ from backend.util.settings import Config
 from backend.util.url_redaction import mask_credential
 
 from . import get_webhook_manager, supports_webhooks
+from .cleanup import local_record_removed
 
 if TYPE_CHECKING:
     from prisma.models import AgentNodeExecutionInputOutput, AgentPreset
@@ -219,7 +220,9 @@ async def prune_webhook_with_credential_lease(
 ) -> bool:
     manager = get_webhook_manager(webhook.provider)
     if not webhook.credentials_id:
-        return await manager.prune_webhook_if_dangling(user_id, webhook.id, None)
+        return local_record_removed(
+            await manager.prune_webhook_if_dangling(user_id, webhook.id, None)
+        )
     try:
         # A webhook registered earlier on a platform key must still deregister.
         lease = await credentials_manager.scoped(webhook.organization_id).acquire_lease(
@@ -234,7 +237,7 @@ async def prune_webhook_with_credential_lease(
         provider_value = getattr(webhook.provider, "value", webhook.provider)
         if credentials.provider != provider_value:
             return False
-        return await run_with_credential_lease_guard(
+        result = await run_with_credential_lease_guard(
             manager.prune_webhook_if_dangling(
                 user_id,
                 webhook.id,
@@ -242,6 +245,8 @@ async def prune_webhook_with_credential_lease(
             ),
             [lease],
         )
+        # This caller only needs to know if the local record was removed.
+        return local_record_removed(result)
     finally:
         await lease.release()
 

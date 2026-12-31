@@ -662,7 +662,10 @@ test("a key added from the run form is the one the run uses", async () => {
     await screen.findByPlaceholderText("My Firecrawl key"),
     "New key",
   );
-  await userEvent.type(screen.getByPlaceholderText("sk-..."), "fc-123");
+  await userEvent.type(
+    screen.getByPlaceholderText("Paste your API key"),
+    "fc-123",
+  );
   await userEvent.click(screen.getByRole("button", { name: "Continue" }));
 
   // The only key shows as a row rather than a picker
