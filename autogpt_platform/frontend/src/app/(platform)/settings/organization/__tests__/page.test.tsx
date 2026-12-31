@@ -56,7 +56,7 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
   }),
 }));
 
-async function goToTab(name: "Members" | "Teams" | "Spend") {
+async function goToTab(name: "Members" | "Teams") {
   await userEvent.click(await screen.findByRole("tab", { name }));
 }
 
