@@ -13,6 +13,7 @@ import OnboardingProvider from "@/providers/onboarding/onboarding-provider";
 import { getBuilderHref } from "@/services/org-team/builder";
 import {
   ACME,
+  planOf,
   planStatus,
   workInAcme,
 } from "@/tests/integrations/org-plan-status";
@@ -401,9 +402,9 @@ describe("opened with Run, from the list of what was shared", () => {
       openFromTheCard([GRANT], {
         opensRunDialog: true,
         answers: [
-          http.get("/api/proxy/api/orgs/:orgID/plan-status", async () => {
+          http.get("/api/proxy/api/orgs/:orgID/plan", async () => {
             await told;
-            return HttpResponse.json(planStatus({ state }));
+            return HttpResponse.json(planOf(planStatus({ state })));
           }),
         ],
       });
