@@ -66,10 +66,11 @@ export function RemovePersonDialog({
     <Dialog
       title={`Remove ${first} from ${teamName}?`}
       styling={{ maxWidth: "30rem" }}
+      forceOpen={isRemoving}
       controlled={{
         isOpen: true,
         set: (open) => {
-          if (!open && !isRemoving) onClose();
+          if (!open) onClose();
         },
       }}
     >

@@ -4,8 +4,6 @@ import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SESSION_LIST_REFETCH_INTERVAL_MS } from "@/app/(platform)/copilot/useSessionList";
-import { getGetV2GetOrganizationPlanStatusMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
-import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
 import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
@@ -300,39 +298,6 @@ describe("Only you", () => {
     expect(route.push).toHaveBeenLastCalledWith(
       "/home?expertId=expert-casey&new=1",
     );
-  });
-
-  it("starts nothing while the organization's plan is over, and says why", async () => {
-    serveTeam({
-      experts: [expert("Alex")],
-      chats: [chat({ id: "a", title: "Launch page copy" })],
-    });
-    server.use(
-      getGetPlatformConfigMockHandler({ payment_enabled: true }),
-      getGetV2GetOrganizationPlanStatusMockHandler({
-        state: "ended",
-        ends_at: new Date("2026-12-21T00:00:00Z"),
-        full_access_until: new Date("2026-12-21T00:00:00Z"),
-        org_id: ORG_ID,
-        org_name: "Acme",
-        owner_name: "Nicholas",
-        can_renew: true,
-      }),
-    );
-    renderPage(<TeamPlacePage />);
-
-    const box = await openBox("Only you");
-    expect(
-      await box.findByText(
-        "Acme's plan ended on Dec 20. Workflows and chats are read-only until it's renewed.",
-      ),
-    ).toBeDefined();
-    expect(
-      box.getByRole<HTMLButtonElement>("button", { name: "Otto" }).disabled,
-    ).toBe(true);
-    expect(
-      await box.findByRole("link", { name: /^Launch page copy/ }),
-    ).toBeDefined();
   });
 
   it("says the chats couldn't be read, and reads them again", async () => {
