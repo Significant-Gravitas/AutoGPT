@@ -602,7 +602,7 @@ describe("a new chat, by what the greeting picks", () => {
     await findNotice();
 
     await userEvent.click(
-      await screen.findByRole("button", { name: /^Starting in Acme\. / }),
+      await screen.findByRole("button", { name: /^Starting in General\. / }),
     );
     await userEvent.click(
       await screen.findByRole("radio", { name: /^Design/ }),

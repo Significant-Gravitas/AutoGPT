@@ -1,8 +1,8 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { Org } from "./organizations";
 
-// The account menu's organization list, opened as a person opens it: the
-// profile button, then their name at the top of the menu.
+// The account menu, where the open place is the card at the top and the others
+// are listed under it.
 
 // One try at opening a menu waits this long at each step, all of them within
 // OPEN_WITHIN_MS. The organization list may wait for someone's first page to
@@ -11,28 +11,26 @@ const TRY_MS = 2_000;
 const OPEN_WITHIN_MS = 15_000;
 const ORG_LIST_WITHIN_MS = 30_000;
 
+const ACTIVE = '[data-org-id][aria-current="true"]';
+
 export async function openAccountMenu(page: Page) {
   const accountMenu = page.getByTestId("account-menu-popover");
   await openWith(profileButton(page), accountMenu);
   return accountMenu;
 }
 
+/** The account menu, once it says where the person is. */
 export async function openOrgMenu(page: Page) {
-  const trigger = page
-    .getByTestId("account-menu-popover")
-    .getByTestId("account-menu-org-trigger");
-  const orgMenu = page.getByTestId("account-menu-org-popover");
-  const heading = orgMenu.getByText("Organizations", { exact: true });
+  const menu = page.getByTestId("account-menu-popover");
   // On someone's first page the app renders its pages again once it knows
-  // their organization, closing any menu opened before then. The list shows
-  // its heading only after that, so each try opens again whatever has closed
-  // and waits for the heading.
+  // their organization, closing any menu opened before then. The one that is
+  // open is marked only after that, so each try opens again whatever has
+  // closed and waits for the mark.
   await expect(async () => {
     await openOnce(profileButton(page));
-    await openOnce(trigger);
-    await expect(heading).toBeVisible({ timeout: TRY_MS });
+    await expect(menu.locator(ACTIVE)).toBeVisible({ timeout: TRY_MS });
   }).toPass({ timeout: ORG_LIST_WITHIN_MS });
-  return orgMenu;
+  return menu;
 }
 
 // A click that lands before the sidebar has hydrated does nothing, so the
@@ -60,15 +58,15 @@ function profileButton(page: Page) {
   return page.getByRole("button", { name: "Open profile menu" });
 }
 
+/** The organization in the menu: the open one's card, or its row in the list.
+ * By its id: a person's own goes by their name there. */
 export function orgRow(menu: Locator, org: Org) {
-  return menu
-    .getByRole("button")
-    .filter({ has: menu.page().getByText(org.name, { exact: true }) });
+  return menu.locator(`[data-org-id="${org.id}"]`);
 }
 
 /** The names of the organizations the menu marks as the active one. */
 export async function markedActive(menu: Locator, orgs: Org[]) {
-  const active = menu.page().locator('[aria-current="true"]');
+  const active = menu.page().locator(ACTIVE);
   const marked: string[] = [];
   for (const org of orgs) {
     if ((await orgRow(menu, org).and(active).count()) > 0) {
@@ -106,12 +104,8 @@ export async function switchOrganization(page: Page, menu: Locator, org: Org) {
   await closeMenus(page);
 }
 
-/** Closes the organization list, then the account menu: Escape closes the
- * innermost one first. */
 export async function closeMenus(page: Page) {
-  for (const testID of ["account-menu-org-popover", "account-menu-popover"]) {
-    const menu = page.getByTestId(testID);
-    if (await menu.isVisible()) await page.keyboard.press("Escape");
-    await expect(menu).toBeHidden();
-  }
+  const menu = page.getByTestId("account-menu-popover");
+  if (await menu.isVisible()) await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
 }

@@ -1,14 +1,12 @@
 "use client";
 
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { useEffect } from "react";
 
-import { ShareArea } from "./components/ShareArea/ShareArea";
-import { SharedWithList } from "./components/SharedWithList/SharedWithList";
-import { whoMayShare } from "./helpers";
-import { useShareAgentDialog } from "./useShareAgentDialog";
+import { ShareBox } from "./components/ShareBox/ShareBox";
 
 interface Props {
   agent: LibraryAgent;
@@ -17,80 +15,23 @@ interface Props {
 }
 
 export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
-  const {
-    isEnabled,
-    orgId,
-    teams,
-    view,
-    isLoadingTeams,
-    teamId,
-    setTeamId,
-    capability,
-    setCapability,
-    followLatest,
-    setFollowLatest,
-    grants,
-    isLoadingGrants,
-    isGrantsError,
-    isSharing,
-    canShare,
-    handleShare,
-    handleJoined,
-    handleRevoke,
-  } = useShareAgentDialog(agent, isOpen);
+  const isEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
+  const orgId = useOrgTeamStore((state) => state.activeOrgID);
 
   useEffect(() => {
     if (!isEnabled && isOpen) setIsOpen(false);
   }, [isEnabled, isOpen, setIsOpen]);
 
-  if (!isEnabled) return null;
+  if (!isEnabled || !orgId) return null;
 
   return (
     <Dialog
       controlled={{ isOpen, set: setIsOpen }}
       styling={{ maxWidth: "34rem" }}
-      title="Share workflow"
+      title={`Share “${agent.name}”`}
     >
       <Dialog.Content>
-        <div className="flex flex-col gap-4" data-testid="share-agent-dialog">
-          <Text variant="body" tone="secondary">
-            Share “{agent.name}” with a team in your organization.
-          </Text>
-          {view.kind === "not-allowed" ? (
-            <Text variant="small" tone="muted" data-testid="share-not-allowed">
-              {whoMayShare(agent.owner_type)}
-            </Text>
-          ) : (
-            <>
-              <ShareArea
-                view={view}
-                orgId={orgId}
-                onJoined={handleJoined}
-                form={{
-                  agent,
-                  teams,
-                  isLoadingTeams,
-                  teamId,
-                  onTeamChange: setTeamId,
-                  capability,
-                  onCapabilityChange: setCapability,
-                  followLatest,
-                  onFollowLatestChange: setFollowLatest,
-                  isSharing,
-                  canShare,
-                  onShare: handleShare,
-                }}
-              />
-              <SharedWithList
-                grants={grants}
-                teams={teams}
-                isLoading={isLoadingGrants}
-                isError={isGrantsError}
-                onRevoke={handleRevoke}
-              />
-            </>
-          )}
-        </div>
+        <ShareBox agent={agent} orgId={orgId} />
       </Dialog.Content>
     </Dialog>
   );
