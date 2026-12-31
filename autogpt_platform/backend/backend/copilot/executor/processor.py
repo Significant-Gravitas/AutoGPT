@@ -1529,9 +1529,16 @@ class CoPilotProcessor:
                         )
                     )
                     # The Stop was confirmed without us, before this turn's
-                    # save, so the other tabs read the chat too early. The
-                    # save has run by now: tell them again (#17373).
-                    if marked is False and cancel.is_set():
+                    # save, so the other tabs read the chat too early. Tell
+                    # them again once the save has ended; the save can still
+                    # be running if its cleanup was given up (#17373).
+                    if (
+                        marked is False
+                        and cancel.is_set()
+                        and await deferred.finish(
+                            sdk_service.wait_for_final_save(entry.session_id)
+                        )
+                    ):
                         await deferred.finish(
                             stream_registry.notify_stopped_turn_saved(
                                 entry.session_id, entry.turn_id

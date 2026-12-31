@@ -103,11 +103,23 @@ async def test_user_stop_suppresses_cancellation_without_hiding_failures(mocker,
 
 
 @pytest.mark.asyncio
-async def test_a_stop_confirmed_before_the_save_tells_other_tabs_after_it(mocker):
+@pytest.mark.parametrize(
+    "save, expected",
+    [
+        ("awaited", ["completed", "saved", "notified"]),
+        ("ends_after_give_up", ["completed", "saved", "notified"]),
+        ("outlives_the_wait", ["completed"]),
+    ],
+)
+async def test_a_stop_confirmed_before_the_save_tells_other_tabs_after_it(
+    mocker, save, expected
+):
     """A Stop the worker doesn't confirm in time is completed by the cancel
     endpoint, while the engine is still saving the stopped reply. The other
     tabs read the chat on that completion, before the reply is in it, so they
-    are told again once the save has run (#17373)."""
+    are told again once the save has run (#17373). When the engine's cleanup
+    was given up, its shielded save can still be running: the notice waits
+    for it, and isn't sent if it doesn't end in time."""
     cancel = threading.Event()
     events: list[str] = []
     entry = CoPilotExecutionEntry(
@@ -119,6 +131,8 @@ async def test_a_stop_confirmed_before_the_save_tells_other_tabs_after_it(mocker
         request_arrival_at=0.0,
     )
     status = {"value": "running"}
+    pending: list[asyncio.Future[ChatSession]] = []
+    wait_for_final_save = processor.sdk_service.wait_for_final_save
 
     async def mark_session_completed(session_id, **kwargs):
         if status["value"] != "running":
@@ -135,8 +149,20 @@ async def test_a_stop_confirmed_before_the_save_tells_other_tabs_after_it(mocker
             # The cancel endpoint gives up waiting and completes the turn
             # while the engine's save of the stopped reply is still running.
             await mark_session_completed(entry.session_id)
-            await asyncio.sleep(0.01)
-            events.append("saved")
+            if save == "awaited":
+                await asyncio.sleep(0.01)
+                events.append("saved")
+            else:
+                # The heartbeat gave up on the cleanup with the save in flight.
+                pending.append(asyncio.ensure_future(late_save()))
+                processor.sdk_service._track_final_save(entry.session_id, pending[0])
+
+    async def late_save():
+        if save == "outlives_the_wait":
+            await asyncio.Event().wait()
+        await asyncio.sleep(0.01)
+        events.append("saved")
+        return ChatSession.new("user-late-save", dry_run=False)
 
     async def notify(session_id, turn_id):
         assert (session_id, turn_id) == (entry.session_id, entry.turn_id)
@@ -165,9 +191,16 @@ async def test_a_stop_confirmed_before_the_save_tells_other_tabs_after_it(mocker
         stream_registry, "mark_session_completed", side_effect=mark_session_completed
     )
     mocker.patch.object(stream_registry, "notify_stopped_turn_saved", notify)
+    mocker.patch.object(
+        processor.sdk_service,
+        "wait_for_final_save",
+        lambda session_id: wait_for_final_save(session_id, timeout=0.1),
+    )
 
     await processor.CoPilotProcessor()._execute_async(
         entry, cancel, MagicMock(), CoPilotLogMetadata(logging.getLogger(__name__))
     )
+    for task in pending:
+        task.cancel()
 
-    assert events == ["completed", "saved", "notified"]
+    assert events == expected

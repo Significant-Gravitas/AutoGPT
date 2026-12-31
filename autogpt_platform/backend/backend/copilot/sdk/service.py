@@ -2304,6 +2304,28 @@ def _classify_final_failure(
 # Set to hold background tasks to prevent garbage collection
 _background_tasks: set[asyncio.Task[Any]] = set()
 
+# Each chat's end-of-turn save while it runs. It is shielded, so it can still be
+# running after a Stop's cleanup was given up (#17373).
+_final_saves: dict[str, asyncio.Future[ChatSession]] = {}
+
+
+def _track_final_save(session_id: str, save: asyncio.Future[ChatSession]) -> None:
+    def _forget(_: object) -> None:
+        if _final_saves.get(session_id) is save:
+            del _final_saves[session_id]
+
+    _final_saves[session_id] = save
+    save.add_done_callback(_forget)
+
+
+async def wait_for_final_save(session_id: str, timeout: float = 30.0) -> bool:
+    """Wait up to *timeout* for the chat's end-of-turn save to end. False if
+    it is still running."""
+    save = _final_saves.get(session_id)
+    if save is not None:
+        await asyncio.wait({save}, timeout=timeout)
+    return save is None or save.done()
+
 
 _SDK_CWD_PREFIX = WORKSPACE_PREFIX
 
@@ -8079,7 +8101,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             ):
                 note_broke_off(session.messages[pre_turn_message_count:])
             try:
-                await asyncio.shield(upsert_chat_session(session))
+                save = asyncio.ensure_future(upsert_chat_session(session))
+                _track_final_save(session_id, save)
+                await asyncio.shield(save)
                 logger.info(
                     "%s Session persisted in finally with %d messages",
                     log_prefix,
