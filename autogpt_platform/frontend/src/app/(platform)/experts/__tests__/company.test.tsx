@@ -14,6 +14,7 @@ import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoin
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
   act,
@@ -24,6 +25,7 @@ import {
 } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ExpertsPage from "../page";
 
@@ -60,6 +62,19 @@ function makeExpert(name: string, over: Partial<Expert> = {}): Expert {
   };
 }
 
+function serveTeams(...names: string[]) {
+  useOrgTeamStore.setState({
+    teams: names.map((name) => ({
+      id: name,
+      name,
+      slug: null,
+      isDefault: name === "General",
+      joinPolicy: "OPEN",
+      orgId: "org-acme",
+    })),
+  });
+}
+
 const FRANKIE = makeExpert("Frankie");
 const ALEX = makeExpert("Alex", { job_title: "Product Manager" });
 const NINE = "Ada Ben Cleo Dan Eve Finn Gus Hal Ivy".split(" ");
@@ -90,12 +105,17 @@ const COMPUTER = window.innerWidth;
 
 beforeEach(() => {
   openCompany();
+  serveTeams("General");
   serveRole(false);
   server.use(
     getListExpertsMockHandler([FRANKIE, ALEX]),
     getListExpertSetupItemsMockHandler([]),
     getGetV1ListExecutionSchedulesForAUserMockHandler([]),
     getGetPlatformConfigMockHandler({ payment_enabled: false }),
+    // Teams' experts are in team-section.test.tsx; here they are closed.
+    http.get("*/api/orgs/org-acme/workspaces/:teamID/experts", () =>
+      HttpResponse.json({ detail: "Organizations are off" }, { status: 403 }),
+    ),
   );
 });
 
@@ -150,20 +170,59 @@ describe("The Experts page in a company", () => {
     );
     render(<ExpertsPage />);
 
-    await screen.findByRole("link", { name: "View Frankie" });
-    expect(screen.queryByText(/Only you can use these/)).toBeNull();
-    answer();
-    expect(await screen.findByText(/deleted if you leave/)).toBeDefined();
+    try {
+      await screen.findByRole("link", { name: "View Frankie" });
+      expect(screen.queryByText(/Only you can use these/)).toBeNull();
+    } finally {
+      answer();
+    }
+    expect(await screen.findByText(/Only you can use these/)).toBeDefined();
   });
 
-  it("warns about leaving when it can't read who is asking", async () => {
+  const ANY_TEAM =
+    "Only you can use these. Leaving a team deletes the ones you hired or created in it.";
+
+  it.each([
+    [
+      "in one more team",
+      ["General", "Design"],
+      "Only you can use these. Leaving Design deletes the ones you hired or created in it.",
+    ],
+    ["in several teams", ["General", "Design", "Sales"], ANY_TEAM],
+    ["whose teams couldn't be read", [], ANY_TEAM],
+  ])("says what leaving deletes to someone %s", async (_, teams, sentence) => {
+    const queryClient = new QueryClient();
+    serveTeams(...teams);
+    render(<ExpertsPage />, { queryClient });
+    expect(
+      await screen.findByText(`${sentence} Leaving Acme deletes them all.`),
+    ).toBeDefined();
+
+    // The owner can leave a team, and not the company.
+    serveRole(true);
+    await act(() => queryClient.invalidateQueries());
+    expect(await screen.findByText(sentence)).toBeDefined();
+  });
+
+  it("warns of the most when it can't read who is asking", async () => {
     server.use(getGetV2ListOrganizationMembersMockHandler422());
     render(<ExpertsPage />);
     expect(
-      await screen.findByText(
-        "Only you can use these. They are deleted if you leave Acme.",
-      ),
+      await screen.findByText(`${ANY_TEAM} Leaving Acme deletes them all.`),
     ).toBeDefined();
+  });
+
+  it("says nothing about whose they are until the teams have loaded", async () => {
+    useOrgTeamStore.setState({ teams: [], isLoaded: false, isOrgOpen: true });
+    render(<ExpertsPage />);
+    await screen.findByRole("link", { name: "View Frankie" });
+    expect(screen.queryByText(/Only you can use these/)).toBeNull();
+
+    act(() => {
+      serveTeams("General");
+      useOrgTeamStore.setState({ isLoaded: true });
+    });
+    expect(await screen.findByText(/deleted if you leave/)).toBeDefined();
   });
 
   it("offers the marketplace when nobody is hired here", async () => {
@@ -197,6 +256,48 @@ describe("The Experts page in a company", () => {
     ).toBeDefined();
     expect(screen.getByRole("link", { name: "View Otto" })).toBeDefined();
     expect(screen.queryByRole("heading", { name: "Yours" })).toBeNull();
+    expect(
+      screen.queryByRole("textbox", { name: "Search experts" }),
+    ).toBeNull();
+  });
+
+  it("keeps saying that a team's experts didn't load while you search", async () => {
+    let isDown = true;
+    server.use(
+      http.get("*/api/orgs/org-acme/workspaces/General/experts", () =>
+        isDown
+          ? HttpResponse.json({ detail: "Down" }, { status: 500 })
+          : HttpResponse.json({
+              experts: [],
+              permissions: {
+                access: "team_admin",
+                can_manage: true,
+                can_stop: true,
+                can_chat: false,
+              },
+            }),
+      ),
+    );
+    render(<ExpertsPage />);
+    await screen.findByText("Couldn't load General's experts.");
+
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Search experts" }),
+      "nobody",
+    );
+    expect(
+      await screen.findByText(
+        "None of your own experts match that search or filter.",
+      ),
+    ).toBeDefined();
+    expect(screen.getByText("Couldn't load General's experts.")).toBeDefined();
+
+    isDown = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByText("No experts match that search or filter."),
+    ).toBeDefined();
+    expect(screen.queryByText("Couldn't load General's experts.")).toBeNull();
   });
 
   it("starts nothing once the plan has ended, and still lets you fire", async () => {
@@ -206,6 +307,7 @@ describe("The Experts page in a company", () => {
           ...FRANKIE,
           setup_status: "failed",
           source_template_id: "template-frankie",
+          schedules_paused_at: new Date("2026-12-20T00:00:00Z"),
         },
         ALEX,
       ]),
@@ -235,7 +337,12 @@ describe("The Experts page in a company", () => {
         .getByRole("button", { name: "Create an expert" })
         .hasAttribute("disabled"),
     ).toBe(true);
-    for (const name of ["Chat", "Install workflow", "Retry setup"]) {
+    for (const name of [
+      "Chat",
+      "Install workflow",
+      "Retry setup",
+      "Resume schedules",
+    ]) {
       for (const button of screen.getAllByRole("button", { name })) {
         expect(button.hasAttribute("disabled")).toBe(true);
       }
@@ -337,6 +444,31 @@ describe("The Experts page in a company, on a phone", () => {
     expect(
       await screen.findByRole("listitem", { name: "Frankie" }),
     ).toBeDefined();
+  });
+
+  it("keeps the button of an open search when an expert is fired", async () => {
+    let names = NINE;
+    server.use(
+      getListExpertsMockHandler(() => names.map((name) => makeExpert(name))),
+    );
+    const queryClient = new QueryClient();
+    render(<ExpertsPage />, { queryClient });
+    const toggle = await screen.findByRole("button", {
+      name: "Search experts",
+    });
+    await userEvent.click(toggle);
+
+    names = NINE.slice(1);
+    await act(() => queryClient.invalidateQueries());
+    await waitFor(() =>
+      expect(screen.queryByRole("listitem", { name: "Ada" })).toBeNull(),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Search experts" }),
+    );
+    expect(
+      screen.queryByRole("textbox", { name: "Search experts" }),
+    ).toBeNull();
   });
 
   it("folds the search away until there are more than eight experts", async () => {

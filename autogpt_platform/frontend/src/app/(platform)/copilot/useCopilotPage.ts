@@ -114,7 +114,8 @@ function useCopilotPageSession() {
   );
   const [expertIdParam] = useQueryState("expertId", parseAsString);
   const [newThreadParam] = useQueryState("new", parseAsString);
-  const expertId = expertIdParam;
+  // An empty one names no expert, and the request would leave it out.
+  const expertId = expertIdParam || null;
   const [kickoffParam, setKickoffParam] = useQueryState(
     "kickoff",
     parseAsString,
