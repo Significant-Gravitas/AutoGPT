@@ -11,6 +11,7 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
 import { firstName, memberRowId, personName, wordsFor } from "../../helpers";
 import { leaveMail, mailtoHref } from "../../mail";
+import { DialogFoot } from "../DialogFoot";
 import { Outcomes } from "../Outcomes";
 import { ReturnFocusTo } from "../ReturnFocusTo";
 import { leavingOutcomes, stayWords, whoCanRemove } from "./helpers";
@@ -67,24 +68,25 @@ export function LeaveDialog({
             {whoCanRemove(leaver, members, ownerName)} When that happens:
           </Text>
           <Outcomes outcomes={leavingOutcomes(leaver, org.name, waiting)} />
+        </div>
+        <DialogFoot>
           <Text variant="small" tone="muted">
             The button opens an email to {ownerName}. Nothing is removed until{" "}
             {ownerName} does it.
           </Text>
-        </div>
-        {/* On a phone the list is longer than the screen. */}
-        <div className="sticky bottom-0 flex flex-col gap-2 bg-surface pt-4 lg:static lg:flex-row-reverse lg:pt-6">
-          <Button
-            as="NextLink"
-            href={mailtoHref(mail)}
-            leadingIcon={Mail01Icon}
-          >
-            Ask {wordsFor(owner).them} to remove you
-          </Button>
-          <Button variant="secondary" onClick={onClose}>
-            {stayWords(org.name).button}
-          </Button>
-        </div>
+          <div className="flex flex-col gap-2 lg:flex-row-reverse">
+            <Button
+              as="NextLink"
+              href={mailtoHref(mail)}
+              leadingIcon={Mail01Icon}
+            >
+              Ask {wordsFor(owner).them} to remove you
+            </Button>
+            <Button variant="secondary" onClick={onClose}>
+              {stayWords(org.name).button}
+            </Button>
+          </div>
+        </DialogFoot>
       </Dialog.Content>
     </Dialog>
   );
