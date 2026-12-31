@@ -269,6 +269,7 @@ export function SelectedRunView({
         </div>
       ) : null}
       <SelectedRunDialogs
+        organizationID={agent.organization_id ?? null}
         run={run}
         actions={runActions}
         onSelectRun={onSelectRun}
