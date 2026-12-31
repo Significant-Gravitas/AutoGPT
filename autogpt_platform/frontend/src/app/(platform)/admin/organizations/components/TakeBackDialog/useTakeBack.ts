@@ -57,7 +57,7 @@ export function useTakeBack({ org, plan, setups, onClose }: Args) {
             ? ` ${formatDollars(org.balance)} of credits are still in its balance.`
             : "";
         toast({
-          title: `Took back ${possessive(org.name)} setup.`,
+          title: `Took back ${possessive(org.name)} ${org.from_setup ? "setup" : "plan"}.`,
           description: `Its plan is canceled and organizations are off.${kept ? ` ${kept}` : ""}${left}`,
           variant: "success",
         });

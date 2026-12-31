@@ -608,6 +608,7 @@ describe("Adding credits", () => {
         body: {
           detail:
             "This payment reference was already used: its credits went to Pinecrest.",
+          code: "invoice_used",
         },
       },
     );
@@ -722,6 +723,22 @@ describe("Taking a setup back", () => {
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     fireEvent.click(button);
   }
+
+  it("says plan instead of setup for one that no setup made", async () => {
+    serveSteps(() => status("Demo"));
+    const record = await openAcme(acme({}, { from_setup: false }));
+    await choose(record, "Take back this plan…");
+    const dialog = await findDialog("Take back Acme's plan?");
+    await dialog.findByText(/^Turns organizations off for/);
+    type(dialog, "Type Acme to take it back", "Acme");
+    press(dialog, "Take back Acme's plan");
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Took back Acme's plan." }),
+      ),
+    );
+  });
 
   it("turns the account off too when this setup gave its access and it owns nothing else", async () => {
     const { steps, plans } = serveSteps(() => status(FROM_SETUP));

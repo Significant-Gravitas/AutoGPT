@@ -50,6 +50,7 @@ const OWNS = {
   body: {
     detail:
       "This account already owns Acme, with a plan. Open its record to change its plan, or give another name.",
+    code: "owns_that_name",
   },
 };
 
@@ -269,7 +270,10 @@ describe("Fix the address", () => {
       "That organization can't take this setup any more: it has a plan now, or isn't theirs. Choose again.";
     const sent = moving(
       { body: { choice } },
-      { status: 409, body: { detail: refusal } },
+      {
+        status: 409,
+        body: { detail: refusal, code: "organization_unavailable" },
+      },
       { body: { choice } },
     );
     const dialog = await openFixAddress();
@@ -290,7 +294,10 @@ describe("Fix the address", () => {
     const refusal =
       "This account is being erased, so nothing was saved. Save it again once that is done.";
     const sent = moving(
-      { status: 409, body: { detail: refusal } },
+      {
+        status: 409,
+        body: { detail: refusal, code: "account_being_erased" },
+      },
       { body: { pending: MOVED } },
     );
     const dialog = await openFixAddress();
@@ -312,8 +319,11 @@ describe("Fix the address", () => {
   it("has nothing to try for a plan whose last day has passed, also when that is found out on the way", async () => {
     accounts();
     moving({
-      status: 422,
-      body: { detail: "The plan's last day has already passed" },
+      status: 400,
+      body: {
+        detail: "The plan's last day has already passed",
+        code: "last_day_passed",
+      },
     });
     const dialog = await openFixAddress();
     await check(dialog);
@@ -340,7 +350,10 @@ describe("Fix the address", () => {
       { status: 0 },
       {
         status: 409,
-        body: { detail: "This setup is for that address already." },
+        body: {
+          detail: "This setup is for that address already.",
+          code: "setup_has_that_address",
+        },
       },
     );
     const dialog = await openFixAddress(SETUP, () => [
@@ -375,7 +388,7 @@ describe("Fix the address", () => {
       { status: 0 },
       // Signed out meanwhile, which settles nothing.
       { status: 401, body: { detail: "Not authenticated" } },
-      { status: 404, body: { detail: GONE } },
+      { status: 404, body: { detail: GONE, code: "setup_gone" } },
     );
     const dialog = await openFixAddress(SETUP, () =>
       sent.length > 0 ? [OTHER] : [SETUP, OTHER],
@@ -413,7 +426,7 @@ describe("Fix the address", () => {
 
   it("only closes when the setup was gone before the first try", async () => {
     accounts();
-    moving({ status: 404, body: { detail: GONE } });
+    moving({ status: 404, body: { detail: GONE, code: "setup_gone" } });
     const dialog = await openFixAddress();
     await check(dialog);
     press(dialog, "Move it");

@@ -1,15 +1,18 @@
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { PendingCustomerSetupState } from "@/app/api/__generated__/models/pendingCustomerSetupState";
+import type { RefusalCode } from "../../failures";
 import type { CheckedAccount } from "../AddressCheck/checkAddress";
 
-/** How the server's refusals begin that this dialog has an answer to
- * (customer_setup_move.py, customer_setup_destination.py). */
-export const REFUSALS = {
-  isThereAlready: /^This setup is for that address already/,
-  hasEnded: /^The plan's last day has already passed/,
-  needsAName: /^This account (already )?owns /,
-  isGone: /^This setup isn't waiting any more/,
-};
+const NEEDS_A_NAME: (RefusalCode | null)[] = [
+  "owns_that_name",
+  "owns_one_with_a_plan",
+  "owns_one_somebody_else_created",
+];
+
+/** Whether another name for the organization is what a refusal asks for. */
+export function needsAName(code: RefusalCode | null) {
+  return NEEDS_A_NAME.includes(code);
+}
 
 /** Why nothing can be moved, now or any more. */
 export interface Stop {

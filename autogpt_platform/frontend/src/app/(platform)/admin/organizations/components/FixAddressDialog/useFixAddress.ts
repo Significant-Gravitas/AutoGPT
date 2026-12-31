@@ -9,7 +9,7 @@ import type { SetupChoice } from "@/app/api/__generated__/models/setupChoice";
 import { okData } from "@/app/api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { describeFailure, isRefusal } from "../../failures";
+import { describeFailure, getRefusalCode, isRefusal } from "../../failures";
 import { refreshSetups } from "../../refresh";
 import { useSending } from "../../useSending";
 import { useStaffToast } from "../../useStaffToast";
@@ -23,7 +23,7 @@ import {
   describeGone,
   hasEnded,
   LAST_DAY_PASSED,
-  REFUSALS,
+  needsAName,
   type Stop,
 } from "./helpers";
 
@@ -111,26 +111,30 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
       );
       return;
     }
-    const { message } = moveError;
+    const code = getRefusalCode(moveError);
     const moved = setups.find(({ id }) => id === setup.id);
     if (
       unanswered === email &&
-      REFUSALS.isThereAlready.test(message) &&
+      code === "setup_has_that_address" &&
       moved?.email === email
     ) {
       finish(email, { pending: moved }, {});
       return;
     }
-    if (REFUSALS.isGone.test(message)) {
-      setStop(unanswered ? describeGone(setup, unanswered) : { why: message });
+    if (code === "setup_gone") {
+      setStop(
+        unanswered
+          ? describeGone(setup, unanswered)
+          : { why: moveError.message },
+      );
       return;
     }
     // That says nothing of a try before that wasn't answered.
-    if (REFUSALS.hasEnded.test(message)) {
+    if (code === "last_day_passed") {
       setStop(LAST_DAY_PASSED);
       return;
     }
-    if (REFUSALS.needsAName.test(message)) {
+    if (needsAName(code)) {
       // With none sent, the server goes by the setup's own.
       const own = setup.organization_id ? null : setup.organization_name;
       setRefusedName(sentName ?? own ?? "");

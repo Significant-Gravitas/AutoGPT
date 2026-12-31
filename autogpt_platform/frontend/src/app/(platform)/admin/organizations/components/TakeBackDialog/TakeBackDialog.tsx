@@ -22,7 +22,7 @@ interface Props {
   plan: OrgPlanView;
   setups: PendingCustomerSetup[] | undefined;
   /** The setup's invoice, when it was given just now. Otherwise the page can't
-   * tell whether a setup made this plan, or whether it gave credits. */
+   * tell whether it gave credits. */
   invoice?: string;
   onClose: () => void;
 }
@@ -31,11 +31,12 @@ export function TakeBackDialog({ org, plan, setups, invoice, onClose }: Props) {
   const [isNameTyped, setIsNameTyped] = useState(false);
   const back = useTakeBack({ org, plan, setups, onClose });
   const { goesToo, why } = back.ownerAccess;
+  const what = org.from_setup ? "setup" : "plan";
   const isKnown = !back.isLoading && !back.isError;
 
   return (
     <StaffDialog
-      title={`Take back ${possessive(nameInTitle(org.name))} setup?`}
+      title={`Take back ${possessive(nameInTitle(org.name))} ${what}?`}
       maxWidth="34rem"
       error={back.error}
       keepLabel={back.error ? "Close" : "Keep it"}
@@ -43,8 +44,8 @@ export function TakeBackDialog({ org, plan, setups, invoice, onClose }: Props) {
         back.error
           ? "Try again"
           : fitsButton(org.name)
-            ? `Take back ${possessive(org.name)} setup`
-            : "Take back this setup"
+            ? `Take back ${possessive(org.name)} ${what}`
+            : `Take back this ${what}`
       }
       isDestructive
       isOff={!isNameTyped || !isKnown}
