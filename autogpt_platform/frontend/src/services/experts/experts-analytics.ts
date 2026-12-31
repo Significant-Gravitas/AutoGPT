@@ -24,6 +24,10 @@ interface FunnelEventProperties {
   [ExpertsFunnelEvent.HIRE_STARTED]: {
     template_id: string;
     surface: NonNullable<HireRequestSurface>;
+    /** Only on a hire for teams: how many, and whether the person is hiring for
+     *  themselves as well. */
+    team_count?: number;
+    for_self?: boolean;
   };
   [ExpertsFunnelEvent.EXPERT_THREAD_CREATED]: {
     expert_id: string;

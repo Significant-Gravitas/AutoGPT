@@ -24,6 +24,11 @@ from backend.copilot.response_model import (
 )
 from backend.copilot.tool_display import emit_tool_display_name
 
+# Far above any turn here, so a stuck one fails rather than hangs. The first
+# turn in a process also downloads the token counter's vocabulary, which holds
+# the event loop until it's done, for many seconds on a slow CI runner.
+TURN_LIMIT = 60
+
 
 @pytest.mark.asyncio
 async def test_cancelled_stream_persists_named_calls_and_completed_sibling(
@@ -68,18 +73,18 @@ async def test_cancelled_stream_persists_named_calls_and_completed_sibling(
 
     consumer = asyncio.create_task(consume())
     try:
-        await asyncio.wait_for(completed.wait(), timeout=5)
+        await asyncio.wait_for(completed.wait(), timeout=TURN_LIMIT)
         assert names == {
             "pending": "Workflow pending",
             "completed": "Workflow completed",
         }
         consumer.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(consumer, timeout=5)
+            await asyncio.wait_for(consumer, timeout=TURN_LIMIT)
     finally:
         consumer.cancel()
         with suppress(asyncio.CancelledError):
-            await asyncio.wait_for(consumer, timeout=5)
+            await asyncio.wait_for(consumer, timeout=TURN_LIMIT)
 
     assert interrupted.is_set()
     provider_stream.close.assert_awaited_once()
@@ -125,7 +130,7 @@ async def test_resumed_stream_sends_clean_tool_calls_and_retains_saved_names(
     monkeypatch.setattr(service, "call_provider_stream", provider)
     monkeypatch.setattr(service, "download_transcript", AsyncMock(return_value=None))
 
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(TURN_LIMIT):
         async for _ in service.stream_chat_completion_baseline(
             session.session_id, user_id="user-1", session=session, is_user_message=False
         ):
@@ -228,7 +233,7 @@ async def test_learning_capture_contains_tools_and_the_final_persisted_reply(
     monkeypatch.setattr(service, "execute_tool", AsyncMock(side_effect=execute))
     capture = AsyncMock()
     monkeypatch.setattr(service, "capture_chat_turn", capture)
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(TURN_LIMIT):
         async for _ in service.stream_chat_completion_baseline(
             session.session_id,
             message="Run both workflows",
@@ -290,7 +295,7 @@ async def test_redis_drain_outage_does_not_abort_baseline_turn(
             )
         ]
 
-    events = await asyncio.wait_for(collect_events(), timeout=10)
+    events = await asyncio.wait_for(collect_events(), timeout=TURN_LIMIT)
 
     assert not any(isinstance(event, StreamError) for event in events)
     assert isinstance(events[-1], StreamFinish)

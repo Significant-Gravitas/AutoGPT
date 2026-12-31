@@ -1,4 +1,5 @@
 import type { SessionDetailResponse } from "@/app/api/__generated__/models/sessionDetailResponse";
+import { getExpertsLabels } from "@/services/experts/experts-label";
 import { describe, expect, it } from "vitest";
 import {
   collectCurrentTurn,
@@ -133,11 +134,14 @@ describe("SubSessionLive helpers", () => {
   });
 
   describe("toMiniRow", () => {
+    const labels = getExpertsLabels(false);
+
     it("maps running and done steps to ChainRow entries", () => {
       const running = toMiniRow(
         { name: "custom_unlisted_tool", input: { a: 1 } },
         0,
         true,
+        labels,
       );
       expect(running).toMatchObject({
         key: "live-custom_unlisted_tool-0",
@@ -151,6 +155,7 @@ describe("SubSessionLive helpers", () => {
         { name: "custom_unlisted_tool", input: {} },
         2,
         false,
+        labels,
       );
       expect(done).toMatchObject({
         key: "live-custom_unlisted_tool-2",

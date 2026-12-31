@@ -212,6 +212,20 @@ async def test_a_renewal_whose_reply_was_lost_is_recovered(post):
     assert after.access_token.get_secret_value() == "new-access"
 
 
+async def test_a_token_that_cannot_be_recovered_either_asks_for_a_reconnect(post):
+    spent = reply({}, 401, {"X-Clover-Recovery-Available": "true"})
+    post.side_effect = [spent, reply(REFUSED, 401)]
+
+    with pytest.raises(OAuthTokenRequestError) as raised:
+        await handler().refresh_tokens(connected())
+
+    assert describe_refresh_failure(raised.value, "clover").definitive
+    assert [call.args[0].rsplit("/", 1)[1] for call in post.await_args_list] == [
+        "refresh",
+        "recovery",
+    ]
+
+
 @pytest.mark.parametrize("body", [REFUSED, b"401 Unauthorized", b""])
 async def test_a_dead_connection_asks_for_a_reconnect(post, body):
     post.return_value = reply(body, 401)

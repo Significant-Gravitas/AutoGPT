@@ -16,7 +16,6 @@ import { useLibraryUploadAgentDialog } from "./useLibraryUploadAgentDialog";
 import { Upload03Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
-import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 
 export const uploadAgentFormSchema = z.object({
   agentFile: z.string().min(1, "Workflow file is required"),
@@ -32,10 +31,7 @@ export default function LibraryUploadAgentDialog() {
     setIsOpen,
     form,
     agentObject,
-    teamId,
-    setTeamId,
-    hasTeams,
-    isReady,
+    teamSelection,
   } = useLibraryUploadAgentDialog();
 
   return (
@@ -48,6 +44,7 @@ export default function LibraryUploadAgentDialog() {
       }}
       onClose={() => {
         setIsOpen(false);
+        teamSelection.forgetCompanyWide();
       }}
     >
       <Dialog.Trigger>
@@ -127,10 +124,8 @@ export default function LibraryUploadAgentDialog() {
           />
 
           <TeamPicker
-            surfaceKey={CreateSurface.LibraryUpload}
-            hasTeams={hasTeams}
-            value={teamId}
-            onChange={setTeamId}
+            selection={teamSelection}
+            organizationOption="company-wide"
             wrapperClassName="!mb-4"
           />
 
@@ -138,7 +133,7 @@ export default function LibraryUploadAgentDialog() {
             type="submit"
             variant="primary"
             className="min-w-[18rem]"
-            disabled={!agentObject || isUploading || !isReady}
+            disabled={!agentObject || isUploading || !teamSelection.isReady}
           >
             {isUploading ? (
               <div className="flex items-center gap-2">

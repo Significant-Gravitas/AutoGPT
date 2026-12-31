@@ -23,10 +23,16 @@ from backend.api.features.workspace.service import store_workspace_upload
 from backend.api.org_rollout import require_personal_scope_without_collaboration
 from backend.api.utils.address_text import AddressText
 from backend.copilot.db import ChatSessionSource, get_chat_session_sources
-from backend.copilot.tools.skills import invalidate_skills_index_for_path
+from backend.copilot.tools.skills import (
+    invalidate_skills_index_for_path,
+    is_shared_file_path,
+)
 from backend.data import workspace as workspace_db
 from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
-from backend.data.entitlement import enforce_payment_paywall
+from backend.data.entitlement import (
+    enforce_payment_paywall,
+    enforce_payment_paywall_to_read,
+)
 from backend.data.entitlement_limits import get_workspace_storage_limit_bytes
 from backend.data.scoped_writes import checked_writes
 from backend.data.skill_capacity import SkillLimitError
@@ -80,6 +86,12 @@ def _sanitize_filename_for_header(
 
 
 logger = logging.getLogger(__name__)
+
+# The shared library is changed only through ``/api/skills/_shared``: that is
+# where a file a skill still lists is refused, so a skill never loses it.
+_SHARED_FILE_DETAIL = (
+    "This is a shared skill file; change it through /api/skills/_shared/{path}"
+)
 
 router = fastapi.APIRouter(
     dependencies=[fastapi.Security(requires_user)],
@@ -362,7 +374,7 @@ async def _own_file_elsewhere(
 
 @router.get(
     "/files/{file_id}/preview",
-    dependencies=[Depends(enforce_payment_paywall)],
+    dependencies=[Depends(enforce_payment_paywall_to_read)],
     summary="Preview file by ID",
     operation_id="getWorkspaceFilePreview",
 )
@@ -416,6 +428,8 @@ async def delete_workspace_file(
     file = await manager.get_file_info(file_id)
     if file is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
+    if is_shared_file_path(file.path):
+        raise fastapi.HTTPException(status_code=409, detail=_SHARED_FILE_DETAIL)
     try:
         if not await manager.delete_file(file_id):
             raise fastapi.HTTPException(status_code=404, detail="File not found")
@@ -451,6 +465,8 @@ async def rename_workspace_file_route(
     file = await manager.get_file_info(file_id)
     if file is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
+    if is_shared_file_path(file.path):
+        raise fastapi.HTTPException(status_code=409, detail=_SHARED_FILE_DETAIL)
     try:
         await _require_live_workspace(ctx, "create")
         # The rename itself under the scope's barrier, which checks again: a

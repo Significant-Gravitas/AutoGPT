@@ -1,5 +1,7 @@
 import { Button } from "@/components/atoms/Button/Button";
+import { Text } from "@/components/atoms/Text/Text";
 import type { ApprovalItem } from "../helpers";
+import { summaryLine } from "../plainWords";
 import type { CardStatus } from "./ApprovalCard/ApprovalCard";
 import { ApprovalHeadline } from "./ApprovalHeadline";
 
@@ -30,6 +32,16 @@ export function CompactApprovalLine({
         className="min-w-0 flex-1 rounded-md text-left hover:opacity-80 focus-visible:ring-2 focus-visible:ring-border-strong focus-visible:outline-none"
       >
         <ApprovalHeadline item={item} compact />
+        {item.plainWords && (
+          <Text
+            variant="body"
+            as="span"
+            tone="muted"
+            className="ml-[38px] line-clamp-3 break-words"
+          >
+            {summaryLine(item.plainWords)}
+          </Text>
+        )}
       </button>
       {bare ? (
         <div className="flex shrink-0 gap-2">

@@ -473,7 +473,10 @@ function toolCard(
       return null;
     }
     case "connect_integration":
-      return null;
+      // A refusal (the shell has no network) says why in its message.
+      return output?.type === "no_results" ? (
+        <KeyValueList value={str(output, "message") ?? NOTHING_FOUND} />
+      ) : null;
     case "decompose_goal": {
       const steps = output && asItems(output.steps);
       return steps ? <PlanSteps steps={steps} /> : null;

@@ -1,4 +1,5 @@
 import type { SessionDetailResponse } from "@/app/api/__generated__/models/sessionDetailResponse";
+import type { ExpertsLabels } from "@/services/experts/experts-label";
 import type { ToolUIPart } from "ai";
 import { extractToolOutputsFromRaw } from "../../../helpers/convertChatSessionToUiMessages";
 import { getAnimationText, getToolCategory } from "../../GenericTool/helpers";
@@ -71,11 +72,13 @@ export function toMiniRow(
   step: LiveStep,
   index: number,
   running: boolean,
+  labels: ExpertsLabels,
 ): ChainRow {
   const state = running ? "running" : "done";
   const catalog = getCatalogLabel(step.name, step.input, state, {
     displayName: step.displayName,
     output: step.output,
+    labels,
   });
   const category = catalog?.category ?? getToolCategory(step.name);
   const text =

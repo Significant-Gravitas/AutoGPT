@@ -1,5 +1,6 @@
 "use client";
 
+import { useChatExpertsLabels } from "@/app/(platform)/copilot/useChatExpertsLabels";
 import { useCopilotTenantScope } from "../../../CopilotTenantScopeContext";
 import { isSessionLive } from "../subSessionStatus";
 import { LiveNotice } from "./components/LiveNotice/LiveNotice";
@@ -32,6 +33,7 @@ export function SubSessionLive({
     active,
     background,
   );
+  const labels = useChatExpertsLabels();
   if (!active) return null;
 
   const turn = session ? collectCurrentTurn(session) : null;
@@ -42,7 +44,7 @@ export function SubSessionLive({
 
   const isLive = !!session && isSessionLive(session) && !isPaused && !isError;
   const rows = recent.map((step, i) =>
-    toMiniRow(step, i, isLive && i === recent.length - 1),
+    toMiniRow(step, i, isLive && i === recent.length - 1, labels),
   );
 
   return (

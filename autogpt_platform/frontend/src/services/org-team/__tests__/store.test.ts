@@ -1,16 +1,18 @@
 import type { Org } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { useOrgTeamStore } from "../store";
 
 function seedStore() {
   useOrgTeamStore.setState({
+    lostOrg: null,
     activeOrgID: null,
     activeTeamID: null,
     orgs: [],
     teams: [],
     isLoaded: false,
+    orgLeftOn: null,
     switchCount: 0,
     personalOrgID: null,
     awaitingPersonalOrg: false,
@@ -193,6 +195,21 @@ describe("useOrgTeamStore", () => {
     });
   });
 
+  it("remembers the page an organization was left on, until another page opens", () => {
+    window.history.replaceState(null, "", "/settings/organization");
+    onTestFinished(() => window.history.replaceState(null, "", "/"));
+    const { arriveAt, setActiveOrg } = useOrgTeamStore.getState();
+    setActiveOrg("org-1");
+    expect(useOrgTeamStore.getState().orgLeftOn).toBeNull();
+
+    setActiveOrg("org-2");
+    arriveAt("/settings/organization");
+    expect(useOrgTeamStore.getState().orgLeftOn).toBe("/settings/organization");
+
+    arriveAt("/home");
+    expect(useOrgTeamStore.getState().orgLeftOn).toBeNull();
+  });
+
   describe("loseOrg", () => {
     const PERSONAL: Org = {
       ...ORG,
@@ -232,6 +249,7 @@ describe("useOrgTeamStore", () => {
         isLoaded: false,
         switchCount: 1,
         awaitingPersonalOrg: false,
+        lostOrg: { name: ORG.name, isDeleted: false },
       });
       expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL.id);
       expect(storage.get(Key.ACTIVE_TEAM)).toBeNull();
@@ -246,12 +264,15 @@ describe("useOrgTeamStore", () => {
       useOrgTeamStore.getState().loseOrg("org-left-earlier");
       unsubscribe();
       expect(updates).not.toHaveBeenCalled();
+      expect(useOrgTeamStore.getState().lostOrg).toBeNull();
 
       useOrgTeamStore.getState().loseOrg(ORG.id);
+      useOrgTeamStore.getState().forgetLostOrg();
       const afterLoss = useOrgTeamStore.getState();
       useOrgTeamStore.getState().loseOrg(ORG.id);
       useOrgTeamStore.getState().loseOrg(PERSONAL.id);
       expect(useOrgTeamStore.getState()).toBe(afterLoss);
+      expect(afterLoss.lostOrg).toBeNull();
       expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL.id);
     });
 

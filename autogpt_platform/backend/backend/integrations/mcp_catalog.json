@@ -857,6 +857,36 @@
     }
   },
   {
+    "name": "mcp_depot",
+    "display_name": "Depot",
+    "description": "Find out why a CI run or container build failed, read its logs, retry CI runs, and check build usage in Depot.",
+    "mcp_server": {
+      "server_url": "https://mcp.depot.dev/mcp",
+      "documentation_url": "https://depot.dev/docs/mcp",
+      "setup_instructions": "Sign in with your Depot account and choose the organization to connect. Otto works in that organization and can also start, cancel, and retry CI runs and change projects.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "depot"
+    }
+  },
+  {
+    "name": "mcp_dial",
+    "display_name": "Dial",
+    "description": "Send and read SMS, iMessage and WhatsApp messages, place AI voice calls and read their transcripts, and manage phone numbers, group chats and webhooks.",
+    "mcp_server": {
+      "server_url": "https://getdial.ai/mcp",
+      "documentation_url": "https://docs.getdial.ai/integrations/tools/mcp",
+      "setup_instructions": "Sign in to Dial with your email and approve access, or create an account from the same page. You need a Dial number to send messages or place calls. Numbers, messages and calls are paid from your Dial credit, and texting US numbers by SMS needs carrier (10DLC) registration, which has a fee. Messages and calls reach real people.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "dial"
+    }
+  },
+  {
     "name": "mcp_drata",
     "display_name": "Drata",
     "description": "Review compliance controls, evidence, monitoring tests, policies and personnel, and manage risks, evidence and vendor records.",

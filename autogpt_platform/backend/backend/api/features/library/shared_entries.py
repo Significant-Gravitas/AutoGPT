@@ -74,6 +74,13 @@ async def may_use_entry(
     return True
 
 
+def usable_entries_where(user_id: str) -> LibraryAgentWhereInput:
+    """Of the entries in a place *user_id* is in, those `may_use_entry` lets them
+    open: their own, and those the place keeps for everyone. Never a colleague's own,
+    such as a marketplace workflow added while that team was open."""
+    return {"OR": [{"userId": user_id}, {"userId": None}]}
+
+
 async def deletable_entries(
     entries: list[LibraryAgent],
     user_id: str,
