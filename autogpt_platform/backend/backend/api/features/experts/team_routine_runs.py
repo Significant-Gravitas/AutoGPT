@@ -430,7 +430,8 @@ async def _wait_for_a_chat(row: prisma.models.ExpertRoutine) -> None:
     if row.nextRunAt is None or row.nextRunAt <= soon:
         return
     await prisma.models.ExpertRoutine.prisma().update_many(
-        where={"id": row.id, "nextRunAt": row.nextRunAt}, data={"nextRunAt": soon}
+        where={"id": row.id, "runAt": row.runAt, "nextRunAt": row.nextRunAt},
+        data={"nextRunAt": soon},
     )
 
 

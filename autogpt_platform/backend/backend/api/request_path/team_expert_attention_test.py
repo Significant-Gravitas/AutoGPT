@@ -303,6 +303,17 @@ async def test_a_new_time_is_not_lost_to_a_run_of_the_old_one(
         await _wait_for_a_chat(claimed)
         assert await row() == waits
 
+    # Nor is it moved when it is the very moment the old one was to be tried again.
+    again = claimed.nextRunAt
+    await db.expertroutine.update(
+        where={"id": routine.id}, data={"runAt": again, "nextRunAt": again}
+    )
+    await _wait_for_a_chat(claimed)
+    assert (await row()).nextRunAt == again
+    await db.expertroutine.update(
+        where={"id": routine.id}, data={"runAt": due, "nextRunAt": due}
+    )
+
     # Nor does one of a time it repeated at.
     assert not await start_team_routine_once(routine.id, None)
     await team_routine_not_started(routine.id, None)
