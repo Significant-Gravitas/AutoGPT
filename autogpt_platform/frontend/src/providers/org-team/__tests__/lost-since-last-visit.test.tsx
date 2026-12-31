@@ -6,12 +6,24 @@ import { getQueryClient } from "@/lib/react-query/queryClient";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { toast as sonner } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { tellOfLostOrganization } from "../tell-of-lost-organization";
+
+// The real one, watched: it says when the app has dealt with the answer.
+vi.mock("../tell-of-lost-organization", { spy: true });
 vi.mock("@/providers/onboarding/onboarding-provider", () => ({
   default: ({ children }: { children: ReactNode }) => children,
 }));
@@ -103,16 +115,37 @@ function openedAcmeLastTime() {
   );
 }
 
-// A page load: the store starts empty, as the module does.
+// Its plan covers them, so it opens where nothing else is left.
+function coveredByGlobex() {
+  server.use(
+    http.get("*/api/orgs/default", () =>
+      HttpResponse.json({
+        ...PERSONAL,
+        covering_org_id: GLOBEX.id,
+        default_team: null,
+      }),
+    ),
+  );
+}
+
+function actingAsSomebodyElse() {
+  return vi.spyOn(ImpersonationState, "get").mockReturnValue("user-other");
+}
+
 async function openTheApp() {
+  startTheApp();
+  await waitFor(() =>
+    expect(useOrgTeamStore.getState().activeOrgID).not.toBeNull(),
+  );
+}
+
+// A page load: the store starts empty, as the module does.
+function startTheApp() {
   useOrgTeamStore.setState(useOrgTeamStore.getInitialState());
   render(
     <Providers>
       <Toaster />
     </Providers>,
-  );
-  await waitFor(() =>
-    expect(useOrgTeamStore.getState().activeOrgID).not.toBeNull(),
   );
 }
 
@@ -124,8 +157,23 @@ function closeTheApp() {
 
 const LOST = /^You're no longer in/;
 
+// The app has asked, and has done what the answer called for.
+async function theAnswerIsIn() {
+  await waitFor(() => expect(tellOfLostOrganization).toHaveBeenCalled());
+  await act(async () => {
+    await Promise.all(
+      vi.mocked(tellOfLostOrganization).mock.results.map(({ value }) => value),
+    );
+  });
+}
+
+function kept() {
+  return JSON.parse(storage.get(Key.LAST_ORGANIZATION) ?? "null");
+}
+
 beforeEach(() => {
   asked = [];
+  vi.mocked(tellOfLostOrganization).mockClear();
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "");
   vi.stubEnv("NEXT_PUBLIC_PW_TEST", "false");
   useAuthStore.setState({
@@ -166,6 +214,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closeTheApp();
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   window.localStorage.clear();
@@ -191,10 +240,13 @@ describe("the organization this browser had open the last time", () => {
     expect(await screen.findByText("You're no longer in Acme")).toBeDefined();
     expect(screen.getByText(says)).toBeDefined();
     expect(asked).toEqual([ACME]);
-    expect(storage.get(Key.LAST_ORGANIZATION)).toBeNull();
+    expect(kept()).toBeNull();
 
     closeTheApp();
+    vi.mocked(tellOfLostOrganization).mockClear();
     await openTheApp();
+    await waitFor(() => expect(useOrgTeamStore.getState().isLoaded).toBe(true));
+    expect(tellOfLostOrganization).not.toHaveBeenCalled();
     expect(screen.queryByText(LOST)).toBeNull();
     expect(asked).toEqual([ACME]);
   });
@@ -214,8 +266,9 @@ describe("the organization this browser had open the last time", () => {
     openedAcmeLastTime();
     acmeAnswers(refuses(SWITCHED_OFF));
     await openTheApp();
+    await theAnswerIsIn();
 
-    await waitFor(() => expect(storage.get(Key.LAST_ORGANIZATION)).toBeNull());
+    expect(kept()).toBeNull();
     expect(screen.queryByText(LOST)).toBeNull();
     expect(asked).toEqual([ACME]);
   });
@@ -235,10 +288,9 @@ describe("the organization this browser had open the last time", () => {
         isDown ? refuses("error", 503)() : refuses(REMOVED)(),
       );
       await openTheApp();
-      await waitFor(() => expect(asked.length).toBeGreaterThan(0));
-      // Its answer has come once the app has nothing else to do.
-      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      await theAnswerIsIn();
       expect(screen.queryByText(LOST)).toBeNull();
+      expect(kept()).toEqual({ id: ACME, name });
 
       isDown = false;
       closeTheApp();
@@ -259,17 +311,7 @@ describe("the organization this browser had open the last time", () => {
     async (_, orgs, andBack) => {
       openedAcmeLastTime();
       organizationsAre(true, orgs);
-      if (orgs.length > 1) {
-        server.use(
-          http.get("*/api/orgs/default", () =>
-            HttpResponse.json({
-              ...PERSONAL,
-              covering_org_id: GLOBEX.id,
-              default_team: null,
-            }),
-          ),
-        );
-      }
+      if (orgs.length > 1) coveredByGlobex();
       acmeAnswers(refuses(REMOVED));
       await openTheApp();
 
@@ -283,11 +325,158 @@ describe("the organization this browser had open the last time", () => {
   it("isn't asked about while an admin acts as somebody else", async () => {
     openedAcmeLastTime();
     acmeAnswers(refuses(REMOVED));
-    vi.spyOn(ImpersonationState, "get").mockReturnValue("user-other");
+    actingAsSomebodyElse();
     await openTheApp();
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    await theAnswerIsIn();
 
     expect(asked).toEqual([]);
+    expect(screen.queryByText(LOST)).toBeNull();
+    // It is asked about once they are themselves again.
+    expect(kept()).toEqual({ id: ACME, name: "Acme" });
+  });
+
+  // They stop, which clears who they act as and reloads the page.
+  it.each([
+    ["on", true],
+    ["off", false],
+  ])(
+    "isn't what an admin had open as somebody else, with organizations %s for them",
+    async (_, isOn) => {
+      organizationsAre(true, [PERSONAL, GLOBEX]);
+      const acting = actingAsSomebodyElse();
+      await openTheApp();
+      act(() => useOrgTeamStore.getState().setActiveOrg(GLOBEX.id));
+      expect(storage.get(Key.ACTIVE_ORG)).toBe(GLOBEX.id);
+      closeTheApp();
+
+      acting.mockRestore();
+      organizationsAre(isOn);
+      await openTheApp();
+      await waitFor(() =>
+        expect(useOrgTeamStore.getState().isLoaded).toBe(true),
+      );
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL.id);
+      expect(tellOfLostOrganization).not.toHaveBeenCalled();
+      expect(storage.get(Key.ACTIVE_ORG)).not.toBe(GLOBEX.id);
+      expect(screen.queryByText(LOST)).toBeNull();
+    },
+  );
+
+  it("isn't asked about for an admin whose browser never kept its name: it may be somebody else's", async () => {
+    storage.set(Key.ACTIVE_ORG, ACME);
+    acmeAnswers(refuses(REMOVED));
+    useAuthStore.setState(({ user }) => ({
+      user: user && { ...user, role: "admin" },
+    }));
+    await openTheApp();
+    await theAnswerIsIn();
+
+    expect(asked).toEqual([]);
+    expect(screen.queryByText(LOST)).toBeNull();
+  });
+
+  it("isn't asked about again when another company's opened and there was no answer", async () => {
+    openedAcmeLastTime();
+    organizationsAre(true, [PERSONAL, GLOBEX]);
+    coveredByGlobex();
+    acmeAnswers(refuses("error", 503));
+    await openTheApp();
+    await theAnswerIsIn();
+    expect(asked).not.toEqual([]);
+    expect(kept()).toEqual({ id: GLOBEX.id, name: "Globex" });
+
+    closeTheApp();
+    asked = [];
+    vi.mocked(tellOfLostOrganization).mockClear();
+    await openTheApp();
+    await waitFor(() => expect(useOrgTeamStore.getState().isLoaded).toBe(true));
+    expect(tellOfLostOrganization).not.toHaveBeenCalled();
+    expect(screen.queryByText(LOST)).toBeNull();
+  });
+
+  it("leaves the name of the one that opened instead", async () => {
+    openedAcmeLastTime();
+    organizationsAre(true, [PERSONAL, GLOBEX]);
+    coveredByGlobex();
+    acmeAnswers(refuses(REMOVED));
+    await openTheApp();
+    await theAnswerIsIn();
+
+    expect(kept()).toEqual({ id: GLOBEX.id, name: "Globex" });
+  });
+
+  it("is asked about once their own place loads, if that failed at first", async () => {
+    openedAcmeLastTime();
+    acmeAnswers(refuses(REMOVED));
+    server.use(
+      http.get(
+        "*/api/orgs/default",
+        () => HttpResponse.json({ detail: "error" }, { status: 503 }),
+        { once: true },
+      ),
+    );
+    startTheApp();
+    const again = await screen.findByRole("button", { name: "Try Again" });
+    expect(tellOfLostOrganization).not.toHaveBeenCalled();
+    fireEvent.click(again);
+
+    expect(await screen.findByText("You're no longer in Acme")).toBeDefined();
+  });
+
+  it("is asked about when the server says only later that organizations are on", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    openedAcmeLastTime();
+    acmeAnswers(refuses(REMOVED));
+    let answerTheFlags = () => {};
+    const held = new Promise<void>((resolve) => (answerTheFlags = resolve));
+    organizationsAre(true);
+    server.use(
+      http.get("*/api/feature-flags", async () => {
+        await held;
+        return HttpResponse.json({
+          flags: { "show-org-settings": true, SHOW_ORG_SETTINGS: true },
+          configured: true,
+        });
+      }),
+    );
+    try {
+      startTheApp();
+      // The app gives up waiting, and opens their own place meanwhile.
+      await act(() => vi.advanceTimersByTimeAsync(6_000));
+      await waitFor(() =>
+        expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL.id),
+      );
+      expect(tellOfLostOrganization).not.toHaveBeenCalled();
+    } finally {
+      answerTheFlags();
+    }
+
+    expect(await screen.findByText("You're no longer in Acme")).toBeDefined();
+  });
+
+  it("says nothing when the answer comes after a sign-out, though the same person is back", async () => {
+    openedAcmeLastTime();
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      http.get(`*/api/orgs/${ACME}`, async () => {
+        await held;
+        return HttpResponse.json({ detail: REMOVED }, { status: 403 });
+      }),
+    );
+    try {
+      await openTheApp();
+      await waitFor(() => expect(tellOfLostOrganization).toHaveBeenCalled());
+      const { user, sessionEpoch } = useAuthStore.getState();
+      act(() =>
+        useAuthStore.setState({ user: null, sessionEpoch: sessionEpoch + 1 }),
+      );
+      act(() => useAuthStore.setState({ user }));
+    } finally {
+      answer();
+    }
+    await theAnswerIsIn();
+
     expect(screen.queryByText(LOST)).toBeNull();
   });
 });
@@ -306,9 +495,12 @@ describe("somebody who never had a company's organization open", () => {
       server.events.on("request:start", record);
       organizationsAre(isOn);
       storage.set(Key.ACTIVE_ORG, PERSONAL.id);
-      const kept = vi.spyOn(Storage.prototype, "setItem");
+      const written = vi.spyOn(Storage.prototype, "setItem");
       await openTheApp();
-      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      await waitFor(() =>
+        expect(useOrgTeamStore.getState().isLoaded).toBe(true),
+      );
+      expect(tellOfLostOrganization).not.toHaveBeenCalled();
       server.events.removeListener("request:start", record);
 
       expect(paths.filter((path) => path.startsWith("/api/orgs/"))).toEqual(
@@ -318,7 +510,7 @@ describe("somebody who never had a company's organization open", () => {
             path === `/api/orgs/${PERSONAL.id}/workspaces`,
         ),
       );
-      expect(kept.mock.calls.map(([key]) => key)).not.toContain(
+      expect(written.mock.calls.map(([key]) => key)).not.toContain(
         Key.LAST_ORGANIZATION,
       );
       expect(screen.queryByText(LOST)).toBeNull();

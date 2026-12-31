@@ -961,29 +961,27 @@ describe("the message that somebody is no longer in an organization", () => {
     expect(screen.getByText(LOST)).toBeDefined();
 
     fireEvent.click(screen.getByRole("button", { name: "Close toast" }));
-    await passTime(1_000);
-    expect(screen.queryByText(LOST)).toBeNull();
+    await waitFor(() => expect(screen.queryByText(LOST)).toBeNull());
   });
 
   it("gives way to the next message of where the person is, which goes by itself", async () => {
     await readTheMessage();
     act(
-      () =>
-        void toast({ title: "You're in Globex now", replaceKey: "place" }),
+      () => void toast({ title: "You're in Globex now", replaceKey: "place" }),
     );
 
     expect(await screen.findByText("You're in Globex now")).toBeDefined();
     expect(screen.queryByText(LOST)).toBeNull();
     await passTime(A_LONG_WHILE_MS);
-    await passTime(1_000);
-    expect(screen.queryByText("You're in Globex now")).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByText("You're in Globex now")).toBeNull(),
+    );
   });
 
   it("isn't left for whoever signs in next", async () => {
     await readTheMessage();
     act(() => useAuthStore.setState({ user: null }));
-    await passTime(1_000);
 
-    expect(screen.queryByText(LOST)).toBeNull();
+    await waitFor(() => expect(screen.queryByText(LOST)).toBeNull());
   });
 });

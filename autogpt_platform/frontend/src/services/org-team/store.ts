@@ -2,6 +2,7 @@ import { Key, storage } from "@/services/storage/local-storage";
 import { create } from "zustand";
 
 import {
+  clearLastOrganization,
   forgetLastOrganization,
   keepLastOrganization,
 } from "./last-organization";
@@ -311,7 +312,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
     if (personalID) storage.set(Key.ACTIVE_ORG, personalID);
     else storage.clean(Key.ACTIVE_ORG);
     storage.clean(Key.ACTIVE_TEAM);
-    forgetLastOrganization();
+    forgetLastOrganization(orgID);
     set({
       ...openScope(state, personalID),
       orgs: state.orgs.filter((org) => org.id !== orgID),
@@ -378,7 +379,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   clearContext() {
     storage.clean(Key.ACTIVE_ORG);
     storage.clean(Key.ACTIVE_TEAM);
-    forgetLastOrganization();
+    clearLastOrganization();
     set({
       activeOrgID: null,
       activeTeamID: null,

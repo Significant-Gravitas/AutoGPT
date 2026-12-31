@@ -1,6 +1,12 @@
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { toast as sonner } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Dialog } from "../Dialog";

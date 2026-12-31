@@ -14,6 +14,8 @@ import {
 } from "@/services/org-team/store";
 import { useEffect, useRef, useState } from "react";
 import {
+  forgetLastOrganization,
+  keepUntilAnswered,
   type LastOrganization,
   readLastOrganization,
 } from "@/services/org-team/last-organization";
@@ -115,10 +117,14 @@ export function useOrgTeamProvider() {
   function tellIfLost(last: LastOrganization, wasOpen: boolean) {
     if (askedAbout.current === last.id) return;
     askedAbout.current = last.id;
+    const { sessionEpoch } = useAuthStore.getState();
     void tellOfLostOrganization({
       last,
       wasOpen,
-      isStillWanted: () => openedFor.current === userID,
+      // Not after a sign-out, even if the same person is back.
+      isStillWanted: () =>
+        openedFor.current === userID &&
+        useAuthStore.getState().sessionEpoch === sessionEpoch,
     });
   }
 
@@ -160,7 +166,10 @@ export function useOrgTeamProvider() {
     function failWorkspace(accountRefused: boolean) {
       personalScope.current = null;
       const store = useOrgTeamStore.getState();
+      const last = readLastOrganization();
       if (collaborationAnswered) store.clearContext();
+      // They are asked about it once the workspace opens.
+      if (last && !accountRefused) keepUntilAnswered(last);
       store.setLoaded(true);
       // A closed or banned account has no workspace: its own page (the
       // account-closed screen, or the sign-out) renders instead of the retry.
@@ -184,7 +193,8 @@ export function useOrgTeamProvider() {
       personalScope.current = { userID: signedInID, org, team };
       useOrgTeamStore.getState().setPersonalScope(org, team);
       setFailedLookup(null);
-      if (last && last.id !== org.id) tellIfLost(last, wasOpen);
+      if (last?.id === org.id) forgetLastOrganization(org.id);
+      else if (last) tellIfLost(last, wasOpen);
     }
 
     async function openListedOrg() {
@@ -214,11 +224,11 @@ export function useOrgTeamProvider() {
         fallback.covering,
         fallback.personal,
       );
-      if (target === current) return;
-      store.setActiveOrg(target);
+      if (target !== current) store.setActiveOrg(target);
       if (last && !list.value.some((org) => org.id === last.id)) {
-        tellIfLost(last, false);
+        tellIfLost(last, last.id === current);
       }
+      if (target === current) return;
       // What loaded before any workspace opened is the personal workspace's.
       if (current === null && !isUnscopedOrg(list.value, target)) {
         resetScopedQueries();

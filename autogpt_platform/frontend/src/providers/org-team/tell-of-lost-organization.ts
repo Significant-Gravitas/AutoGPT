@@ -1,10 +1,11 @@
 import { getV2GetOrganizationDetails } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { ImpersonationState } from "@/lib/impersonation";
 import {
   forgetLastOrganization,
-  keepForNextLoad,
+  keepUntilAnswered,
   type LastOrganization,
 } from "@/services/org-team/last-organization";
 import { lostOrganizationReason } from "@/services/org-team/lost-organization";
@@ -14,7 +15,7 @@ interface Args {
   last: LastOrganization;
   /** It was open on this page, not only the last time. */
   wasOpen: boolean;
-  /** The same person is still signed in. */
+  /** Nobody has signed out since. */
   isStillWanted: () => boolean;
 }
 
@@ -32,16 +33,23 @@ export async function tellOfLostOrganization({
 }: Args) {
   // An admin acting as somebody else has their own organization kept here.
   if (ImpersonationState.get()) return;
+  // From before the name was kept, a browser can still have what an admin had
+  // open as somebody else: it can't be told from their own.
+  if (last.name === null && isAdmin()) return forgetLastOrganization(last.id);
   const answer = await askWhetherLost(last.id);
   if (!isStillWanted()) return;
-  if (answer === "unanswered") return keepForNextLoad(last);
-  forgetLastOrganization();
+  if (answer === "unanswered") return keepUntilAnswered(last);
+  forgetLastOrganization(last.id);
   if (answer === "member") return;
   useOrgTeamStore.getState().noteLostOrg({
     name: last.name,
     isDeleted: answer === "deleted",
     wasOpen,
   });
+}
+
+function isAdmin() {
+  return useAuthStore.getState().user?.role === "admin";
 }
 
 async function askWhetherLost(orgID: string) {
