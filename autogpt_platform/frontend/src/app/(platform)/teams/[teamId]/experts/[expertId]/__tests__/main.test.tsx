@@ -867,6 +867,24 @@ describe("A team's expert's page", () => {
     );
   });
 
+  it("tries again when the team couldn't be read, before it isn't found", async () => {
+    status = 404;
+    let isTeamRead = false;
+    server.use(
+      http.get(TEAM_URL, () =>
+        isTeamRead
+          ? undefined
+          : HttpResponse.json({ detail: "Down" }, { status: 500 }),
+      ),
+    );
+    renderPage();
+    const retry = await screen.findByRole("button", { name: "Try Again" });
+    expect(screen.queryByText("Not found")).toBeNull();
+    isTeamRead = true;
+    await userEvent.click(retry);
+    expect(await screen.findByText("Not found")).toBeDefined();
+  });
+
   it("isn't found when the team is hidden, though the expert only failed", async () => {
     status = 500;
     server.use(

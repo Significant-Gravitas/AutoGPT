@@ -25,8 +25,13 @@ import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { SeeExpertsButton, TIME_TO_PRESS_MS } from "./SeeExpertsButton";
 import { getCopilotExpertHref } from "@/services/org-team/builder";
+import { useOrgTeamStore } from "@/services/org-team/store";
 
-function celebrate(result: HireResult, labels: ExpertsLabels) {
+function celebrate(
+  result: HireResult,
+  labels: ExpertsLabels,
+  orgID: string | null,
+) {
   const message = toast({
     title: labels.joined(result.expert.name),
     description:
@@ -38,7 +43,8 @@ function celebrate(result: HireResult, labels: ExpertsLabels) {
     action: (
       <SeeExpertsButton
         label={labels.seeHired}
-        onPress={() => message.dismiss()}
+        orgID={orgID}
+        onClose={() => message.dismiss()}
       />
     ),
   });
@@ -49,6 +55,7 @@ function celebrate(result: HireResult, labels: ExpertsLabels) {
  *  the expert's first thread. */
 export function useHireFlow(expert: Expert | null) {
   const labels = useExpertsLabels();
+  const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const queryClient = useQueryClient();
   const router = useRouter();
   const [hireResult, setHireResult] = useState<HireResult | null>(null);
@@ -65,7 +72,7 @@ export function useHireFlow(expert: Expert | null) {
     setHireResult(null);
     setIsVoicePickOpen(false);
     if (completedHire) {
-      celebrate(completedHire, labels);
+      celebrate(completedHire, labels, activeOrgID);
       // Hiring isn't installing: hand the user straight to the expert's thread
       // with kickoff=1 so it introduces itself and starts its day-one job.
       router.push(

@@ -299,6 +299,11 @@ function parseCronNumber(text: string, min: number, max: number) {
   return value;
 }
 
+/** The hours a cron's hour field stands for, or null when it isn't valid. */
+export function expandCronHours(field: string) {
+  return expandCronField(field, FIELDS[1]);
+}
+
 /**
  * Expands one numeric cron field (`*`, `N`, `A-B`, any of them with `/STEP`,
  * joined by commas) into its sorted values, or returns null when the field
@@ -306,11 +311,6 @@ function parseCronNumber(text: string, min: number, max: number) {
  * field's range and a field takes no more parts than it has values, so the
  * work stays small whatever the input.
  */
-/** The hours a cron's hour field stands for, or null when it isn't valid. */
-export function expandCronHours(field: string) {
-  return expandCronField(field, FIELDS[1]);
-}
-
 function expandCronField(field: string, { min, max }: CronField) {
   const parts = field.split(",", max - min + 2);
   if (parts.length > max - min + 1) return null;
