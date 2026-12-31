@@ -72,15 +72,24 @@ export function useSetUpCustomer({ setups, onSaved }: Args) {
     setFocus(null);
   }
 
-  function changeAddress(value: string) {
-    check.change(value);
+  // What was said and chosen is about the account that had the address before.
+  function forgetAccount() {
     setError(null);
     setServerAccount(null);
     setIsServerAccountTheirs(false);
     setServerChoices(undefined);
-    // It was one of the other account's.
     setForm((current) => ({ ...current, organization: null }));
     setIsNewOne(false);
+  }
+
+  function changeAddress(value: string) {
+    check.change(value);
+    forgetAccount();
+  }
+
+  function checkAgain() {
+    check.check();
+    forgetAccount();
   }
 
   function update(patch: Partial<SetupForm>) {
@@ -116,10 +125,7 @@ export function useSetUpCustomer({ setups, onSaved }: Args) {
 
   function refuse(message: string) {
     const place = placeRefusal(message);
-    if (place.isCheckedAgain) {
-      setServerAccount(null);
-      check.check();
-    }
+    if (place.isCheckedAgain) checkAgain();
     setStep(place.step);
     setFocus(place.field ?? null);
     setError(message);
@@ -156,7 +162,7 @@ export function useSetUpCustomer({ setups, onSaved }: Args) {
   }
 
   return {
-    check: { ...check, change: changeAddress },
+    check: { ...check, change: changeAddress, check: checkAgain },
     serverAccount,
     isBuyerSettled,
     confirmServerAccount: () => {

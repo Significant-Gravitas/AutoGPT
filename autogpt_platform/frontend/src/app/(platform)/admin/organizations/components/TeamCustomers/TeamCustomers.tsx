@@ -7,13 +7,13 @@ import { AdminSection } from "../../../components/AdminSection";
 import { AccessGrantList } from "../AccessGrantList/AccessGrantList";
 import { useAccessGrants } from "../AccessGrantList/useAccessGrants";
 import { CustomerList } from "../CustomerList/CustomerList";
-import { PAGE_HEADER_ID } from "../CustomerPanel";
 import { EnableAccessForm } from "../EnableAccessForm/EnableAccessForm";
 import { Receipt } from "../Receipt/Receipt";
 import { SetupDialog } from "../SetupDialog";
 import { SetUpCustomer } from "../SetUpCustomer/SetUpCustomer";
 import { SetupRecord } from "../SetupRecord/SetupRecord";
 import { TeamPlans } from "../TeamPlans/TeamPlans";
+import { PAGE_HEADER_ID } from "./useHeaderFocus";
 import { useTeamCustomers } from "./useTeamCustomers";
 
 export function TeamCustomers() {
@@ -102,6 +102,7 @@ export function TeamCustomers() {
         <Receipt
           saved={customers.receipt}
           setup={shownSetup}
+          isGone={customers.isReceiptGone}
           onChange={(setup) => customers.act(setup, "change")}
           onCancel={(setup) => customers.act(setup, "cancel")}
           onClose={customers.closePanel}

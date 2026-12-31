@@ -6,6 +6,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { Copy01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import type { ReactNode } from "react";
 import {
   describeCredits,
   describeEnd,
@@ -25,6 +26,7 @@ import {
   describeWaiting,
   describeWhen,
   getGivenTerms,
+  GONE,
   type Saved,
 } from "./helpers";
 
@@ -32,6 +34,8 @@ interface Props {
   saved: Saved;
   /** The setup as it is in the list now, while it waits. */
   setup?: PendingCustomerSetup;
+  /** It left the list: they have their plan, or somebody canceled it. */
+  isGone: boolean;
   onChange: (setup: PendingCustomerSetup) => void;
   onCancel: (setup: PendingCustomerSetup) => void;
   onClose: () => void;
@@ -39,7 +43,14 @@ interface Props {
 
 /** What a save came to, with the message for the buyer. It stays until staff
  * close it. */
-export function Receipt({ saved, setup, onChange, onCancel, onClose }: Props) {
+export function Receipt({
+  saved,
+  setup,
+  isGone,
+  onChange,
+  onCancel,
+  onClose,
+}: Props) {
   const { user } = useAuth();
   const { organization } = saved.result;
   const when = describeWhen(saved.savedAt, getStaffName(user));
@@ -72,33 +83,35 @@ export function Receipt({ saved, setup, onChange, onCancel, onClose }: Props) {
   if (!pending) return null;
   return (
     <ReceiptPanel
-      title={describeWaiting(pending)}
-      detail={`${when} ${describeRow(pending)}`}
+      title={isGone ? `Saved, for ${pending.email}.` : describeWaiting(pending)}
+      detail={`${when} ${isGone ? GONE : describeRow(pending)}`}
       email={pending.email}
-      message={getBuyerMessage(pending, user)}
+      message={isGone ? null : getBuyerMessage(pending, user)}
       plan={describePlan(pending.tier, pending.seats)}
       lastDay={describeEnd(pending.ends_at)}
       credits={describeCredits(pending.credits, pending.credit_reference)}
       onClose={onClose}
       somethingWrong={
-        <>
-          <Button
-            variant="ghost"
-            size="small"
-            tone="quiet"
-            onClick={() => onChange(pending)}
-          >
-            Change it
-          </Button>
-          <Button
-            variant="ghost"
-            size="small"
-            tone="quiet"
-            onClick={() => onCancel(pending)}
-          >
-            Cancel setup
-          </Button>
-        </>
+        isGone ? null : (
+          <>
+            <Button
+              variant="ghost"
+              size="small"
+              tone="quiet"
+              onClick={() => onChange(pending)}
+            >
+              Change it
+            </Button>
+            <Button
+              variant="ghost"
+              size="small"
+              tone="quiet"
+              onClick={() => onCancel(pending)}
+            >
+              Cancel setup
+            </Button>
+          </>
+        )
       }
     />
   );
@@ -112,7 +125,7 @@ interface ReceiptPanelProps {
   plan: string;
   lastDay: string;
   credits: string;
-  somethingWrong?: React.ReactNode;
+  somethingWrong?: ReactNode;
   onClose: () => void;
 }
 
