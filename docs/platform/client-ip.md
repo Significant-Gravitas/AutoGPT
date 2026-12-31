@@ -11,7 +11,7 @@ layout:
 
 A few parts of the AutoGPT Platform count or record callers by their IP address:
 
-- [Rate limits](rate-limits.md) that count per IP address: store search when signed out, signing in and account emails, calls to the External API (v2) without a key, and API-key checks on the External API's deprecated v1.
+- [Rate limits](rate-limits.md) that count per IP address: store search when signed out, opening an invitation before signing in, signing in and account emails, calls to the External API (v2) without a key, and API-key checks on the External API's deprecated v1.
 - The sign-in history on an account's page under **Admin → Users**, which lists the IP addresses it signed up and signed in from.
 - IP blocks, which an admin sets on that page to refuse sign-ups and sign-ins from an address.
 

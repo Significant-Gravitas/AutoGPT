@@ -294,6 +294,22 @@ When onboarding offers an interview with Otto, typed or as a voice call, the int
 
 Across all accounts, the Platform also limits live calls at once (`VOICE_INTERVIEW_MAX_CONCURRENT`, 25 by default) and what calls may cost in a day (`VOICE_INTERVIEW_DAILY_BUDGET_USD`, $25 by default). Past either, a call is refused with `503` and a `Retry-After` header: "All voice lines are busy. Please try again shortly." or "Voice calls are paused until tomorrow. You can type instead." These apply on a self-hosted install too.
 
+## Organizations
+
+### Opening an invitation before signing in
+
+Whoever has an invitation's link can see who sent it, and to which organization, by giving the address it went to. Every try counts, whether or not the address is right or the link still works.
+
+| Counted per                 | Limit      |
+| --------------------------- | ---------- |
+| Invitation link             | 5 an hour  |
+| Visitor, by IP address      | 20 an hour |
+
+- The hour starts on the clock hour.
+- **What you see:** `429`, with "Rate limit exceeded (5 requests per 3600s). Try again shortly." (20 for the visitor's own limit) and a `Retry-After` header.
+- **When tries can't be counted**, because Redis can't be reached, the request is refused with `503`, "This can't be checked right now. Try again in a few minutes." and a `Retry-After` header.
+- Not configurable. See [Client IP Addresses](client-ip.md) for how a visitor's address is found.
+
 ## Connecting integrations
 
 ### Sign-in with a code

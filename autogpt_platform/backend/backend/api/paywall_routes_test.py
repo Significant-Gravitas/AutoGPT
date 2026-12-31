@@ -95,6 +95,7 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/invitations/{token}/accept",
     "POST /api/invitations/{token}/decline",
     "GET /api/invitations/{token}/details",
+    "POST /api/invitations/{token}/who",
     "DELETE /api/memory",
     "GET /api/memory/experts/{expert_id}/facts",
     "DELETE /api/memory/experts/{expert_id}",

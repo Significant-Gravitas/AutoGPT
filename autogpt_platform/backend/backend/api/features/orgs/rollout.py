@@ -91,6 +91,18 @@ async def org_access_granted_now(user_id: str) -> bool:
     return await has_org_access_now(user_id)
 
 
+async def org_collaboration_open_to_invited(
+    user_id: str | None, *, org_is_on: bool
+) -> bool:
+    """:func:`org_collaboration_enabled` for the address an invitation went to, whose
+    account may not exist yet (None): a new one gets organizations from the one that
+    invites it, if that is switched on (*org_is_on*)."""
+    if user_id is not None:
+        return await org_collaboration_enabled(user_id, recheck_refusal=True)
+    forced = _env_flag_override(Flag.SHOW_ORG_SETTINGS)
+    return org_is_on if forced is None else forced
+
+
 async def require_org_creation(user_id: str) -> bool:
     """Refuse an account that may not create a team organization. True when
     only an admin's grant lets it, which may be taken back before the

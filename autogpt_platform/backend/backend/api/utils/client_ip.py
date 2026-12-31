@@ -10,7 +10,8 @@ CLIENT_IP_TOKEN_HEADER = "X-Client-IP-Token"
 # Documented in docs/platform/client-ip.md: update it with any change here.
 async def client_ip(
     request: Request,
-    token: Annotated[
+    # Not "token": a route may have that in its path.
+    ip_token: Annotated[
         str | None, Header(alias=CLIENT_IP_TOKEN_HEADER, include_in_schema=False)
     ] = None,
 ) -> str:
@@ -21,8 +22,8 @@ async def client_ip(
     caller is keyed by its connecting address, which uvicorn reads from
     X-Forwarded-For only when the peer is a proxy TRUSTED_PROXIES lists.
     """
-    if token:
-        claims = await frontend_service_claims(token, CLIENT_IP_SCOPE)
+    if ip_token:
+        claims = await frontend_service_claims(ip_token, CLIENT_IP_SCOPE)
         ip = claims.get("ip") if claims else None
         if isinstance(ip, str) and ip:
             return ip
