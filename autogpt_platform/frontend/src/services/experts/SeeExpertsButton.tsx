@@ -7,7 +7,7 @@ interface Props {
   teamID?: string;
 }
 
-/** On the message after a hire, which is dark. */
+/** On the message after a hire, which is green. */
 export function SeeExpertsButton({ label, teamID }: Props) {
   return (
     <Button
