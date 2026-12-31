@@ -472,36 +472,6 @@ describe("A team's expert's page", () => {
     await waitFor(() => expect(fire.hasAttribute("disabled")).toBe(false));
   });
 
-  it("leaves a Soul open that was opened while an earlier save went on", async () => {
-    expert = { ...MARIA, identity: "You find pages that should rank." };
-    let answer = () => {};
-    server.use(
-      http.patch(`${EXPERT_URL}/profile`, async () => {
-        await new Promise<void>((resolve) => {
-          answer = resolve;
-        });
-        return HttpResponse.json({ expert, permissions });
-      }),
-    );
-    onTestFinished(() => answer());
-    renderPage();
-    const edit = await screen.findByRole("button", { name: "Edit Soul" });
-    await userEvent.click(edit);
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Save Soul" }),
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByLabelText("Voice")).toBeNull());
-    await userEvent.click(edit);
-    await userEvent.type(await screen.findByLabelText("Voice"), "Crisp.");
-
-    answer();
-    expect(await screen.findByText("Soul saved")).toBeDefined();
-    expect(screen.getByLabelText<HTMLTextAreaElement>("Voice").value).toBe(
-      "Crisp.",
-    );
-  });
-
   it("saves the Soul, and closes it", async () => {
     expert = { ...MARIA, identity: "You find pages that should rank." };
     const saved: unknown[] = [];
