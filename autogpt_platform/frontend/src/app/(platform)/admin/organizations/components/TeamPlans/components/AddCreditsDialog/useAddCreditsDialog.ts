@@ -4,15 +4,15 @@ import { usePostAdminAddCreditsToATeamOrganization } from "@/app/api/__generated
 import type { OrgCreditGrantResult } from "@/app/api/__generated__/models/orgCreditGrantResult";
 import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 import { okData } from "@/app/api/helpers";
-import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { getErrorMessage } from "../../../../helpers";
 import { formatBalance, formatCredits, refreshTeamOrgs } from "../../helpers";
 import { describeRepeat, getAmountError, toCreditsInput } from "./helpers";
+import { useStaffToast } from "../../../../useStaffToast";
 
 export function useAddCreditsDialog(org: OrgPlanSummary) {
-  const { toast } = useToast();
+  const { toast } = useStaffToast();
   const queryClient = useQueryClient();
   const [isOpen, setIsOpen] = useState(false);
   const [amount, setAmount] = useState("");

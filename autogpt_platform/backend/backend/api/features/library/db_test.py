@@ -567,6 +567,7 @@ async def test_list_library_agents_store_version_lookup_fails_soft(mocker):
                         {"organizationId": "org-1", "teamId": {"in": ["team-1"]}},
                     ]
                 },
+                {"OR": [{"userId": "test-user"}, {"userId": None}]},
                 {"OR": [{"id": {"in": []}}, {"agentGraphId": {"in": ["graph-2"]}}]},
             ],
         ),
@@ -580,6 +581,7 @@ async def test_list_library_agents_store_version_lookup_fails_soft(mocker):
                         {"organizationId": "org-1", "teamId": {"in": ["team-1"]}},
                     ]
                 },
+                {"OR": [{"userId": "test-user"}, {"userId": None}]},
                 {"organizationId": "org-1", "teamId": None},
             ],
         ),

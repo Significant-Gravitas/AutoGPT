@@ -245,13 +245,13 @@ describe("Billing while the trial's status can't be read", () => {
     expect(
       screen.getByRole("region", { name: "Your organization's plan" }),
     ).toBeDefined();
-    expect(screen.getByText("5 of 6 taken")).toBeDefined();
+    expect(screen.getByText("1 of 6 free")).toBeDefined();
     expect(screen.getByRole("button", { name: "Email AutoGPT" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
 
     goOffline();
     expect(await offeredWhileRunning()).toEqual([]);
-    expect(screen.getByText("5 of 6 taken")).toBeDefined();
+    expect(screen.getByText("1 of 6 free")).toBeDefined();
     goOnline();
     expect(await offeredWhileRunning()).toEqual([]);
     expect(

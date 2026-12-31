@@ -3402,6 +3402,52 @@
         }
       }
     },
+    "/api/admin/org-customer-setups/{setup_id}/move": {
+      "post": {
+        "tags": ["admin", "admin"],
+        "summary": "Move a waiting customer setup",
+        "description": "Give a setup that isn't applied yet to another address, with what was sold.\nAsks about the account there as setting one up does, with nothing changed until\nit is answered, and takes back the organization access it gave before.\nAdmin-only.",
+        "operationId": "postAdminMove a waiting customer setup",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "setup_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Setup Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/MovedCustomerSetup" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CustomerSetupResult" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/org-plans/orgs": {
       "get": {
         "tags": ["admin", "admin"],
@@ -3587,6 +3633,44 @@
             }
           }
         }
+      }
+    },
+    "/api/admin/org-plans/search": {
+      "post": {
+        "tags": ["admin", "admin"],
+        "summary": "List team organizations with a plan",
+        "description": "Every live team organization that has a plan, by its last day, with how many\nare in each state. Admin-only.",
+        "operationId": "postAdminList team organizations with a plan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/OrgPlanSearch" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OrgPlanPage" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
       }
     },
     "/api/admin/platform-costs/dashboard": {
@@ -17846,7 +17930,7 @@
       "get": {
         "tags": ["v2", "orgs", "invitations", "orgs", "invitations"],
         "summary": "List pending invitations",
-        "description": "Who is invited and hasn't answered, for the owner, admins and billing\nmanagers. An invitation's link and its token are never in it.",
+        "description": "Who is invited and hasn't answered, for the owner, admins and billing\nmanagers, with who sent each and the names of its teams, private ones too. An\ninvitation's link and its token are never in it.",
         "operationId": "getV2List pending invitations",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -20233,6 +20317,7 @@
       "get": {
         "tags": ["v2", "orgs", "workspaces", "orgs", "workspaces"],
         "summary": "List workspace members",
+        "description": "Who is in a team the caller may see: any open one, their own private\nones and, for the organization's owner and admins, every private one, who\nlook after its members without being in it.",
         "operationId": "getV2List workspace members",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -31228,6 +31313,12 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Team Name"
           },
+          "team_is_private": {
+            "type": "boolean",
+            "title": "Team Is Private",
+            "description": "Whether that team is private. Its name is null for a reader who can't see it.",
+            "default": false
+          },
           "details_hidden": {
             "type": "boolean",
             "title": "Details Hidden",
@@ -33403,6 +33494,11 @@
               { "type": "null" }
             ],
             "title": "Last Signed In At"
+          },
+          "email_now": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Email Now",
+            "description": "The address it signs in with, when it has claimed the setup and that isn't the setup's any more."
           }
         },
         "type": "object",
@@ -37709,6 +37805,17 @@
             "items": { "type": "string" },
             "type": "array",
             "title": "Team Ids"
+          },
+          "invited_by": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Invited By",
+            "description": "Who sent it, as the member list names them. Null once their account is gone."
+          },
+          "teams": {
+            "items": { "$ref": "#/components/schemas/InvitedTeam" },
+            "type": "array",
+            "title": "Teams",
+            "description": "The teams it is for, without those deleted since."
           }
         },
         "type": "object",
@@ -37721,7 +37828,19 @@
           "created_at",
           "team_ids"
         ],
-        "title": "InvitationResponse"
+        "title": "InvitationResponse",
+        "description": "One in the organization's list, which alone says who sent it and names its\nteams."
+      },
+      "InvitedTeam": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" },
+          "is_private": { "type": "boolean", "title": "Is Private" }
+        },
+        "type": "object",
+        "required": ["id", "name", "is_private"],
+        "title": "InvitedTeam",
+        "description": "A team an invitation is for, also to a reader who isn't in it."
       },
       "InvoiceListItem": {
         "properties": {
@@ -38665,6 +38784,66 @@
         "required": ["sessions", "total"],
         "title": "ListSessionsResponse",
         "description": "Response model for listing chat sessions."
+      },
+      "ListedOrgPlan": {
+        "properties": {
+          "org_id": { "type": "string", "title": "Org Id" },
+          "name": { "type": "string", "title": "Name" },
+          "owner_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner User Id"
+          },
+          "owner_email": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner Email"
+          },
+          "tier": { "$ref": "#/components/schemas/SubscriptionTier" },
+          "seats": { "type": "integer", "title": "Seats" },
+          "seats_in_use": {
+            "type": "integer",
+            "title": "Seats In Use",
+            "description": "Members plus pending invitations."
+          },
+          "ends_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ends At"
+          },
+          "full_access_until": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Full Access Until",
+            "description": "The last day plus the grace days."
+          },
+          "state": {
+            "type": "string",
+            "enum": ["active", "ending", "grace", "ended", "canceled"],
+            "title": "State"
+          },
+          "access_enabled": {
+            "type": "boolean",
+            "title": "Access Enabled",
+            "description": "Its members and invitees may use organizations."
+          }
+        },
+        "type": "object",
+        "required": [
+          "org_id",
+          "name",
+          "owner_user_id",
+          "owner_email",
+          "tier",
+          "seats",
+          "seats_in_use",
+          "ends_at",
+          "state",
+          "access_enabled"
+        ],
+        "title": "ListedOrgPlan"
       },
       "LiveActivityRemoveRequest": {
         "properties": {
@@ -40012,6 +40191,50 @@
         "required": ["value", "label", "provider"],
         "title": "ModelInfo"
       },
+      "MovedCustomerSetup": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 320,
+            "minLength": 3,
+            "title": "Email"
+          },
+          "organization_name": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Organization Name",
+            "description": "As when setting one up. With neither this nor an id, the name the setup has."
+          },
+          "organization_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Organization Id",
+            "description": "An organization of the new address's account. One chosen before stays chosen only if it is that account's."
+          },
+          "create_another": {
+            "type": "boolean",
+            "title": "Create Another",
+            "description": "As when setting one up: asked, and chosen.",
+            "default": false
+          },
+          "confirmed_account_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Confirmed Account Id",
+            "description": "The account that uses the new address, when the admin was asked and confirmed that it is the customer's."
+          }
+        },
+        "type": "object",
+        "required": ["email"],
+        "title": "MovedCustomerSetup",
+        "description": "The new address, and what the admin answers when asked. What was sold stays."
+      },
       "MyAgentsSortBy": {
         "type": "string",
         "enum": ["most_recent", "name"],
@@ -41195,6 +41418,29 @@
         "required": ["tier", "seats"],
         "title": "OrgPlanInput"
       },
+      "OrgPlanPage": {
+        "properties": {
+          "plans": {
+            "items": { "$ref": "#/components/schemas/ListedOrgPlan" },
+            "type": "array",
+            "title": "Plans"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/OrgPlanStateCounts",
+            "description": "Of all that match the search, whatever states were asked for."
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "How many match the search and the states."
+          },
+          "page": { "type": "integer", "title": "Page" },
+          "page_size": { "type": "integer", "title": "Page Size" }
+        },
+        "type": "object",
+        "required": ["plans", "counts", "total", "page", "page_size"],
+        "title": "OrgPlanPage"
+      },
       "OrgPlanResponse": {
         "properties": {
           "org_id": { "type": "string", "title": "Org Id" },
@@ -41247,6 +41493,62 @@
         "type": "object",
         "required": ["org_id", "state", "owner_name", "can_renew"],
         "title": "OrgPlanResponse"
+      },
+      "OrgPlanSearch": {
+        "properties": {
+          "name_or_email": {
+            "type": "string",
+            "maxLength": 320,
+            "title": "Name Or Email",
+            "description": "Part of the organization's name or of its owner's email.",
+            "default": ""
+          },
+          "states": {
+            "items": {
+              "type": "string",
+              "enum": ["active", "ending", "grace", "ended", "canceled"]
+            },
+            "type": "array",
+            "maxItems": 5,
+            "title": "States",
+            "description": "Only plans in these; empty for all.",
+            "default": []
+          },
+          "latest_first": {
+            "type": "boolean",
+            "title": "Latest First",
+            "description": "Latest last day first, instead of the soonest. Plans without one come last either way.",
+            "default": false
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000000.0,
+            "minimum": 1.0,
+            "title": "Page",
+            "default": 1
+          },
+          "page_size": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Page Size",
+            "default": 25
+          }
+        },
+        "type": "object",
+        "title": "OrgPlanSearch",
+        "description": "Sent in the body, as an address in the URL would reach the access logs."
+      },
+      "OrgPlanStateCounts": {
+        "properties": {
+          "active": { "type": "integer", "title": "Active", "default": 0 },
+          "ending": { "type": "integer", "title": "Ending", "default": 0 },
+          "grace": { "type": "integer", "title": "Grace", "default": 0 },
+          "ended": { "type": "integer", "title": "Ended", "default": 0 },
+          "canceled": { "type": "integer", "title": "Canceled", "default": 0 }
+        },
+        "type": "object",
+        "title": "OrgPlanStateCounts"
       },
       "OrgPlanStatus": {
         "properties": {
@@ -43920,6 +44222,10 @@
           "template_id": { "type": "string", "title": "Template Id" },
           "name": { "type": "string", "title": "Name" },
           "role": { "type": "string", "title": "Role" },
+          "job_title": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Job Title"
+          },
           "avatar_url": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Avatar Url"
@@ -43935,7 +44241,7 @@
         "type": "object",
         "required": ["template_id", "name", "role"],
         "title": "RecommendedExpert",
-        "description": "One roster template Otto suggests hiring first.\n\n``template_id`` is always a live template — the model only ever picks\nids off the roster it was shown, and anything else is dropped before\nstorage. ``name``/``role``/``avatar_url`` are copied from that\ntemplate server-side rather than trusted from the model, so a card\ncan never introduce an expert who does not exist."
+        "description": "One roster template Otto suggests hiring first.\n\n``template_id`` is always a live template — the model only ever picks\nids off the roster it was shown, and anything else is dropped before\nstorage. ``name``/``role``/``job_title``/``avatar_url`` are copied from that\ntemplate server-side rather than trusted from the model, so a card\ncan never introduce an expert who does not exist."
       },
       "RecommendedExpertsResponse": {
         "properties": {
@@ -48220,6 +48526,11 @@
             "type": "array",
             "title": "Setup Failures",
             "description": "Workflows and routines the hire couldn't install; hiring again retries them."
+          },
+          "needs_someone_responsible": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Needs Someone Responsible",
+            "description": "One of its routines is on and doesn't run until somebody who manages the team's experts takes it over. Null for someone who only looks at the team."
           }
         },
         "type": "object",
@@ -48787,7 +49098,7 @@
           "team_is_private": {
             "type": "boolean",
             "title": "Team Is Private",
-            "description": "Whether the team it names is private, also for a reader who isn't in it and finds it in no list of teams.",
+            "description": "Whether the team is private. Its name is null for a reader who can't see it.",
             "default": false
           },
           "includes_everyone": {

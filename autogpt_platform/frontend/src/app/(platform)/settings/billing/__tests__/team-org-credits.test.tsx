@@ -8,11 +8,6 @@ import { AutomationCreditsTab } from "../components/AutomationCreditsTab/Automat
 import { InvoicesCard } from "../components/SubscriptionTab/InvoicesCard/InvoicesCard";
 import { PaymentMethodCard } from "../components/SubscriptionTab/PaymentMethodCard/PaymentMethodCard";
 
-const MANAGED_MESSAGE =
-  "Your organization's credits are managed by its owner and billing managers.";
-const TOP_UP_REFUSED =
-  "A team organization's credits are added by AutoGPT for now, so they can't be bought here.";
-
 const TEAM_ORG = {
   id: "org-team",
   name: "Acme Inc",
@@ -43,12 +38,7 @@ function seedActiveOrg(org: typeof TEAM_ORG) {
 
 // Records the X-Org-Id each credits route was called with ("none" when the
 // request carried no organization).
-// `view` is which charges the history holds for the reader: none for a
-// personal wallet.
-function mockCreditsRoutes(
-  balance: { credits: number } | "forbidden",
-  view: "own" | "teams" | "org" | "billing" | null = null,
-) {
+function mockCreditsRoutes(balance: { credits: number } | "forbidden") {
   const calls: Record<string, string[]> = {};
   function record(route: string, request: Request) {
     (calls[route] ??= []).push(request.headers.get("X-Org-Id") ?? "none");
@@ -69,7 +59,7 @@ function mockCreditsRoutes(
         transactions: [],
         next_transaction_time: null,
         next_cursor: null,
-        view,
+        view: null,
       });
     }),
     http.get("*/api/credits/auto-top-up", ({ request }) => {
@@ -99,7 +89,6 @@ describe("Automation credits in a personal organization", () => {
     expect(await screen.findByText("Usage")).toBeDefined();
     expect(screen.getByRole("button", { name: "Add credits" })).toBeDefined();
     expect(screen.getByText("Auto-refill")).toBeDefined();
-    expect(screen.queryByText(TOP_UP_REFUSED)).toBeNull();
     await waitFor(() => {
       expect(calls.history).toBeDefined();
     });
@@ -109,60 +98,8 @@ describe("Automation credits in a personal organization", () => {
   });
 });
 
-describe("Automation credits in a team organization", () => {
+describe("A person's own billing in a team organization", () => {
   beforeEach(() => seedActiveOrg(TEAM_ORG));
-
-  it("shows a billing manager the organization's balance and history, with no top-up", async () => {
-    const calls = mockCreditsRoutes({ credits: 5000 }, "billing");
-    render(<AutomationCreditsTab />);
-
-    expect(await screen.findByText("$50.00")).toBeDefined();
-    expect(screen.getByText(TOP_UP_REFUSED)).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
-    // A team organization's credits are added by AutoGPT: no auto-refill.
-    expect(screen.queryByText("Auto-refill")).toBeNull();
-
-    await waitFor(() => {
-      expect(calls.history?.length).toBeGreaterThan(0);
-    });
-    expect(new Set(calls.balance)).toEqual(new Set([TEAM_ORG.id]));
-    expect(new Set(calls.history)).toEqual(new Set([TEAM_ORG.id]));
-    expect(calls["auto-top-up"]).toBeUndefined();
-  });
-
-  it("tells a plain member who manages the credits, and shows them their own charges", async () => {
-    const calls = mockCreditsRoutes("forbidden", "own");
-    render(<AutomationCreditsTab />);
-
-    expect(await screen.findByText(MANAGED_MESSAGE)).toBeDefined();
-    expect(screen.queryByText("Add credits")).toBeNull();
-    expect(screen.queryByText(TOP_UP_REFUSED)).toBeNull();
-    expect(screen.queryByText("Auto-refill")).toBeNull();
-    expect(
-      screen.queryByText("We couldn't load your credit balance."),
-    ).toBeNull();
-    // The history is every member's; the server answers with their charges.
-    expect(await screen.findByText("Your charges")).toBeDefined();
-    expect(calls.balance).toEqual([TEAM_ORG.id]);
-    expect(new Set(calls.history)).toEqual(new Set([TEAM_ORG.id]));
-    expect(calls["auto-top-up"]).toBeUndefined();
-  });
-
-  it.each([
-    ["own", "forbidden", "Your usage"],
-    ["teams", "forbidden", "Your and your teams' usage"],
-    ["org", { credits: 5000 }, "Organization usage"],
-    ["billing", { credits: 5000 }, "Organization usage"],
-  ] as const)(
-    "heads the %s view's usage with whose it counts",
-    async (view, balance, heading) => {
-      mockCreditsRoutes(balance, view);
-      render(<AutomationCreditsTab />);
-
-      expect(await screen.findByText(heading)).toBeDefined();
-      expect(screen.queryByText("Usage")).toBeNull();
-    },
-  );
 
   it("keeps a person's invoices and payment method on their own account", async () => {
     const calls = mockCreditsRoutes("forbidden");
