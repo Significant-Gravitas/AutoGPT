@@ -1,83 +1,120 @@
 "use client";
 
-import { CookieSettingsLink } from "@/components/molecules/CookieSettingsLink/CookieSettingsLink";
 import { invitationRefusal } from "@/services/org-team/invitation-refusal";
 
+import { EndedView } from "./components/EndedView";
+import { InviteCard } from "./components/InviteCard";
 import { LoadingView } from "./components/LoadingView";
 import { MemberView } from "./components/MemberView";
+import { NotFoundView } from "./components/NotFoundView";
 import { NoticeView } from "./components/NoticeView";
-import { ReadyView } from "./components/ReadyView";
+import { QuestionView } from "./components/QuestionView";
 import { SignedOutView } from "./components/SignedOutView";
+import { StepFirstView } from "./components/StepFirstView";
 import { WrongAccountView } from "./components/WrongAccountView";
+import { InvitationWelcome } from "@/components/contextual/InvitationSheet/components/InvitationWelcome";
 import { noticeFor } from "./copy";
 import { useOrgInvitePage } from "./useOrgInvitePage";
 
 export default function OrgInvitePage() {
   const page = useOrgInvitePage();
+  const { view, details, userEmail } = page;
 
-  return (
-    <div className="flex h-full min-h-[85vh] flex-col items-center justify-center px-4 py-10">
-      <InviteView page={page} />
-      <CookieSettingsLink className="mt-8" />
-    </div>
-  );
-}
-
-interface Props {
-  page: ReturnType<typeof useOrgInvitePage>;
-}
-
-function InviteView({ page }: Props) {
-  const { view, details } = page;
-  if (view === "loading") return <LoadingView />;
   if (view === "signed-out") {
     return (
       <SignedOutView
-        loginRedirect={page.loginRedirect}
-        signupRedirect={page.signupRedirect}
-      />
-    );
-  }
-  if (view === "ready" && details) {
-    return (
-      <ReadyView
-        details={details}
-        userEmail={page.userEmail}
         invitePath={page.invitePath}
-        refusal={page.refusal}
-        isAccepting={page.isAccepting}
-        isDeclining={page.isDeclining}
-        onAccept={page.handleAccept}
-        onDecline={page.handleDecline}
-        onSwitchAccount={page.handleSwitchAccount}
+        loginRedirect={page.loginRedirect}
+        onSignedUp={page.handleSignedUp}
       />
     );
   }
-  if (view === "wrong-account" && details) {
+  if (view === "not-found") {
     return (
-      <WrongAccountView
-        details={details}
-        userEmail={page.userEmail}
+      <NotFoundView
+        userEmail={userEmail}
+        isNewAccount={page.isNewAccount}
         onSwitchAccount={page.handleSwitchAccount}
+        onDone={page.handleGoHome}
       />
     );
   }
-  if (view === "member" && details) {
+  if (
+    view === "invalid" ||
+    view === "closed" ||
+    view === "error" ||
+    view === "revoked" ||
+    view === "used" ||
+    view === "declined"
+  ) {
+    const notice = noticeFor(
+      view,
+      details,
+      view === "closed" ? invitationRefusal(page.detailsError) : null,
+    );
     return (
-      <MemberView
-        details={details}
-        onOpenOrganization={page.handleOpenOrganization}
+      <NoticeView
+        {...notice}
+        isSignedIn={Boolean(userEmail)}
+        onRetry={view === "error" ? page.handleRetry : undefined}
       />
     );
   }
-  // Those three always come with details (resolveView); this narrows them out.
-  if (view === "ready" || view === "wrong-account" || view === "member") {
-    return <LoadingView />;
+  // Only a page still opening has no details here.
+  if (view === "loading" || !details) return <LoadingView />;
+
+  switch (view) {
+    case "ready":
+      return <QuestionView page={page} details={details} />;
+    case "step-first":
+      return (
+        <StepFirstView
+          details={details}
+          userEmail={userEmail}
+          invitePath={page.invitePath}
+          isChecking={page.isCheckingAddress}
+          onCheck={page.handleCheckAddress}
+          onNotNow={page.handleGoHome}
+          onSwitchAccount={page.handleSwitchAccount}
+        />
+      );
+    case "joined":
+      return (
+        <InviteCard>
+          <InvitationWelcome
+            orgId={details.org_id ?? ""}
+            orgName={details.org_name}
+            role={details}
+            invitedBy={details.invited_by}
+            isNewAccount={page.isNewAccount}
+            isEntering={page.isEntering}
+            onEnter={page.handleEnter}
+          />
+        </InviteCard>
+      );
+    case "wrong-account":
+      return (
+        <WrongAccountView
+          details={details}
+          userEmail={userEmail}
+          onSwitchAccount={page.handleSwitchAccount}
+        />
+      );
+    case "member":
+      return (
+        <MemberView
+          orgName={details.org_name}
+          isEntering={page.isEntering}
+          onEnter={() => page.handleEnter()}
+        />
+      );
+    case "expired":
+      return (
+        <EndedView
+          details={details}
+          userEmail={userEmail}
+          onSwitchAccount={page.handleSwitchAccount}
+        />
+      );
   }
-  const notice = noticeFor(
-    view,
-    details,
-    view === "closed" ? invitationRefusal(page.detailsError) : null,
-  );
-  return <NoticeView {...notice} isSignedIn={Boolean(page.userEmail)} />;
 }

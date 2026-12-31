@@ -1,6 +1,6 @@
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
-import { getExpertWords } from "@/services/experts/experts-label";
+import type { ExpertsLabels } from "@/services/experts/experts-label";
 
 // Copilot action-gate approvals bind exact arguments; auto-approve cannot apply.
 export const COPILOT_GATE_NODE_PREFIX = "copilot-node-gate-";
@@ -12,7 +12,10 @@ export function isGateReview(nodeId: string | null | undefined) {
 // A chat's reviews wait on the expert whose chat raised them, on Otto, or on
 // the team when they came from more than one; only a workflow run is paused by
 // its review.
-export function waitingOnLine(groups: [string, PendingHumanReviewModel[]][]) {
+export function waitingOnLine(
+  groups: [string, PendingHumanReviewModel[]][],
+  labels: ExpertsLabels,
+) {
   const inChat = groups.every(
     ([nodeId, nodeReviews]) =>
       isGateReview(nodeId) || nodeReviews.every((r) => !r.graph_exec_id),
@@ -27,7 +30,7 @@ export function waitingOnLine(groups: [string, PendingHumanReviewModel[]][]) {
   const [expert] = experts;
   const waiting =
     experts.size > 1
-      ? getExpertWords().waiting
+      ? labels.waiting
       : `${expert ?? AUTOPILOT_NAME} is waiting`;
   return `${waiting} for your approval before the action below.`;
 }

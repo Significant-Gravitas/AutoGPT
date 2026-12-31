@@ -1,10 +1,10 @@
 """What an organization's owner and admins may do with a team's experts and
 connections, end to end through the real app and Postgres.
 
-In the team, whatever their role there, they manage its experts as its admins
-do. Outside it they pause and archive them, and nothing else. In it or not, they
-remove a team's connections, and only its admins add one. An open team is no
-different from a private one, and nobody else gains anything.
+In the team, whatever their role there, they manage its experts and add and give
+its connections as its admins do. Outside it they pause and archive its experts
+and remove its connections, and nothing else. An open team is no different from a
+private one, and nobody else gains anything.
 """
 
 import uuid
@@ -207,7 +207,7 @@ async def test_an_admins_routine_and_home_go_by_their_role_as_it_is_now(
 
 
 @pytest.mark.parametrize("policy", ["OPEN", "PRIVATE"])
-async def test_in_the_team_or_not_they_remove_its_connections_and_add_none(
+async def test_in_the_team_they_connect_accounts_for_it_and_outside_only_remove_them(
     api: httpx.AsyncClient, company: Company, policy: JoinPolicy
 ) -> None:
     await _set_policy(company, policy)
@@ -217,13 +217,8 @@ async def test_in_the_team_or_not_they_remove_its_connections_and_add_none(
         inside = await _connection_answers(api, company, person)
 
         assert outside == {"add": 403, "give": 403, "uses": False, "remove": 200}
-        assert inside == {**outside, "uses": True}
-    assert await _connection_answers(api, company, company.lead) == {
-        "add": 201,
-        "give": 200,
-        "uses": True,
-        "remove": 200,
-    }
+        assert inside == {"add": 201, "give": 200, "uses": True, "remove": 200}
+    assert await _connection_answers(api, company, company.lead) == inside
 
 
 async def test_nobody_else_connects_accounts_for_a_team(

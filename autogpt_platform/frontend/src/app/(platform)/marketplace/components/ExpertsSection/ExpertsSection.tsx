@@ -2,6 +2,7 @@
 
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Button } from "@/components/atoms/Button/Button";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { useTrackFunnelViewOnce } from "@/services/experts/use-track-funnel-view-once";
 import { SectionHeader } from "../SectionHeader";
 import { ExpertCard } from "./components/ExpertCard";
@@ -17,6 +18,7 @@ interface Props {
 export function ExpertsSection({ category }: Props) {
   const { isLoggedIn, templates, hiredTemplateIds, isLoading, isError } =
     useExpertsSection({ category });
+  const { seeAll } = useExpertsLabels();
 
   useTrackFunnelViewOnce(
     "experts_section_viewed",
@@ -61,7 +63,7 @@ export function ExpertsSection({ category }: Props) {
                 variant="secondary"
                 size="small"
               >
-                View your team
+                {seeAll}
               </Button>
               <Button as="NextLink" href={RAISE_HREF} size="small">
                 {RAISE_LABEL}

@@ -81,12 +81,12 @@ export function TeamOrgSettings({
 
       <TabsLineContent value="members">
         <MembersSection
-          orgId={org.id}
+          org={org}
           members={members}
           currentMember={currentMember}
           isAdmin={isAdmin}
           isOwner={isOwner}
-          onChanged={onMembersChanged}
+          onInvite={() => handleTabChange("invitations")}
         />
       </TabsLineContent>
 

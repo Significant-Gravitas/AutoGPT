@@ -17,12 +17,11 @@ export function useLibraryUploadAgentDialog(options?: {
   const [isOpen, setIsOpen] = useState(false);
   const { toast } = useToast();
   const [agentObject, setAgentObject] = useState<Graph | null>(null);
-  const { teamId, setTeamId, hasTeams, teamRequestInit, isReady } =
-    useCreateTeamSelection();
+  const teamSelection = useCreateTeamSelection();
 
   const { mutateAsync: createGraph, isPending: isUploading } =
     usePostV1CreateNewGraph({
-      request: teamRequestInit,
+      request: teamSelection.teamRequestInit,
       mutation: {
         onSuccess: ({ data }) => {
           setIsOpen(false);
@@ -156,9 +155,6 @@ export function useLibraryUploadAgentDialog(options?: {
     setIsOpen,
     form,
     agentObject,
-    teamId,
-    setTeamId,
-    hasTeams,
-    isReady,
+    teamSelection,
   };
 }
