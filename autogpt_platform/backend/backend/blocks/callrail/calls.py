@@ -17,7 +17,6 @@ from backend.sdk import (
 from ._accounts import AccountInput, account_path
 from ._api import CallRailAPI, Params, record_id
 from ._calls import (
-    CALL_FIELDS,
     DETAIL_FIELDS,
     TEST_CALL,
     CallRailCall,
@@ -25,12 +24,9 @@ from ._calls import (
 )
 from ._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT, CallRailCredentials
 from ._filters import CallFilterInput
-from ._paging import MAX_PAGE_SIZE, Page, PageInput, PageOutput, paging_outputs
+from ._paging import Page, PageInput, PageOutput, paging_outputs
 from ._records import Record, Text
-
-# CallRail can't filter calls by source, so those are picked out here; a run
-# looks through at most this many pages.
-MAX_SCAN_PAGES = 10
+from ._scan import call_page, calls_from
 
 _TEST_CALL = CallRailCall.model_validate(TEST_CALL)
 _TEST_DETAILS = CallRailCallDetails.model_validate(TEST_CALL)
@@ -47,12 +43,12 @@ class CallRailFindCallsBlock(Block):
             default="any",
             description="missed is every call nobody picked up, with the ones that "
             "left a voicemail; voicemail is only those",
+            advanced=False,
         )
         source: str = SchemaField(
             default="",
             description="Only calls whose marketing source has these words in it, "
-            "e.g. Google Ads. A run can then return somewhat more than page_size. "
-            "Keep this the same when using next_page",
+            "e.g. Google Ads. A run can then return up to twice page_size",
         )
         search: str = SchemaField(
             default="",
@@ -123,23 +119,11 @@ class CallRailFindCallsBlock(Block):
         params = data.params()
         api = CallRailAPI(credentials)
         path = f"{await account_path(api, data.account)}/calls.json"
-        source = data.source.strip().casefold()
-        if not source:
-            return await _page(api, path, params, data.page, data.page_size)
-        # Keyed by ID, since a new call moves the ones before it along a page.
-        found: dict[str, CallRailCall] = {}
-        page: int | None = data.page
-        for _ in range(MAX_SCAN_PAGES):
-            batch = await _page(api, path, params, page, MAX_PAGE_SIZE)
-            found |= {
-                call.id: call
-                for call in batch.records
-                if source in call.source.casefold()
-            }
-            page = batch.next_page
-            if page is None or len(found) >= data.page_size:
-                break
-        return Page(records=list(found.values()), next_page=page)
+        if source := data.source.strip().casefold():
+            return await calls_from(
+                source, api, path, params, data.page, data.page_size
+            )
+        return await call_page(api, path, params, data.page, data.page_size)
 
     async def run(
         self, input_data: Input, *, credentials: CallRailCredentials, **kwargs
@@ -251,37 +235,9 @@ class CallRailGetCallBlock(Block):
             yield "recording_url", details.recording_url
 
 
-class _CallsReply(Record):
-    calls: list[CallRailCall]
-    has_next_page: bool
-
-
 class _DetailsReply(CallRailCallDetails):
     transcription: Text = ""
 
 
 class _Recording(Record):
     url: str = Field(min_length=1)
-
-
-async def _page(
-    api: CallRailAPI, path: str, params: Params, page: int, size: int
-) -> Page[CallRailCall]:
-    """One page, by the paging CallRail recommends for calls: its offset counts
-    pages, not calls, and there is no total."""
-    reply = await api.get(
-        _CallsReply,
-        path,
-        [
-            *params,
-            ("fields", ",".join(CALL_FIELDS)),
-            ("sort", "start_time"),
-            ("order", "desc"),
-            ("relative_pagination", "true"),
-            ("offset", str(page - 1)),
-            ("per_page", str(size)),
-        ],
-    )
-    return Page(
-        records=reply.calls, next_page=page + 1 if reply.has_next_page else None
-    )

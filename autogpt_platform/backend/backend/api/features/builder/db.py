@@ -11,6 +11,7 @@ import backend.api.features.library.db as library_db
 import backend.api.features.library.model as library_model
 import backend.api.features.store.db as store_db
 import backend.api.features.store.model as store_model
+from backend.api.features.library.shared_entries import usable_entries_where
 from backend.blocks import get_block, load_all_blocks
 from backend.blocks._base import (
     AnyBlockSchema,
@@ -693,7 +694,8 @@ async def get_counts(
                     organization_id,
                     team_ids,
                     team_id_restriction=team_id_restriction,
-                )
+                ),
+                usable_entries_where(user_id),
             ],
         }
     my_agents = await prisma.models.LibraryAgent.prisma().count(where=where)

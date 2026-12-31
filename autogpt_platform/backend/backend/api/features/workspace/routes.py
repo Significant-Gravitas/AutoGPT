@@ -29,7 +29,10 @@ from backend.copilot.tools.skills import (
 )
 from backend.data import workspace as workspace_db
 from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
-from backend.data.entitlement import enforce_payment_paywall
+from backend.data.entitlement import (
+    enforce_payment_paywall,
+    enforce_payment_paywall_to_read,
+)
 from backend.data.entitlement_limits import get_workspace_storage_limit_bytes
 from backend.data.scoped_writes import checked_writes
 from backend.data.skill_capacity import SkillLimitError
@@ -371,7 +374,7 @@ async def _own_file_elsewhere(
 
 @router.get(
     "/files/{file_id}/preview",
-    dependencies=[Depends(enforce_payment_paywall)],
+    dependencies=[Depends(enforce_payment_paywall_to_read)],
     summary="Preview file by ID",
     operation_id="getWorkspaceFilePreview",
 )

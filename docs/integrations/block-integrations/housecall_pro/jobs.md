@@ -99,7 +99,7 @@ Move a Housecall Pro job to a new time, or put an unscheduled one on the schedul
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Moves the job's visit to a new time, or gives an unscheduled job its first one. Without an end, the job stays as long as it was. The crew stays the same, and so does the arrival window unless a new one is given. Housecall Pro may text and email the customer and alert the crew, or send nothing, so don't count on it to tell the customer. Times are read as the clock at the company, and shown on the clock at the job's address.
+Moves the job's visit to a new time, or gives an unscheduled job its first one. Without an end, the job stays as long as it was. The crew stays the same, and so does the arrival window unless a new one is given. Housecall Pro takes the whole crew list with a move, so a crew change made at the same moment can be undone. Housecall Pro may text and email the customer and alert the crew, or send nothing, so don't count on it to tell the customer. Times are read as the clock at the company, and shown on the clock at the job's address.
 
 Jobs with several visits are refused, and so are ones already started, finished or canceled. If the job is already at that time, nothing is sent and `changed` is false.
 <!-- END MANUAL -->

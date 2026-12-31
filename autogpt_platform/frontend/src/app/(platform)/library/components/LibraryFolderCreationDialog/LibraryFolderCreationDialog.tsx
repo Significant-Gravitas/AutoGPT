@@ -28,7 +28,6 @@ import { Folder01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
-import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 
 const LazyEmojiPicker = dynamic(
   () =>
@@ -51,11 +50,10 @@ export default function LibraryFolderCreationDialog() {
   const [isOpen, setIsOpen] = useState(false);
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const { teamId, setTeamId, hasTeams, teamRequestInit, isReady } =
-    useCreateTeamSelection(CreateSurface.LibraryFolder);
+  const teamSelection = useCreateTeamSelection();
 
   const { mutate: createFolder, isPending } = usePostV2CreateFolder({
-    request: teamRequestInit,
+    request: teamSelection.teamRequestInit,
     mutation: {
       onSuccess: () => {
         queryClient.invalidateQueries({
@@ -152,13 +150,7 @@ export default function LibraryFolderCreationDialog() {
             )}
           />
 
-          <TeamPicker
-            surfaceKey={CreateSurface.LibraryFolder}
-            hasTeams={hasTeams}
-            value={teamId}
-            onChange={setTeamId}
-            wrapperClassName="!mb-0"
-          />
+          <TeamPicker selection={teamSelection} wrapperClassName="!mb-0" />
 
           <FormField
             control={form.control}
@@ -237,7 +229,9 @@ export default function LibraryFolderCreationDialog() {
             type="submit"
             variant="primary"
             className="mt-2 min-w-[18rem]"
-            disabled={!form.formState.isValid || isPending || !isReady}
+            disabled={
+              !form.formState.isValid || isPending || !teamSelection.isReady
+            }
             loading={isPending}
           >
             Create

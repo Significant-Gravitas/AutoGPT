@@ -17,6 +17,7 @@ import { HoverFullText } from "./HoverFullText";
 import { heldShowsOwnCall } from "./heldRow";
 import { hidesOutputFromReplay } from "./replayPrivacy";
 import { getCatalogLabel } from "./toolCatalog";
+import { useChatExpertsLabels } from "@/app/(platform)/copilot/useChatExpertsLabels";
 import { ToolResult } from "./ToolResult";
 import { ToolStatusBadge } from "./ToolStatusBadge";
 
@@ -104,6 +105,7 @@ export function ChainRowView({
   userOpened = false,
   onToggle,
 }: Props) {
+  const labels = useChatExpertsLabels();
   const [open, setOpen] = useState(row.requiresAction === true || userOpened);
   const isReasoning = row.category === "reasoning";
   const artifactPanelOpen = useCopilotUIStore((s) => s.artifactPanel.isOpen);
@@ -156,7 +158,7 @@ export function ChainRowView({
   const showContent = liveReasoning || (open && hasContent);
   const runningLabel =
     stillWorking && row.tool
-      ? getCatalogLabel(row.tool, row.input, "running")
+      ? getCatalogLabel(row.tool, row.input, "running", { labels })
       : null;
   const label = stillWorking ? (runningLabel?.text ?? row.text) : row.text;
   const hoverText = stillWorking

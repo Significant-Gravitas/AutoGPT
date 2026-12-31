@@ -17,6 +17,7 @@ from backend.blocks.jobber.clients import (
     JobberListClientPropertiesBlock,
     JobberSearchClientsBlock,
     _client_input,
+    _same_number,
 )
 from backend.blocks.jobber.work import (
     JobberCreateRequestBlock,
@@ -328,6 +329,32 @@ async def test_the_same_digits_in_another_country_are_another_number(jobber):
     )
 
     assert (result["client_id"], result["created"]) == ("c", True)
+
+
+@pytest.mark.parametrize(
+    "one, other, same",
+    [
+        ("+1 (555) 010-0100", "555-010-0100", True),
+        ("1 555 010 0100", "+15550100100", True),
+        ("+44 20 7946 0958", "207-946-0958", False),
+        ("+44 20 7946 0958", "+1 207-946-0958", False),
+        ("+44 20 7946 0958", "+442079460958", True),
+        ("+44 20 7946 0958", "020 7946 0958", True),
+        ("+44 (0)20 7946 0958", "020 7946 0958", True),
+        ("0061 412 345 678", "0412 345 678", True),
+        ("+1 207-946-0958", "020 7946 0958", False),
+        ("+1 941 234 5678", "0412 345 678", False),
+        ("541-234-5678", "0412 345 678", False),
+        ("07312 345 678", "0312 345 678", False),
+        ("+44 1245 678910", "02 4567 8910", False),
+        ("+353 1 234 56789", "01 234 56789", True),
+        ("0100", "555 010 0100", False),
+        ("", "", False),
+    ],
+)
+def test_only_a_code_that_can_be_told_apart_may_be_left_out(one, other, same):
+    assert _same_number(one, other) is same
+    assert _same_number(other, one) is same
 
 
 async def test_an_existing_client_at_a_new_address_gets_that_address_added(jobber):

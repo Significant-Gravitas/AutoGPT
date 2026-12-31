@@ -43,10 +43,10 @@ class FulfillmentRecord(DatedRecord):
     shipment_number: str = ""
     tracking_number: str = ""
     fulfillment_carrier_friendly_name: str = ""
-    ship_date: Moment | None = None
-    delivered_at: Moment | None = None
+    ship_date: Moment = None
+    delivered_at: Moment = None
     voided: bool = False
-    voided_at: Moment | None = None
+    voided_at: Moment = None
     ship_to: Address = Field(default_factory=Address)
 
     @property

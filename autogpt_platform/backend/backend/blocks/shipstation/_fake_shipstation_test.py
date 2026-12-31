@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from inspect import iscoroutinefunction
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -97,6 +98,8 @@ class FakeShipStation:
         answer = queue.pop(0) if len(queue) > 1 else queue[0]
         if isinstance(answer, Exception):
             raise answer
+        if iscoroutinefunction(answer):
+            answer = await answer()
         return answer if isinstance(answer, Mock) else reply(answer)
 
 
