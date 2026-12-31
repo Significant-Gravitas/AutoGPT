@@ -10,8 +10,8 @@ import type { Org } from "./organizations";
 const TRY_MS = 2_000;
 const OPEN_WITHIN_MS = 15_000;
 const ORG_LIST_WITHIN_MS = 30_000;
-// After a switch the app is built anew, then Home's scripts load: on a busy CI
-// machine Home once opened 16 s after it was asked for.
+// After a switch the app is built anew, then Home's scripts load: a busy CI
+// machine can need longer for both than the usual wait.
 export const HOME_WITHIN_MS = 30_000;
 
 const ACTIVE = '[data-org-id][aria-current="true"]';
@@ -61,9 +61,8 @@ function profileButton(page: Page) {
   return page.getByRole("button", { name: "Open profile menu" });
 }
 
-// On a phone the menu lists no other place: a chip on the page says where the
-// person is, and opens a sheet with the others.
-
+/** On a phone the menu lists no other place: this chip on the page says where
+ * the person is, and opens a sheet with the others. */
 export function placeChip(page: Page) {
   return page.getByTestId("place-chip");
 }
