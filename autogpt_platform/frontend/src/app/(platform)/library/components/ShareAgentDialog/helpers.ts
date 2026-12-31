@@ -3,6 +3,7 @@ import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { CannotShareReason } from "@/app/api/__generated__/models/cannotShareReason";
 import type { GrantListResponse } from "@/app/api/__generated__/models/grantListResponse";
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { TeamToJoin } from "@/app/api/__generated__/models/teamToJoin";
 import { OwnerType } from "@/app/api/__generated__/models/ownerType";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
@@ -79,8 +80,11 @@ export function whoMayShare(ownerType: string | null | undefined): string {
 // What the dialog shows beside the list of shares, from the server's answer:
 // the form only once the server says they may share.
 export type ShareView =
-  | { kind: "everyones" }
+  /** Whether the server let them read which teams it was shared with before. */
+  | { kind: "everyones"; canSeeShares: boolean }
   | { kind: "marketplace" }
+  /** The organization has no such workflow, or none any more. */
+  | { kind: "gone" }
   | { kind: "not-allowed" }
   | { kind: "loading" }
   | { kind: "error" }
@@ -91,19 +95,23 @@ export type ShareView =
 export function shareView(args: {
   isEveryones: boolean;
   isMarketplaces: boolean;
+  isNotFound: boolean;
   isNotAllowed: boolean;
   isLoading: boolean;
   isError: boolean;
   listing: GrantListResponse | undefined;
 }): ShareView {
   if (args.isLoading) return { kind: "loading" };
-  if (args.isMarketplaces) return { kind: "marketplace" };
+  if (args.isNotFound)
+    return { kind: args.isMarketplaces ? "marketplace" : "gone" };
   if (args.isNotAllowed)
-    return { kind: args.isEveryones ? "everyones" : "not-allowed" };
+    return args.isEveryones
+      ? { kind: "everyones", canSeeShares: false }
+      : { kind: "not-allowed" };
   if (args.isError || !args.listing) return { kind: "error" };
   // Only after its list: it can have been shared with a team before, and this
   // box is the only place to stop that.
-  if (args.isEveryones) return { kind: "everyones" };
+  if (args.isEveryones) return { kind: "everyones", canSeeShares: true };
   if (args.listing.may_share) return { kind: "form" };
   if (args.listing.team_to_join)
     return { kind: "join", team: args.listing.team_to_join };
@@ -129,6 +137,21 @@ export function cannotShareCopy(args: {
   if (args.reason === CannotShareReason.not_allowed)
     return whoMayShare(args.ownerType);
   return "You can’t share this workflow.";
+}
+
+/** Whether an entry is somebody else's workflow, added from the Marketplace.
+ *  Not being theirs to change isn't enough: a team's workflow isn't either.
+ *  The list of workflows sends only the version, a workflow's page both. */
+export function isFromMarketplace(
+  agent: Pick<
+    LibraryAgent,
+    "can_access_graph" | "marketplace_listing" | "store_listing_version_id"
+  >,
+) {
+  return (
+    !agent.can_access_graph &&
+    Boolean(agent.marketplace_listing || agent.store_listing_version_id)
+  );
 }
 
 /** Who can share it again, to someone who may stop a share but not make one,

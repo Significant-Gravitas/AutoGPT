@@ -9,6 +9,7 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   activeOrganizationName,
   cannotShareCopy,
+  organizationPossessive,
   shareRows,
   sortForSharing,
   teamsWithoutIt,
@@ -56,9 +57,11 @@ export function ShareBox({ agent, orgId, onDuplicate }: Props) {
     !rows.some(({ grant }) => grant.principal_id === failure.teamId);
 
   if (view.kind === "everyones") {
+    // Once refused, what this box remembers of a stop proves nothing.
+    const hasRows = view.canSeeShares && rows.length > 0;
     return (
       <div className="flex flex-col gap-5">
-        {rows.length > 0 ? (
+        {hasRows ? (
           <SharedWith
             owner={owner}
             rows={rows}
@@ -74,22 +77,33 @@ export function ShareBox({ agent, orgId, onDuplicate }: Props) {
           organizationName={organizationName}
           hasShares={box.grants.length > 0}
         />
-        {rows.length > 0 ? (
+        {!view.canSeeShares && failure ? (
+          <Text variant="small" tone="error-strong" role="alert">
+            We couldn&apos;t change who has this. Only{" "}
+            {organizationPossessive(organizationName)} owner and admins can.
+          </Text>
+        ) : null}
+        {hasRows ? (
           <OwnConnections organizationName={organizationName} />
         ) : null}
       </div>
     );
   }
   if (view.kind === "marketplace") {
-    const isTeams = agent.owner_type === OwnerType.TEAM;
     return (
       <MarketplacesWorkflow
-        teamName={
-          (isTeams && teams.find(({ id }) => id === agent.team_id)?.name) ||
-          null
-        }
+        isTeams={agent.owner_type === OwnerType.TEAM}
+        teamName={teams.find(({ id }) => id === agent.team_id)?.name ?? null}
         onDuplicate={onDuplicate}
       />
+    );
+  }
+  if (view.kind === "gone") {
+    return (
+      <PlainNote>
+        This workflow can&apos;t be shared. It may have been deleted or taken
+        off the Marketplace.
+      </PlainNote>
     );
   }
   if (view.kind === "not-allowed") {

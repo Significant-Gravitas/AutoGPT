@@ -30,7 +30,7 @@ import { normalizeTeam } from "@/services/org-team/normalize";
 import { useForgetWhenRefused } from "@/services/org-team/useForgetWhenRefused";
 import { useQueryClient } from "@tanstack/react-query";
 
-import { describeOwner, shareView } from "../../helpers";
+import { describeOwner, isFromMarketplace, shareView } from "../../helpers";
 import { currentVersion } from "../../keptVersion";
 
 /** What the box shows: who has the workflow, whose it is, and who may still
@@ -132,9 +132,8 @@ export function useShareBox(orgId: string, agent: LibraryAgent) {
   return {
     view: shareView({
       isNotAllowed,
-      // The organization has no such workflow, and the entry says it was made
-      // by somebody else.
-      isMarketplaces: isNotFound && !agent.can_access_graph,
+      isNotFound,
+      isMarketplaces: isFromMarketplace(agent),
       isEveryones: ownerType === OwnerType.ORG,
       isLoading,
       isError:
@@ -146,7 +145,7 @@ export function useShareBox(orgId: string, agent: LibraryAgent) {
     grants,
     teams,
     mayShare: listing?.may_share ?? false,
-    members,
+    members: membersQuery.data ?? null,
     isLoadingMembers: membersQuery.isLoading,
     versions,
     owner,

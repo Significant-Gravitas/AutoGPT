@@ -8,6 +8,7 @@ export interface Sharer {
   name: string;
   /** What a sentence calls them. */
   firstName: string;
+  email: string;
   /** Why they can: their role, and that they made it. */
   why: string;
 }
@@ -42,21 +43,32 @@ export function whoCanShare(args: {
       userId: member.user_id,
       name: name || member.email,
       firstName: name ? name.split(/\s+/)[0] : member.email.split("@")[0],
+      email: member.email,
       why: member.user_id === makerId ? `${role} · made this workflow` : role,
     });
   }
-  return [...admins, ...others];
+  const sharers = [...admins, ...others];
+  const isAlone = isTheOnlyOne(sharers.map(({ name }) => name));
+  return sharers.map((sharer) =>
+    isAlone(sharer.name)
+      ? sharer
+      : { ...sharer, why: `${sharer.email} · ${sharer.why}` },
+  );
+}
+
+function isTheOnlyOne(names: string[]) {
+  return (name: string) => names.indexOf(name) === names.lastIndexOf(name);
 }
 
 /** "Lee can share this", "Lee or Nicholas can share this", "Lee, Nicholas or
  *  2 others can share this". */
 export function headline(sharers: Sharer[]) {
-  const firstNames = sharers.map(({ firstName }) => firstName);
-  const names = sharers.map(({ name }, i) =>
-    firstNames.indexOf(firstNames[i]) === firstNames.lastIndexOf(firstNames[i])
-      ? firstNames[i]
-      : name,
-  );
+  const isFirstNameAlone = isTheOnlyOne(sharers.map((each) => each.firstName));
+  const isNameAlone = isTheOnlyOne(sharers.map((each) => each.name));
+  const names = sharers.map(({ firstName, name, email }) => {
+    if (isFirstNameAlone(firstName)) return firstName;
+    return isNameAlone(name) ? name : email;
+  });
   if (names.length <= 2) return `${names.join(" or ")} can share this`;
   const more = names.length - 2;
   return `${names[0]}, ${names[1]} or ${more} ${more === 1 ? "other" : "others"} can share this`;
