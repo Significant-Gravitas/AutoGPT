@@ -116,7 +116,11 @@ describe.each(PAGES)(
       expect(
         await screen.findByRole("heading", { level: 1, name: title }),
       ).toBeDefined();
-      expect(screen.getByText(/ask them to invite you/)).toBeDefined();
+      expect(
+        screen.getByText(
+          /ask them to invite you\. An invitation switches organizations on for you\.$/,
+        ),
+      ).toBeDefined();
       expect(
         screen.getByRole("link", { name: "Go to Home" }).getAttribute("href"),
       ).toBe("/home");

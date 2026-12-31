@@ -18,14 +18,14 @@ const PAGES = {
     icon: UserGroupIcon,
     title: "Teams are part of organizations",
     sentence:
-      "Organizations aren't switched on for this account, so this page can't open. If a colleague sent you the link, ask them to invite you. An invitation switches them on.",
+      "Organizations aren't switched on for this account, so this page can't open. If a colleague sent you the link, ask them to invite you. An invitation switches organizations on for you.",
   },
   settings: {
     as: "div",
     icon: Building03Icon,
     title: "Organizations aren't switched on for this account",
     sentence:
-      "This is where a company's organization is managed. If a colleague sent you the link, ask them to invite you. An invitation switches organizations on.",
+      "This is where a company's organization is managed. If a colleague sent you the link, ask them to invite you. An invitation switches organizations on for you.",
   },
 } as const;
 
