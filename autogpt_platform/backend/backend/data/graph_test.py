@@ -4632,7 +4632,10 @@ def test_llm_block_union_is_left_intact_without_model():
     slots = _slots(graph)
     assert list(slots) == [
         "aiml_api-anthropic-groq-llama_api-ollama-open_router-openai-v0_api_key_credentials"
-    ]
+    ], (
+        "Saved presets and triggers store credentials under this name. When a "
+        "provider joins the AI blocks, map the new name to it in data/model.py."
+    )
     providers, types, required = slots[list(slots)[0]]
     assert providers == {
         "aiml_api",
@@ -4643,9 +4646,39 @@ def test_llm_block_union_is_left_intact_without_model():
         "open_router",
         "openai",
         "v0",
+        "xai",
     }
     assert types == {"api_key"}
     assert required is True
+
+
+def test_an_openai_or_xai_field_does_not_take_the_openai_fields_name():
+    from backend.data.model import CredentialsFieldInfo
+
+    def field(*providers: str) -> CredentialsFieldInfo:
+        return CredentialsFieldInfo(
+            credentials_provider=frozenset(providers),
+            credentials_types=frozenset({"api_key"}),
+        )
+
+    combined = CredentialsFieldInfo.combine(
+        (field("openai"), "one"), (field("openai", "xai"), "either")
+    )
+
+    assert set(combined) == {
+        "openai_api_key_credentials",
+        "openai-xai_api_key_credentials",
+    }
+
+
+def test_a_fixed_xai_model_gets_its_own_slot():
+    from backend.blocks.llm import AITextGeneratorBlock
+
+    node = _node("n1", AITextGeneratorBlock().id, {"prompt": "hi", "model": "grok-4.7"})
+
+    slots = _slots(_graph_with([node]))
+
+    assert slots == {"xai_api_key_credentials": ({"xai"}, {"api_key"}, True)}
 
 
 def test_llm_block_with_model_discriminates_normally():

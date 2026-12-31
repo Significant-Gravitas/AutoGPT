@@ -82,12 +82,14 @@ describe("ReadOnlyBanner", () => {
     const { rerender } = render(<ReadOnlyBanner />);
 
     expect(mockUseCreateTeamSelection).toHaveBeenCalledWith("org-workflow");
-    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Change the team" }),
+    ).toBeNull();
 
     mockUseCreateTeamSelection.mockReturnValue(selection(true));
     rerender(<ReadOnlyBanner />);
     expect(
-      screen.getByRole("combobox", { name: "Duplicate into team" }),
+      screen.getByRole("button", { name: "Change the team" }),
     ).toBeDefined();
   });
 

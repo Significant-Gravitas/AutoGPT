@@ -535,7 +535,7 @@ async function importInLibrary(page: Page, filePath: string) {
       .inputValue(),
   };
   const created = page.waitForResponse(isGraphCreation);
-  await dialog.getByRole("button", { name: "Upload", exact: true }).click();
+  await dialog.getByRole("button", { name: "Import", exact: true }).click();
   const response = await created;
   expect(response.ok(), `importing the file: ${response.status()}`).toBe(true);
   // The page leaves for the builder as soon as the import is saved, which

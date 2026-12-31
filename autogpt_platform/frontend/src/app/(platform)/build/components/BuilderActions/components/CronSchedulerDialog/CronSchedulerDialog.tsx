@@ -6,7 +6,11 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { useCronSchedulerDialog } from "./useCronSchedulerDialog";
-import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { PlaceLabel } from "@/components/contextual/TeamPicker/PlaceLabel";
+import {
+  ACTION_WORDS,
+  getActionLine,
+} from "@/components/contextual/TeamPicker/teamActions";
 
 type CronSchedulerDialogProps = {
   open: boolean;
@@ -31,13 +35,12 @@ export function CronSchedulerDialog({
     setCronExpression,
     userTimezone,
     timezoneDisplay,
-    handleOpenChange,
     handleCreateSchedule,
     scheduleName,
     setScheduleName,
     scheduleNameError,
     isCreatingSchedule,
-    teamSelection,
+    place,
     isReady,
   } = useCronSchedulerDialog({
     open,
@@ -48,7 +51,7 @@ export function CronSchedulerDialog({
   });
   return (
     <Dialog
-      controlled={{ isOpen: open, set: handleOpenChange }}
+      controlled={{ isOpen: open, set: setOpen }}
       title={title}
       styling={{ maxWidth: "600px", minWidth: "600px" }}
     >
@@ -64,15 +67,6 @@ export function CronSchedulerDialog({
             onChange={(e) => setScheduleName(e.target.value)}
             error={scheduleNameError}
           />
-
-          {teamSelection && (
-            <TeamPicker
-              selection={teamSelection}
-              organizationOption="company-wide"
-              className="max-w-80"
-              wrapperClassName="!mb-0"
-            />
-          )}
 
           <CronScheduler
             onCronExpressionChange={setCronExpression}
@@ -120,7 +114,7 @@ export function CronSchedulerDialog({
         <div className="mt-8 flex justify-end space-x-2">
           <Button
             variant="outline"
-            onClick={() => handleOpenChange(false)}
+            onClick={() => setOpen(false)}
             className="h-fit"
           >
             Cancel
@@ -131,11 +125,22 @@ export function CronSchedulerDialog({
             // such as an interval of 45 minutes.
             disabled={isCreatingSchedule || !isReady || !cronExpression.trim()}
             onClick={handleCreateSchedule}
-            className="h-fit"
+            className="h-fit min-w-0"
           >
-            {isCreatingSchedule ? "Creating schedule..." : "Done"}
+            {isCreatingSchedule ? (
+              ACTION_WORDS.schedule.busy
+            ) : place ? (
+              <PlaceLabel action="schedule" place={place} />
+            ) : (
+              ACTION_WORDS.schedule.own
+            )}
           </Button>
         </div>
+        {place && (
+          <Text variant="small" tone="secondary" className="mt-2 text-right">
+            {getActionLine("schedule", place, 0)}
+          </Text>
+        )}
       </Dialog.Content>
     </Dialog>
   );
