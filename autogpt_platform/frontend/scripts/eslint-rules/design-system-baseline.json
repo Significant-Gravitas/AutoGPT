@@ -232,9 +232,6 @@
   "src/app/(platform)/home/components/RecentWork/components/WorkGroup.tsx": {
     "no-restyle": 1
   },
-  "src/app/(platform)/library/components/SharedWithTeamsSection/SharedWithTeamsSection.tsx": {
-    "no-restyle": 2
-  },
   "src/app/(platform)/marketplace/components/AgentInfo/AgentInfo.tsx": {
     "no-colour-functions": 1
   },
@@ -264,9 +261,6 @@
   },
   "src/app/(platform)/settings/organization/components/InvitationsSection/InvitationsSection.tsx": {
     "no-restyle": 4
-  },
-  "src/app/(platform)/settings/organization/components/MembersSection/MembersSection.tsx": {
-    "no-restyle": 1
   },
   "src/app/(platform)/settings/organization/components/OrgProfileSection/OrgProfileSection.tsx": {
     "no-restyle": 1
