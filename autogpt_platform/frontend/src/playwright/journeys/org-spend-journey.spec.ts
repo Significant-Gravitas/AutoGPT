@@ -264,13 +264,21 @@ async function expectSlice(person: Person, org: Org, slice: Slice) {
   await page.waitForURL("**/settings/billing");
   const spend = page.getByRole("region", { name: slice.spendCard });
   await expect(spend).toBeVisible();
+  // Every day so far, so that a run over the end of a month reads the same.
+  await spend.getByRole("button", { name: /^[A-Z][a-z]{2} \d{1,2}/ }).click();
+  await page
+    .getByRole("menuitemradio", { name: `Since ${org.name} started` })
+    .click();
   await expect
     .poll(() => names(spend), {
       message: `${person.user.email}'s spend should list exactly what they see`,
     })
     .toEqual([...slice.spentBy].sort());
   for (const { team, people } of slice.opened ?? []) {
-    await spend.getByRole("button", { name: new RegExp(team) }).click();
+    // Its tile may put the name's first letter in front.
+    await spend
+      .getByRole("button", { name: new RegExp(`^.?${escapeRegExp(team)}`) })
+      .click();
     const panel = page.getByRole("dialog");
     await expect
       .poll(() => names(panel), {
@@ -301,6 +309,10 @@ async function expectSlice(person: Person, org: Org, slice: Slice) {
       },
     )
     .toEqual([...slice.charges].sort());
+}
+
+function escapeRegExp(text: string) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 async function names(card: Locator) {

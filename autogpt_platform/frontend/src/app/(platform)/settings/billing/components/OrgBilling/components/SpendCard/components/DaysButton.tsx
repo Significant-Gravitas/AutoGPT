@@ -25,7 +25,7 @@ interface Props {
 }
 
 export function DaysButton({ orgName, spendDays }: Props) {
-  const { choice, days, now, setChoice, chooseDays } = spendDays;
+  const { choice, days, now, madeAt, setChoice, chooseDays } = spendDays;
   const [isChoosing, setIsChoosing] = useState(false);
   const isMobile = useIsMobile();
 
@@ -72,7 +72,7 @@ export function DaysButton({ orgName, spendDays }: Props) {
       </DropdownMenu>
       <ChooseDaysDialog
         isOpen={isChoosing}
-        start={{ from: days.from ?? now, to: days.to ?? now }}
+        start={{ from: days.from ?? madeAt ?? now, to: days.to ?? now }}
         onChoose={chooseDays}
         onClose={() => setIsChoosing(false)}
       />

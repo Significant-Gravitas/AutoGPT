@@ -18,10 +18,10 @@ export function usePlanFacts(plan: OrgPlanResponse) {
   const now = new Date(useNowMinute());
   const people = useOrgPeople();
   const { members } = people;
-  // Asked for at once: the server says who may not see it.
+  // The server says who may not see it, so no role is asked about here.
   const balance = useAutomationCreditsBalance();
   const canSeeBalance = !balance.isForbidden;
-  const pace = useCreditsPace({ enabled: canSeeBalance });
+  const pace = useCreditsPace({ enabled: balance.balanceCents !== null });
   const month = useOrgSpend({
     from: startOfMonth(now),
     enabled: canSeeBalance,
