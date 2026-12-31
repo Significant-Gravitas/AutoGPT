@@ -14,6 +14,7 @@ from prisma.enums import OrgMemberStatus, OwnerType, ResourceVisibility
 from pytest_mock import MockerFixture
 
 from backend.api.features.experts import team_expert_routines, team_routine_runs
+from backend.api.features.experts.team_expert_models import TeamExpertRoutine
 from backend.api.features.experts.team_routine_runs import (
     LATEST,
     claim_due_team_routines,
@@ -164,7 +165,8 @@ async def test_one_that_runs_once_waits_until_it_could_start(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
     routine = await _on(api, scene, {"crons": None, "run_at": "2099-01-01T09:00:00Z"})
-    time = datetime.now(UTC) - timedelta(minutes=1)
+    # The database keeps milliseconds.
+    time = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
     await db.expertroutine.update(
         where={"id": routine.id}, data={"runAt": time, "nextRunAt": time}
     )
@@ -176,7 +178,7 @@ async def test_one_that_runs_once_waits_until_it_could_start(
     await _due(routine.id, minutes=1)
     assert routine.id in await claim_due_team_routines(ALL)
 
-    await start_team_routine_once(routine.id)
+    assert await start_team_routine_once(routine.id, time)
     done = await _row(routine.id)
     assert done.firedAt is not None and done.nextRunAt is None
     assert (await team_routine_to_run(routine.id)).not_now == "off"
@@ -201,13 +203,50 @@ async def test_one_that_never_could_start_is_given_up(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
     routine = await _on(api, scene, {"crons": None, "run_at": "2099-01-01T09:00:00Z"})
-    long_ago = datetime.now(UTC) - LATEST - timedelta(minutes=1)
+    now = datetime.now(UTC).replace(microsecond=0)
+    long_ago = now - LATEST - timedelta(minutes=1)
     await db.expertroutine.update(
         where={"id": routine.id}, data={"runAt": long_ago, "nextRunAt": long_ago}
     )
     assert routine.id not in await claim_due_team_routines(ALL)
     row = await _row(routine.id)
-    assert row.firedAt is not None and row.nextRunAt is None
+    assert (row.enabledAt, row.firedAt, row.nextRunAt) == (None, None, None)
+    # Nobody could resume it, as one that failed too often.
+    assert row.responsibleUserId is None
+    shown = TeamExpertRoutine.of(row)
+    assert (shown.enabled, shown.run_at, shown.ran_at) == (False, long_ago, None)
+
+
+async def test_one_that_ran_its_single_time_says_when(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    routine = await _on(api, scene, {"crons": None, "run_at": "2099-01-01T09:00:00Z"})
+    due = datetime.now(UTC) - timedelta(minutes=5)
+    await db.expertroutine.update(
+        where={"id": routine.id}, data={"runAt": due, "nextRunAt": due}
+    )
+    assert TeamExpertRoutine.of(await _row(routine.id)).ran_at is None
+
+    before = datetime.now(UTC)
+    assert await start_team_routine_once(routine.id, (await _row(routine.id)).runAt)
+
+    ran = TeamExpertRoutine.of(await _row(routine.id))
+    assert not ran.enabled
+    assert ran.ran_at is not None and ran.ran_at >= before - timedelta(seconds=1)
+
+    # Given up before that switched it off, long after its time.
+    await db.expertroutine.update(
+        where={"id": routine.id}, data={"runAt": due - LATEST - timedelta(minutes=1)}
+    )
+    assert TeamExpertRoutine.of(await _row(routine.id)).ran_at is None
+
+    # Not for a new time, though it isn't switched on yet, nor once it repeats.
+    for times in (
+        {"runAt": datetime.now(UTC) + timedelta(days=1)},
+        {"runAt": None, "crons": ["0 9 * * *"]},
+    ):
+        await db.expertroutine.update(where={"id": routine.id}, data=times)
+        assert TeamExpertRoutine.of(await _row(routine.id)).ran_at is None
 
 
 async def test_each_organization_has_its_turn(
@@ -257,7 +296,7 @@ async def test_starting_a_repeating_one_doesnt_end_it(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
     routine = await _on(api, scene)
-    await start_team_routine_once(routine.id)
+    assert await start_team_routine_once(routine.id, None)
     row = await _row(routine.id)
     assert (row.firedAt, row.nextRunAt) == (None, routine.nextRunAt)
 
@@ -374,6 +413,7 @@ async def test_a_run_is_for_whoever_is_responsible(
         "title": "Digest",
         "prompt": "Sum up the week.",
         "repeats": True,
+        "run_at": None,
         "connection_ids": [],
         "last_result": None,
     }

@@ -16,8 +16,8 @@ import { describeRoutine, type RoutineWords } from "./helpers";
 export interface ShownRoutine {
   routine: TeamExpertRoutine;
   words: RoutineWords;
-  /** The connections its runs may use. */
-  uses: TeamExpertConnection[];
+  /** The connections its runs may use. Null while that isn't known. */
+  uses: TeamExpertConnection[] | null;
 }
 
 interface Args {
@@ -41,7 +41,7 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
     expert.team_id,
     { query: { enabled: isEmpty && !canManage, select: okData } },
   );
-  const { data: connections } = useListTeamExpertConnections(
+  const connections = useListTeamExpertConnections(
     orgID,
     expert.team_id,
     expert.id,
@@ -50,6 +50,14 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
       request: getTenantRequestInit(orgID, null),
     },
   );
+
+  function whatItUses({ connection_ids: ids }: TeamExpertRoutine) {
+    if (!ids?.length) return [];
+    return (
+      connections.data?.filter(({ id }) => id !== null && ids.includes(id)) ??
+      null
+    );
+  }
 
   function show(routine: TeamExpertRoutine): ShownRoutine {
     return {
@@ -61,9 +69,7 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
         orgName,
         readerTimezone: timeZone,
       }),
-      uses: (connections ?? []).filter(
-        ({ id }) => id !== null && routine.connection_ids?.includes(id),
-      ),
+      uses: whatItUses(routine),
     };
   }
 
@@ -73,6 +79,10 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
     timeZone,
     isError,
     retry,
+    /** Asks again for the connections, once they couldn't be read. */
+    retryConnections: connections.isError
+      ? () => void connections.refetch()
+      : undefined,
     managers: teamMembers ? whoManages({ name: teamName }, teamMembers) : null,
     open: open ? show(open) : null,
     openRoutine: (id: string) => void setOpenID(id),

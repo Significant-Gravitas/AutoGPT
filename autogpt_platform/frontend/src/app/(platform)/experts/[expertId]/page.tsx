@@ -97,7 +97,7 @@ export default function ExpertDetailPage() {
     closeFire,
     isSoulOpen,
     soulDrawerKey,
-    toggleSoul,
+    openSoul,
     closeSoul,
     isChatOpen,
     chatDrawerKey,
@@ -140,7 +140,7 @@ export default function ExpertDetailPage() {
         <BackToTeamLink />
         <ExpertDetailHeader
           expert={expert}
-          onEditSoul={toggleSoul}
+          onEditSoul={openSoul}
           onChat={toggleChat}
         />
 

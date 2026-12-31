@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { fetchWorkflowFromUrl } from "./fetchWorkflowFromUrl";
+import { useNewWorkScope } from "@/components/contextual/TeamPicker/useNewWorkScope";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { getCopilotStartHref } from "@/services/org-team/builder";
 
@@ -62,7 +63,8 @@ export function useExternalWorkflowTab() {
   const { toast } = useToast();
   const router = useRouter();
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
-  const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
+  // Otto makes the workflow in a new chat, so it goes where new work goes.
+  const { teamId, isReady, teamsFailed, retryTeams } = useNewWorkScope();
   const [fileValue, setFileValue] = useState("");
   const [urlValue, setUrlValue] = useState("");
   const [submittingMode, setSubmittingMode] = useState<"url" | "file" | null>(
@@ -71,15 +73,16 @@ export function useExternalWorkflowTab() {
   const isSubmitting = submittingMode !== null;
 
   async function submitWithMode(mode: "url" | "file") {
+    if (!isReady) return;
     setSubmittingMode(mode);
     try {
       const jsonString = await resolveJson(mode);
       if (!jsonString) return;
       storeAndRedirect(
-        await uploadJsonAsFile(jsonString, activeOrgID, activeTeamID),
+        await uploadJsonAsFile(jsonString, activeOrgID, teamId),
         router,
         activeOrgID,
-        activeTeamID,
+        teamId,
       );
     } catch (err) {
       toast({
@@ -133,5 +136,8 @@ export function useExternalWorkflowTab() {
     setUrlValue,
     isSubmitting,
     submittingMode,
+    isReady,
+    teamsFailed,
+    retryTeams,
   };
 }

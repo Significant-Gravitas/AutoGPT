@@ -30,6 +30,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { useAddedWorkflowScope } from "@/app/(platform)/build/hooks/useAddedWorkflowScope";
 import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
 
 export const useBlockMenuSearchContent = () => {
@@ -58,6 +59,7 @@ export const useBlockMenuSearchContent = () => {
     useAddAgentToBuilder();
   const queryClient = getQueryClient();
   const tenantScope = useBuilderTenantScope();
+  const { canAdd, addRequest } = useAddedWorkflowScope();
 
   const resetSearchSession = useCallback(() => {
     setSearchId(undefined);
@@ -140,11 +142,7 @@ export const useBlockMenuSearchContent = () => {
         });
       },
     },
-    request: getTenantRequestInit(
-      tenantScope.organizationId,
-      tenantScope.teamId,
-      tenantScope.isReady,
-    ),
+    request: addRequest,
   });
 
   useEffect(() => {
@@ -204,6 +202,7 @@ export const useBlockMenuSearchContent = () => {
     creator_name: string;
     slug: string;
   }) => {
+    if (!canAdd()) return;
     try {
       setAddingMarketplaceAgentSlug(slug);
       const { data: agent, status } = await getV2GetSpecificAgent(

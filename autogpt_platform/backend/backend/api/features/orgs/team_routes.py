@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Query, Security
 from backend.api.live_auth import require_live_org_role
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.data.tenancy import live_org_context_barrier
-from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.util.exceptions import CodedError, NotAuthorizedError, NotFoundError
 
 from . import db as org_db
 from . import member_removal
@@ -23,6 +23,7 @@ from .team_model import (
     AddTeamMemberRequest,
     CreateTeamRequest,
     TeamMemberResponse,
+    TeamRefusal,
     TeamResponse,
     UpdateTeamMemberRequest,
     UpdateTeamRequest,
@@ -47,14 +48,15 @@ def _rejects_as_400(
     surfaces as a 500 rather than being masked as a 400.
 
     NotFoundError/NotAuthorizedError subclass ValueError but carry their own
-    404/403 mappings, so they are re-raised untouched rather than flattened.
+    404/403 mappings, so they are re-raised untouched rather than flattened. So is a
+    CodedError, whose code the app's own handler puts in the answer.
     """
 
     @functools.wraps(handler)
     async def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
         try:
             return await handler(*args, **kwargs)
-        except (NotFoundError, NotAuthorizedError):
+        except (NotFoundError, NotAuthorizedError, CodedError):
             raise
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
@@ -99,6 +101,7 @@ async def _authorize_team_management(
     "",
     summary="Create workspace",
     tags=["orgs", "workspaces"],
+    responses={400: {"model": TeamRefusal}},
 )
 async def create_team(
     org_id: str,
@@ -188,6 +191,7 @@ async def get_team(
     "/{ws_id}",
     summary="Update workspace",
     tags=["orgs", "workspaces"],
+    responses={400: {"model": TeamRefusal}},
 )
 @_rejects_as_400
 async def update_team(
@@ -268,6 +272,7 @@ async def join_team(
     summary="Leave workspace",
     tags=["orgs", "workspaces"],
     status_code=204,
+    responses={409: {"model": member_removal.TeamNotLeft}},
 )
 @org_rollout_cleanup
 @_rejects_as_400
@@ -374,6 +379,7 @@ async def update_member(
     summary="Remove member from workspace",
     tags=["orgs", "workspaces"],
     status_code=204,
+    responses={409: {"model": member_removal.TeamNotLeft}},
 )
 @org_rollout_cleanup
 @_rejects_as_400

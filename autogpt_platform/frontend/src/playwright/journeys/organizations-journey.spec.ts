@@ -13,6 +13,7 @@ import {
   test as journeyTest,
   type Person,
 } from "./fixtures";
+import { requireCapturedEmail } from "./fake-postmark";
 import type { ExpectedResponse } from "./guard";
 import {
   acceptTheInvitation,
@@ -55,9 +56,13 @@ import {
 import {
   closeMenus,
   expectMarkedActive,
+  HOME_WITHIN_MS,
   openAccountMenu,
   openOrgMenu,
+  openPlaceSheet,
   orgRow,
+  placeChip,
+  switchFromPlaceSheet,
   switchOrganization,
 } from "./organization-menu";
 import {
@@ -77,12 +82,15 @@ import {
   refuseAsRemoved,
   removeMember,
   revokeOrgAccess,
+  sendInvitationAgain,
   setTeamPlan,
   setTeamPlanEnd,
   trackOrgRequests,
   type Org,
   type OrgAPI,
 } from "./organizations";
+import { PHONE_VIEWPORT } from "./phone-layout";
+import { proveAddress } from "./verified-address";
 
 // A person in two organizations: the personal one every user has, and a team
 // one they made. The app lists both in the account menu and lets them switch;
@@ -146,9 +154,12 @@ const REFUSED_AS_REMOVED: ExpectedResponse = {
   url: /\/api\//,
   header: REFUSED_AS_REMOVED_MARK,
 };
-// What the organization's read-only banner, Run and Otto's chat input say.
+// What the organization's read-only banner and Run say.
 const PLAN_ENDED_REASON =
   /'s plan ended on .+\. Workflows and chats are read-only until it's renewed\./;
+// What Home's message box says then, under a card that gives the reason.
+const PLAN_ENDED_IN_CHAT_INPUT =
+  "New chats start again when the plan is renewed";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 interface TeamOrgs {
@@ -338,7 +349,7 @@ test.describe("organizations journey: switching", () => {
     });
     releaseHome();
 
-    await expect(page).toHaveURL(/\/home(\?|$)/);
+    await expect(page).toHaveURL(/\/home(\?|$)/, { timeout: HOME_WITHIN_MS });
     await expectMarkedActive(await openOrgMenu(page), [team], team);
   });
 
@@ -611,7 +622,7 @@ test.describe("organizations journey: a plan that ends", () => {
   test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
   test.use({ flagOverrides: ORGANIZATIONS_ON });
 
-  test("once staff end its plan, a member still opens the organization's workflow, but Run and Otto's chat input say why they're off and the server refuses the run; once staff extend the plan, the member runs it", async ({
+  test("once staff end its plan, a member still opens the organization's workflow, but Home's card and Run say why nothing new starts, Otto's chat input is off, and the server refuses the run; once staff extend the plan, the member runs it", async ({
     page,
     journeyUser: _owner,
     teamOrgs,
@@ -649,10 +660,21 @@ test.describe("organizations journey: a plan that ends", () => {
               input.getAttribute("placeholder") ??
               input.getAttribute("data-placeholder"),
           ),
-        { message: "Otto's chat input should say why it takes nothing new" },
+        { message: "Otto's chat input should say when it works again" },
       )
-      .toMatch(PLAN_ENDED_REASON);
+      .toBe(PLAN_ENDED_IN_CHAT_INPUT);
     await expect(chatInput).toBeDisabled();
+    const card = member.page.getByRole("region", {
+      name: `${team.name}'s plan ended`,
+    });
+    await expect(
+      card.getByText(`${team.name} is read-only for now.`),
+      "a card on Home should say why",
+    ).toBeVisible();
+    await expect(
+      card.getByRole("link", { name: /^Ask .+ to renew$/ }),
+      "a member can ask the owner to renew",
+    ).toBeVisible();
 
     // Opened from the Library, as a person does: the app keeps the
     // organization it has open, so the page asks for the workflow in it.
@@ -704,12 +726,64 @@ test.describe("organizations journey: a plan that ends", () => {
   });
 });
 
+test.describe("organizations journey: switching on a phone", () => {
+  test.skip(Boolean(noAdmin), noAdmin);
+  test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
+  test.use({ flagOverrides: ORGANIZATIONS_ON, viewport: PHONE_VIEWPORT });
+
+  test("the chip on the page says where the person is, and its sheet switches to an organization and back to their own place", async ({
+    page,
+    journeyUser: _user,
+    teamOrgs,
+  }) => {
+    const { personal, team, mine, teams } = await twoOrganizations(
+      page,
+      teamOrgs,
+    );
+    const both = [mine, teams];
+    await openLibraryOnAPhone(page, "Personal");
+    await expectListed(
+      page,
+      both,
+      [mine],
+      "the person's own Library should list only their own workflow",
+    );
+
+    const own = await openPlaceSheet(page, "Personal");
+    await expect(orgRow(own, team)).toBeVisible();
+    await expect(
+      orgRow(own, personal),
+      "the sheet should list the other places, not the open one",
+    ).toHaveCount(0);
+    await switchFromPlaceSheet(page, own, team, team.name);
+    await openLibraryOnAPhone(page, team.name);
+    await expectListed(
+      page,
+      both,
+      [teams],
+      "the organization's Library should list only its own workflow",
+    );
+
+    const theirs = await openPlaceSheet(page, team.name);
+    await expect(orgRow(theirs, personal)).toBeVisible();
+    await expect(orgRow(theirs, team)).toHaveCount(0);
+    await switchFromPlaceSheet(page, theirs, personal, "Personal");
+    await openLibraryOnAPhone(page, "Personal");
+    await expectListed(
+      page,
+      both,
+      [mine],
+      "switching back should bring back the person's own workflow, and only it",
+    );
+  });
+});
+
 test.describe("organizations journey: making one", () => {
   test.skip(Boolean(noAdmin), noAdmin);
   test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
   test.use({ flagOverrides: ORGANIZATIONS_ON });
 
-  test("Create organization in the account menu opens a dialog to make one", async ({
+  test("the last row of the account menu opens the dialog that starts an organization, or asks for a team plan where one is needed", async ({
     page,
     journeyUser,
     orgAccess,
@@ -717,11 +791,81 @@ test.describe("organizations journey: making one", () => {
     await orgAccess.grant(journeyUser);
     await openLibrary(page);
     const menu = await openOrgMenu(page);
-    await menu.getByRole("button", { name: "Create organization" }).click();
+    const row = menu.getByTestId("start-organization-row");
+    // Where payments are on, an organization starts with a team plan, and
+    // nobody has set one up for this person.
+    const isPlanNeeded = await paymentsOn(page);
+    await expect(row).toContainText(
+      isPlanNeeded ? "Ask for a team plan" : "Create organization",
+      { timeout: 15_000 },
+    );
+    await row.click({ timeout: 15_000 });
     await expect(
-      page.getByRole("dialog", { name: "Create organization", exact: true }),
-      "Create organization should open a dialog to make one",
+      page.getByRole("dialog", {
+        name: isPlanNeeded
+          ? "No team plan is set up for you yet"
+          : "Create organization",
+        exact: true,
+      }),
+      "the row should open the dialog it speaks of",
+    ).toBeVisible({ timeout: 15_000 });
+  });
+});
+
+test.describe("organizations journey: an invitation sent again", () => {
+  test.skip(Boolean(noAdmin), noAdmin);
+  test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
+  test.use({
+    // The old link's own answer, which the page then explains.
+    expectedResponses: [
+      {
+        status: 404,
+        method: "GET",
+        url: /\/api\/proxy\/api\/invitations\/[0-9a-f-]{36}\/details$/,
+      },
+    ],
+    flagOverrides: ORGANIZATIONS_ON,
+  });
+
+  test("someone who opens the link of an invitation that was sent again joins from there, and closing the welcome opens Home", async ({
+    page,
+    journeyUser: _owner,
+    teamOrgs,
+    member,
+  }) => {
+    await requireCapturedEmail();
+    const team = await teamOrgs.create(uniqueStamp());
+    const owner = await inOrg(page, team);
+    // Only an account that proved its address is told what waits for it.
+    await proveAddress(member.page, member.user);
+    const oldToken = await invite(owner, member.user.email);
+    await sendInvitationAgain(owner, member.user.email);
+
+    await member.page.goto(`/org/invite/${oldToken}`);
+    await expect(
+      member.page.getByRole("heading", {
+        name: "This link doesn't work, but an invitation is waiting",
+      }),
+    ).toBeVisible({ timeout: 30_000 });
+    await member.page
+      .getByRole("button", { name: `Join ${team.name}`, exact: true })
+      .click({ timeout: 15_000 });
+    const sheet = member.page.getByRole("dialog");
+    await expect(
+      sheet.getByRole("heading", { name: `Join ${team.name}?` }),
     ).toBeVisible();
+    // The button leaves out a name that is too long for it.
+    await sheet
+      .getByRole("button", { name: /^Join\b/ })
+      .click({ timeout: 15_000 });
+    await expect(sheet.getByRole("button", { name: /^Open\b/ })).toBeVisible({
+      timeout: 30_000,
+    });
+    await sheet
+      .getByRole("button", { name: "Close" })
+      .click({ timeout: 15_000 });
+
+    await expect(member.page).toHaveURL(/\/home(\?|$)/, { timeout: 30_000 });
   });
 });
 
@@ -1041,7 +1185,7 @@ test.describe("organizations journey: making one while organizations are off", (
     await expect(
       menu
         .locator("[data-org-id]")
-        .or(menu.getByRole("button", { name: "Create organization" })),
+        .or(menu.getByTestId("start-organization-row")),
       "the account menu should offer no organizations while the flag is off",
     ).toHaveCount(0);
     await closeMenus(page);
@@ -1107,6 +1251,14 @@ async function holdHome(page: Page) {
     await route.continue().catch(() => {});
   });
   return release;
+}
+
+/** The Library at a phone's width, where the sidebar and its profile button
+ * are closed away: the page is ready once the chip says where the person is. */
+async function openLibraryOnAPhone(page: Page, place: string) {
+  await page.goto("/library");
+  await expect(placeChip(page)).toContainText(place);
+  await expect(page.getByText("Workflows in", { exact: true })).toBeVisible();
 }
 
 async function twoOrganizations(page: Page, teamOrgs: TeamOrgs) {

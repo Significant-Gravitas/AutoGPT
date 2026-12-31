@@ -66,7 +66,7 @@ async def _start(routine_id: str) -> None:
         team_routine_id=run.routine_id,
         team_routine_connection_ids=run.connection_ids,
     )
-    if not await db.start_team_routine_once(run.routine_id):
+    if not await db.start_team_routine_once(run.routine_id, run.run_at):
         await delete_chat_session(chat.session_id, run.user_id)
         return
     try:
@@ -76,7 +76,7 @@ async def _start(routine_id: str) -> None:
         started = False
     if not started:
         logger.warning(f"Routine #{routine_id} didn't start: its turn was refused")
-        await db.team_routine_not_started(routine_id)
+        await db.team_routine_not_started(routine_id, run.run_at)
         # Nothing was said in it, so the team has nothing to read there.
         await delete_chat_session(chat.session_id, run.user_id)
 
@@ -151,6 +151,6 @@ async def _skipped(run: TeamRoutineRun, refusal: TurnRefusal) -> None:
         )
     if not run.repeats:
         # Its person has been told that it was left out, so it isn't tried again.
-        await get_database_manager_async_client().start_team_routine_once(
-            run.routine_id
+        await get_database_manager_async_client().give_up_team_routine(
+            run.routine_id, run.run_at
         )

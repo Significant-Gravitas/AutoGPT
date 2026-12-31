@@ -1,3 +1,4 @@
+import { tabTitle } from "@/tests/integrations/tab-title";
 import {
   getGetV1ListGraphExecutionsMockHandler,
   getGetV1ListGraphExecutionsResponseMock,
@@ -14,6 +15,7 @@ import { server } from "@/mocks/mock-server";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, expect, test, vi } from "vitest";
+import { SpokenTitle } from "../components/AgentTabTitle/SpokenTitle";
 import AgentLibraryLoading from "../loading";
 import AgentLibraryPage, { metadata } from "../page";
 
@@ -102,14 +104,33 @@ function renderPage() {
   );
 }
 
+function spokenTitles() {
+  return screen
+    .queryAllByRole("status")
+    .filter((status) => status.className === "sr-only")
+    .map((status) => status.textContent);
+}
+
 test("the tab is named after the workflow once it has loaded", async () => {
   serveWorkflow();
   serveNoTasks();
 
   renderPage();
 
-  expect(document.title).toBe(LIBRARY_TITLE);
-  await waitFor(() => expect(document.title).toBe(WORKFLOW_TITLE));
+  expect(tabTitle()).toBe(LIBRARY_TITLE);
+  await waitFor(() => expect(tabTitle()).toBe(WORKFLOW_TITLE));
+  // What the analytics and ads tags read.
+  expect(document.title).toBe("Workflow – AutoGPT Platform");
+  // Next's announcer reads that too, so the page says its name itself.
+  await waitFor(() => expect(spokenTitles()).toEqual([WORKFLOW_TITLE]));
+});
+
+// A screen reader says nothing for a status that comes with its text.
+test("the status that says the title is there before its text", async () => {
+  render(<SpokenTitle title={WORKFLOW_TITLE} />);
+
+  expect(spokenTitles()).toEqual([""]);
+  await waitFor(() => expect(spokenTitles()).toEqual([WORKFLOW_TITLE]));
 });
 
 test("the tab keeps the Library's title when the workflow can't be loaded", async () => {
@@ -119,7 +140,7 @@ test("the tab keeps the Library's title when the workflow can't be loaded", asyn
   renderPage();
 
   expect(await screen.findByText("Something went wrong")).toBeDefined();
-  expect(document.title).toBe(LIBRARY_TITLE);
+  expect(tabTitle()).toBe(LIBRARY_TITLE);
 });
 
 test("the tab has a title while the page loads too", async () => {
@@ -127,8 +148,10 @@ test("the tab has a title while the page loads too", async () => {
 
   render(<AgentLibraryLoading />);
 
-  expect(document.title).toBe(LIBRARY_TITLE);
-  await waitFor(() => expect(document.title).toBe(WORKFLOW_TITLE));
+  expect(tabTitle()).toBe(LIBRARY_TITLE);
+  await waitFor(() => expect(tabTitle()).toBe(WORKFLOW_TITLE));
+  // The page says it, once.
+  expect(spokenTitles()).toEqual([]);
 });
 
 test("Next gives the route no title that could replace the workflow's", () => {

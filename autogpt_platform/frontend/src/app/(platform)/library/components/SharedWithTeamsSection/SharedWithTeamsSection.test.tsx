@@ -3,6 +3,7 @@ import { getGetV2ListGrantsSharedWithMyTeamsQueryKey } from "@/app/api/__generat
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -145,7 +146,7 @@ describe("SharedWithTeamsSection", () => {
     ).toBeDefined();
     expect(
       screen.getByText(
-        "Workflows shared with a team you're in. They run with your own connections, or your team's.",
+        "Other teams' workflows your teams can use. They run with your own connections, your team's or Acme's.",
       ),
     ).toBeDefined();
     const rows = screen
@@ -154,10 +155,152 @@ describe("SharedWithTeamsSection", () => {
     expect(rows).toHaveLength(4);
     expect(rows[0]).toContain("Ops Copilot");
     expect(rows[0]).toContain("Automates the ops runbook.");
+    expect(screen.getAllByTitle("Automates the ops runbook.")).not.toHaveLength(
+      0,
+    );
     expect(rows[0]).toContain("Growth can run it · shared today");
     expect(rows[1]).toContain("Growth can view it · shared yesterday");
     expect(rows[2]).toContain("General can run it · shared Dec 11");
     expect(rows[3]).toContain("Growth can run it · shared Nov 27, 2025");
+  });
+
+  it("says who shared it, by first name, or in full when two share one", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 29, 12) });
+    const shared_on = new Date(2026, 11, 11, 9).toISOString();
+    answerWith(
+      [
+        { shared_by_name: "Nicholas" },
+        { shared_by_name: "Elena Petrova", capability: "VIEW" },
+        { shared_by_name: "Lee Chen" },
+        { shared_by_name: "Lee Brown" },
+        { shared_by_name: null },
+        { shared_by_name: "sam@acme.com" },
+      ].map((more, i) => ({
+        ...RECEIVED_GRANT,
+        created_at: shared_on,
+        id: `grant-${i}`,
+        graph_name: `Workflow ${i}`,
+        ...more,
+      })),
+    );
+    render(<SharedWithTeamsSection />);
+
+    await screen.findByText("Workflow 0");
+    const lines = screen
+      .getAllByRole("listitem")
+      .map((row) => row.textContent?.match(/Growth can .*$/)?.[0]);
+    expect(lines).toEqual([
+      "Growth can run it · from Nicholas, Dec 11",
+      "Growth can view it · from Elena, Dec 11",
+      "Growth can run it · from Lee Chen, Dec 11",
+      "Growth can run it · from Lee Brown, Dec 11",
+      "Growth can run it · shared Dec 11",
+      "Growth can run it · from sam@acme.com, Dec 11",
+    ]);
+  });
+
+  it("leaves out what a team the person is in shared with another of theirs", async () => {
+    seedTeams([GENERAL, TEAM_A]);
+    answerWith([
+      {
+        ...RECEIVED_GRANT,
+        graph_name: "From my own team",
+        from_team_id: GENERAL.id,
+        from_team_name: "General",
+      },
+      {
+        ...RECEIVED_GRANT,
+        id: "grant-2",
+        graph_name: "From another team",
+        from_team_id: "team-platform",
+        from_team_name: "Platform",
+      },
+      {
+        ...RECEIVED_GRANT,
+        id: "grant-3",
+        graph_name: "From a team it doesn't name",
+        from_team_id: null,
+      },
+    ]);
+    render(<SharedWithTeamsSection />);
+
+    await screen.findByText("From another team");
+    expect(screen.getByText("From a team it doesn't name")).toBeDefined();
+    expect(screen.queryByText("From my own team")).toBeNull();
+    expect(
+      screen.getByRole("region", { name: "Shared with your teams" })
+        .textContent,
+    ).toContain("Shared with your teams2");
+  });
+
+  it.each([
+    ["beside one that does", [RECEIVED_GRANT]],
+    ["and shows nothing when there is no other", []],
+  ])(
+    "leaves out a share that opens nothing any more, %s",
+    async (_, others) => {
+      const gone = {
+        ...RECEIVED_GRANT,
+        id: "grant-gone",
+        graph_name: null,
+        graph_description: null,
+        shared_by_name: "Nicholas",
+      };
+      answerWith([gone, ...others]);
+      const queryClient = new QueryClient();
+      render(<SharedWithTeamsSection />, { queryClient });
+
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryState(
+            getGetV2ListGrantsSharedWithMyTeamsQueryKey("org-1"),
+          )?.status,
+        ).toBe("success"),
+      );
+      if (others.length === 0) {
+        expect(screen.queryByTestId("shared-with-teams-section")).toBeNull();
+        return;
+      }
+      await screen.findByText("Ops Copilot");
+      expect(screen.getAllByRole("listitem")).toHaveLength(1);
+      expect(screen.queryByText("Shared workflow")).toBeNull();
+      expect(
+        screen.getByRole("region", { name: "Shared with your teams" })
+          .textContent,
+      ).toContain("Shared with your teams1");
+    },
+  );
+
+  it("keeps a workflow with an empty name, which opens like any other", async () => {
+    answerWith([{ ...RECEIVED_GRANT, graph_name: "" }]);
+    render(<SharedWithTeamsSection />);
+
+    expect(await screen.findByText("Shared workflow")).toBeDefined();
+    expect(
+      screen.getByRole("link", { name: "Run Shared workflow" }),
+    ).toBeDefined();
+  });
+
+  it("keeps the names apart from the words around them, whatever way they read", async () => {
+    seedTeams([{ ...TEAM_A, name: "עיצוב" }]);
+    answerWith([{ ...RECEIVED_GRANT, shared_by_name: "נועה" }]);
+    render(<SharedWithTeamsSection />);
+
+    const row = await screen.findByRole("listitem");
+    expect(
+      [...row.querySelectorAll("bdi")].map((name) => name.textContent),
+    ).toEqual(["Ops Copilot", "עיצוב", "נועה"]);
+  });
+
+  it("offers no Run for one that starts by itself, and says so", async () => {
+    answerWith([{ ...RECEIVED_GRANT, has_external_trigger: true }]);
+    render(<SharedWithTeamsSection />);
+
+    expect(await screen.findByText(/ · starts by itself$/)).toBeDefined();
+    expect(screen.queryByRole("link", { name: /^Run/ })).toBeNull();
+    expect(
+      screen.getByRole("link", { name: "Look inside Ops Copilot" }),
+    ).toBeDefined();
   });
 
   it("offers Run only where the team may run it", async () => {
@@ -204,6 +347,18 @@ describe("SharedWithTeamsSection", () => {
     expect(kept.getAttribute("href")).toContain("flowVersion=2");
   });
 
+  it("opens ready to run from Run, and only opens from Look inside", async () => {
+    answerWith([RECEIVED_GRANT]);
+    render(<SharedWithTeamsSection />);
+
+    const run = await screen.findByRole("link", { name: "Run Ops Copilot" });
+    expect(run.getAttribute("href")).toContain("run=true");
+    for (const look of screen.getAllByRole("link", {
+      name: "Look inside Ops Copilot",
+    }))
+      expect(look.getAttribute("href")).not.toContain("run=");
+  });
+
   it.each([
     [6, 6],
     [7, 6],
@@ -246,6 +401,113 @@ describe("SharedWithTeamsSection", () => {
 
     expect(await screen.findByText("Ops Copilot")).toBeDefined();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the message and Try again on the page while it asks again", async () => {
+    server.use(
+      http.get(RECEIVED_URL, () => HttpResponse.json({}, { status: 500 })),
+    );
+    render(<SharedWithTeamsSection />);
+    const retry = await screen.findByRole("button", { name: "Try again" });
+
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      http.get(RECEIVED_URL, async () => {
+        await held;
+        return HttpResponse.json([RECEIVED_GRANT]);
+      }),
+    );
+    try {
+      fireEvent.click(retry);
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Try again" }),
+        ).toHaveProperty("disabled", true),
+      );
+      expect(
+        screen.getByText("We couldn't load what was shared with your teams."),
+      ).toBeDefined();
+    } finally {
+      answer();
+    }
+    expect(await screen.findByText("Ops Copilot")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("takes loaded workflows off the page once the server refuses the person", async () => {
+    answerWith([RECEIVED_GRANT]);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(<SharedWithTeamsSection />, { queryClient });
+    await screen.findByText("Ops Copilot");
+
+    server.use(
+      http.get(RECEIVED_URL, () => HttpResponse.json({}, { status: 403 })),
+    );
+    await act(() => queryClient.invalidateQueries());
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("shared-with-teams-section")).toBeNull(),
+    );
+    expect(screen.queryByText("Ops Copilot")).toBeNull();
+    expect(screen.queryByRole("link", { name: /^Run/ })).toBeNull();
+  });
+
+  it.each([
+    ["while the page stays open", false],
+    ["on coming back to the page", true],
+  ])(
+    "doesn't bring them back when a refresh after the refusal only fails, %s",
+    async (_when, comesBack) => {
+      answerWith([RECEIVED_GRANT]);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const view = render(<SharedWithTeamsSection />, { queryClient });
+      await screen.findByText("Ops Copilot");
+
+      server.use(
+        http.get(RECEIVED_URL, () => HttpResponse.json({}, { status: 403 })),
+      );
+      await act(() => queryClient.invalidateQueries());
+      await waitFor(() =>
+        expect(screen.queryByTestId("shared-with-teams-section")).toBeNull(),
+      );
+
+      server.use(
+        http.get(RECEIVED_URL, () => HttpResponse.json({}, { status: 500 })),
+      );
+      if (comesBack) {
+        view.unmount();
+        render(<SharedWithTeamsSection />, { queryClient });
+      } else {
+        await act(() => queryClient.invalidateQueries());
+      }
+      const retry = await screen.findByRole("button", { name: "Try again" });
+      expect(screen.queryByText("Ops Copilot")).toBeNull();
+
+      answerWith([RECEIVED_GRANT]);
+      fireEvent.click(retry);
+      expect(await screen.findByText("Ops Copilot")).toBeDefined();
+    },
+  );
+
+  it("keeps loaded workflows when a later refresh only fails", async () => {
+    answerWith([RECEIVED_GRANT]);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(<SharedWithTeamsSection />, { queryClient });
+    await screen.findByText("Ops Copilot");
+
+    server.use(
+      http.get(RECEIVED_URL, () => HttpResponse.json({}, { status: 500 })),
+    );
+    await act(() => queryClient.invalidateQueries());
+
+    expect(screen.getByText("Ops Copilot")).toBeDefined();
   });
 
   it("shows nothing, and no Try again, to someone the server refuses", async () => {

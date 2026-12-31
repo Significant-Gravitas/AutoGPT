@@ -10,8 +10,19 @@ import {
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  NuqsTestingAdapter,
+  type OnUrlUpdateFunction,
+} from "nuqs/adapters/testing";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import TeamExpertPage from "../page";
 import {
   EXPERT_URL,
@@ -65,9 +76,16 @@ function routine(
 let routines: TeamExpertRoutine[];
 let runs: object[];
 
-function renderPage(search = "?tab=routines") {
+function renderPage(
+  search = "?tab=routines",
+  onUrlUpdate?: OnUrlUpdateFunction,
+) {
   render(
-    <NuqsTestingAdapter searchParams={search} hasMemory>
+    <NuqsTestingAdapter
+      searchParams={search}
+      onUrlUpdate={onUrlUpdate}
+      hasMemory
+    >
       <TeamExpertPage />
     </NuqsTestingAdapter>,
   );
@@ -159,7 +177,7 @@ describe("The Routines tab of a team's expert", () => {
       ),
     ).toBeDefined();
     expect(within(sheet).getByText("Came with Maria")).toBeDefined();
-    expect(within(sheet).getByText("Notion")).toBeDefined();
+    expect(await within(sheet).findByText("Notion")).toBeDefined();
     expect(within(sheet).getByText("Design wiki")).toBeDefined();
 
     expect(
@@ -170,6 +188,56 @@ describe("The Routines tab of a team's expert", () => {
 
     await userEvent.click(within(sheet).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("gives the keyboard back to the row it was opened from", async () => {
+    routines = [routine("Posts check"), routine("Links check")];
+    renderPage();
+    const row = await screen.findByRole("button", { name: /^Links check/ });
+    row.focus();
+    await userEvent.keyboard("{Enter}");
+    await screen.findByRole("dialog", { name: "Links check" });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(row);
+  });
+
+  it("doesn't say that a routine uses nothing when that isn't known", async () => {
+    let isDown = true;
+    routines = [routine("Posts check", { connection_ids: ["c1"] })];
+    server.use(
+      http.get(`${ROUTINES_URL.replace("routines", "connections")}`, () =>
+        isDown
+          ? HttpResponse.json({ detail: "Down" }, { status: 500 })
+          : HttpResponse.json({
+              connections: [
+                {
+                  id: "c1",
+                  title: "Design wiki",
+                  provider: "notion",
+                  type: "oauth2",
+                  service: "notion",
+                  service_name: "Notion",
+                  service_icon: null,
+                  owner: "team",
+                },
+              ],
+              permissions: MANAGER,
+            }),
+      ),
+    );
+    renderPage("?tab=routines&routine=Posts check");
+    const sheet = await screen.findByRole("dialog", { name: "Posts check" });
+    expect(
+      await within(sheet).findByText("Couldn't load Maria's connections."),
+    ).toBeDefined();
+    expect(within(sheet).queryByText("No connection")).toBeNull();
+
+    isDown = false;
+    await userEvent.click(
+      within(sheet).getByRole("button", { name: "Try again" }),
+    );
+    expect(await within(sheet).findByText("Design wiki")).toBeDefined();
   });
 
   it("opens the routine a link names, with its open questions", async () => {
@@ -202,6 +270,16 @@ describe("The Routines tab of a team's expert", () => {
       "nadia",
       "Nadia Rahman no longer manages Design's experts, so it doesn't run.",
     ],
+    [
+      "not_a_manager" as const,
+      "user-lee",
+      "You no longer manage Design's experts, so it doesn't run.",
+    ],
+    [
+      "not_a_manager" as const,
+      "somebody-who-left",
+      "Whoever was responsible no longer manages Design's experts, so it doesn't run.",
+    ],
   ])("says why one that is on doesn't run: %s", async (reason, who, words) => {
     routines = [
       routine("Orphan", { stopped_by: reason, responsible_user_id: who }),
@@ -231,7 +309,42 @@ describe("The Routines tab of a team's expert", () => {
     serveExpert(permissions);
     renderPage();
     expect(await screen.findByText("No routines yet")).toBeDefined();
+    // Without a "0" beside the heading.
+    expect(screen.queryByText("0")).toBeNull();
     expect(await screen.findByText(words)).toBeDefined();
+  });
+
+  it("leaves out who to ask while that isn't known", async () => {
+    serveExpert(MEMBER);
+    server.use(getGetV2ListWorkspaceMembersMockHandler([]));
+    renderPage();
+    const title = await screen.findByText("No routines yet");
+    expect(title.parentElement?.textContent).toBe("No routines yet");
+  });
+
+  it("opens a routine from the bottom on a phone, too", async () => {
+    const width = window.innerWidth;
+    window.innerWidth = 390;
+    onTestFinished(() => {
+      window.innerWidth = width;
+    });
+    routines = [routine("Posts check")];
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Posts check/ }),
+    );
+    const drawer = await screen.findByRole("dialog", { name: "Posts check" });
+    expect(within(drawer).getByText("Do the posts check.")).toBeDefined();
+  });
+
+  it("closes the open routine with its tab", async () => {
+    const urls = vi.fn<OnUrlUpdateFunction>();
+    routines = [routine("Posts check")];
+    renderPage("?tab=routines&routine=gone", urls);
+    await userEvent.click(await screen.findByRole("tab", { name: "Limits" }));
+    await waitFor(() =>
+      expect(urls.mock.lastCall?.[0].queryString).toBe("?tab=limits"),
+    );
   });
 
   it("tries again when only the routines fail to load", async () => {
@@ -267,5 +380,88 @@ describe("The Routines tab of a team's expert", () => {
     expect(
       await screen.findByRole("region", { name: "Routines" }),
     ).toBeDefined();
+  });
+
+  it.each([
+    [1, "2 on", "1 isn't running"],
+    [2, "1 on", "2 aren't running"],
+  ])(
+    "doesn't count %i without anybody responsible as on",
+    async (count, value, detail) => {
+      routines = [routine("One"), routine("Two"), routine("Three")];
+      for (const stopped of routines.slice(0, count)) {
+        stopped.stopped_by = "nobody_responsible";
+        stopped.responsible_user_id = null;
+      }
+      // Beside it, one that is switched off isn't worth a word.
+      routines.push(routine("Four", { enabled: false }));
+      renderPage("");
+      const tile = await screen.findByRole("button", {
+        name: new RegExp(`^Routines\\s*${value}`),
+      });
+      expect(tile.textContent).toBe(`Routines${value}${detail}`);
+    },
+  );
+
+  it("says of one that ran its single time that it is done, and doesn't count it as on", async () => {
+    const at = new Date("2026-12-01T09:00:00Z");
+    routines = [
+      routine("Launch", {
+        crons: [],
+        timezone: null,
+        run_at: at,
+        ran_at: at,
+        enabled: false,
+        responsible_user_id: null,
+      }),
+      routine("Posts check"),
+    ];
+    renderPage("");
+    const tile = await screen.findByRole("button", {
+      name: /^Routines\s*1 on/,
+    });
+    expect(tile.textContent).toBe("Routines1 on1 is done");
+    await userEvent.click(tile);
+    const row = await screen.findByRole("button", { name: /^Launch/ });
+    expect(row.textContent).toMatch(/^LaunchRan once, on .*Done$/);
+  });
+
+  it("says on the Overview that nothing runs while the expert is paused", async () => {
+    serveExpert(MANAGER, { paused_at: new Date("2026-12-28T00:00:00Z") });
+    routines = [routine("One")];
+    renderPage("");
+    const tile = await screen.findByRole("button", {
+      name: /^Routines\s*1 on/,
+    });
+    expect(tile.textContent).toBe(
+      "Routines1 onNothing runs while Maria is paused",
+    );
+  });
+
+  it("says on the Overview when the routines can't be read", async () => {
+    server.use(
+      http.get(ROUTINES_URL, () =>
+        HttpResponse.json({ detail: "Down" }, { status: 500 }),
+      ),
+    );
+    renderPage("");
+    expect(await screen.findByText("Unavailable")).toBeDefined();
+  });
+
+  it("asks nothing about routines for somebody outside the team", async () => {
+    const asked = vi.fn();
+    server.use(
+      http.get(ROUTINES_URL, () => {
+        asked();
+        return HttpResponse.json({ detail: "Join" }, { status: 403 });
+      }),
+    );
+    serveExpert({ ...MEMBER, access: "view" });
+    renderPage("");
+    expect(
+      await screen.findByText("Join Design to see what Maria does."),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^Routines/ })).toBeNull();
+    expect(asked).not.toHaveBeenCalled();
   });
 });

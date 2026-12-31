@@ -1,9 +1,11 @@
 import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { IntegrationIcons } from "@/app/(platform)/experts/components/ExpertTeamCard/components/IntegrationIcons";
+import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import {
@@ -24,15 +26,25 @@ interface Props {
   shown: ShownRoutine | null;
   expert: TeamExpert;
   timeZone: string;
+  /** Only once the connections couldn't be read. */
+  onRetryConnections?: () => void;
   onClose: () => void;
 }
 
 /** A routine, opened: from the side on a computer, from the bottom on a phone. */
-export function RoutineSheet({ shown, expert, timeZone, onClose }: Props) {
+export function RoutineSheet({
+  shown,
+  expert,
+  timeZone,
+  onRetryConnections,
+  onClose,
+}: Props) {
+  // The row that opened it, which has the keyboard again afterwards.
+  const opener = useRef<HTMLElement | null>(null);
   const isLarge = isLargeScreen(useBreakpoint());
   // What was open stays drawn while it slides away.
   const [last, setLast] = useState(shown);
-  if (shown && shown !== last && shown.routine.id !== last?.routine.id) {
+  if (shown && shown.routine.id !== last?.routine.id) {
     setLast(shown);
   }
   const drawn = shown ?? last;
@@ -40,7 +52,12 @@ export function RoutineSheet({ shown, expert, timeZone, onClose }: Props) {
 
   const title = drawn.routine.title;
   const content = (
-    <RoutineDetails shown={drawn} expert={expert} timeZone={timeZone} />
+    <RoutineDetails
+      shown={drawn}
+      expert={expert}
+      timeZone={timeZone}
+      onRetryConnections={onRetryConnections}
+    />
   );
   const isOpen = shown !== null;
   const setIsOpen = (next: boolean) => {
@@ -58,6 +75,15 @@ export function RoutineSheet({ shown, expert, timeZone, onClose }: Props) {
     <Sheet open={isOpen} onOpenChange={setIsOpen}>
       <SheetContent
         aria-describedby={undefined}
+        onOpenAutoFocus={() => {
+          const { activeElement } = document;
+          opener.current =
+            activeElement instanceof HTMLElement ? activeElement : null;
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          opener.current?.focus();
+        }}
         className="w-full overflow-y-auto sm:max-w-[30rem]"
       >
         <SheetTitle asChild>
@@ -75,9 +101,15 @@ interface DetailsProps {
   shown: ShownRoutine;
   expert: TeamExpert;
   timeZone: string;
+  onRetryConnections?: () => void;
 }
 
-function RoutineDetails({ shown, expert, timeZone }: DetailsProps) {
+function RoutineDetails({
+  shown,
+  expert,
+  timeZone,
+  onRetryConnections,
+}: DetailsProps) {
   const expertName = expert.name;
   const { routine, words, uses } = shown;
   return (
@@ -109,7 +141,22 @@ function RoutineDetails({ shown, expert, timeZone }: DetailsProps) {
         </Text>
       </Part>
       <Part title="What it may use">
-        {uses.length === 0 ? (
+        {uses === null && onRetryConnections ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3">
+            <Text variant="body" tone="secondary">
+              Couldn&apos;t load {expertName}&apos;s connections.
+            </Text>
+            <Button
+              variant="secondary"
+              size="small"
+              onClick={onRetryConnections}
+            >
+              Try again
+            </Button>
+          </div>
+        ) : uses === null ? (
+          <Skeleton className="h-6 w-40 rounded-md" />
+        ) : uses.length === 0 ? (
           <Text variant="body" tone="secondary">
             No connection
           </Text>

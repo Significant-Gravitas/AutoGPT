@@ -9,8 +9,7 @@ interface Props {
   color?: string;
 }
 
-/** The weekly budget, on the cover. The server doesn't say yet how much of it
- *  is used, so there is no bar. */
+/** The weekly budget, on the cover. */
 export function TeamBudgetCard({ name, weekly, color }: Props) {
   return (
     <section

@@ -55,6 +55,7 @@ export function HeaderActions({
               size="small"
               leadingIcon={PauseIcon}
               loading={actions.isChanging}
+              disabled={actions.isFiring}
               onClick={actions.pause}
             >
               Pause
@@ -66,7 +67,7 @@ export function HeaderActions({
               size="small"
               leadingIcon={PlayIcon}
               loading={actions.isChanging}
-              disabled={isReadOnly}
+              disabled={isReadOnly || actions.isFiring}
               onClick={actions.resume}
             >
               Resume
@@ -77,6 +78,7 @@ export function HeaderActions({
               variant="secondary"
               size="small"
               tone="danger"
+              disabled={actions.isChanging}
               onClick={actions.openFire}
             >
               Fire {expert.name}

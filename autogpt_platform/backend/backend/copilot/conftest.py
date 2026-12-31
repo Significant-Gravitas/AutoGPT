@@ -69,6 +69,16 @@ def _no_shadow_judges(mocker):
 
 
 @pytest.fixture(autouse=True)
+def _no_plain_words(mocker):
+    """No approval card has what its command does put in plain words unless a test
+    says so: that asks a real model. Tests of it patch ``_in_plain_words`` back
+    themselves."""
+    mocker.patch(
+        "backend.copilot.gate._in_plain_words", new=mocker.AsyncMock(return_value=None)
+    )
+
+
+@pytest.fixture(autouse=True)
 def _no_cli_prelaunch(mocker):
     """No turn spawns a real CLI ahead of its query unless a test says so: a
     mocked ``ClaudeSDKClient`` would take the process and never stop it.

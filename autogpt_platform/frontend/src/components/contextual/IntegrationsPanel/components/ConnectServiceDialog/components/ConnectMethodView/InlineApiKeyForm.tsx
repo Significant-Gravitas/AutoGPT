@@ -60,7 +60,7 @@ export function InlineApiKeyForm({ form, providerName, onSubmit }: Props) {
                 label="API key"
                 labelVariant="small"
                 size="small"
-                placeholder="sk-..."
+                placeholder="Paste your API key"
                 wrapperClassName="!mb-0"
               />
             </FormControl>

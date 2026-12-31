@@ -116,7 +116,7 @@ it("lists what Otto can use and adds a connection", async () => {
 
   await fireEvent.press(screen.getByRole("tab", { name: "Connections" }));
   expect(await screen.findByText("Otto can use")).toBeTruthy();
-  expect(screen.getByText("GitHub")).toBeTruthy();
+  expect(await screen.findByText("GitHub")).toBeTruthy();
   expect(screen.getByText("Work account")).toBeTruthy();
   expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
 

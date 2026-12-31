@@ -9,6 +9,8 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 
+import { getLibraryAgentHref } from "@/services/org-team/builder";
+
 import { TabHeading } from "./TabHeading";
 
 interface Props {
@@ -38,7 +40,7 @@ export function WorkflowsTab({ expert }: Props) {
         <ul className="divide-y divide-separator overflow-hidden rounded-2xl bg-surface smooth-shadow-ring-sm">
           {workflows.map((workflow) => (
             <li key={workflow.id}>
-              <WorkflowRow workflow={workflow} />
+              <WorkflowRow expert={expert} workflow={workflow} />
             </li>
           ))}
         </ul>
@@ -47,7 +49,12 @@ export function WorkflowsTab({ expert }: Props) {
   );
 }
 
-function WorkflowRow({ workflow }: { workflow: ExpertWorkflowRef }) {
+interface RowProps {
+  expert: TeamExpert;
+  workflow: ExpertWorkflowRef;
+}
+
+function WorkflowRow({ expert, workflow }: RowProps) {
   const row = (
     <>
       <Icon
@@ -75,7 +82,12 @@ function WorkflowRow({ workflow }: { workflow: ExpertWorkflowRef }) {
   }
   return (
     <Link
-      href={`/library/agents/${workflow.library_agent_id}`}
+      // It is the team's, whichever team the person works in.
+      href={getLibraryAgentHref(
+        workflow.library_agent_id,
+        expert.organization_id,
+        expert.team_id,
+      )}
       className="flex min-h-12 items-center gap-3 px-4 py-2.5 transition-colors outline-none hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset"
     >
       {row}

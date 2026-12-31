@@ -8,7 +8,7 @@ import {
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
-import { notFound, useRouter } from "next/navigation";
+import { notFound, usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
@@ -30,12 +30,14 @@ import {
 } from "@/components/molecules/TabsLine/TabsLine";
 import { cn } from "@/lib/utils";
 
+import { TeamElsewhere } from "../../../../components/TeamElsewhere/TeamElsewhere";
+import { getWayBack } from "../../helpers";
 import {
   TEAM_EXPERT_TABS,
   type TeamExpertTab,
   useTeamExpertTab,
 } from "../../useTeamExpertTab";
-import { BackLink, useWayBack } from "../BackLink";
+import { BackLink } from "../BackLink";
 import { LimitsTab } from "../LimitsTab";
 import { NotInTeamBox } from "../NotInTeamBox";
 import { OverviewTab } from "../OverviewTab/OverviewTab";
@@ -45,7 +47,7 @@ import { TeamExpertHeader } from "../TeamExpertHeader";
 import { WorkflowsTab } from "../WorkflowsTab";
 import { useTeamExpertView } from "./useTeamExpertView";
 
-const MAIN_CLASS =
+const PAGE_CLASS =
   "container min-h-screen max-w-[1180px] space-y-5 px-4 pb-16 pt-6 sm:px-8 md:px-12";
 
 const TABS: Record<TeamExpertTab, { label: string; icon: IconSvgElement }> = {
@@ -61,12 +63,37 @@ interface Props {
   orgName: string;
   teamID: string;
   expertID: string;
+  /** Its own address, after its team's. */
+  within: string;
 }
 
 /** A team's expert: what stands on every tab, and the open tab. */
-export function TeamExpertView({ orgID, orgName, teamID, expertID }: Props) {
-  const { expert, permissions, team, isHidden, isError, refetch } =
-    useTeamExpertView({ orgID, teamID, expertID });
+export function TeamExpertView({
+  orgID,
+  orgName,
+  teamID,
+  expertID,
+  within,
+}: Props) {
+  const {
+    expert,
+    permissions,
+    team,
+    isTeamHidden,
+    isHidden,
+    isError,
+    refetch,
+  } = useTeamExpertView({ orgID, teamID, expertID });
+  // The team may be in another organization of the person's.
+  if (isTeamHidden) {
+    return (
+      <TeamElsewhere
+        teamID={teamID}
+        within={within}
+        otherwise={<ExpertNotFound />}
+      />
+    );
+  }
   if (isHidden) notFound();
   if (expert && permissions && team) {
     return (
@@ -80,26 +107,30 @@ export function TeamExpertView({ orgID, orgName, teamID, expertID }: Props) {
   }
   if (isError) {
     return (
-      <main className={MAIN_CLASS}>
+      <div className={PAGE_CLASS}>
         <BackLink team={team} isInTeam />
         <ErrorCard
           context="this expert"
           hint="We could not load this expert."
           onRetry={refetch}
         />
-      </main>
+      </div>
     );
   }
   return <TeamExpertSkeleton />;
 }
 
+function ExpertNotFound(): never {
+  notFound();
+}
+
 export function TeamExpertSkeleton() {
   return (
-    <main className={MAIN_CLASS}>
+    <div className={PAGE_CLASS}>
       <Skeleton className="h-20 w-full rounded-xl" />
       <Skeleton className="h-10 w-full rounded-xl" />
       <Skeleton className="h-48 w-full rounded-xl" />
-    </main>
+    </div>
   );
 }
 
@@ -112,30 +143,45 @@ interface ShownProps {
 
 function Shown({ orgName, expert, permissions, team }: ShownProps) {
   const router = useRouter();
+  const pathname = usePathname();
   const { tab, openTab } = useTeamExpertTab();
   const isInTeam = permissions.access !== "view";
-  const back = useWayBack(team, isInTeam);
+  const back = getWayBack(team, isInTeam);
   const [isSoulOpen, setIsSoulOpen] = useState(false);
+  const [soulKey, setSoulKey] = useState(0);
+
+  // Whoever has gone elsewhere meanwhile stays there.
+  function leave() {
+    if (window.location.pathname === pathname) router.push(back.href);
+  }
+
+  // Each opening is a panel of its own, also while the last one slides away.
+  function openSoul() {
+    if (isSoulOpen) return;
+    setSoulKey((key) => key + 1);
+    setIsSoulOpen(true);
+  }
+
   const overview = (
     <OverviewTab
       expert={expert}
       team={team}
       canManage={permissions.can_manage}
-      onReadSoul={() => setIsSoulOpen(true)}
+      onReadSoul={openSoul}
       onOpenTab={isInTeam ? openTab : undefined}
     />
   );
 
   return (
     <div className="flex w-full">
-      <main className={cn(MAIN_CLASS, "min-w-0 flex-1")}>
+      <div className={cn(PAGE_CLASS, "min-w-0 flex-1")}>
         <BackLink team={team} isInTeam={isInTeam} />
         <TeamExpertHeader
           expert={expert}
           team={team}
           permissions={permissions}
-          onEditSoul={() => setIsSoulOpen(!isSoulOpen)}
-          onFired={() => router.push(back.href)}
+          onEditSoul={openSoul}
+          onFired={leave}
         />
         {isInTeam ? (
           <TabsLine variant="compact" value={tab} onValueChange={openTab}>
@@ -187,8 +233,9 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
             />
           </>
         )}
-      </main>
+      </div>
       <TeamSoulDrawer
+        key={soulKey}
         expert={isSoulOpen ? expert : null}
         canEdit={permissions.can_manage}
         onClose={() => setIsSoulOpen(false)}

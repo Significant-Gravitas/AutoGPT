@@ -388,7 +388,8 @@ class TestCreateCredentialNoSecretInResponse:
 
         assert resp.status_code == 201
         data = resp.json()
-        assert data["id"] == "new-cred"
+        assert data["id"] == mock_mgr.create.await_args.args[1].id
+        assert data["id"] != "new-cred"
         assert "api_key" not in data
         assert "sk-newsecret" not in str(data)
 
@@ -1873,6 +1874,8 @@ class TestDeviceAuthEndpoints:
         )
         # And never the "newest for this provider" shortcut.
         mock_mgr.store.get_creds_by_provider.assert_not_called()
+        # One they had: it was found by the id of the one to renew.
+        assert response.json()["credentials"]["made_new"] is False
 
 
 class TestAyrshareSSOURL:

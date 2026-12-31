@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { parseAsString, useQueryState } from "nuqs";
 import { useEffect, useState } from "react";
 
@@ -7,6 +8,7 @@ import {
 } from "@/app/api/__generated__/endpoints/invitations/invitations";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { dropAnsweredInvitation } from "@/services/org-team/drop-answered-invitation";
 import { invitationRefusal } from "@/services/org-team/invitation-refusal";
 import {
   rereadOrganizations,
@@ -16,9 +18,15 @@ import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations
 
 import { ANY_INVITATION, INVITATION_PARAM } from "./helpers";
 
-export function useInvitationSheet() {
+interface Args {
+  /** Leaves the page the sheet is on, which then keeps its address. */
+  onDone?: () => void;
+}
+
+export function useInvitationSheet({ onDone }: Args) {
   const [param, setParam] = useQueryState(INVITATION_PARAM, parseAsString);
-  const { invitations, isLoading, refetch } = useWaitingInvitations();
+  const queryClient = useQueryClient();
+  const { invitations, isLoading } = useWaitingInvitations();
   const accept = usePostV2AcceptInvitationById();
   const decline = usePostV2DeclineInvitationById();
   const { enterJoinedOrganization } = useEnterJoinedOrganization();
@@ -32,8 +40,10 @@ export function useInvitationSheet() {
     joined ??
     invitations.find(({ id }) => id === param) ??
     (isAnyWanted && invitations.length === 1 ? invitations[0] : null);
+  const [isLeaving, setIsLeaving] = useState(false);
   const isOpen =
     param !== null &&
+    (!isLeaving || joined !== null) &&
     (picked !== null || (isAnyWanted && invitations.length > 1));
   const isBusy = accept.isPending || decline.isPending || isEntering;
 
@@ -45,7 +55,7 @@ export function useInvitationSheet() {
   }
 
   // An address nothing answers to must not open a later invitation by itself.
-  const isStale = param !== null && !isLoading && !isOpen;
+  const isStale = param !== null && !isLoading && !isOpen && !isLeaving;
   useEffect(() => {
     if (isStale) void setParam(null);
   }, [isStale, setParam]);
@@ -64,8 +74,17 @@ export function useInvitationSheet() {
     setRefusal(null);
   }
 
+  // Changing the address now would cancel the way to the next page.
+  function finish() {
+    if (!onDone) return close();
+    setIsLeaving(true);
+    onDone();
+  }
+
   function handleClose() {
-    if (!isBusy) close();
+    if (isBusy) return;
+    if (joined) finish();
+    else close();
   }
 
   async function handleJoin() {
@@ -74,13 +93,13 @@ export function useInvitationSheet() {
     try {
       await accept.mutateAsync({ invitationId: picked.id });
     } catch (error) {
-      setRefusal(invitationRefusal(error));
+      setRefusal(invitationRefusal(error, picked));
       return;
     }
     setJoined(picked);
     // Named, so that the next one waiting doesn't open in its place.
     void setParam(picked.id);
-    void refetch();
+    dropAnsweredInvitation(queryClient, picked.id);
     void rereadOrganizations();
   }
 
@@ -90,15 +109,16 @@ export function useInvitationSheet() {
       await decline.mutateAsync({ invitationId: picked.id });
     } catch (error) {
       setIsDeclining(false);
-      setRefusal(invitationRefusal(error));
+      setRefusal(invitationRefusal(error, picked));
       return;
     }
     toast({
       title: `Invitation to ${picked.org_name} declined`,
       variant: "success",
     });
-    close();
-    void refetch();
+    if (invitations.length === 1) finish();
+    else close();
+    dropAnsweredInvitation(queryClient, picked.id);
   }
 
   async function handleEnter(path?: string) {

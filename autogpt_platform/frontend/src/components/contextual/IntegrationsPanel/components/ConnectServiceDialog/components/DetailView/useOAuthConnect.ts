@@ -26,6 +26,7 @@ import {
 } from "@/services/org-team/headers";
 
 import { getOAuthErrorMessage } from "./helpers";
+import { useConnectingFor } from "../../owner/ConnectOwner";
 
 interface Args {
   provider: string;
@@ -71,6 +72,8 @@ export function useOAuthConnect({
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
+  // Whoever gives it on says what became of it.
+  const { isForOthers, hold } = useConnectingFor();
   const isPendingRef = useRef(false);
   const abortRef = useRef<(() => void) | null>(null);
   const isUnmountedRef = useRef(false);
@@ -121,6 +124,7 @@ export function useOAuthConnect({
       return;
     }
     const flowRequest = snapshotRequest(request);
+    const release = hold();
     isPendingRef.current = true;
     setIsPending(true);
     // Open the sign-in window synchronously, before the first await — iOS
@@ -198,7 +202,8 @@ export function useOAuthConnect({
         flowRequest,
       );
 
-      toast({ title: "Connected via OAuth", variant: "success" });
+      if (!isForOthers)
+        toast({ title: "Connected via OAuth", variant: "success" });
       await invalidateConnectionQueries(queryClient);
       // The provider's in-memory list only reloads off a React Query cache
       // event, which invalidation never emits unless something already
@@ -240,6 +245,7 @@ export function useOAuthConnect({
     } finally {
       isPendingRef.current = false;
       setIsPending(false);
+      release();
     }
   }
 

@@ -5,7 +5,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { TextGenerateEffect } from "./TextGenerateEffect/TextGenerateEffect";
 import { getExpertIntroSuffix, getGreetingTemplate } from "../helpers";
 import { EditNameDialog } from "./EditNameDialog/EditNameDialog";
-import { SlottedText } from "./SlottedText";
+import { SlottedText } from "@/components/atoms/SlottedText/SlottedText";
 
 const ENDING = " and it will find what to automate.";
 

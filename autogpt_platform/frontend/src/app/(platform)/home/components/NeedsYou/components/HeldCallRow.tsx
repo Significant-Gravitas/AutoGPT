@@ -12,7 +12,7 @@ import {
   approveLabel,
   isHeldRead,
   modeLabel,
-  reasonLine,
+  rowLine,
 } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
 import { headlineButtonId, isInformed, shortAge } from "../helpers";
 import { HeldAvatar } from "./HeldAvatar";
@@ -39,7 +39,7 @@ export function HeldCallRow({
 }: Props) {
   const [confirmReject, setConfirmReject] = useState(false);
   const read = isHeldRead(approval);
-  const reason = reasonLine(approval);
+  const reason = rowLine(approval);
   const mode = approval.reasonKind === "mode" ? modeLabel(approval.mode) : null;
   const busy = status !== "idle";
   const acceptLabel = read ? "Release" : approveLabel(approval);

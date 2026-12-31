@@ -1,7 +1,9 @@
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { CREDITS_PER_USD } from "@/lib/credits";
+import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
 
 import { formatDay } from "./dates";
 
@@ -59,8 +61,10 @@ export function describeLimits(budgets: NonNullable<TeamExpert["budgets"]>) {
     {
       name: "Approval needed",
       value:
-        say(budgets.approval_threshold, (money) => `Past ${money} in a week`) ??
-        "Never",
+        say(
+          budgets.approval_threshold,
+          (money) => `Past ${money} in a ${budgets.approval_window ?? "week"}`,
+        ) ?? "Never",
     },
   ];
 }
@@ -101,4 +105,12 @@ export function describeOutside({
     title: `You're not in ${team}, so you can pause or fire its experts and nothing more.`,
     detail: managers ? `${state} ${managers} can resume ${name}.` : state,
   };
+}
+
+/** Experts, or the team for somebody from outside it: they don't see its experts
+ *  there. */
+export function getWayBack(team: TeamResponse | null, isInTeam: boolean) {
+  return team !== null && !isInTeam
+    ? { team, href: getTeamExpertsHref(team.id) }
+    : { team: null, href: "/experts" };
 }

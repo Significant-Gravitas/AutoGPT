@@ -13,7 +13,9 @@ import {
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import type { Expert } from "@/app/api/__generated__/models/expert";
+import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
+import { useHireTargetStore } from "@/services/experts/hire-target";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
@@ -26,7 +28,15 @@ import {
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import ExpertsPage from "../page";
 
 // The Experts page inside a company: whose the experts are, and rows on a
@@ -104,6 +114,7 @@ function setScreenWidth(width: number) {
 const COMPUTER = window.innerWidth;
 
 beforeEach(() => {
+  window.localStorage.clear();
   openCompany();
   serveTeams("General");
   serveRole(false);
@@ -261,11 +272,17 @@ describe("The Experts page in a company", () => {
     ).toBeNull();
   });
 
-  it("keeps saying that a team's experts didn't load while you search", async () => {
+  it("says nothing about a team's experts under a search before they have loaded", async () => {
     let isDown = true;
+    let asked = 0;
+    let answer = () => {};
     server.use(
-      http.get("*/api/orgs/org-acme/workspaces/General/experts", () =>
-        isDown
+      http.get("*/api/orgs/org-acme/workspaces/General/experts", async () => {
+        asked += 1;
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return isDown
           ? HttpResponse.json({ detail: "Down" }, { status: 500 })
           : HttpResponse.json({
               experts: [],
@@ -275,12 +292,96 @@ describe("The Experts page in a company", () => {
                 can_stop: true,
                 can_chat: false,
               },
-            }),
+            });
+      }),
+    );
+    onTestFinished(() => answer());
+    const ofYourOwn = "None of your own experts match that search or filter.";
+    const nobodyThere = "General has no experts yet.";
+    render(<ExpertsPage />);
+    await screen.findByRole("button", { name: "Alex actions" });
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Search experts" }),
+      "nobody",
+    );
+
+    // On their way.
+    expect(await screen.findByText(ofYourOwn)).toBeDefined();
+    expect(screen.queryByText(nobodyThere)).toBeNull();
+
+    // Not loaded, which a search doesn't hide.
+    await waitFor(() => expect(asked).toBe(1));
+    answer();
+    await screen.findByText("Couldn't load General's experts.");
+    expect(screen.getByText(ofYourOwn)).toBeDefined();
+
+    // Nor does a filter that only looks at your own.
+    async function filterBy(name: string) {
+      await userEvent.click(
+        screen.getByRole("button", { name: /^Filter experts/ }),
+      );
+      await userEvent.click(await screen.findByRole("menuitemradio", { name }));
+    }
+    await filterBy("Scheduled");
+    await screen.findByText("“Scheduled” looks at your own experts only.");
+    expect(screen.getByText("Couldn't load General's experts.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
+    await filterBy("All experts");
+
+    // On their way again.
+    isDown = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(screen.queryByText("Couldn't load General's experts.")).toBeNull(),
+    );
+    expect(screen.getByText(ofYourOwn)).toBeDefined();
+
+    // There is nobody.
+    await waitFor(() => expect(asked).toBe(2));
+    answer();
+    expect(await screen.findByText(nobodyThere)).toBeDefined();
+    expect(screen.getByText(ofYourOwn)).toBeDefined();
+    // One line, without the box that leads to hiring.
+    expect(screen.queryByText(/^Hire one|not possible yet/)).toBeNull();
+  });
+
+  it("takes the team shown along to the Marketplace before it has answered", async () => {
+    serveTeams("General", "Sales", "Design");
+    setLastUsedTeam("org-acme", "Sales");
+    let answer = () => {};
+    server.use(
+      http.get("*/api/orgs/org-acme/workspaces/Design/experts", async () => {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return HttpResponse.json({ experts: [], permissions: {} });
+      }),
+      http.get("*/api/orgs/org-acme/workspaces/Sales/experts", () =>
+        HttpResponse.json({ experts: [], permissions: { can_manage: true } }),
       ),
     );
+    onTestFinished(() => {
+      answer();
+      useHireTargetStore.getState().forget();
+    });
     render(<ExpertsPage />);
-    await screen.findByText("Couldn't load General's experts.");
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Sales. Show another team's experts",
+      }),
+    );
+    await userEvent.click(await screen.findByRole("radio", { name: /Design/ }));
+    await userEvent.click(screen.getByRole("link", { name: "Hire expert" }));
+    expect(useHireTargetStore.getState().chosen).toEqual({
+      orgID: "org-acme",
+      ids: ["Design"],
+    });
+  });
 
+  it("speaks of all experts once it is known that no team is shown", async () => {
+    render(<ExpertsPage />);
+    await screen.findByRole("button", { name: "Alex actions" });
+    act(() => useOrgTeamStore.setState({ isLoaded: false }));
     await userEvent.type(
       screen.getByRole("textbox", { name: "Search experts" }),
       "nobody",
@@ -290,14 +391,10 @@ describe("The Experts page in a company", () => {
         "None of your own experts match that search or filter.",
       ),
     ).toBeDefined();
-    expect(screen.getByText("Couldn't load General's experts.")).toBeDefined();
-
-    isDown = false;
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    act(() => useOrgTeamStore.setState({ isLoaded: true }));
     expect(
       await screen.findByText("No experts match that search or filter."),
     ).toBeDefined();
-    expect(screen.queryByText("Couldn't load General's experts.")).toBeNull();
   });
 
   it("starts nothing once the plan has ended, and still lets you fire", async () => {

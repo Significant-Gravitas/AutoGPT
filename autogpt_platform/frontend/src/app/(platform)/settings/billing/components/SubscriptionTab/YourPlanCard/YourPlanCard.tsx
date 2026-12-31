@@ -9,17 +9,14 @@ import { AutopilotUsageCard } from "../AutopilotUsageCard/AutopilotUsageCard";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 
-import {
-  formatCents,
-  formatShortDate,
-  getSectionMotionProps,
-} from "../../../helpers";
+import { formatShortDate, getSectionMotionProps } from "../../../helpers";
 import { CycleToggle } from "./CycleToggle";
 import { SwitchCycleDialog } from "./SwitchCycleDialog";
 import { SwitchTierDialog } from "./SwitchTierDialog";
 import { ENTERPRISE_CONTACT_URL, useYourPlanCard } from "./useYourPlanCard";
 import { LinkSquare01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { formatCents } from "@/lib/money";
 
 interface Props {
   index?: number;

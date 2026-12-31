@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
@@ -216,7 +217,9 @@ def _accepting_a_billing_invitation(mocker, inviter) -> tuple[MagicMock, AsyncMo
     client = MagicMock()
     client.orginvitation.find_unique = AsyncMock(return_value=invitation)
     client.orginvitation.update = AsyncMock()
-    client.user.find_unique = AsyncMock(return_value=MagicMock(email="new@example.com"))
+    client.user.find_unique = AsyncMock(
+        return_value=SimpleNamespace(email="new@example.com", name=None)
+    )
     client.orgmember.find_first = AsyncMock(return_value=inviter)
     mocker.patch.object(invitation_routes, "prisma", client)
     client.organization.find_first = AsyncMock(

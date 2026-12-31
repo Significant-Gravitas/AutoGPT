@@ -21,6 +21,8 @@ import {
   FormMessage,
 } from "@/components/molecules/Form/Form";
 
+import { useConnectLabel } from "../../owner/ConnectOwner";
+import { ConnectOwnerField } from "../../owner/ConnectOwnerField";
 import { useInlineConnectForm } from "./useInlineConnectForm";
 
 const userPasswordConnectSchema = z
@@ -58,6 +60,7 @@ export function InlineUserPasswordForm({
     failureTitle: "Couldn't save credentials",
     onSuccess,
   });
+  const label = useConnectLabel("Connect", "Connect");
 
   const schemes = getServerScopeSchemes(provider);
 
@@ -205,6 +208,8 @@ export function InlineUserPasswordForm({
         )}
       />
 
+      <ConnectOwnerField isSignIn={false} />
+
       <Button
         type="submit"
         variant="primary"
@@ -213,7 +218,7 @@ export function InlineUserPasswordForm({
         disabled={!form.formState.isValid}
         loading={isPending}
       >
-        {isPending ? "Connecting…" : "Connect"}
+        {isPending ? "Connecting…" : label}
       </Button>
     </Form>
   );

@@ -8,29 +8,22 @@ import type { QueryClient } from "@tanstack/react-query";
 
 type Expert = Pick<TeamExpert, "id" | "organization_id" | "team_id">;
 
-/** What lists a team's experts: its own list, and Home. */
-export function invalidateTeamExpertLists(
+/** One of a team's experts changed: the team's list, Home and its own page read
+ *  it. With "none" its own page is only asked the next time it is opened: once
+ *  the expert is fired, the answer would be that it is gone. */
+export function invalidateTeamExpert(
   queryClient: QueryClient,
-  { organization_id, team_id }: Expert,
+  { id, organization_id, team_id }: Expert,
+  refetchType: "active" | "none" = "active",
 ) {
   return Promise.all([
     queryClient.invalidateQueries({
       queryKey: getListTeamExpertsQueryKey(organization_id, team_id),
     }),
     queryClient.invalidateQueries({ queryKey: getGetHomeDashboardQueryKey() }),
-  ]);
-}
-
-/** One of them changed: its own page reads it too. */
-export function invalidateTeamExpert(queryClient: QueryClient, expert: Expert) {
-  return Promise.all([
-    invalidateTeamExpertLists(queryClient, expert),
     queryClient.invalidateQueries({
-      queryKey: getGetTeamExpertQueryKey(
-        expert.organization_id,
-        expert.team_id,
-        expert.id,
-      ),
+      queryKey: getGetTeamExpertQueryKey(organization_id, team_id, id),
+      refetchType,
     }),
   ]);
 }

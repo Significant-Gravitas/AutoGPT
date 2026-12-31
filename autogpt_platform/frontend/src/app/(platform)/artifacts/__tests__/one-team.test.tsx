@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { getGetWorkspaceStorageUsageMockHandler } from "@/app/api/__generated__/endpoints/workspace/workspace.msw";
+import { useTeamFileCount } from "@/app/(platform)/teams/useTeamFileCount";
 import { server } from "@/mocks/mock-server";
 import { environment } from "@/services/environment";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -28,6 +29,7 @@ vi.mock("next/navigation", async () =>
   (await import("./navigation-mock")).navigationMock(),
 );
 
+import { StorageUsage } from "../components/StorageUsage/StorageUsage";
 import ArtifactsPage from "../page";
 
 const UPLOAD_URL = `${environment.getAGPTServerBaseUrl()}/api/workspace/files/upload`;
@@ -57,11 +59,14 @@ beforeEach(() => {
   }
   server.use(
     getListExpertIdentitiesMockHandler([]),
-    getGetWorkspaceStorageUsageMockHandler({
-      used_bytes: 0,
-      limit_bytes: 1_000_000_000,
-      used_percent: 0,
-      file_count: 0,
+    getGetWorkspaceStorageUsageMockHandler(({ request }) => {
+      note("storage", request);
+      return {
+        used_bytes: 0,
+        limit_bytes: 1_000_000_000,
+        used_percent: 0,
+        file_count: 0,
+      };
     }),
     http.get("/api/proxy/api/workspace/files", ({ request }) => {
       note("files", request);
@@ -102,6 +107,84 @@ test("lists, and adds to, the team the address names", async () => {
   expect(asked.filter((each) => each.endsWith("home"))).toEqual([]);
 });
 
+function CountOnTheTeamPage() {
+  const { count, isLoading } = useTeamFileCount({
+    orgID: "org-acme",
+    teamID: "team-design",
+  });
+  return <p>{isLoading ? "Counting" : `${count} counted`}</p>;
+}
+
+test("a file added here is counted on the team's page", async () => {
+  let files = [{ id: "f1", name: "a.txt", path: "/a.txt" }];
+  server.use(
+    http.get("/api/proxy/api/workspace/files", () =>
+      HttpResponse.json({ files, offset: 0, has_more: false }),
+    ),
+  );
+  resetNavigation("teamId=team-design");
+  render(
+    <>
+      <ArtifactsPage />
+      <CountOnTheTeamPage />
+    </>,
+  );
+  expect(await screen.findByText("1 counted")).toBeDefined();
+
+  files = [...files, { id: "new-1", name: "note.txt", path: "/note.txt" }];
+  fireEvent.change(screen.getByTestId("artifacts-upload-input"), {
+    target: { files: [new File(["abc"], "note.txt", { type: "text/plain" })] },
+  });
+
+  expect(await screen.findByText("2 counted")).toBeDefined();
+});
+
+test.each([
+  ["the team the address names", "team-design"],
+  ["every team", "all"],
+])("a search in %s names a file's folder", async (_where, teamId) => {
+  useOrgTeamStore.setState({ activeTeamID: "team-ops" });
+  const inFolder = {
+    id: "f1",
+    name: "a.txt",
+    path: "/a.txt",
+    folder_id: "folder-1",
+    organization_id: "org-acme",
+    team_id: "team-design",
+  };
+  server.use(
+    http.get("/api/proxy/api/workspace/files", ({ request }) =>
+      HttpResponse.json({
+        files:
+          new URL(request.url).searchParams.get("q") === "a.txt"
+            ? [inFolder]
+            : [],
+        offset: 0,
+        has_more: false,
+      }),
+    ),
+    http.get("/api/proxy/api/workspace/folders", ({ request }) =>
+      HttpResponse.json({
+        folders:
+          request.headers.get("X-Team-Id") === "team-design"
+            ? [{ id: "folder-1", name: "Logos", file_count: 1 }]
+            : [],
+      }),
+    ),
+  );
+  resetNavigation(`teamId=${teamId}`);
+  render(<ArtifactsPage />);
+  await screen.findByTestId("artifacts-new-menu");
+
+  fireEvent.change(await screen.findByPlaceholderText(/search/i), {
+    target: { value: "a.txt" },
+  });
+
+  expect(
+    (await screen.findByTestId("artifacts-source-folder")).textContent,
+  ).toBe("in Logos");
+});
+
 test("shows every file when asked, even with a team open in the app", async () => {
   useOrgTeamStore.setState({ activeTeamID: "team-ops" });
   resetNavigation("teamId=team-design");
@@ -114,6 +197,38 @@ test("shows every file when asked, even with a team open in the app", async () =
   await waitFor(() => expect(asked).toContain("files home"));
   expect(screen.queryByText("Your files in Design")).toBeNull();
   expect(asked).not.toContain("files team-ops");
+  expect(
+    screen.getByText(
+      "All your files, from every team. A file you add here is in no team.",
+    ),
+  ).toBeDefined();
+});
+
+test("counts the storage of the team the address names", async () => {
+  useOrgTeamStore.setState({ activeTeamID: "team-ops" });
+  resetNavigation("teamId=team-design");
+  render(<StorageUsage />);
+
+  await screen.findByTestId("storage-usage");
+  expect(asked).toEqual(["storage team-design"]);
+});
+
+test("adds nothing until it knows the team", async () => {
+  useOrgTeamStore.setState({ teams: [], isLoaded: false });
+  resetNavigation("teamId=team-design");
+  render(<ArtifactsPage />);
+
+  await userEvent.click(await screen.findByTestId("artifacts-new-menu"));
+  for (const item of await screen.findAllByRole("menuitem")) {
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+  }
+
+  useOrgTeamStore.setState({ teams: [DESIGN], isLoaded: true });
+  await waitFor(() =>
+    expect(
+      screen.getByTestId("artifacts-upload-file").getAttribute("aria-disabled"),
+    ).toBeNull(),
+  );
 });
 
 test("opened the ordinary way, it lists the team open in the app", async () => {

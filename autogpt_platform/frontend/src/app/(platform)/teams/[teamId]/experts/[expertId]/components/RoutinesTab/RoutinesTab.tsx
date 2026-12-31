@@ -27,6 +27,9 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
     canManage,
   });
   const { routines } = tab;
+  const emptyLine = canManage
+    ? `A routine is work ${name} does at set times. Everyone in ${nameInSentence(team.name)} can read what comes of it.`
+    : tab.managers;
 
   return (
     <section
@@ -56,11 +59,11 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
           <Text variant="body" weight="medium" tone="primary">
             No routines yet
           </Text>
-          <Text variant="small" tone="secondary">
-            {canManage
-              ? `A routine is work ${name} does at set times. Everyone in ${nameInSentence(team.name)} can read what comes of it.`
-              : tab.managers}
-          </Text>
+          {emptyLine ? (
+            <Text variant="small" tone="secondary">
+              {emptyLine}
+            </Text>
+          ) : null}
         </div>
       ) : null}
       {routines && routines.length > 0 ? (
@@ -88,6 +91,7 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
         shown={tab.open}
         expert={expert}
         timeZone={tab.timeZone}
+        onRetryConnections={tab.retryConnections}
         onClose={tab.closeRoutine}
       />
     </section>

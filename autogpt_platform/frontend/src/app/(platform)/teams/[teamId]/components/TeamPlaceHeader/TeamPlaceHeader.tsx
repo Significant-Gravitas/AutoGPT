@@ -14,10 +14,11 @@ import { describeTeamPlace } from "../../helpers";
 interface Props {
   team: TeamResponse;
   orgName: string;
-  canChange: boolean;
+  // Opens the settings, for people who can change the team.
+  onEdit: (() => void) | null;
 }
 
-export function TeamPlaceHeader({ team, orgName, canChange }: Props) {
+export function TeamPlaceHeader({ team, orgName, onEdit }: Props) {
   const about = describeTeamPlace(team, orgName);
 
   return (
@@ -47,39 +48,45 @@ export function TeamPlaceHeader({ team, orgName, canChange }: Props) {
               <Text variant="body" tone="secondary" className="break-words">
                 {about}
               </Text>
+            ) : onEdit ? (
+              <Button
+                variant="link"
+                size="inline"
+                tone="secondary"
+                className="self-start"
+                onClick={onEdit}
+              >
+                Say what it&apos;s for
+              </Button>
             ) : null}
           </div>
         </div>
-        {canChange ? <TeamSettingsButton /> : null}
+        {onEdit ? <TeamSettingsButton onClick={onEdit} /> : null}
       </div>
     </header>
   );
 }
 
-const SETTINGS_HREF = "/settings/organization?tab=teams";
-
 /** With its words on a computer, a round gear on a phone. */
-function TeamSettingsButton() {
+function TeamSettingsButton({ onClick }: { onClick: () => void }) {
   const breakpoint = useBreakpoint();
   const isPhone = breakpoint === "base" || breakpoint === "sm";
   return isPhone ? (
     <Button
-      as="NextLink"
-      href={SETTINGS_HREF}
       variant="icon"
       size="icon-sm"
       aria-label="Team settings"
       leadingIcon={Settings01Icon}
       className="shrink-0"
+      onClick={onClick}
     />
   ) : (
     <Button
-      as="NextLink"
-      href={SETTINGS_HREF}
       variant="secondary"
       size="small"
       leadingIcon={Settings01Icon}
       className="shrink-0"
+      onClick={onClick}
     >
       Team settings
     </Button>
