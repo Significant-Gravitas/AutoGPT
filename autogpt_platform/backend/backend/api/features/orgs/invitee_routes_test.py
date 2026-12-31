@@ -248,7 +248,11 @@ class TestByID:
         response = client.post("/invitations/by-id/inv-1/accept")
 
         assert response.status_code == 200
-        assert response.json() == {"orgId": "org-1", "message": "Invitation accepted"}
+        assert response.json() == {
+            "orgId": "org-1",
+            "message": "Invitation accepted",
+            "invited_by": None,
+        }
         invitation, user_id = self.join.await_args.args
         assert (invitation.id, user_id) == ("inv-1", test_user_id)
         self.org_gate.assert_awaited_once_with(test_user_id, recheck_refusal=True)

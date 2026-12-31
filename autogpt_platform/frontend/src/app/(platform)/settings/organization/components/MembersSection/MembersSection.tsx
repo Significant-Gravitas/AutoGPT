@@ -1,6 +1,7 @@
 "use client";
 
 import { UserAdd01Icon } from "@hugeicons/core-free-icons";
+import { useId } from "react";
 
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -15,11 +16,12 @@ import { InvitationGroups } from "./components/InvitationGroups";
 import { MemberRow } from "./components/MemberRow";
 import { MembersLine } from "./components/MembersLine";
 import { PlanAction } from "./components/PlanAction";
-import { RemoveMemberDialog } from "./components/RemoveMemberDialog";
-import { memberActions, membersHeading } from "./helpers";
+import { PersonPanel } from "./components/PersonPanel/PersonPanel";
+import { RemoveMemberDialog } from "./components/RemoveMemberDialog/RemoveMemberDialog";
+import { membersHeading } from "./helpers";
 import { canTakeInvitations, isPlanStopped } from "./plan";
-import { useMemberActions } from "./useMemberActions";
 import { useMembersSection } from "./useMembersSection";
+import { useOpened } from "./useOpened";
 
 interface Props {
   org: OrgResponse;
@@ -39,8 +41,11 @@ export function MembersSection({
   onInvite,
 }: Props) {
   const list = useMembersSection({ org, members, currentMember, isAdmin });
-  const actions = useMemberActions(org.id);
+  const panel = useOpened<string>();
+  const removal = useOpened<OrgMemberResponse>();
+  const openedMember = members.find((member) => member.user_id === panel.item);
   const { plan } = list;
+  const lineID = useId();
   const canInviteNow = canTakeInvitations(plan);
   const isAlone =
     members.length === 1 &&
@@ -58,7 +63,7 @@ export function MembersSection({
             {list.isPlanLoading ? (
               <Skeleton className="h-4 w-56" />
             ) : (
-              <Text variant="small" as="div" tone="secondary">
+              <Text id={lineID} variant="small" as="div" tone="secondary">
                 <MembersLine
                   plan={plan}
                   orgName={org.name}
@@ -76,6 +81,7 @@ export function MembersSection({
               size="small"
               leadingIcon={UserAdd01Icon}
               disabled={!canInviteNow}
+              aria-describedby={canInviteNow ? undefined : lineID}
               onClick={onInvite}
             >
               Invite
@@ -122,27 +128,14 @@ export function MembersSection({
             aria-label="Members"
             className="flex flex-col divide-y divide-separator"
           >
-            {list.shownMembers.map((member) => {
-              const isSelf = member.user_id === currentMember?.user_id;
-              return (
-                <MemberRow
-                  key={member.user_id}
-                  member={member}
-                  isSelf={isSelf}
-                  {...memberActions(member, { isSelf, isAdmin, isOwner })}
-                  pendingRole={
-                    actions.pendingRole?.userId === member.user_id
-                      ? actions.pendingRole.role
-                      : null
-                  }
-                  isUpdatingRole={actions.isUpdatingRole}
-                  onRoleChange={(role) =>
-                    actions.handleRoleChange(member, role)
-                  }
-                  onRemove={() => actions.setMemberToRemove(member)}
-                />
-              );
-            })}
+            {list.shownMembers.map((member) => (
+              <MemberRow
+                key={member.user_id}
+                member={member}
+                isSelf={member.user_id === currentMember?.user_id}
+                onOpen={() => panel.open(member.user_id)}
+              />
+            ))}
           </ul>
         </div>
       ) : null}
@@ -160,12 +153,33 @@ export function MembersSection({
         />
       ) : null}
 
-      <RemoveMemberDialog
-        member={actions.memberToRemove}
-        isRemoving={actions.isRemoving}
-        onCancel={() => actions.setMemberToRemove(null)}
-        onConfirm={actions.handleRemoveConfirmed}
-      />
+      {openedMember && currentMember ? (
+        <PersonPanel
+          key={`person-${panel.key}`}
+          org={org}
+          member={openedMember}
+          currentMember={currentMember}
+          ownerName={list.ownerName}
+          plan={plan}
+          isOpen={panel.isOpen}
+          onClose={panel.close}
+          onRemove={() => {
+            panel.close();
+            removal.open(openedMember);
+          }}
+        />
+      ) : null}
+      {removal.item ? (
+        <RemoveMemberDialog
+          key={`removal-${removal.key}`}
+          org={org}
+          member={removal.item}
+          plan={plan}
+          ownerForReader={isOwner ? "you" : list.ownerName}
+          isOpen={removal.isOpen}
+          onClose={removal.close}
+        />
+      ) : null}
     </section>
   );
 }

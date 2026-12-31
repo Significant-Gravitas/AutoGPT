@@ -218,18 +218,31 @@ def _by_user(user_id: str, rows: list[tuple[str, str, str]]) -> list[Deletion]:
 
 def _invitation_deletions(subject: Subject) -> list[Deletion]:
     """Invitations to this account into other orgs and teams, by ID or by
-    the email they were sent to."""
+    the email they were sent to, and those it sent that nobody has answered, which
+    removing it from the org would revoke."""
     condition = '"targetUserId" = $1'
     args: list[SqlArg] = [subject.user_id]
     if subject.email:
         condition += ' OR LOWER("email") = LOWER($2)'
         args.append(subject.email)
+    unanswered = (
+        '"invitedByUserId" = $1 AND "acceptedAt" IS NULL AND "revokedAt" IS NULL'
+    )
+    tables = (("org_invitations", "OrgInvitation"), ("team_invitations", "TeamInvite"))
     return [
-        Deletion(label=label, table=table, condition=condition, args=args)
-        for label, table in (
-            ("org_invitations", "OrgInvitation"),
-            ("team_invitations", "TeamInvite"),
-        )
+        *(
+            Deletion(label=label, table=table, condition=condition, args=args)
+            for label, table in tables
+        ),
+        *(
+            Deletion(
+                label=f"sent_{label}",
+                table=table,
+                condition=unanswered,
+                args=[subject.user_id],
+            )
+            for label, table in tables
+        ),
     ]
 
 
