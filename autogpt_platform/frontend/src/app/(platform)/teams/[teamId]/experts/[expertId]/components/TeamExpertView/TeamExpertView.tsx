@@ -7,7 +7,7 @@ import {
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
-import { notFound, useRouter } from "next/navigation";
+import { notFound, usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
@@ -110,11 +110,17 @@ interface ShownProps {
 
 function Shown({ orgName, expert, permissions, team }: ShownProps) {
   const router = useRouter();
+  const pathname = usePathname();
   const { tab, openTab } = useTeamExpertTab();
   const isInTeam = permissions.access !== "view";
   const back = getWayBack(team, isInTeam);
   const [isSoulOpen, setIsSoulOpen] = useState(false);
   const [soulKey, setSoulKey] = useState(0);
+
+  // Whoever has gone elsewhere meanwhile stays there.
+  function leave() {
+    if (window.location.pathname === pathname) router.push(back.href);
+  }
 
   // Each opening is a panel of its own, also while the last one slides away.
   function openSoul() {
@@ -142,7 +148,7 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
           team={team}
           permissions={permissions}
           onEditSoul={openSoul}
-          onFired={() => router.push(back.href)}
+          onFired={leave}
         />
         {isInTeam ? (
           <TabsLine variant="compact" value={tab} onValueChange={openTab}>

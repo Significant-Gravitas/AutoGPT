@@ -87,6 +87,7 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
       <RoutineSheet
         shown={tab.open}
         expertName={name}
+        onRetryConnections={tab.retryConnections}
         onClose={tab.closeRoutine}
       />
     </section>

@@ -21,6 +21,11 @@ describe("describeTimes", () => {
     // One from the roster, whose minute isn't picked yet.
     ["H 9 * * 1-5", "Weekdays, between 9:00 and 10:00 AM"],
     ["H 11 * * 1", "Mondays, between 11:00 and 12:00 PM"],
+    ["H 9 1 * *", "On day 1 of every month, between 9:00 and 10:00 AM"],
+    ["H */2 * * *", "Every 2 hours"],
+    // Over the end of the week.
+    ["0 9 * * 1,6-1", "Mondays, Saturdays and Sundays at 9:00 AM"],
+    ["0 9 * * 5-7", "Fridays, Saturdays and Sundays at 9:00 AM"],
     // The rest as the app says a schedule.
     ["0 */2 * * *", "Every 2 hours"],
     ["0 9 1 * *", "On day 1 of every month at 09:00"],
@@ -49,7 +54,7 @@ describe("describeTimes", () => {
     const at = (run_at: Date, stopped_by?: "nobody_responsible") =>
       describeTimes(
         { crons: [], timezone: null, run_at, stopped_by },
-        LONDON,
+        "UTC",
         now,
       );
     expect(at(new Date(2026, 11, 31, 9))).toBe("Once, on Dec 31 at 9:00 AM");
