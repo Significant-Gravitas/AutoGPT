@@ -15,6 +15,7 @@ who may not be the one to decide.
 
 import logging
 import uuid
+from typing import Literal
 
 import prisma.models
 from prisma.enums import OwnerType, ReviewStatus
@@ -85,7 +86,7 @@ def approval_threshold() -> int | None:
     return value if value > 0 else None
 
 
-def approval_window() -> SpendWindow:
+def approval_window() -> Literal["week", "day"]:
     return settings.config.expert_spend_approval_window
 
 

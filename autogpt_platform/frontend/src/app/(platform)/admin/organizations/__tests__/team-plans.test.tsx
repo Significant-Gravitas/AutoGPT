@@ -9,12 +9,13 @@ import {
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { OrgAccessView } from "../components/OrgAccessView/OrgAccessView";
+import { TeamCustomers } from "../components/TeamCustomers/TeamCustomers";
+import { expectPrivate } from "./setups";
 
 const mockToast = vi.hoisted(() => vi.fn());
 
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
-  useToast: () => ({ toast: mockToast }),
+  useToast: () => ({ toast: expectPrivate(mockToast) }),
 }));
 
 const EMAIL = "maya@acme.test";
@@ -94,7 +95,7 @@ function renderPage(email: string | null = EMAIL) {
   const search = email ? `?account=${encodeURIComponent(email)}` : "";
   return render(
     <NuqsTestingAdapter hasMemory searchParams={search}>
-      <OrgAccessView />
+      <TeamCustomers />
     </NuqsTestingAdapter>,
   );
 }
