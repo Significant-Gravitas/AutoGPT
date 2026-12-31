@@ -11,7 +11,6 @@ from typing import Any
 from pydantic import ValidationError
 
 from backend.api.features.experts.team_expert_models import (
-    TIME_HAS_PASSED,
     AddTeamExpertRoutineRequest,
     ChangeTeamExpertRoutineRequest,
     TeamExpertRoutine,
@@ -29,6 +28,7 @@ from backend.integrations.service_identity import (
 from backend.util.exceptions import (
     NotAuthorizedError,
     NotFoundError,
+    RoutineTimePassedError,
     RoutineUnansweredAsksError,
     UserPaywalledError,
 )
@@ -40,7 +40,7 @@ ALWAYS_A_NEW_CHAT = (
     "A routine of a team's expert starts a new chat for each run. Leave out "
     "'session_mode' and 'session_id'."
 )
-NEW_TIME = " Ask the user for a new time and pass it as 'delay_seconds'."
+NEW_TIME = "Ask the user for a new time and pass it as 'delay_seconds'."
 WHICH_CONNECTIONS = (
     "Name each connection the routine may use in 'integrations': by its service, or by "
     "its id where the expert has several to one service. It has: {has}."
@@ -117,9 +117,10 @@ async def schedule_for_team(
     except ValidationError as e:
         problems = "; ".join(str(problem["msg"]) for problem in e.errors())
         return refused(f"That routine is not valid: {problems}", "invalid_routine")
+    except RoutineTimePassedError as e:
+        return refused(f"{e} {NEW_TIME}", "invalid_schedule")
     except ValueError as e:
-        how = NEW_TIME if str(e) == TIME_HAS_PASSED else ""
-        return refused(f"That schedule is not valid: {e}{how}", "invalid_schedule")
+        return refused(f"That schedule is not valid: {e}", "invalid_schedule")
     return RoutineResponse(
         message=message,
         expert_id=team.expert_id,

@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Literal, Self
 
 import prisma.models
@@ -347,7 +347,8 @@ class GiveTeamExpertConnectionRequest(BaseModel):
     credential_id: str = Field(min_length=1, max_length=128)
 
 
-TIME_HAS_PASSED = "That time has already passed. Give a future one."
+# A run missed while nothing asked still happens, once, unless it is older.
+LATEST = timedelta(hours=6)
 
 
 class TeamExpertRoutine(BaseModel):
@@ -433,10 +434,12 @@ class TeamExpertRoutine(BaseModel):
 
 
 def _ran_at(row: prisma.models.ExpertRoutine) -> datetime | None:
-    """A new time that isn't switched on yet leaves the run of the old one on the row."""
-    if row.runAt is None or row.firedAt is None or row.firedAt < row.runAt:
+    """A new time that isn't switched on yet leaves the run of the old one on the row.
+    One that was given up, for being past `LATEST`, used to get the mark of a run."""
+    if row.runAt is None or row.firedAt is None:
         return None
-    return row.firedAt
+    started_in_time = row.runAt <= row.firedAt <= row.runAt + LATEST
+    return row.firedAt if started_in_time else None
 
 
 def _version(row: prisma.models.ExpertRoutine) -> str:

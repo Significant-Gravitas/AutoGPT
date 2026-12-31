@@ -211,6 +211,8 @@ async def test_one_that_never_could_start_is_given_up(
     assert routine.id not in await claim_due_team_routines(ALL)
     row = await _row(routine.id)
     assert (row.enabledAt, row.firedAt, row.nextRunAt) == (None, None, None)
+    # Nobody could resume it, as one that failed too often.
+    assert row.responsibleUserId is None
     shown = TeamExpertRoutine.of(row)
     assert (shown.enabled, shown.run_at, shown.ran_at) == (False, long_ago, None)
 
@@ -231,6 +233,12 @@ async def test_one_that_ran_its_single_time_says_when(
     ran = TeamExpertRoutine.of(await _row(routine.id))
     assert not ran.enabled
     assert ran.ran_at is not None and ran.ran_at >= before - timedelta(seconds=1)
+
+    # Given up before that switched it off, long after its time.
+    await db.expertroutine.update(
+        where={"id": routine.id}, data={"runAt": due - LATEST - timedelta(minutes=1)}
+    )
+    assert TeamExpertRoutine.of(await _row(routine.id)).ran_at is None
 
     # Not for a new time, though it isn't switched on yet, nor once it repeats.
     for times in (
