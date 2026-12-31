@@ -97,7 +97,6 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `tiktok_ads.png` | [TikTok app icon](https://www.tiktok.com/apple-touch-icon.png), linked from [www.tiktok.com](https://www.tiktok.com); resized to 128x128 to match the other logos |
 | `trello.png` | [Trello site icon](https://trello.com/favicon.ico), linked from [trello.com](https://trello.com); resized to 128x128 and rounded to match the other logos |
 | `typesafe.png`    | [TypeSafe app icon](https://framerusercontent.com/images/kcuF2BEp5XaVfkmFB634IPRKQH0.png), linked from [typesafe.ai](https://typesafe.ai)                                        |
-| `veeqo.png` | [Veeqo site icon](https://www.veeqo.com/favicon/apple-touch-icon-1024x1024.png), linked from [www.veeqo.com](https://www.veeqo.com); resized to 128x128 and rounded to match the other logos |
 | `whitespark.png` | [Whitespark site icon](https://whitespark.ca/fav-180x180.png), linked from [whitespark.ca](https://whitespark.ca); resized to 128x128 to match the other logos |
 | `wisk.png` | [WISK site icon](https://cdn.prod.website-files.com/6029fd596e51f5316691f9ca/683e6ceee4ac635edaa8dc86_256%20jpg.jpg), linked from [www.wisk.ai](https://www.wisk.ai); resized to 128x128 and rounded to match the other logos |
 | `wrike.png` | [Wrike developer site icon](https://developers.wrike.com/apple-touch-icon.png), linked from [developers.wrike.com](https://developers.wrike.com); resized to 128x128 and rounded to match the other logos |

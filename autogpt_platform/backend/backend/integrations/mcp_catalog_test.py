@@ -573,7 +573,6 @@ def test_dial_is_connected_through_oauth_at_its_hosted_url():
         ("mcp_ottimate", "https://mcp.ottimate.com/mcp"),
         ("mcp_synder", "https://mcp.synder.com/mcp"),
         ("mcp_tabs", "https://integrators.prod.api.tabsplatform.com/mcp"),
-        ("mcp_veeqo", "https://app.veeqo.com/mcp"),
         ("mcp_zeffy", "https://api.zeffy.com/mcp"),
     ],
 )

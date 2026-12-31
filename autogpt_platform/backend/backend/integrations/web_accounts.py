@@ -295,7 +295,6 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "mcp_tiktok_ads",
         "mcp_todoist",
         "mcp_trello",
-        "mcp_veeqo",
         "mcp_webflow",
         "mcp_whitespark",
         "mcp_wisk",

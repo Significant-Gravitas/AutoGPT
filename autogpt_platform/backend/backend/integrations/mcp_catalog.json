@@ -2530,21 +2530,6 @@
     }
   },
   {
-    "name": "mcp_veeqo",
-    "display_name": "Veeqo",
-    "description": "Manage orders, stock, products, purchase orders and shipping across your sales channels, and buy shipping labels in Veeqo.",
-    "mcp_server": {
-      "server_url": "https://app.veeqo.com/mcp",
-      "documentation_url": "https://help.veeqo.com/en/articles/16962436-the-veeqo-mcp",
-      "setup_instructions": "Sign in to Veeqo and approve access. You need a paid Veeqo plan, and an admin may need to give your role permission. UK accounts can connect only after Veeqo moves them to its newer version. This is your live account: labels cost money, and changing or cancelling orders affects real customers.",
-      "connection_mode": "hosted",
-      "auth_methods": [
-        "oauth"
-      ],
-      "icon_id": "veeqo"
-    }
-  },
-  {
     "name": "mcp_webflow",
     "display_name": "Webflow",
     "description": "Work with site content, CMS collections, pages, and assets through Webflow's API tools.",
