@@ -1,8 +1,8 @@
 """The steps of a workflow and of all the workflows it runs, at any depth.
 
 One rule: a chain counts only when it was read whole. It isn't when one of its
-workflows is gone, is somebody else's that isn't in the Marketplace, or is past what
-one read may load. What such a chain does is unknown, and never taken for nothing.
+workflows is gone, is somebody else's that isn't in the Marketplace, is only named as
+it runs, or is past what one read may load. What such a chain does is unknown, and never taken for nothing.
 
 Every version a workflow names is read, unlike `get_sub_graphs_of_each`, which keeps
 one for each workflow.
@@ -10,6 +10,7 @@ one for each workflow.
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
 
 from prisma.models import AgentGraph
 from prisma.types import AgentGraphWhereInput
@@ -36,6 +37,8 @@ class _Workflow(BaseModel):
     published: bool
     block_ids: set[str]
     runs: set[Ref]
+    # One of its steps runs a workflow, and it can't be told which.
+    runs_unknown: bool
 
 
 async def blocks_of_chains(
@@ -49,33 +52,37 @@ async def blocks_of_chains(
 
 
 def _blocks_of(
-    root: Ref, read: Mapping[Ref, _Workflow], organization_id: str
+    ref: Ref, read: Mapping[Ref, _Workflow], organization_id: str
 ) -> set[str] | None:
-    parent = read.get(root)
-    if parent is None:
+    root = read.get(ref)
+    if root is None or root.runs_unknown:
         return None
-    found, reached, waiting = set(parent.block_ids), {root}, list(parent.runs)
+    found, reached, waiting = set(root.block_ids), {ref}, list(root.runs)
     while waiting:
         ref = waiting.pop()
         if ref in reached:
             continue
         reached.add(ref)
         child = read.get(ref)
-        if child is None or not _readable_from(parent, child, organization_id):
+        if (
+            child is None
+            or child.runs_unknown
+            or not _readable_from(root, child, organization_id)
+        ):
             return None
         found |= child.block_ids
         waiting.extend(child.runs)
     return found
 
 
-def _readable_from(parent: _Workflow, child: _Workflow, organization_id: str) -> bool:
-    """Whether *child*, which the chain of *parent* runs in the organization, may be
-    looked into there: it is in the Marketplace, or kept where *parent* is, by the
-    same person or by the team or organization itself."""
+def _readable_from(root: _Workflow, child: _Workflow, organization_id: str) -> bool:
+    """Whether *child*, which the chain that begins with *root* runs in the
+    organization at any depth, may be looked into there: it is in the Marketplace, or
+    kept where *root* is, by the same person or by the team or organization itself."""
     return child.published or (
         child.organization_id == organization_id
-        and child.owner in (None, parent.owner)
-        and child.team_id in (None, parent.team_id)
+        and child.owner in (None, root.owner)
+        and child.team_id in (None, root.team_id)
     )
 
 
@@ -104,6 +111,7 @@ class _Step(BaseModel):
     ref: Ref
     block_id: str
     runs: Ref | None
+    runs_unknown: bool
 
 
 async def _steps_of(refs: Iterable[Ref], at_most: int) -> list[_Step] | None:
@@ -118,25 +126,34 @@ async def _steps_of(refs: Iterable[Ref], at_most: int) -> list[_Step] | None:
     )
     if len(rows) > at_most:
         return None
-    return [
-        _Step(
-            ref=(row["id"], row["version"]),
-            block_id=row["block_id"],
-            runs=sub_graph_ref(row),
-        )
-        for row in rows
-    ]
+    return [_step(row) for row in rows]
+
+
+def _step(row: dict[str, Any]) -> _Step:
+    runs = None if row["linked"] else sub_graph_ref(row)
+    return _Step(
+        ref=(row["id"], row["version"]),
+        block_id=row["block_id"],
+        runs=runs,
+        # One that names no workflow runs none: it fails, and says why.
+        runs_unknown=row["linked"] or (runs is None and bool(row["graph_id"])),
+    )
 
 
 # Only what names the workflow a step runs is read of the step's input, which can be
-# large.
+# large. A link into it decides as the workflow runs.
 _STEPS_QUERY = """
 SELECT DISTINCT n."agentGraphId" AS "id", n."agentGraphVersion" AS "version",
        n."agentBlockId" AS "block_id",
        CASE WHEN n."agentBlockId" = $3 THEN n."constantInput"->>'graph_id' END
            AS "graph_id",
        CASE WHEN n."agentBlockId" = $3 THEN n."constantInput"->>'graph_version' END
-           AS "graph_version"
+           AS "graph_version",
+       n."agentBlockId" = $3 AND EXISTS (
+           SELECT 1 FROM {schema_prefix}"AgentNodeLink" l
+            WHERE l."agentNodeSinkId" = n."id"
+              AND l."sinkName" IN ('graph_id', 'graph_version')
+       ) AS "linked"
   FROM {schema_prefix}"AgentNode" n
   JOIN unnest($1::text[], $2::int[]) AS r("id", "version")
     ON n."agentGraphId" = r."id" AND n."agentGraphVersion" = r."version"
@@ -145,11 +162,12 @@ SELECT DISTINCT n."agentGraphId" AS "id", n."agentGraphVersion" AS "version",
 
 
 async def _workflows(
-    refs: Iterable[Ref], steps: Iterable[_Step]
+    refs: Iterable[Ref], steps: Sequence[_Step]
 ) -> dict[Ref, _Workflow]:
     """Those of *refs* that exist, with *steps* sorted into them."""
     block_ids: defaultdict[Ref, set[str]] = defaultdict(set)
     runs: defaultdict[Ref, set[Ref]] = defaultdict(set)
+    runs_unknown = {step.ref for step in steps if step.runs_unknown}
     for step in steps:
         block_ids[step.ref].add(step.block_id)
         if step.runs:
@@ -168,6 +186,7 @@ async def _workflows(
             published=ref in published,
             block_ids=block_ids[ref],
             runs=runs[ref],
+            runs_unknown=ref in runs_unknown,
         )
         for ref, row in found.items()
     }

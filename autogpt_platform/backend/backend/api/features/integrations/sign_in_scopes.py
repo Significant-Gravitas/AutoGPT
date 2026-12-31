@@ -19,11 +19,12 @@ from prisma.types import (
     AgentGraphWhereInput,
     AgentPresetWhereInput,
     LibraryAgentWhereInput,
+    TeamWhereInput,
 )
 from pydantic import BaseModel, Field
 
+from backend.api.features.integrations import workflow_chains
 from backend.api.features.integrations.workflow_chains import (
-    MAX_WORKFLOWS,
     RUNS_ANOTHER,
     blocks_of_chains,
 )
@@ -90,9 +91,15 @@ async def shared_sign_in_scopes(
 async def scopes_of_graphs(
     graphs: Sequence[AgentGraph], organization_id: str
 ) -> list[dict[str, list[str]] | None]:
-    """For each of *graphs*, which work in the organization: by service, what its steps
-    and those of the workflows it runs need of a sign-in there. None for one whose
-    chain can't be read whole."""
+    """For each of *graphs*, which work in the organization and were read with their
+    nodes: by service, what its steps and those of the workflows it runs need of a
+    sign-in there. None for one whose chain can't be read whole."""
+    own = [{node.agentBlockId for node in graph.Nodes or []} for graph in graphs]
+    calling = [i for i, block_ids in enumerate(own) if RUNS_ANOTHER in block_ids]
+    chains = await blocks_of_chains([graphs[i] for i in calling], organization_id)
+    blocks: list[set[str] | None] = [*own]
+    for i, chain in zip(calling, chains):
+        blocks[i] = chain
     return [
         (
             None
@@ -102,7 +109,7 @@ async def scopes_of_graphs(
                 for provider, scopes in sorted(scopes_of_steps(block_ids).items())
             }
         )
-        for block_ids in await blocks_of_chains(graphs, organization_id)
+        for block_ids in blocks
     ]
 
 
@@ -153,7 +160,7 @@ async def _blocks_used(
     calling = await prisma.agentgraph.find_many(
         where={"AND": [counts, {"Nodes": {"some": {"agentBlockId": RUNS_ANOTHER}}}]},
         # More than one read may load aren't read, and one more says so.
-        take=MAX_WORKFLOWS + 1,
+        take=workflow_chains.MAX_WORKFLOWS + 1,
     )
     for chain in await blocks_of_chains(calling, organization_id):
         if chain is None:
@@ -192,11 +199,10 @@ def _workflows_that_count(
         expert = all_team_experts_where(organization_id, team_id)
     else:
         # A team that is gone does nothing any more.
+        live_team: TeamWhereInput = {"archivedAt": None}
         expert = live_teams_experts_where(organization_id)
-        entry["AND"] = [
-            {"OR": [{"teamId": None}, {"Team": {"is": {"archivedAt": None}}}]}
-        ]
-        saved["OR"] = [{"teamId": None}, {"Team": {"is": {"archivedAt": None}}}]
+        entry["AND"] = [{"OR": [{"teamId": None}, {"Team": {"is": live_team}}]}]
+        saved["OR"] = [{"teamId": None}, {"Team": {"is": live_team}}]
     experts_entry: LibraryAgentWhereInput = {
         "organizationId": organization_id,
         "isDeleted": False,

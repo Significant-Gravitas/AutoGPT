@@ -189,6 +189,9 @@ async def test_counts_what_the_teams_experts_do(
         ("in a version that is gone", False),
         ("too many", False),
         ("with too many steps", False),
+        ("named as it runs", False),
+        ("in a version named as it runs", False),
+        ("in a version that can't be", False),
     ],
 )
 @pytest.mark.parametrize("parents_step", [GmailReadBlock, AITextGeneratorBlock])
@@ -351,7 +354,7 @@ async def test_a_team_that_is_gone_needs_nothing(
     assert await _google(api, scene, scene.owner, team_id=None) == (READ, "needs_these")
 
 
-def test_a_step_that_takes_one_of_several_services_counts_for_none(
+async def test_a_step_that_takes_one_of_several_services_counts_for_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     [field] = GmailReadBlock().input_schema.get_credentials_fields_info().values()
@@ -400,12 +403,15 @@ async def test_lists_only_services_a_step_needs_something_of(
         "scopes": ["payment_methods.agentic", "userinfo:read"],
         "work_there": "needs_these",
     }
-    assert "agent_mail" not in asked
+    # It is signed in to as well, but none of its steps needs a scope.
+    assert "codex" not in asked
 
 
 class Node(BaseModel):
     block_id: str
     input: dict[str, Any] = {}
+    # Its input that a step before it fills in.
+    linked: str | None = None
 
 
 def _node(block: type[Block]) -> Node:
@@ -447,6 +453,15 @@ async def _that_sends(
         case "in a version that is gone":
             child = await _graph(scene, sends)
             return [_runs(child.model_copy(update={"version": 7}))]
+        case "named as it runs":
+            child = await _graph(scene, sends)
+            return [_runs(child).model_copy(update={"linked": "graph_id"})]
+        case "in a version named as it runs":
+            child = await _graph(scene, sends)
+            return [_runs(child).model_copy(update={"linked": "graph_version"})]
+        case "in a version that can't be":
+            child = await _graph(scene, sends)
+            return [_runs(child.model_copy(update={"version": 0}))]
         case "too many":
             monkeypatch.setattr(workflow_chains, "MAX_WORKFLOWS", 1)
         case "with too many steps":
@@ -467,7 +482,7 @@ async def _graph(
     version = (
         {"id": newer_than.id, "version": newer_than.version + 1} if newer_than else {}
     )
-    return await prisma.agentgraph.create(
+    graph = await prisma.agentgraph.create(
         data={
             **version,
             "userId": owner.user_id if owner else None,
@@ -485,8 +500,22 @@ async def _graph(
                     for node in nodes
                 ]
             },
-        }
+        },
+        include={"Nodes": True},
     )
+    for node in nodes:
+        if node.linked:
+            [source] = [n for n in graph.Nodes or [] if n.agentBlockId != node.block_id]
+            [sink] = [n for n in graph.Nodes or [] if n.agentBlockId == node.block_id]
+            await prisma.agentnodelink.create(
+                data={
+                    "agentNodeSourceId": source.id,
+                    "sourceName": "result",
+                    "agentNodeSinkId": sink.id,
+                    "sinkName": node.linked,
+                }
+            )
+    return graph
 
 
 async def _entry(scene: Scene, graph: AgentGraph, *, deleted: bool = False) -> str:
