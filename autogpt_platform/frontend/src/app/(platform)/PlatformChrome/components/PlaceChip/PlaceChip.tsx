@@ -6,12 +6,11 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { InitialAvatar } from "@/components/layout/Navbar/components/AccountMenu/components/InitialAvatar";
 import { WaitingDot } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/WaitingDot";
-import { INVITATION_WAITS } from "@/components/layout/Navbar/components/OrganizationSwitcher/helpers";
 import { useAskForOwnPlace } from "@/components/layout/Navbar/components/OrganizationSwitcher/useAskForOwnPlace";
 import { useOrganizationPlaces } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOrganizationPlaces";
 import { useOwnProfile } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOwnProfile";
+import { useWaitingNews } from "@/components/layout/Navbar/components/OrganizationSwitcher/useWaitingNews";
 import { useExpertsLabels } from "@/services/experts/experts-label";
-import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
@@ -37,7 +36,7 @@ function Chip({ pathname }: { pathname: string }) {
   const { active, organizations, isInOrganization, isInOwnPlace } =
     useOrganizationPlaces();
   const { data: profile } = useOwnProfile();
-  const isInvited = useWaitingInvitations().invitations.length > 0;
+  const news = useWaitingNews();
   const pageName = getPageName(pathname, useExpertsLabels().name, isInOwnPlace);
   if (!active) return null;
   // Its own name while the server hasn't said it is the person's.
@@ -66,6 +65,7 @@ function Chip({ pathname }: { pathname: string }) {
           type="button"
           aria-haspopup="dialog"
           aria-expanded={isOpen}
+          aria-label={news ? `${placeName}. ${news}` : undefined}
           data-testid="place-chip"
           onClick={() => setIsOpen(true)}
           className="pointer-events-auto relative inline-flex h-9 max-w-[min(15rem,calc(100vw-9rem))] min-w-0 items-center gap-1.5 rounded-pill border border-border-base bg-surface pr-2.5 pl-1.5 shadow-md transition-colors outline-none hover:bg-surface-muted focus-visible:ring-1 focus-visible:ring-focus"
@@ -103,11 +103,8 @@ function Chip({ pathname }: { pathname: string }) {
             className="shrink-0"
             aria-hidden
           />
-          {isInvited ? (
-            <>
-              <span className="sr-only">{INVITATION_WAITS}</span>
-              <WaitingDot className="-top-0.5 -right-0.5 ring-canvas" />
-            </>
+          {news ? (
+            <WaitingDot className="-top-0.5 -right-0.5 ring-canvas" />
           ) : null}
         </button>
       ) : null}

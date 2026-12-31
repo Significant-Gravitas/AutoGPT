@@ -55,6 +55,12 @@ export function CustomerRecord({
   const isOld = !!org && (query.isError || query.failureCount > 0);
   const notInEffect = org ? describeNotInEffect(org) : null;
 
+  function openJob(next: CustomerJob) {
+    // They went on after all, and what opens may turn them off again.
+    if (org?.access_enabled) toggle.forgetError();
+    setJob(next);
+  }
+
   return (
     <>
       <CustomerPanel
@@ -130,7 +136,7 @@ export function CustomerRecord({
                 org={org}
                 isTurning={toggle.isSending}
                 onTurnOn={() => toggle.turn(true)}
-                onJob={setJob}
+                onJob={openJob}
                 onSetUp={onSetUp}
               />
             )}

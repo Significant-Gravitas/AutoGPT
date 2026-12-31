@@ -1,5 +1,8 @@
+import { useState } from "react";
+
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
+import { StartOrganizationDialog } from "@/components/contextual/StartOrganization/StartOrganizationDialog";
 import { OrganizationButtons } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/OrganizationButtons";
 import { SwitchToList } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/SwitchToList";
 import { type Person } from "@/components/layout/Navbar/components/OrganizationSwitcher/helpers";
@@ -25,12 +28,20 @@ export function PlaceSheet({
   isOpen,
   onOpenChange,
 }: Props) {
+  const [isStarting, setIsStarting] = useState(false);
+
+  // The dialog is part of the sheet, and goes with it.
+  function handleOpenChange(open: boolean) {
+    onOpenChange(open);
+    if (!open) setIsStarting(false);
+  }
+
   return (
     <Dialog
       title={title}
       variant="compact"
       className="max-h-[85vh]"
-      controlled={{ isOpen, set: onOpenChange }}
+      controlled={{ isOpen, set: handleOpenChange }}
     >
       <Dialog.Content>
         {organization ? <OrganizationTop org={organization} /> : null}
@@ -40,7 +51,15 @@ export function PlaceSheet({
           </Text>
         ) : null}
         <div className="h-px bg-separator" />
-        <SwitchToList person={person} onSwitch={() => onOpenChange(false)} />
+        <SwitchToList
+          person={person}
+          onSwitch={() => handleOpenChange(false)}
+          onStart={() => setIsStarting(true)}
+        />
+        <StartOrganizationDialog
+          open={isStarting}
+          onOpenChange={setIsStarting}
+        />
       </Dialog.Content>
     </Dialog>
   );

@@ -1,4 +1,4 @@
-import type { OrgAccessGrantInfo } from "@/app/api/__generated__/models/orgAccessGrantInfo";
+import type { ListedOrgAccessGrant } from "@/app/api/__generated__/models/listedOrgAccessGrant";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
@@ -6,7 +6,7 @@ import { formatDay } from "../../../dates";
 import { CustomerMark } from "../../CustomerMark";
 import { StateWord } from "../../StateWord";
 import { matchesSearch, TABS } from "../helpers";
-import type { NoPlanAccount, useNoPlanAccounts } from "../useNoPlanAccounts";
+import type { useNoPlanAccounts } from "../useNoPlanAccounts";
 import { COLUMNS } from "./columns";
 import { FailedRow, ListHeader, LoadingRows, MoreRow } from "./ListParts";
 
@@ -17,7 +17,7 @@ interface Props {
   onMore: () => void;
   onSetUp: (email: string) => void;
   onTurnOn: () => void;
-  onTurnOff: (grant: OrgAccessGrantInfo) => void;
+  onTurnOff: (grant: ListedOrgAccessGrant) => void;
 }
 
 export function NoPlanRows({
@@ -31,8 +31,7 @@ export function NoPlanRows({
 }: Props) {
   const isSearching = search.trim() !== "";
   const found = noPlan.accounts.filter(
-    ({ grant }) =>
-      !isSearching || matchesSearch(search, grant.name, grant.email),
+    ({ name, email }) => !isSearching || matchesSearch(search, name, email),
   );
 
   return (
@@ -41,17 +40,19 @@ export function NoPlanRows({
         <ListHeader columns={["Account", "State", "Why", "On since"]} />
       ) : null}
       <ul className="divide-y divide-separator">
-        {noPlan.isError ? (
+        {noPlan.isError || noPlan.isIncomplete ? (
           <FailedRow onRetry={noPlan.retry}>
-            {"Couldn't load the accounts."}
+            {noPlan.isError
+              ? "Couldn't load the accounts."
+              : "The list changed while it loaded, so an account may be missing."}
           </FailedRow>
         ) : null}
-        {found.slice(0, limit).map((account) => (
+        {found.slice(0, limit).map((grant) => (
           <NoPlanRow
-            key={account.grant.user_id}
-            account={account}
-            onSetUp={() => onSetUp(account.grant.email)}
-            onTurnOff={() => onTurnOff(account.grant)}
+            key={grant.user_id}
+            grant={grant}
+            onSetUp={() => onSetUp(grant.email)}
+            onTurnOff={() => onTurnOff(grant)}
           />
         ))}
         {noPlan.isLoading ? <LoadingRows /> : null}
@@ -60,7 +61,7 @@ export function NoPlanRows({
           <li className="px-4 py-4">
             <Text variant="body" tone="secondary">
               {isSearching
-                ? "No company matches that."
+                ? "No account matches that."
                 : TABS.find(({ id }) => id === "no-plan")?.nothing}
             </Text>
           </li>
@@ -81,13 +82,13 @@ export function NoPlanRows({
 }
 
 interface NoPlanRowProps {
-  account: NoPlanAccount;
+  grant: ListedOrgAccessGrant;
   onSetUp: () => void;
   onTurnOff: () => void;
 }
 
-function NoPlanRow({ account, onSetUp, onTurnOff }: NoPlanRowProps) {
-  const { grant, owned } = account;
+function NoPlanRow({ grant, onSetUp, onTurnOff }: NoPlanRowProps) {
+  const owned = (grant.owned_organizations ?? []).map((org) => org.org_name);
   const name = grant.name?.trim() || null;
   const since = formatDay(grant.granted_at);
   const state = (
@@ -142,6 +143,9 @@ function NoPlanRow({ account, onSetUp, onTurnOff }: NoPlanRowProps) {
                 {grant.note}
               </Text>
             ) : null}
+            <Text variant="small" as="span" tone="muted">
+              {`On since ${since}`}
+            </Text>
             {fix}
           </span>
         </div>
