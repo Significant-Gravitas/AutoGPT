@@ -2,6 +2,7 @@
 
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { teamInSentence } from "@/app/(platform)/teams/helpers";
+import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { Button } from "@/components/atoms/Button/Button";
 import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import { whoCanUseIt } from "@/components/contextual/SharedConnections/helpers";
@@ -21,7 +22,7 @@ interface Giving {
   credential: CredentialsMetaResponse;
   orgID: string;
   owner: ConnectOwner;
-  onGiven?: (credential: CredentialsMetaResponse, owner: ConnectOwner) => void;
+  onGiven?: (connection: SharedCredentialMeta, owner: ConnectOwner) => void;
 }
 
 const STILL_YOURS = "Connected, but it is still only yours";
@@ -32,6 +33,31 @@ export function sayStillYours() {
     title: STILL_YOURS,
     description: "It is on your own list.",
     variant: "destructive",
+    duration: Infinity,
+  });
+}
+
+/** "Finance has Stripe". A sign-in says whose it is, for somebody who took
+ *  their own account by habit. */
+export function whatItHas(
+  connection: SharedCredentialMeta,
+  owner: ConnectOwner,
+) {
+  const account =
+    connection.type === "oauth2" && connection.username
+      ? `, signed in as ${connection.username}`
+      : "";
+  return `${owner.name} has ${serviceName(connection)}${account}`;
+}
+
+export function sayGiven(
+  connection: SharedCredentialMeta,
+  owner: ConnectOwner,
+) {
+  toast({
+    title: whatItHas(connection, owner),
+    description: `${whoCanUseIt(owner)}${owner.kind === "team" ? " Choose which experts do." : ""}`,
+    variant: "success",
   });
 }
 
@@ -57,8 +83,9 @@ export function useGiveNewConnection({ orgID, isOpen }: Args) {
 
   async function handOver(giving: Giving) {
     const { credential, orgID, owner, onGiven } = giving;
+    let connection: SharedCredentialMeta;
     try {
-      await give(credential, {
+      connection = await give(credential, {
         orgID,
         teamID: owner.kind === "team" ? owner.id : null,
       });
@@ -83,15 +110,7 @@ export function useGiveNewConnection({ orgID, isOpen }: Args) {
       });
       return;
     }
-    if (onGiven) {
-      onGiven(credential, owner);
-      return;
-    }
-    toast({
-      title: `${owner.name} has ${serviceName(credential)}`,
-      description: whoCanUseIt(owner),
-      variant: "success",
-    });
+    (onGiven ?? sayGiven)(connection, owner);
   }
 
   return giveIfNew;

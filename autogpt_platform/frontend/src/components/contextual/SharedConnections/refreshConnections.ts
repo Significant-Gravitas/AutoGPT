@@ -14,8 +14,13 @@ export async function refreshConnections(queryClient: QueryClient) {
     queryClient.invalidateQueries({
       queryKey: getGetV1ListSharedCredentialsQueryKey(),
     }),
-    queryClient.invalidateQueries({
-      predicate: ({ queryKey }) => TEAM_EXPERTS.test(String(queryKey[0])),
-    }),
+    refreshTeamExperts(queryClient),
   ]);
+}
+
+/** Only the experts of teams, and what each of them may use. */
+export function refreshTeamExperts(queryClient: QueryClient) {
+  return queryClient.invalidateQueries({
+    predicate: ({ queryKey }) => TEAM_EXPERTS.test(String(queryKey[0])),
+  });
 }

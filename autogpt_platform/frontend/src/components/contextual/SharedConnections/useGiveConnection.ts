@@ -31,5 +31,6 @@ export function useGiveConnection() {
     if (response.status !== 200 || !response.data.given)
       throw new Error("It wasn't given");
     await refreshConnections(queryClient);
+    return response.data.credential;
   };
 }

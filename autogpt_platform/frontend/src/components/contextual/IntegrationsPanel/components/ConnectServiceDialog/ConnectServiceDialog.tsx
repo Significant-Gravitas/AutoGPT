@@ -7,7 +7,9 @@ import {
   useReducedMotion,
 } from "framer-motion";
 
+import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
+import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
@@ -32,12 +34,17 @@ interface Props {
   askWhose?: { orgID: string; preset: ConnectOwner | null };
   /** After it was given to a team or the organization, in place of the
    *  dialog's own words. */
-  onGiven?: (credential: CredentialsMetaResponse, owner: ConnectOwner) => void;
+  onGiven?: (connection: SharedCredentialMeta, owner: ConnectOwner) => void;
 }
 
 const DEFAULT_TITLE = "Connect a service";
 const DEFAULT_DESCRIPTION =
   "Choose a service to connect your account or view its setup instructions.";
+
+function describeFor(owner: ConnectOwner | null | undefined) {
+  if (!owner || owner.kind === "you") return DEFAULT_DESCRIPTION;
+  return `Choose a service to connect for ${teamInSentence(owner.name)}.`;
+}
 
 const TRANSITION = { duration: duration.fast, ease: ease.out };
 const HEIGHT_TRANSITION = {
@@ -61,7 +68,7 @@ export function ConnectServiceDialog({
   open,
   onOpenChange,
   title = DEFAULT_TITLE,
-  description = DEFAULT_DESCRIPTION,
+  description,
   onConnected,
   initialProviderId,
   initialQuery,
@@ -154,7 +161,9 @@ export function ConnectServiceDialog({
                         providers={providers}
                         popular={popular}
                         onSelect={handleSelect}
-                        description={description}
+                        description={
+                          description ?? describeFor(askWhose?.preset)
+                        }
                       />
                     )}
                   </motion.div>

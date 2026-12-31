@@ -31,6 +31,10 @@ export function WhoUsesThem({ teamName, canChat, isListLong }: Props) {
   ) : (
     <>
       Everyone in {team} sees these. They work with {connections}.
+      <span className="sm:hidden">
+        {" "}
+        Chat with a team&apos;s expert is not ready yet.
+      </span>
     </>
   );
 }
