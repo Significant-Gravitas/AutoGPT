@@ -18717,6 +18717,14 @@
               }
             }
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamRefusal" }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
@@ -18842,6 +18850,14 @@
                 "schema": { "$ref": "#/components/schemas/TeamResponse" }
               }
             }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamRefusal" }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
@@ -49968,6 +49984,23 @@
         "required": ["detail", "code"],
         "title": "TeamNotLeft",
         "description": "The body when somebody can't leave a team, or be removed from it, as nobody could\ntake over what others use of theirs there."
+      },
+      "TeamRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              { "type": "string", "const": "team_name_taken" },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Set when another team has the name; absent for any other reason."
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamRefusal",
+        "description": "Why a team can't be made or changed as asked."
       },
       "TeamResponse": {
         "properties": {
