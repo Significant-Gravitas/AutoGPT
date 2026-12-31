@@ -10,6 +10,9 @@ import type { Org } from "./organizations";
 const TRY_MS = 2_000;
 const OPEN_WITHIN_MS = 15_000;
 const ORG_LIST_WITHIN_MS = 30_000;
+// After a switch the app is built anew, then Home's scripts load: on a busy CI
+// machine Home once opened 16 s after it was asked for.
+export const HOME_WITHIN_MS = 30_000;
 
 const ACTIVE = '[data-org-id][aria-current="true"]';
 
@@ -84,6 +87,7 @@ export async function switchFromPlaceSheet(
   await orgRow(sheet, org).click();
   await expect(page, `switching to ${place} should open Home`).toHaveURL(
     /\/home(\?|$)/,
+    { timeout: HOME_WITHIN_MS },
   );
   await expect(sheet).toBeHidden();
   await expect(
@@ -132,7 +136,7 @@ export async function switchOrganization(page: Page, menu: Locator, org: Org) {
   await expect(
     page,
     `switching to ${org.name} should open Home in it`,
-  ).toHaveURL(/\/home(\?|$)/);
+  ).toHaveURL(/\/home(\?|$)/, { timeout: HOME_WITHIN_MS });
   await closeMenus(page);
   await expectMarkedActive(await openOrgMenu(page), [org], org);
   await closeMenus(page);

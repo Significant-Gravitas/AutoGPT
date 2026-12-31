@@ -56,6 +56,7 @@ import {
 import {
   closeMenus,
   expectMarkedActive,
+  HOME_WITHIN_MS,
   openAccountMenu,
   openOrgMenu,
   openPlaceSheet,
@@ -348,7 +349,7 @@ test.describe("organizations journey: switching", () => {
     });
     releaseHome();
 
-    await expect(page).toHaveURL(/\/home(\?|$)/);
+    await expect(page).toHaveURL(/\/home(\?|$)/, { timeout: HOME_WITHIN_MS });
     await expectMarkedActive(await openOrgMenu(page), [team], team);
   });
 
