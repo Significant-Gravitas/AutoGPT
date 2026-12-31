@@ -1,6 +1,7 @@
-/** A team's page, on its experts. */
+/** Where a team's experts are: its page, which has no tab of its own for them
+ *  yet. */
 export function getTeamExpertsHref(teamID: string) {
-  return `/teams/${teamID}?tab=experts`;
+  return `/teams/${teamID}`;
 }
 
 /** The page of one of a team's experts. From the team's own page it leads back

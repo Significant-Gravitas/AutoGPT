@@ -6,7 +6,12 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import {
@@ -14,7 +19,15 @@ import {
   type OnUrlUpdateFunction,
 } from "nuqs/adapters/testing";
 import { Component, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import TeamExpertPage from "../page";
 
 const EXPERT_URL = "*/api/orgs/org-acme/workspaces/design/experts/maria";
@@ -177,7 +190,7 @@ describe("A team's expert's page", () => {
       await screen.findByRole("heading", { level: 1, name: "Maria" }),
     ).toBeDefined();
     const team = screen.getByRole("link", { name: "Design's expert" });
-    expect(team.getAttribute("href")).toBe("/teams/design?tab=experts");
+    expect(team.getAttribute("href")).toBe("/teams/design");
     expect(screen.getByText("· 5 members")).toBeDefined();
     expect(screen.getByLabelText("Private team")).toBeDefined();
     expect(
@@ -206,7 +219,21 @@ describe("A team's expert's page", () => {
     expect(
       await screen.findByText("I'm Maria. I find the pages that should rank."),
     ).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^I'm Maria/ })).toBeNull();
     expect(screen.getByText("You hired Maria on Nov 12, 2025.")).toBeDefined();
+  });
+
+  it("shortens the own words on a phone alone, and opens them there", async () => {
+    const width = window.innerWidth;
+    window.innerWidth = 390;
+    onTestFinished(() => {
+      window.innerWidth = width;
+    });
+    renderPage();
+    const words = await screen.findByRole("button", { name: /^I'm Maria\./ });
+    expect(words.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(words);
+    expect(words.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("names who hired it, or says only when", async () => {
@@ -283,10 +310,12 @@ describe("A team's expert's page", () => {
       // In the expert's team, whichever one the person works in.
       "/library/agents/library-2?organizationId=org-acme&teamId=design",
     ]);
-    expect(urls.mock.lastCall?.[0]).toMatchObject({
-      queryString: "?tab=workflows",
-      options: { history: "push" },
-    });
+    await waitFor(() =>
+      expect(urls.mock.lastCall?.[0]).toMatchObject({
+        queryString: "?tab=workflows",
+        options: { history: "push" },
+      }),
+    );
   });
 
   it.each([
@@ -328,7 +357,7 @@ describe("A team's expert's page", () => {
     search.value = "?from=team";
     renderPage();
     const back = await screen.findByRole("link", { name: "Back to Design" });
-    expect(back.getAttribute("href")).toBe("/teams/design?tab=experts");
+    expect(back.getAttribute("href")).toBe("/teams/design");
   });
 
   it("marks a paused expert", async () => {
