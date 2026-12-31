@@ -226,9 +226,8 @@ export function renderHost(
     ) : (
       <CopilotChatHost droppedFiles={[]} onDroppedFilesConsumed={() => {}} />
     ));
-  const searchParams = opts.newChat
-    ? ""
-    : (opts.searchParams ?? `?sessionId=${TEST_SESSION_ID}`);
+  const searchParams =
+    opts.searchParams ?? (opts.newChat ? "" : `?sessionId=${TEST_SESSION_ID}`);
   return render(opts.strictMode ? <StrictMode>{host}</StrictMode> : host, {
     wrapper: ({ children }) => (
       <Wrapper

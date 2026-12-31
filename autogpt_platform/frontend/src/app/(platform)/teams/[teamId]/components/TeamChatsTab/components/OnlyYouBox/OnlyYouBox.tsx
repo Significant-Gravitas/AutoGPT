@@ -43,7 +43,8 @@ export function OnlyYouBox({ orgID, orgName, team, onLeave }: Props) {
     isChatsError,
     refetchChats,
   } = useOnlyYouBox({ orgID, teamID: team.id });
-  const isEmpty = !chats.length && !files.count;
+  const hasFiles = files.count > 0 || files.isMore;
+  const isEmpty = !chats.length && !hasFiles;
   const hasFailed = isChatsError || files.isError;
 
   return (
@@ -60,7 +61,17 @@ export function OnlyYouBox({ orgID, orgName, team, onLeave }: Props) {
             : `Your chats and files in ${team.name}`
         }
       />
-      <StartChatRow orgID={orgID} teamID={team.id} experts={ownExperts} />
+      <StartChatRow
+        orgID={orgID}
+        teamID={team.id}
+        experts={ownExperts.experts}
+      />
+      {ownExperts.isError ? (
+        <LoadFailed
+          message={`We couldn't load your experts in ${team.name}.`}
+          onRetry={() => void ownExperts.refetch()}
+        />
+      ) : null}
       {isChatsError ? (
         <LoadFailed
           message={`We couldn't load your chats in ${team.name}.`}
@@ -112,7 +123,7 @@ export function OnlyYouBox({ orgID, orgName, team, onLeave }: Props) {
               </button>
             </li>
           ) : null}
-          {files.count ? (
+          {hasFiles ? (
             <li>
               <Link href={getTeamFilesHref(team.id)} className={ROW_CLASS}>
                 <span className="flex size-8 shrink-0 items-center justify-center rounded-full border border-separator text-foreground-secondary">
@@ -126,9 +137,11 @@ export function OnlyYouBox({ orgID, orgName, team, onLeave }: Props) {
                 >
                   Your files here
                 </Text>
-                <Text as="span" variant="small" tone="muted" tabular>
-                  {files.isMore ? `${files.count}+` : files.count}
-                </Text>
+                {files.count ? (
+                  <Text as="span" variant="small" tone="muted" tabular>
+                    {files.isMore ? `${files.count}+` : files.count}
+                  </Text>
+                ) : null}
                 <RowArrow />
               </Link>
             </li>

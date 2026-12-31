@@ -22,7 +22,6 @@ import { MouseEvent } from "react";
 
 import { ExpertCover } from "./components/ExpertCover";
 import { IntegrationIcons } from "./components/IntegrationIcons";
-import { SetupStatus } from "./components/SetupStatus";
 
 import { SpendMeter } from "./components/SpendMeter";
 import {
@@ -33,6 +32,7 @@ import {
 } from "../../helpers";
 import { CardStat, CardStats } from "../CardStats";
 import { EditBudgetDialog } from "../../[expertId]/components/EditBudgetDialog/EditBudgetDialog";
+import { ExpertNotices } from "../ExpertNotices";
 import { FireExpertDialog } from "../FireExpertDialog/FireExpertDialog";
 import { FireExpertMenu } from "../FireExpertMenu/FireExpertMenu";
 import { useExpertTeamCard } from "./useExpertTeamCard";
@@ -40,6 +40,9 @@ import { useExpertTeamCard } from "./useExpertTeamCard";
 interface Props {
   expert: Expert;
   schedules: GraphExecutionJobInfo[];
+  isInCompany: boolean;
+  /** The company's plan has ended: nothing new can be started. */
+  isReadOnly: boolean;
   onInstallWorkflow: (expertId: string) => void;
   onEditSoul: (expertId: string) => void;
   onChat: (expertId: string) => void;
@@ -48,6 +51,8 @@ interface Props {
 export function ExpertTeamCard({
   expert,
   schedules,
+  isInCompany,
+  isReadOnly,
   onInstallWorkflow,
   onEditSoul,
   onChat,
@@ -69,7 +74,6 @@ export function ExpertTeamCard({
     openBudget,
     closeBudget,
   } = useExpertTeamCard(expert);
-  const isPaused = Boolean(expert.schedules_paused_at);
   const isAutoModeEnabled = useGetFlag(Flag.COPILOT_AUTO_MODE);
 
   function handleInstallClick() {
@@ -97,6 +101,9 @@ export function ExpertTeamCard({
           expertName={expert.name}
           onFire={openFire}
           onEditBudget={openBudget}
+          connectionsHref={
+            isInCompany ? `/experts/${expert.id}?tab=integrations` : undefined
+          }
           testId="expert-card-actions"
         />
       </div>
@@ -189,27 +196,14 @@ export function ExpertTeamCard({
         </div>
       </Link>
 
-      <SetupStatus
+      <ExpertNotices
         expert={expert}
-        isRetrying={isRetryingSetup}
-        onRetry={retrySetup}
+        isRetryingSetup={isRetryingSetup}
+        onRetrySetup={retrySetup}
+        isResuming={isResuming}
+        isReadOnly={isReadOnly}
+        onResume={handleResume}
       />
-
-      {isPaused ? (
-        <div className="mx-4 mb-3 flex items-center justify-between gap-2 rounded-lg bg-warning-surface px-3 py-2 ring-1 ring-warning-border ring-inset">
-          <Text variant="body" tone="warning">
-            Schedules paused
-          </Text>
-          <Button
-            variant="secondary"
-            size="small"
-            loading={isResuming}
-            onClick={handleResume}
-          >
-            Resume schedules
-          </Button>
-        </div>
-      ) : null}
 
       <div className="flex items-center gap-2 px-4 pb-4">
         <Button
@@ -217,6 +211,7 @@ export function ExpertTeamCard({
           size="small"
           className="flex-1"
           leadingIcon={BubbleChatIcon}
+          disabled={isReadOnly}
           onClick={() => onChat(expert.id)}
         >
           Chat
@@ -226,6 +221,7 @@ export function ExpertTeamCard({
           size="small"
           className="flex-1"
           leadingIcon={PlusSignIcon}
+          disabled={isReadOnly}
           onClick={handleInstallClick}
         >
           Install workflow

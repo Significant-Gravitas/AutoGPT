@@ -1,4 +1,4 @@
-import { focusManager } from "@tanstack/react-query";
+import { QueryClient, focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,7 +44,10 @@ let sent: unknown[];
 let team: TeamResponse;
 
 /** Design's page, whose settings are saved as the server would. */
-function openPage(fields: Partial<TeamResponse> = {}) {
+function openPage(
+  fields: Partial<TeamResponse> = {},
+  queryClient?: QueryClient,
+) {
   team = { ...TEAM, ...fields };
   serveTeam({ team });
   server.use(
@@ -64,6 +67,7 @@ function openPage(fields: Partial<TeamResponse> = {}) {
       <TeamPlacePage />
       <Toaster />
     </>,
+    { queryClient },
   );
 }
 
@@ -88,7 +92,10 @@ beforeEach(() => {
   signInAs(NICHOLAS);
 });
 
-afterEach(signOut);
+afterEach(() => {
+  signOut();
+  focusManager.setFocused(undefined);
+});
 
 describe("A team's settings", () => {
   it("sends only what changed, and the page and the sidebar follow", async () => {
@@ -152,6 +159,45 @@ describe("A team's settings", () => {
     await userEvent.click(dialog.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(sent).toEqual([{ name: "Brand" }]));
+  });
+
+  it("keeps the draft when reading the team again fails", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retryDelay: 0 } },
+    });
+    openPage({}, queryClient);
+    const dialog = await openSettings();
+    await replaceText(dialog.getByLabelText("Name"), "Brand");
+    let failures = 0;
+    server.use(
+      http.get("/api/proxy/api/orgs/:orgId/workspaces/:wsId", () => {
+        failures += 1;
+        return HttpResponse.json({ detail: "no" }, { status: 500 });
+      }),
+    );
+
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await waitFor(() => {
+      expect(failures).toBeGreaterThan(1);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+
+    expect(screen.queryByText("We couldn't load this team.")).toBeNull();
+    expect(dialog.getByLabelText<HTMLInputElement>("Name").value).toBe("Brand");
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toEqual([{ name: "Brand" }]));
+  });
+
+  it("doesn't take the spaces around a saved name for a change", async () => {
+    openPage({ name: " Design " });
+    const dialog = await openSettings();
+    expect(isOff(dialog.getByRole("button", { name: "Save" }))).toBe(true);
+
+    await replaceText(dialog.getByLabelText("What is it for?"), "Offers");
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(sent).toEqual([{ description: "Offers" }]));
   });
 
   it("keeps what is typed in both fields", async () => {
@@ -221,7 +267,32 @@ describe("A team's settings", () => {
     await userEvent.click(dialog.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByText("Failed to update team")).toBeDefined();
-    expect(dialog.getByLabelText<HTMLInputElement>("Name").value).toBe("Brand");
+    const stillOpen = within(screen.getByRole("dialog"));
+    expect(stillOpen.getByLabelText<HTMLInputElement>("Name").value).toBe(
+      "Brand",
+    );
+  });
+
+  it("puts a refusal under the name only when the name was refused", async () => {
+    openPage();
+    server.use(
+      http.patch("/api/proxy/api/orgs/:orgId/workspaces/:wsId", () =>
+        HttpResponse.json(
+          { detail: "That can't be changed." },
+          { status: 400 },
+        ),
+      ),
+    );
+    const dialog = await openSettings();
+
+    await replaceText(dialog.getByLabelText("Name"), "Brand");
+    await replaceText(dialog.getByLabelText("What is it for?"), "Offers");
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Failed to update team")).toBeDefined();
+    const stillOpen = within(screen.getByRole("dialog"));
+    expect(stillOpen.queryByText("That can't be changed.")).toBeNull();
+    expect(isOff(stillOpen.getByRole("button", { name: "Save" }))).toBe(false);
   });
 
   it("asks before an open team goes private, counting who stops seeing it", async () => {
@@ -239,10 +310,10 @@ describe("A team's settings", () => {
     ).toBeDefined();
     const [stay, stop] = dialog.getAllByRole("listitem");
     expect(within(stay).getByText("Stay in it")).toBeDefined();
-    expect(within(stay).getByText("4")).toBeDefined();
+    expect(await within(stay).findByText("4")).toBeDefined();
     // Priya. Elena isn't in the team either, but sees every team.
     expect(within(stop).getByText("Stop seeing Design")).toBeDefined();
-    expect(within(stop).getByText("1")).toBeDefined();
+    expect(await within(stop).findByText("1")).toBeDefined();
     expect(dialog.queryByText(/still see/)).toBeNull();
     expect(sent).toEqual([]);
 

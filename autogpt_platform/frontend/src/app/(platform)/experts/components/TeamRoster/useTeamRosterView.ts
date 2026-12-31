@@ -12,7 +12,13 @@ export function useTeamRosterView({ experts, schedulesForExpert }: Args) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<TeamFilter>("all");
 
+  function reset() {
+    setQuery("");
+    setFilter("all");
+  }
+
   return {
+    reset,
     query,
     setQuery,
     filter,

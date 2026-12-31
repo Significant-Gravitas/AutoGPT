@@ -19,6 +19,8 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { TeamsNotLoaded } from "@/components/contextual/TeamPicker/TeamsNotLoaded";
+import { useCanAddCompanyWide } from "@/components/contextual/TeamPicker/useCanAddCompanyWide";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
@@ -89,8 +91,6 @@ interface Props {
   size?: ButtonProps["size"];
 }
 
-const ORG_TARGET_LABEL = "Organization";
-
 export function AddToLibraryButton({
   creatorSlug,
   agentSlug,
@@ -109,10 +109,23 @@ export function AddToLibraryButton({
   const isLoaded = useOrgTeamStore((s) => s.isLoaded);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const isTeamOrg = useOrgTeamStore(isTeamOrgActive);
-  const { teamId: pickedTeamId, setTeamId } = useCreateTeamSelection();
+  const {
+    teamId: pickedTeamId,
+    setTeamId,
+    teamsFailed,
+    retryTeams,
+  } = useCreateTeamSelection();
   // Only a team organization has teams to pick between; a personal workspace
   // offers one Add, like its other create screens.
   const picksTeam = showOrgSettings && isTeamOrg;
+  const {
+    canAddCompanyWide,
+    hasFailed: roleFailed,
+    retry: retryRole,
+  } = useCanAddCompanyWide(picksTeam);
+  const orgName = useOrgTeamStore(
+    (s) => s.orgs.find((org) => org.id === s.activeOrgID)?.name ?? "",
+  );
   const currentTeams = picksTeam
     ? teams.filter((team) => team.orgId === activeOrgID)
     : [];
@@ -169,8 +182,11 @@ export function AddToLibraryButton({
   if (!isLoggedIn) return null;
 
   const targets: { id: string | null; name: string }[] = [
-    { id: personalTeamId, name: ORG_TARGET_LABEL },
+    ...(picksTeam ? [] : [{ id: personalTeamId, name: orgName }]),
     ...currentTeams.map((team) => ({ id: team.id, name: team.name })),
+    // Its own place, last, and never what the button offers by itself while
+    // a team can still be added to.
+    ...(canAddCompanyWide ? [{ id: null, name: orgName }] : []),
   ];
   const availableTargets = targets.filter(
     (target) =>
@@ -182,7 +198,21 @@ export function AddToLibraryButton({
       ),
   );
 
-  if (!isLibraryLoading && availableTargets.length === 0) return null;
+  // Without the teams, or the viewer's role, the places that lack the workflow
+  // aren't all known.
+  const hasNowhere = availableTargets.length === 0;
+  const knowsPlaces = isLoaded && !teamsFailed && !roleFailed;
+  if (knowsPlaces && !isLibraryLoading && hasNowhere) return null;
+  const isCompact = size === "small";
+  const tryAgain = teamsFailed ? (
+    <TeamsNotLoaded onRetry={retryTeams} isCompact={isCompact} />
+  ) : roleFailed ? (
+    <TeamsNotLoaded
+      message="We couldn't check whether you can add it company-wide."
+      onRetry={retryRole}
+      isCompact={isCompact}
+    />
+  ) : null;
   const isCheckingLibrary = isLibraryLoading || libraryLookupPending;
 
   async function handleAdd(
@@ -197,7 +227,7 @@ export function AddToLibraryButton({
       // Only the list picks the team for new work, and only once the add
       // succeeds. The button itself may name another place than the picked
       // one, which has the workflow already.
-      if (isPick) setTeamId(teamId);
+      if (isPick && teamId !== null) setTeamId(teamId);
 
       await queryClient.invalidateQueries({
         queryKey: getGetV2ListLibraryAgentsQueryKey(),
@@ -258,13 +288,18 @@ export function AddToLibraryButton({
   // While the org/team store is still loading we render the same control but
   // disable it, so a team member can't click the solo button during the async
   // load window and accidentally add to org context instead of a team.
-  if (!isLoaded || currentTeams.length === 0) {
-    return (
+  if (
+    !isLoaded ||
+    teamsFailed ||
+    currentTeams.length === 0 ||
+    (roleFailed && hasNowhere)
+  ) {
+    const addButton = (
       <Button
         variant={variant}
         size={size}
         loading={isPending}
-        disabled={!isLoaded || isCheckingLibrary}
+        disabled={!isLoaded || tryAgain !== null || isCheckingLibrary}
         leftIcon={<Icon icon={PlusSignIcon} size={14} />}
         onClick={(event) => handleAdd(personalTeamId, { event })}
         className={buttonClassName}
@@ -273,14 +308,25 @@ export function AddToLibraryButton({
         {isPending ? "Adding..." : "Add"}
       </Button>
     );
+    if (!tryAgain) return addButton;
+    return (
+      <span
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+        className="z-raised inline-flex flex-wrap items-center gap-2"
+      >
+        {addButton}
+        {tryAgain}
+      </span>
+    );
   }
 
-  // The picked team, or the first other place while it has the workflow.
+  // The picked team, or the first other one while it has the workflow.
   const primaryTarget =
     availableTargets.find((target) => target.id === pickedTeamId) ??
     availableTargets[0];
   const primaryTeamId = primaryTarget?.id ?? null;
-  const primaryLabelName = primaryTarget?.name ?? ORG_TARGET_LABEL;
+  const primaryLabelName = primaryTarget?.name ?? "";
 
   const menuItems: SplitButtonItem[] = availableTargets
     .filter((target) => target.id !== primaryTeamId)
@@ -291,7 +337,10 @@ export function AddToLibraryButton({
     }));
 
   return (
-    <span onClick={(e) => e.stopPropagation()} className="z-raised inline-flex">
+    <span
+      onClick={(e) => e.stopPropagation()}
+      className="z-raised inline-flex flex-wrap items-center gap-2"
+    >
       <SplitButton
         variant={variant}
         size={size}
@@ -305,6 +354,9 @@ export function AddToLibraryButton({
         items={menuItems}
         buttonClassName={buttonClassName}
       />
+      {tryAgain && (
+        <span onKeyDown={(event) => event.stopPropagation()}>{tryAgain}</span>
+      )}
     </span>
   );
 }
