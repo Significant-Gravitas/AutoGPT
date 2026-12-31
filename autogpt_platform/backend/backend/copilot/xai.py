@@ -16,13 +16,14 @@ from openai import (
 )
 
 from backend.copilot.config import CopilotLLMModel
+from backend.data.llm_registry.llm_models import LLMModel
 from backend.data.model import APIKeyCredentials, Credentials
 from backend.integrations.providers import ProviderName
 from backend.util.llm.providers import XAI_BASE_URL
 
 XAI_CHAT_MODELS: dict[CopilotLLMModel, str] = {
-    "standard": "grok-4.3",
-    "advanced": "grok-4.7",
+    "standard": LLMModel.XAI_GROK_4_3.value,
+    "advanced": LLMModel.XAI_GROK_4_7.value,
 }
 
 

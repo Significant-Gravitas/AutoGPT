@@ -676,7 +676,7 @@ class _BaselineStreamState:
     xai: AsyncOpenAI | None = None
 
     @property
-    def baseline_provider(self):
+    def baseline_provider(self) -> str:
         """The API this turn's requests actually go to."""
         return "xai" if self.xai else config.baseline_provider
 

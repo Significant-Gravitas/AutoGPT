@@ -3528,7 +3528,11 @@ async def _run_xai_turn(
 ) -> tuple[MagicMock, MagicMock]:
     """Run one xAI turn; returns the two engines."""
     manager = MagicMock()
-    manager.get = AsyncMock(return_value=credentials)
+    manager.get = (
+        AsyncMock(side_effect=credentials)
+        if isinstance(credentials, Exception)
+        else AsyncMock(return_value=credentials)
+    )
     baseline_stream = MagicMock()
     sdk_stream = MagicMock()
 
@@ -3615,3 +3619,9 @@ async def test_a_test_mode_turn_on_an_xai_chat_calls_no_model():
     dummy.assert_called_once()
     baseline_stream.assert_not_called()
     sdk_stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_xai_route_starts_no_engine_when_the_key_cannot_be_read():
+    with pytest.raises(RuntimeError, match="xai_credential_unavailable"):
+        await _run_xai_turn(ConnectionError("db down"))

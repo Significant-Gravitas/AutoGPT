@@ -126,12 +126,6 @@ export function tierSummary(offer: AIConnectionOffer): string {
   return named.join(" · ");
 }
 
-/**
- * Whether this connection is one the user linked themselves.
- *
- * Drives the "Connected" badge: a deployment route is not something anyone
- * connected, so badging it would be meaningless.
- */
 /** Grok can't reach the user's computer, so a chat there can't start on it. */
 export function lockedForLocalPC(offer: AIConnectionOffer): AIConnectionOffer {
   if (offer.auth_provider !== "xai") return offer;
@@ -144,6 +138,12 @@ export function lockedForLocalPC(offer: AIConnectionOffer): AIConnectionOffer {
   };
 }
 
+/**
+ * Whether this connection is one the user linked themselves.
+ *
+ * Drives the "Connected" badge: a deployment route is not something anyone
+ * connected, so badging it would be meaningless.
+ */
 export function isLinkedAccount(offer: AIConnectionOffer): boolean {
   return offer.auth_method !== "deployment" && Boolean(offer.credential_id);
 }

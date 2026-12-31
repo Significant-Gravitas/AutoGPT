@@ -136,6 +136,7 @@ beforeEach(() => {
   useCopilotUIStore.setState({
     copilotLlmAuth: null,
     copilotLlmModel: "standard",
+    newChatExecutionTarget: { kind: "cloud" },
   });
 });
 
@@ -803,7 +804,9 @@ describe("ConnectionPicker", () => {
     render(<ConnectionPicker />);
 
     expect(
-      await screen.findByRole("button", { name: /Runs on Grok . your key/ }),
+      await screen.findByRole("button", {
+        name: "Runs on Grok · your key — change",
+      }),
     ).toBeDefined();
   });
 
@@ -822,9 +825,6 @@ describe("ConnectionPicker", () => {
     expect(
       await screen.findByText(/Grok can't run on your computer/),
     ).toBeDefined();
-    useCopilotUIStore.setState({
-      newChatExecutionTarget: { kind: "cloud" } as never,
-    });
   });
 
   it("does not claim a platform connection is the user's own plan", async () => {
