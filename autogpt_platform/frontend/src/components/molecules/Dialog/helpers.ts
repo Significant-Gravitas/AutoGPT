@@ -42,12 +42,3 @@ function isFocusLost() {
   const focused = document.activeElement;
   return !focused || focused === document.body || !focused.isConnected;
 }
-
-// Closing a message that lies over the dialog, or pressing its button, isn't a
-// press outside the dialog.
-export function isOnToast(event: Event) {
-  return (
-    event.target instanceof Element &&
-    event.target.closest("[data-sonner-toaster]") !== null
-  );
-}

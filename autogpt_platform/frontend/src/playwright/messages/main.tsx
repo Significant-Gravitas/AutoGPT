@@ -1,0 +1,85 @@
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+
+import "@/app/globals.css";
+import { Button } from "@/components/atoms/Button/Button";
+import { Input } from "@/components/atoms/Input/Input";
+import { Link } from "@/components/atoms/Link/Link";
+import {
+  DialogContent,
+  DialogTitle,
+  Dialog as PlainDialog,
+} from "@/components/molecules/Dialog/components/DialogPrimitives";
+import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import {
+  Sheet,
+  SheetContent,
+  SheetTitle,
+} from "@/components/molecules/Sheet/Sheet";
+import { Toaster } from "@/components/molecules/Toast/toaster";
+import { toast } from "@/components/molecules/Toast/use-toast";
+
+const kind = new URLSearchParams(location.search).get("kind");
+
+function Fixture() {
+  const [open, setOpen] = useState(true);
+  const [name, setName] = useState("");
+  const [undone, setUndone] = useState(0);
+
+  function handleSave() {
+    toast({
+      title: "Saved",
+      description: (
+        <Link href="#read-more" tone="on-color">
+          Read more
+        </Link>
+      ),
+      action: (
+        <Button size="small" onClick={() => setUndone((count) => count + 1)}>
+          Undo
+        </Button>
+      ),
+    });
+  }
+
+  const form = (
+    <div className="flex flex-col gap-3">
+      <Input
+        id="name"
+        label="Name"
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+      />
+      <Button onClick={handleSave}>Save</Button>
+    </div>
+  );
+
+  return (
+    <>
+      <output aria-label="Open">{open ? "yes" : "no"}</output>
+      <output aria-label="Undone">{undone}</output>
+      {kind === "sheet" ? (
+        <Sheet open={open} onOpenChange={setOpen}>
+          <SheetContent aria-describedby={undefined}>
+            <SheetTitle>A form</SheetTitle>
+            {form}
+          </SheetContent>
+        </Sheet>
+      ) : kind === "plain" ? (
+        <PlainDialog open={open} onOpenChange={setOpen}>
+          <DialogContent>
+            <DialogTitle>A form</DialogTitle>
+            {form}
+          </DialogContent>
+        </PlainDialog>
+      ) : (
+        <Dialog title="A form" controlled={{ isOpen: open, set: setOpen }}>
+          <Dialog.Content>{form}</Dialog.Content>
+        </Dialog>
+      )}
+      <Toaster />
+    </>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<Fixture />);

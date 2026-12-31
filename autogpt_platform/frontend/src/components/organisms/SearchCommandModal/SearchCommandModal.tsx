@@ -2,6 +2,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
+import { ReachMessages } from "@/components/molecules/Toast/components/MessageLayer/ReachMessages";
 import { Separator } from "@/components/atoms/Separator/Separator";
 import { cn } from "@/lib/utils";
 import * as RXDialog from "@radix-ui/react-dialog";
@@ -124,6 +125,7 @@ export function SearchCommandModal({
           className="fixed top-[18vh] left-1/2 z-command w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 overflow-hidden rounded-3xl bg-surface shadow-2xl ring-1 ring-border-base focus:outline-none"
           onKeyDown={handleKeyDown}
         >
+          <ReachMessages />
           <RXDialog.Title className="sr-only">Search</RXDialog.Title>
           <RXDialog.Description className="sr-only">
             Search commands and results.

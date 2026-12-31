@@ -1,4 +1,5 @@
 import { Button } from "@/components/atoms/Button/Button";
+import { ReachMessages } from "@/components/molecules/Toast/components/MessageLayer/ReachMessages";
 import { scrollbarStyles } from "@/components/styles/scrollbars";
 import { isComposingEvent } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
@@ -11,7 +12,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { isOnToast } from "../helpers";
 import { DialogCtx, DialogVariant } from "../useDialogCtx";
 import { compactStyles, modalStyles } from "./styles";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
@@ -52,7 +52,7 @@ export function DialogWrap({
   // Prevent dialog from closing when external picker is open or when forceOpen is true
   const handleInteractOutside = useCallback(
     (event: Event) => {
-      if (isExternalPickerOpen() || isForceOpen || isOnToast(event)) {
+      if (isExternalPickerOpen() || isForceOpen) {
         event.preventDefault();
         return;
       }
@@ -126,6 +126,7 @@ export function DialogWrap({
         // oxlint-disable-next-line design-system/no-inline-styles -- the public `styling` prop, passed through from callers
         style={styling}
       >
+        <ReachMessages />
         <div
           data-slot="dialog-header"
           className={cn(

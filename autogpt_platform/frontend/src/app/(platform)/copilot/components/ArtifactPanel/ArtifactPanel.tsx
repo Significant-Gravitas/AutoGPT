@@ -1,5 +1,6 @@
 "use client";
 
+import { ReachMessages } from "@/components/molecules/Toast/components/MessageLayer/ReachMessages";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
 import { Drawer } from "vaul";
@@ -125,6 +126,7 @@ export function ArtifactPanel({ mobile, sessionId }: Props) {
             className="fixed top-0 right-0 z-drawer flex h-full w-full flex-col overflow-hidden bg-surface shadow-xl !select-text outline-none"
             aria-describedby={undefined}
           >
+            <ReachMessages />
             <Drawer.Title className="sr-only">
               {shown.artifact.title}
             </Drawer.Title>

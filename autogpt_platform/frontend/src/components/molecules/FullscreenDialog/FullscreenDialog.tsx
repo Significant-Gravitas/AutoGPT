@@ -1,5 +1,6 @@
 "use client";
 
+import { ReachMessages } from "@/components/molecules/Toast/components/MessageLayer/ReachMessages";
 import * as Dialog from "@radix-ui/react-dialog";
 import { PropsWithChildren, useLayoutEffect, useRef } from "react";
 import { getOpeners, returnFocus } from "../Dialog/helpers";
@@ -37,6 +38,7 @@ export function FullscreenDialog({ title, onClose, children }: Props) {
             openersRef.current = [];
           }}
         >
+          <ReachMessages />
           <Dialog.Title data-slot="fullscreen-dialog-title" className="sr-only">
             {title}
           </Dialog.Title>
