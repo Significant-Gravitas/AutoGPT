@@ -34,13 +34,13 @@ export function HireSplitButton({
       primaryDisabled={isNobody || isUndecided}
       onPrimaryClick={() => void hiring.hire()}
       menuAriaLabel={`Choose who to hire ${expertName} for`}
-      renderMenu={(arrow) => (
+      renderMenu={(caret) => (
         <HireForMenu
           expertName={expertName}
           company={company}
           hiring={hiring}
           isHiring={isHiring}
-          trigger={arrow}
+          trigger={caret({})}
         />
       )}
     />

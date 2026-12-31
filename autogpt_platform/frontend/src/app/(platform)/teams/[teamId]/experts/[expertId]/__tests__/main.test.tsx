@@ -7,7 +7,9 @@ import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamE
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
+import { tabTitle } from "@/tests/integrations/tab-title";
 import {
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -202,6 +204,7 @@ describe("A team's expert's page", () => {
     const team = screen.getByRole("link", { name: "Design's expert" });
     expect(team.getAttribute("href")).toBe("/teams/design");
     expect(screen.getByText("· 5 members")).toBeDefined();
+    expect(tabTitle()).toBe("Experts · Acme – AutoGPT Platform");
     expect(screen.getByLabelText("Private team")).toBeDefined();
     expect(
       within(screen.getByRole("region", { name: "Maria budget" })).getByText(
@@ -513,6 +516,18 @@ describe("A team's expert's page", () => {
     await waitFor(() => expect(screen.queryByLabelText("Voice")).toBeNull());
   });
 
+  it("opens the Soul anew while the last one still slides away", async () => {
+    expert = { ...MARIA, identity: "You find pages that should rank." };
+    renderPage();
+    const edit = await screen.findByRole("button", { name: "Edit Soul" });
+    await userEvent.click(edit);
+    await userEvent.type(await screen.findByLabelText("Voice"), "Crisp.");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(edit);
+    // Not the form that was closed: its save would close this one.
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Voice").value).toBe("");
+  });
+
   it("keeps the edits of a Soul that couldn't be saved", async () => {
     expert = { ...MARIA, identity: "You find pages that should rank." };
     server.use(
@@ -713,6 +728,7 @@ describe("A team's expert's page", () => {
     expect(
       screen.getByRole("heading", { name: "Expert not found" }),
     ).toBeDefined();
+    expect(tabTitle()).toBe("Experts · Acme – AutoGPT Platform");
     expect(
       screen
         .getByRole("link", { name: "Back to Experts" })

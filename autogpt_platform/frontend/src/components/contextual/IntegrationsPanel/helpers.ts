@@ -65,6 +65,7 @@ const PROVIDER_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
   shipstation: "ShipStation",
   sam_gov: "SAM.gov",
   twitter: "X",
+  xai: "xAI",
   zerobounce: "ZeroBounce",
 };
 
