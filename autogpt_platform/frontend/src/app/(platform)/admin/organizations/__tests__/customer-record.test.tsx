@@ -862,6 +862,29 @@ describe("Taking a setup back", () => {
       `${OFF} ${EMAIL} keeps organizations: they own another organization too.`,
     ],
     [
+      "is on again, turned on by somebody after the decision",
+      decided(
+        "was_off",
+        [],
+        status(["Acme"], { hasGrant: true, through: ["Acme"] }),
+      ),
+      "Organizations were turned off for Acme, but somebody turned them on again meanwhile. Its record shows how it is now.",
+    ],
+    [
+      "is on again by their own switch alone",
+      decided("turned_off", [], status(["Acme"], { hasGrant: true })),
+      "Organizations were turned off for Acme, but somebody turned them on again meanwhile. Its record shows how it is now.",
+    ],
+    [
+      "is kept, and the organization is on again",
+      decided(
+        "kept",
+        ["setup_waiting"],
+        status(["Acme"], { hasGrant: true, through: ["Acme"] }),
+      ),
+      "Organizations were turned off for Acme, but somebody turned them on again meanwhile. Its record shows how it is now.",
+    ],
+    [
       "is kept without a reason",
       decided("kept"),
       `${OFF} ${EMAIL} keeps organizations: something else needs them.`,

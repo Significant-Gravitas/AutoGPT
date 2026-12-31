@@ -11,7 +11,11 @@ const SOMETHING_ELSE = "something else needs them";
  * off for *org*, and why not if they aren't. */
 export function describeOwner(answer: OrgAccessTakenBack, org: OrgPlanSummary) {
   const { outcome, kept_because: reasons, status } = answer;
-  if (outcome === OrgAccessTakenBackOutcome.kept) {
+  const isKept = outcome === OrgAccessTakenBackOutcome.kept;
+  // The status is read after the decision, so somebody can have come between.
+  if (isOn(org, status) || (!isKept && status.grant))
+    return describeOnAgain(org);
+  if (isKept) {
     const why = reasons.map((reason) => describeReason(reason, status, org));
     return `${describeOff(org)} ${status.email} keeps organizations: ${joinReasons(why)}.`;
   }
@@ -30,10 +34,19 @@ function joinReasons(reasons: string[]) {
 /** For an owner whose own access is off. One of theirs that is on by its own
  * switch counts as another way, as they are a member of it. */
 export function describeOwnerOff(status: OrgAccessStatus, org: OrgPlanSummary) {
+  if (isOn(org, status)) return describeOnAgain(org);
   const through = status.inherited_from.map(({ org_name }) => org_name);
   return through.length > 0
     ? `${describeOff(org)} ${status.email} still has them through ${joinNames(through)}.`
     : `Organizations are off for ${org.name} and for ${status.email}.`;
+}
+
+function isOn(org: OrgPlanSummary, status: OrgAccessStatus) {
+  return status.inherited_from.some(({ org_id }) => org_id === org.org_id);
+}
+
+function describeOnAgain({ name }: OrgPlanSummary) {
+  return `Organizations were turned off for ${name}, but somebody turned them on again meanwhile. Its record shows how it is now.`;
 }
 
 export function describeOff({ name }: OrgPlanSummary) {
