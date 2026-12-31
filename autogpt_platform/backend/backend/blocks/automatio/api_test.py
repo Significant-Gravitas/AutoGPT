@@ -7,7 +7,7 @@ import pytest
 from backend.blocks.automatio import _api
 from backend.blocks.automatio._config import automatio
 from backend.blocks.automatio.read import AutomatioReadPageBlock
-from backend.blocks.automatio.search import AutomatioSearchBlock
+from backend.blocks.automatio.search import AutomatioResult, AutomatioSearchBlock
 from backend.util.exceptions import BlockExecutionError
 from backend.util.request import HTTPClientError
 
@@ -92,4 +92,5 @@ async def test_search_sends_the_country_and_keeps_max_results(monkeypatch):
     ]
 
     assert post.await_args.kwargs["json"] == {"query": "deer", "country": "de"}
-    assert [name for name, _ in outputs] == ["results", "result", "result"]
+    kept = [AutomatioResult(**row, description="") for row in rows[:2]]
+    assert outputs == [("results", kept), ("result", kept[0]), ("result", kept[1])]
