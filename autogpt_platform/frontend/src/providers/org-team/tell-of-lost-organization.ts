@@ -5,7 +5,6 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { ImpersonationState } from "@/lib/impersonation";
 import {
   forgetLastOrganization,
-  keepUntilAnswered,
   type LastOrganization,
 } from "@/services/org-team/last-organization";
 import { lostOrganizationReason } from "@/services/org-team/lost-organization";
@@ -33,12 +32,11 @@ export async function tellOfLostOrganization({
 }: Args) {
   // An admin acting as somebody else has their own organization kept here.
   if (ImpersonationState.get()) return;
-  // From before the name was kept, a browser can still have what an admin had
-  // open as somebody else: it can't be told from their own.
+  // An id without a name can be what an admin had open as somebody else: it
+  // can't be told from their own.
   if (last.name === null && isAdmin()) return forgetLastOrganization(last.id);
   const answer = await askWhetherLost(last.id);
-  if (!isStillWanted()) return;
-  if (answer === "unanswered") return keepUntilAnswered(last);
+  if (answer === "unanswered" || !isStillWanted()) return;
   forgetLastOrganization(last.id);
   if (answer === "member") return;
   useOrgTeamStore.getState().noteLostOrg({

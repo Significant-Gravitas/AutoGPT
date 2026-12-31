@@ -18,7 +18,15 @@ import {
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { toast as sonner } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { tellOfLostOrganization } from "../tell-of-lost-organization";
 
@@ -73,6 +81,13 @@ const GLOBEX = {
   slug: "globex",
   is_personal: false,
   member_count: 4,
+};
+// As the store has it.
+const ACME_OPEN = {
+  slug: "acme",
+  avatarUrl: null,
+  isPersonal: false,
+  memberCount: 4,
 };
 const REMOVED = "User is not an active member of this organization";
 const DELETED = "This organization has been deleted";
@@ -358,6 +373,8 @@ describe("the organization this browser had open the last time", () => {
       expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL.id);
       expect(tellOfLostOrganization).not.toHaveBeenCalled();
       expect(storage.get(Key.ACTIVE_ORG)).not.toBe(GLOBEX.id);
+      // Nothing is left of it, so what they open themselves counts again.
+      expect(storage.get(Key.LAST_ORGANIZATION)).toBeNull();
       expect(screen.queryByText(LOST)).toBeNull();
     },
   );
@@ -392,6 +409,54 @@ describe("the organization this browser had open the last time", () => {
     await waitFor(() => expect(useOrgTeamStore.getState().isLoaded).toBe(true));
     expect(tellOfLostOrganization).not.toHaveBeenCalled();
     expect(screen.queryByText(LOST)).toBeNull();
+  });
+
+  it.each(["authenticated", "admin"])(
+    "has its name though it opened before the list had it, for somebody just invited (%s)",
+    async (role) => {
+      useAuthStore.setState(({ user }) => ({ user: user && { ...user, role } }));
+      organizationsAre(true);
+      await openTheApp();
+      act(() => {
+        useOrgTeamStore.getState().setActiveOrg(ACME);
+        useOrgTeamStore
+          .getState()
+          .setOrgs([
+            ...useOrgTeamStore.getState().orgs,
+            { ...ACME_OPEN, id: ACME, name: "Acme" },
+          ]);
+      });
+      expect(kept()).toEqual({ id: ACME, name: "Acme" });
+
+      closeTheApp();
+      organizationsAre(false);
+      acmeAnswers(refuses(REMOVED));
+      await openTheApp();
+      expect(await screen.findByText("You're no longer in Acme")).toBeDefined();
+    },
+  );
+
+  it("is still kept if the page closes before the server has answered", async () => {
+    openedAcmeLastTime();
+    organizationsAre(true);
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      http.get(`*/api/orgs/${ACME}`, async () => {
+        await held;
+        return HttpResponse.json({ detail: REMOVED }, { status: 403 });
+      }),
+    );
+    try {
+      await openTheApp();
+      await waitFor(() => expect(tellOfLostOrganization).toHaveBeenCalled());
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL.id);
+      expect(kept()).toEqual({ id: ACME, name: "Acme" });
+    } finally {
+      answer();
+    }
+    await theAnswerIsIn();
+    expect(kept()).toBeNull();
   });
 
   it("leaves the name of the one that opened instead", async () => {
@@ -493,6 +558,9 @@ describe("somebody who never had a company's organization open", () => {
         paths.push(new URL(request.url).pathname.replace("/api/proxy", ""));
       }
       server.events.on("request:start", record);
+      onTestFinished(() =>
+        server.events.removeListener("request:start", record),
+      );
       organizationsAre(isOn);
       storage.set(Key.ACTIVE_ORG, PERSONAL.id);
       const written = vi.spyOn(Storage.prototype, "setItem");
@@ -501,7 +569,6 @@ describe("somebody who never had a company's organization open", () => {
         expect(useOrgTeamStore.getState().isLoaded).toBe(true),
       );
       expect(tellOfLostOrganization).not.toHaveBeenCalled();
-      server.events.removeListener("request:start", record);
 
       expect(paths.filter((path) => path.startsWith("/api/orgs/"))).toEqual(
         paths.filter(

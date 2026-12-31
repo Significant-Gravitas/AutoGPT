@@ -34,7 +34,7 @@ export interface Team {
 
 /** An organization the person is no longer in. */
 export interface LostOrg {
-  // Null in a browser that never kept it.
+  // Null where the browser kept no name.
   name: string | null;
   isDeleted: boolean;
   // It was open on this page, which was the organization's.
@@ -237,6 +237,9 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
 
   setOrgs(orgs: Org[]) {
     set({ orgs });
+    // The open one may have been opened before the list had its name.
+    const open = orgs.find(({ id }) => id === get().activeOrgID);
+    if (open && !open.isPersonal) keepLastOrganization(open);
   },
 
   setTeams(teams: Team[]) {

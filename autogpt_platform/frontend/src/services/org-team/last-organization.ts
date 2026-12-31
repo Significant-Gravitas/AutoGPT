@@ -4,7 +4,7 @@ import type { Org } from "./store";
 
 export interface LastOrganization {
   id: string;
-  /** Null in a browser from before the name was kept. */
+  /** Null where only `active-org-id` was saved, without a name. */
   name: string | null;
 }
 
@@ -16,6 +16,7 @@ const NOT_THEIR_OWN = "acting-as-somebody-else";
  * Keeps the company's organization that is open, with its name: once the
  * person is no longer in it, nothing else could say which one it was. Their
  * own personal one isn't kept, nor anything for somebody who has no other.
+ * One the list doesn't have yet, just joined or made, is kept once it does.
  */
 export function keepLastOrganization(org: Org | undefined) {
   if (ImpersonationState.get()) {
@@ -24,13 +25,14 @@ export function keepLastOrganization(org: Org | undefined) {
     }
     return;
   }
-  if (!org || org.isPersonal) return clearLastOrganization();
+  if (!org) return;
+  if (org.isPersonal) return clearLastOrganization();
   write({ id: org.id, name: org.name });
 }
 
 /**
- * Keeps one the server couldn't say anything about, unless another company's
- * organization has been opened since.
+ * Keeps one that is missing from the person's list until the server has said
+ * why, unless another company's organization has been opened since.
  */
 export function keepUntilAnswered(last: LastOrganization) {
   if (!storage.get(Key.LAST_ORGANIZATION)) write(last);
@@ -38,7 +40,13 @@ export function keepUntilAnswered(last: LastOrganization) {
 
 export function readLastOrganization(): LastOrganization | null {
   const kept = storage.get(Key.LAST_ORGANIZATION);
-  return kept ? parse(kept) : readSaved();
+  if (!kept) return readSaved();
+  // The admin is themselves again. `active-org-id` still names what they had
+  // open as somebody else, so it isn't read this time.
+  if (kept === NOT_THEIR_OWN && !ImpersonationState.get()) {
+    clearLastOrganization();
+  }
+  return parse(kept);
 }
 
 /** Forgets it, if it is still the one that is kept. */

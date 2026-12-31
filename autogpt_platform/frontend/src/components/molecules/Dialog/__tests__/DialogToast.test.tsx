@@ -28,7 +28,10 @@ describe.each([
   ["a dialog", true],
   ["a drawer", false],
 ])("a message over %s", (_, isLarge) => {
-  it("that lasts can be closed, and the dialog stays open", async () => {
+  it.each([
+    ["has no end", { duration: Infinity }],
+    ["isn't dismissable", { dismissable: false }],
+  ])("that %s can be closed, and the dialog stays open", async (_, lasting) => {
     screenSize.isLarge = isLarge;
     const set = vi.fn();
     render(
@@ -40,16 +43,16 @@ describe.each([
       </>,
     );
     // Radix listens for a press outside from the next tick on.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     act(() => {
-      toast({ title: "You're no longer in Acme", duration: Infinity });
+      toast({ title: "You're no longer in Acme", ...lasting });
       toast({ title: "Saved" });
     });
     const message = await screen.findByText("You're no longer in Acme");
-    const lasting = message.closest("[data-sonner-toast]")!;
+    const shown = message.closest("[data-sonner-toast]")!;
     // The page behind an open dialog takes no pointer: this one does, and one
     // that goes by itself still lets a press through to the dialog.
-    expect(lasting.classList.contains("pointer-events-auto")).toBe(true);
+    expect(shown.classList.contains("pointer-events-auto")).toBe(true);
     expect(
       screen
         .getByText("Saved")
@@ -57,7 +60,7 @@ describe.each([
         .classList.contains("pointer-events-auto"),
     ).toBe(false);
 
-    press(lasting.querySelector("[data-close-button]")!);
+    press(shown.querySelector("[data-close-button]")!);
     await waitFor(() =>
       expect(screen.queryByText("You're no longer in Acme")).toBeNull(),
     );

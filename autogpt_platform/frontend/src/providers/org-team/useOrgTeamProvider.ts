@@ -115,6 +115,9 @@ export function useOrgTeamProvider() {
   // `last`: the organization this browser had open, which isn't the person's
   // own nor in the list the server gave them.
   function tellIfLost(last: LastOrganization, wasOpen: boolean) {
+    // Opening their own place forgot it. A page closed before the answer must
+    // not lose it.
+    keepUntilAnswered(last);
     if (askedAbout.current === last.id) return;
     askedAbout.current = last.id;
     const { sessionEpoch } = useAuthStore.getState();
@@ -206,9 +209,10 @@ export function useOrgTeamProvider() {
         store.setLoaded(true);
         return;
       }
-      store.setOrgs(list.value);
-      const saved = readSavedOrg();
+      // Before anything opens: that keeps another one in its place.
       const last = readLastOrganization();
+      const saved = readSavedOrg();
+      store.setOrgs(list.value);
       const fallback = await fallbackOrgs(
         list.value,
         store.activeOrgID,
