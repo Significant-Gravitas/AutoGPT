@@ -30,6 +30,33 @@ const HOUR_MS = 60 * 60 * 1000;
  * itself: "Tue, Dec 29, 11:00 AM".
  */
 export function formatOpenUntil(expiresAt: Date | string, now = new Date()) {
+  const { end, lastDay, isOver } = openUntil(expiresAt, now);
+  return isOver
+    ? end.toLocaleString("en-US", {
+        ...DAY,
+        hour: "numeric",
+        minute: "2-digit",
+      })
+    : onOneLine(
+        lastDay.toLocaleDateString("en-US", { ...DAY, timeZone: "UTC" }),
+      );
+}
+
+/** How many days off the day `formatOpenUntil` names is: 0 is today. */
+export function daysStillOpen(expiresAt: Date | string, now = new Date()) {
+  const { end, lastDay, isOver } = openUntil(expiresAt, now);
+  const day = isOver
+    ? Date.UTC(end.getFullYear(), end.getMonth(), end.getDate())
+    : Date.UTC(
+        lastDay.getUTCFullYear(),
+        lastDay.getUTCMonth(),
+        lastDay.getUTCDate(),
+      );
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((day - today) / (24 * HOUR_MS));
+}
+
+function openUntil(expiresAt: Date | string, now: Date) {
   const end = new Date(expiresAt);
   // A day ends last in UTC-12, so there the day before is over.
   const lastDay = new Date(end.getTime() - 36 * HOUR_MS);
@@ -40,15 +67,7 @@ export function formatOpenUntil(expiresAt: Date | string, now = new Date()) {
       lastDay.getUTCMonth(),
       lastDay.getUTCDate() + 1,
     );
-  return isOver
-    ? end.toLocaleString("en-US", {
-        ...DAY,
-        hour: "numeric",
-        minute: "2-digit",
-      })
-    : onOneLine(
-        lastDay.toLocaleDateString("en-US", { ...DAY, timeZone: "UTC" }),
-      );
+  return { end, lastDay, isOver };
 }
 
 function onOneLine(text: string) {
