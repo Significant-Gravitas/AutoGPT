@@ -31,14 +31,13 @@ export function CronSchedulerDialog({
     setCronExpression,
     userTimezone,
     timezoneDisplay,
+    handleOpenChange,
     handleCreateSchedule,
     scheduleName,
     setScheduleName,
     scheduleNameError,
     isCreatingSchedule,
-    teamId,
-    setTeamId,
-    hasTeams,
+    teamSelection,
     isReady,
   } = useCronSchedulerDialog({
     open,
@@ -49,7 +48,7 @@ export function CronSchedulerDialog({
   });
   return (
     <Dialog
-      controlled={{ isOpen: open, set: setOpen }}
+      controlled={{ isOpen: open, set: handleOpenChange }}
       title={title}
       styling={{ maxWidth: "600px", minWidth: "600px" }}
     >
@@ -66,13 +65,14 @@ export function CronSchedulerDialog({
             error={scheduleNameError}
           />
 
-          <TeamPicker
-            hasTeams={hasTeams}
-            value={teamId}
-            onChange={setTeamId}
-            className="max-w-80"
-            wrapperClassName="!mb-0"
-          />
+          {teamSelection && (
+            <TeamPicker
+              selection={teamSelection}
+              organizationOption="company-wide"
+              className="max-w-80"
+              wrapperClassName="!mb-0"
+            />
+          )}
 
           <CronScheduler
             onCronExpressionChange={setCronExpression}
@@ -120,7 +120,7 @@ export function CronSchedulerDialog({
         <div className="mt-8 flex justify-end space-x-2">
           <Button
             variant="outline"
-            onClick={() => setOpen(false)}
+            onClick={() => handleOpenChange(false)}
             className="h-fit"
           >
             Cancel

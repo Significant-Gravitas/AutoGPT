@@ -63,7 +63,12 @@ def test_a_billing_manager_sees_every_charges_money_only():
 def test_a_member_sees_their_own_charges_in_detail():
     view = spend_view_for(_ctx(), [_membership("alpha"), _membership("beta")])
 
-    assert view == SpendView(user_id="reader", organization_id="org", kind="own")
+    assert view == SpendView(
+        user_id="reader",
+        organization_id="org",
+        kind="own",
+        member_team_ids=["alpha", "beta"],
+    )
 
 
 def test_a_team_admin_sees_their_teams_charges_in_detail():

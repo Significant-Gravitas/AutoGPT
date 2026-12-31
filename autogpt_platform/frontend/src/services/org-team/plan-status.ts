@@ -18,7 +18,7 @@ export function formatPlanDay(timestamp: Date | string, now = new Date()) {
 // The server warns of the end this long before (`org_plan_status.py`).
 const ENDING_WARNING_MS = 14 * 24 * 60 * 60_000;
 
-function isPlanEnding(endsAt: Date | string, now = new Date()) {
+export function isPlanEnding(endsAt: Date | string, now = new Date()) {
   return new Date(endsAt).getTime() - now.getTime() <= ENDING_WARNING_MS;
 }
 
@@ -48,6 +48,16 @@ function formatDay(
     ...(day.getUTCFullYear() === now.getUTCFullYear()
       ? {}
       : { year: "numeric" }),
+  });
+}
+
+/** The plan's last day with its weekday: "Thu, Dec 31". */
+export function formatPlanWeekday(timestamp: Date | string) {
+  return lastDayOf(timestamp).toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
   });
 }
 

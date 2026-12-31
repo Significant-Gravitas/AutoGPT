@@ -23,7 +23,7 @@ export function removalOutcomes(
   const deleted = { badge: "Deleted", isLost: true };
   const invitations: Outcome = {
     icon: Mail01Icon,
-    title: `Invitations ${name} sent that nobody has accepted`,
+    title: `Any invitations ${name} sent that nobody has accepted`,
     detail: "Taken back. Invite those people again if they should still join.",
     ...deleted,
   };
@@ -57,13 +57,11 @@ export function removalOutcomes(
   ];
 }
 
-// An admin's open invitations are taken back too, and each gives a seat back.
-// An invitation doesn't say who sent it, so they can't be counted here.
-export function seatsFreed(
-  member: OrgMemberResponse,
-  seats: { taken: number; total: number },
-) {
+// The invitations they sent are taken back too, and each gives a seat back. An
+// invitation doesn't say who sent it, so no number of seats is known here.
+export function seatsFreed(member: OrgMemberResponse) {
+  const seat = `This frees ${firstName(member)}'s seat`;
   return member.is_admin
-    ? `This frees ${firstName(member)}'s seat, and one more for each invitation taken back.`
-    : `This frees a seat: ${seats.taken - 1} of ${seats.total} will be taken.`;
+    ? `${seat}, and one more for each invitation taken back.`
+    : `${seat}.`;
 }
