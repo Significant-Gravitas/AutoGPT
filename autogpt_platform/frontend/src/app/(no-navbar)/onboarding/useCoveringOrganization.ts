@@ -85,6 +85,7 @@ export function useCoveringOrganization(
     () => (asking ? (query.data ?? NO_COVER) : NO_COVER),
   );
   const waiting = answer?.isPlanWaiting ? (latest ?? answer) : null;
+  // One round is enough: its answer has no plan waiting, so this doesn't hold.
   if (waiting && !waiting.isPlanWaiting) setRound(round + 1);
   const coveringOrgID = answer?.coveringOrgID ?? null;
   const isOpen = !!coveringOrgID && activeOrgID === coveringOrgID;

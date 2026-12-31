@@ -28,6 +28,7 @@ export function TeamPlanForm({ plan: latestPlan, onBusyChange }: Props) {
 
   function handleBusyChange(isBusy: boolean) {
     setSentPlan(isBusy ? plan : null);
+    if (isBusy) refusal.forget();
     onBusyChange(isBusy);
   }
 
@@ -62,6 +63,7 @@ function Form({ plan, refusal, onBusyChange }: FormProps) {
     <form
       noValidate
       className="flex w-full flex-col gap-2 text-left"
+      onChange={refusal.forget}
       onSubmit={organization.handleSubmit}
     >
       <div className="flex flex-col gap-5">

@@ -74,10 +74,10 @@ export function useNewOrganization({
           data: {
             name: values.name,
             slug,
-            // Null leaves it to the server, which may hold a text AutoGPT
-            // wrote that this form didn't show. One that was shown and then
-            // emptied stays empty.
-            description: values.about || (about ? "" : null),
+            // Null leaves it to the server, which may hold a newer text
+            // AutoGPT wrote than the one this form started from.
+            description:
+              values.about === (about ?? "").trim() ? null : values.about,
             for_team_plan: isForPlan,
           },
         });

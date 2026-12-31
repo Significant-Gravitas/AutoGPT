@@ -22,7 +22,6 @@ import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
 import {
-  act,
   fireEvent,
   cleanup,
   render,
@@ -86,6 +85,11 @@ vi.mock("next/navigation", () => ({
   useRouter: () => router,
   useSearchParams: () => params,
   usePathname: () => "/onboarding",
+}));
+const reportedSteps = vi.hoisted((): string[] => []);
+vi.mock("../tracking", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../tracking")>()),
+  trackOnboardingStep: (step: string) => reportedSteps.push(step),
 }));
 // The hosted product: a local build never asks anyone to pay.
 vi.mock("@/services/environment", async (importOriginal) => {
@@ -316,6 +320,7 @@ beforeEach(() => {
   stored = { progress: null, revision: 0, writerId: null, writeSeq: null };
   completedSteps = [];
   shownPlanSteps.length = 0;
+  reportedSteps.length = 0;
   router.replace.mockClear();
   localStorage.clear();
   sessionStorage.clear();
@@ -586,7 +591,8 @@ describe("onboarding for someone a team organization's plan covers", () => {
     ).toHaveProperty("value", "We bake bread.");
     fireEvent.click(screen.getByRole("button", { name: "Create Acme" }));
     await waitFor(() => expect(sent).toHaveLength(3));
-    expect(sent[2]).toMatchObject({ description: "We bake bread." });
+    // Untouched, it is still the server's: that may be newer by now.
+    expect(sent[2]).toMatchObject({ description: null });
   });
 
   it("follows the plan while they wait: a new name, a look that fails, then no plan, which lays out the wizard", async () => {
@@ -640,6 +646,36 @@ describe("onboarding for someone a team organization's plan covers", () => {
     // The form is gone with its plan, so a message says why.
     expect(await screen.findByText(refused)).toBeDefined();
     expect(screen.queryByText("Your team plan is ready")).toBeNull();
+  });
+
+  it("says nothing of a refusal again once they typed past it, though the plan gets a name", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    server.use(
+      http.post("*/api/orgs", () =>
+        HttpResponse.json({ detail: "Not ready" }, { status: 409 }),
+      ),
+    );
+    render(<OnboardingPage />);
+    const name = await screen.findByLabelText("Organization name");
+    fireEvent.change(name, { target: { value: "Acme" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Acme" }));
+    const refused = "We couldn't create it. Not ready";
+    await screen.findByText(refused);
+    fireEvent.change(name, { target: { value: "Acme Inc" } });
+    await waitFor(() => expect(screen.queryByText(refused)).toBeNull());
+
+    serveAccount({
+      covered: false,
+      teamPlanWaiting: true,
+      teamPlanName: "Globex",
+    });
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    expect(
+      await screen.findByRole("button", { name: "Create Globex" }),
+    ).toBeDefined();
+    expect(screen.queryByText(refused)).toBeNull();
   });
 
   it("shows a team plan set up during onboarding in place of the personal checkout, and cuts no step before it short", async () => {
@@ -731,8 +767,8 @@ describe("onboarding for someone a team organization's plan covers", () => {
     await waitFor(() =>
       expect(useOnboardingWizardStore.getState().userID).toBe(user.id),
     );
-    // Longer than the page takes to write the step.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    // The page reports the step right after it would write it.
+    await waitFor(() => expect(reportedSteps).not.toEqual([]));
     expect(router.replace).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Not now" }));
     await waitFor(() => expect(router.replace).toHaveBeenCalled());

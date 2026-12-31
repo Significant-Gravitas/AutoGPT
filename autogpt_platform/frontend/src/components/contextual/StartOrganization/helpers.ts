@@ -133,6 +133,7 @@ export function* slugsFor(name: string) {
   for (let n = 2; base === slug && n <= NUMBERED_TRIES; n++) {
     yield withEnding(base, String(n));
   }
+  // uuidv4({}) rather than crypto.randomUUID, which is missing on plain HTTP.
   yield withEnding(base, uuidv4({}).slice(0, 8));
 }
 

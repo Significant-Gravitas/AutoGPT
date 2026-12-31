@@ -49,5 +49,11 @@ export function useTeamPlanRefusal() {
     setErrors({ name: { type: "server", message: creationError(error) } });
   }
 
-  return { errors, handlePlanRefused, showFailure };
+  return {
+    errors,
+    handlePlanRefused,
+    showFailure,
+    /** They typed or sent again. */
+    forget: () => setErrors(undefined),
+  };
 }
