@@ -2,6 +2,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { AccountCard, getServerFacts } from "../../AddressCheck/AccountCard";
 import { AccountQuestion } from "../../AddressCheck/AccountQuestion";
 import { AddressCheck } from "../../AddressCheck/AddressCheck";
+import { AlreadyWaiting } from "../../AddressCheck/AlreadyWaiting";
 import { AddressField } from "../../AddressCheck/AddressField";
 import type { SetUpCustomerState } from "../useSetUpCustomer";
 import { Refusal } from "./Refusal";
@@ -14,8 +15,7 @@ interface Props {
 }
 
 export function BuyerStep({ customer, onShowSetup }: Props) {
-  const { check } = customer;
-  const { serverAccount } = customer;
+  const { check, serverAccount } = customer;
   const isAsking = check.account !== null && !check.isConfirmed;
 
   function changeAddress() {
@@ -30,8 +30,16 @@ export function BuyerStep({ customer, onShowSetup }: Props) {
           email={check.checked ?? ""}
           facts={getServerFacts(serverAccount)}
         />
-        {customer.isBuyerSettled ? (
-          <Continue onContinue={() => customer.goTo("plan")} />
+        {check.waiting ? (
+          <AlreadyWaiting setup={check.waiting} onShow={onShowSetup} />
+        ) : (
+          <Refusal>{customer.error}</Refusal>
+        )}
+        {customer.isBuyerSettled || check.waiting ? (
+          <Continue
+            isOff={!customer.isBuyerSettled}
+            onContinue={() => customer.goTo("plan")}
+          />
         ) : (
           <AccountQuestion
             onConfirm={customer.confirmServerAccount}
