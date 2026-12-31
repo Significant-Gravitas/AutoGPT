@@ -452,10 +452,16 @@ describe("Choose your plan, in the personal organization of someone a company's 
 
       // A name AutoGPT set leaves nothing to type: sending again clears it.
       let isSent = false;
+      let finishAgain = () => {};
+      const creatingAgain = new Promise<void>((resolve) => {
+        finishAgain = resolve;
+      });
+      onTestFinished(() => finishAgain());
       server.use(
-        http.post("*/api/orgs", () => {
+        http.post("*/api/orgs", async () => {
           isSent = true;
-          return new Promise<never>(() => {});
+          await creatingAgain;
+          return HttpResponse.json({ detail: "Down" }, { status: 500 });
         }),
       );
       fireEvent.click(again);
