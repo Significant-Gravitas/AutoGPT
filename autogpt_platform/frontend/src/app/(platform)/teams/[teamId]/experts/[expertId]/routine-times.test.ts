@@ -22,6 +22,10 @@ describe("describeTimes", () => {
     ["H 9 * * 1-5", "Weekdays, between 9:00 and 10:00 AM"],
     ["H 11 * * 1", "Mondays, between 11:00 and 12:00 PM"],
     ["H 9 1 * *", "On day 1 of every month, between 9:00 and 10:00 AM"],
+    [
+      "H 9,15 * * *",
+      "Every day, between 9:00 and 10:00 AM and between 3:00 and 4:00 PM",
+    ],
     ["H */2 * * *", "Every 2 hours"],
     // Over the end of the week.
     ["0 9 * * 1,6-1", "Mondays, Saturdays and Sundays at 9:00 AM"],
