@@ -719,6 +719,22 @@ describe("the grace days of a plan that has ended", () => {
     ).toBeNull();
   });
 
+  it("names a day after the turn of the year by its weekday alone", async () => {
+    workInAcme({
+      ...grace,
+      ends_at: new Date("2026-12-21T00:00:00Z"),
+      full_access_until: new Date("2027-01-08T00:00:00Z"),
+    });
+    vi.setSystemTime(new Date("2026-12-28T15:00:00Z"));
+    openHome();
+
+    expect(
+      await screen.findByText(
+        "Acme's plan ended on Dec 20. Everything works until Thu, Jan 7. Dana, its owner, can renew it.",
+      ),
+    ).toBeDefined();
+  });
+
   it("tells a member whom to ask, and stays", async () => {
     workInAcme(grace);
     vi.setSystemTime(new Date("2027-01-18T12:00:00Z"));

@@ -620,7 +620,7 @@ describe("The end of the plan, to those who can't renew it", () => {
     [
       "some days after its last day",
       new Date("2027-01-04T00:00:00Z"),
-      "Acme's plan ends on Thu, Dec 31. Everything works until Sun, Jan 3, 2027. After that it's read-only until renewed. Nothing you make will be deleted. Nicholas, its owner, looks after the plan.",
+      "Acme's plan ends on Thu, Dec 31. Everything works until Sun, Jan 3. After that it's read-only until renewed. Nothing you make will be deleted. Nicholas, its owner, looks after the plan.",
     ],
   ])(
     "is told two weeks ahead, when all stops %s",
