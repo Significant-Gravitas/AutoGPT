@@ -10,7 +10,7 @@ import { useNowMinute } from "@/hooks/useNowMinute";
 
 import { matchPeople } from "../../../people";
 import { useTeamRights } from "../../../useTeamRights";
-import { ROWS_SHOWN, SEARCH_FROM, sortMembers } from "./helpers";
+import { ROWS_SHOWN, SEARCH_FROM, findMaker, sortMembers } from "./helpers";
 
 interface Args {
   orgID: string;
@@ -49,6 +49,7 @@ export function useTeamMembersTab({ orgID, team }: Args) {
     now,
     userID,
     ownerID,
+    makerID: findMaker(members),
     mayChange,
     members,
     shown,

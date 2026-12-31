@@ -456,7 +456,7 @@ describe("One team's experts on the Experts page", () => {
           HttpResponse.json({ routines: [], permissions }),
         ),
       );
-      // As left behind by a visit to its page.
+      // As left behind by a visit to its page. No failed request is sent again.
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false } },
       });
