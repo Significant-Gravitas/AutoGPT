@@ -113,6 +113,7 @@ export function useInviteDialog({
       if (error instanceof ApiError && error.status === 429)
         return {
           kind: "refused",
+          isForAll: true,
           reason: `Not sent. ${org.name} has sent 60 invitations this hour. Try again later.`,
         };
       return failed(error instanceof Error ? error.message : "");
@@ -134,14 +135,21 @@ export function useInviteDialog({
     const total = list.filter((address) => address.isSent).length;
     const done: Result[] = [];
     let count = 0;
+    let refusal: Outcome | null = null;
     for (const address of list) {
       if (!address.isSent) {
         done.push({ email: address.email, outcome: leftOut(address) });
         continue;
       }
+      if (refusal) {
+        done.push({ email: address.email, outcome: refusal });
+        continue;
+      }
       count += 1;
       setSending({ at: count, of: total });
-      done.push({ email: address.email, outcome: await send(address) });
+      const outcome = await send(address);
+      done.push({ email: address.email, outcome });
+      if (outcome.kind === "refused" && outcome.isForAll) refusal = outcome;
     }
     setResults(done);
     setSending(null);
