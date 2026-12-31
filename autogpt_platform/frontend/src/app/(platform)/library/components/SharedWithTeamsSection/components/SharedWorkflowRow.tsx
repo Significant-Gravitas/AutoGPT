@@ -15,7 +15,7 @@ interface Props {
   /** The square of the team its line names first, if it names one. */
   mark: ReactNode;
   /** Whose it is, who shared it and since when. */
-  line: string;
+  line: ReactNode;
 }
 
 /** A workflow somebody shared with a team. */

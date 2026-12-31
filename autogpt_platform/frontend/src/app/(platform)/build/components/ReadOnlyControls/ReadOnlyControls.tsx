@@ -66,7 +66,7 @@ export function ReadOnlyControls({ startsFromTrigger }: Props) {
         title="This workflow is shared with your team to view."
         hint={
           sharer
-            ? `To run it, ask ${sharer}.`
+            ? `To run it, ask ${sharer} for run access.`
             : "To run it, ask whoever shared it for run access."
         }
       />
