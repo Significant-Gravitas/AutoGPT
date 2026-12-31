@@ -316,6 +316,12 @@ test("in your own place the chip and its sheet say Personal", async () => {
   expect(within(sheet).getByRole("button", { name: /^Acme/ })).toBeDefined();
 });
 
+test("in your own place All teams has the chip alone: it has none", () => {
+  openPage("/teams", { active: OWN });
+  expect(screen.getByRole("button", { name: /Personal$/ })).toBeDefined();
+  expect(screen.queryByText("All teams in")).toBeNull();
+});
+
 test("a personal organization goes by its own name until it is known whose it is, and the sheet asks", async () => {
   const theirs = { ...OWN, id: "org-theirs", name: "Priya's organization" };
   openPage("/library", { active: OWN, orgs: [theirs, OWN, ACME] });

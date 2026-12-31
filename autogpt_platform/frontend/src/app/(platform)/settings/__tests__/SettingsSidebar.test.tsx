@@ -60,6 +60,7 @@ vi.mock("next/link", () => ({
   useLinkStatus: () => ({ pending: false }),
 }));
 
+import { type Org, useOrgTeamStore } from "@/services/org-team/store";
 import { SettingsSidebar } from "../components/SettingsSidebar/SettingsSidebar";
 
 const expectedItems = [
@@ -70,6 +71,24 @@ const expectedItems = [
   { label: "AutoGPT API Keys", href: "/settings/api-keys" },
   { label: "Creator Dashboard", href: "/settings/creator-dashboard" },
 ];
+
+const ACME: Org = {
+  id: "org-acme",
+  name: "Acme",
+  slug: "acme",
+  avatarUrl: null,
+  isPersonal: false,
+  memberCount: 12,
+};
+const OWN: Org = { ...ACME, id: "org-own", isPersonal: true, memberCount: 1 };
+
+function openPlace({ id }: Org) {
+  useOrgTeamStore.setState({
+    activeOrgID: id,
+    orgs: [OWN, ACME],
+    isLoaded: true,
+  });
+}
 
 describe("SettingsSidebar", () => {
   beforeEach(() => {
@@ -127,12 +146,25 @@ describe("SettingsSidebar", () => {
     expect(integrations.getAttribute("aria-current")).toBe("page");
   });
 
-  it("shows organization settings only when its flag is enabled", () => {
+  it("shows organization settings in an organization", () => {
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+    openPlace(ACME);
     render(<SettingsSidebar />);
 
     expect(
       screen.getByRole("link", { name: /organization/i }).getAttribute("href"),
     ).toBe("/settings/organization");
+  });
+
+  it.each([
+    ["in your own place", "true", OWN],
+    ["with organizations off", "false", ACME],
+  ])("leaves organization settings out %s", (_, flag, active) => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = flag;
+    openPlace(active);
+    render(<SettingsSidebar />);
+
+    expect(screen.queryByRole("link", { name: /organization/i })).toBeNull();
+    expect(screen.getByRole("link", { name: "Account" })).toBeDefined();
   });
 });
