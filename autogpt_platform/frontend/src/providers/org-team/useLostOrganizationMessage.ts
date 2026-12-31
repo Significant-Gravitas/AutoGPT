@@ -3,7 +3,11 @@
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { insistOnHomeAfterLoss } from "@/services/org-team/insist-on-home";
-import { isTeamOrgActive, type LostOrg, useOrgTeamStore } from "@/services/org-team/store";
+import {
+  isTeamOrgActive,
+  type LostOrg,
+  useOrgTeamStore,
+} from "@/services/org-team/store";
 import { HOME_PATH } from "@/services/org-team/useOrganizationNavigation";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";

@@ -1,7 +1,10 @@
 import { Key, storage } from "@/services/storage/local-storage";
 import { create } from "zustand";
 
-import { forgetLastOrganization, keepLastOrganization } from "./last-organization";
+import {
+  forgetLastOrganization,
+  keepLastOrganization,
+} from "./last-organization";
 import { listOpenedTeam, listTeams } from "./team-order";
 
 export interface Org {

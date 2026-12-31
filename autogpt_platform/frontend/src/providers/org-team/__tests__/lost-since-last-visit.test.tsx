@@ -215,9 +215,7 @@ describe("the organization this browser had open the last time", () => {
     acmeAnswers(refuses(SWITCHED_OFF));
     await openTheApp();
 
-    await waitFor(() =>
-      expect(storage.get(Key.LAST_ORGANIZATION)).toBeNull(),
-    );
+    await waitFor(() => expect(storage.get(Key.LAST_ORGANIZATION)).toBeNull());
     expect(screen.queryByText(LOST)).toBeNull();
     expect(asked).toEqual([ACME]);
   });
