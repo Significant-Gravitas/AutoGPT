@@ -122,7 +122,14 @@ ProviderLiteral = Literal[
     "llama_api",
     "aiml_api",
     "v0",
+    "xai",
 ]
+
+# OpenAI-compatible providers that need nothing beyond their own base URL.
+_PLAIN_OPENAI_COMPAT_URLS = {
+    "v0": "https://api.v0.dev/v1",
+    "xai": "https://api.grok.com/v1",
+}
 
 ExecutionMode = Literal["sync", "batch", "flex"]
 
@@ -668,9 +675,9 @@ async def _dispatch_sync(
                 "X-AIMLAPI-Partner-ID": "part_T70zDIEvQLKSMzMQ7asjdtKR",
             },
         )
-    if provider == "v0":
+    if provider in _PLAIN_OPENAI_COMPAT_URLS:
         return await _call_openai_compat(
-            base_url="https://api.v0.dev/v1",
+            base_url=_PLAIN_OPENAI_COMPAT_URLS[provider],
             model=model,
             api_key=api_key,
             messages=messages,

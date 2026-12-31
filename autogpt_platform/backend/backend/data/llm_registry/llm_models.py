@@ -288,6 +288,9 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     GROK_4_7 = "x-ai/grok-4.7"
     GROK_4_20_MULTI_AGENT = "x-ai/grok-4.20-multi-agent"
     GROK_CODE_FAST_1 = "x-ai/grok-code-fast-1"
+    # xAI's own API, on the user's key. The "x-ai/" ids above go via OpenRouter.
+    XAI_GROK_4_7 = "grok-4.7"
+    XAI_GROK_4_3 = "grok-4.3"
     KIMI_K2_5 = "moonshotai/kimi-k2.5"
     KIMI_K2_6 = "moonshotai/kimi-k2.6"
     KIMI_K2_THINKING = "moonshotai/kimi-k2-thinking"
