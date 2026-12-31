@@ -228,6 +228,7 @@ export const DateTimeInput = ({
               data-slot="date-time-input-calendar"
               mode="single"
               selected={selected}
+              defaultMonth={selected}
               onSelect={setDate}
               showOutsideDays
               modifiersClassNames={{

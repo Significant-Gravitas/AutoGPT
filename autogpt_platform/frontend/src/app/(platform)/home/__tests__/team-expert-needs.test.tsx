@@ -322,6 +322,10 @@ test.each([
 
     // A day keeps that hour, which is over today.
     await userEvent.click(field);
+    // The calendar opens on the month of the time in the field.
+    expect(
+      await screen.findByRole("grid", { name: "January 2027" }),
+    ).toBeDefined();
     await userEvent.click(
       await screen.findByRole("button", { name: /^Today/ }),
     );
