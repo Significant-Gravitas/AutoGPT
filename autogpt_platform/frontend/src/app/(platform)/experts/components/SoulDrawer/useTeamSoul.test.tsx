@@ -1,7 +1,7 @@
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { server } from "@/mocks/mock-server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { FormEvent, ReactNode } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
@@ -136,5 +136,7 @@ test("stays open with what was typed while it saved", async () => {
   expect(onClose).not.toHaveBeenCalled();
   expect(result.current.soul.voice_preferences).toBe("Friendly.");
   // It can be saved in turn.
-  expect(result.current).toMatchObject({ isPending: false, canSave: true });
+  await waitFor(() =>
+    expect(result.current).toMatchObject({ isPending: false, canSave: true }),
+  );
 });
