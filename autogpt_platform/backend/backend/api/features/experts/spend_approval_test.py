@@ -61,7 +61,7 @@ async def test_a_teams_expert_is_read_as_of_one_moment(mocker, given) -> None:
     moment = datetime(2026, 12, 6, 23, 59, tzinfo=UTC)
     expert = MagicMock(id="e-1", ownerType="TEAM", spendApprovalThreshold=100)
 
-    clock = mocker.patch.object(sa, "spend_now", return_value=moment)
+    clock = mocker.patch.object(sa.expert_spend, "spend_now", return_value=moment)
 
     now = moment if given else None
     assert await sa.approval_needed_by_team(expert, now=now) == (250, 100)

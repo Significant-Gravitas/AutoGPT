@@ -28,14 +28,13 @@ from backend.copilot.constants import (
     COPILOT_NODE_PREFIX,
     SPEND_REVIEW_MARKER,
 )
-from backend.data import human_review
+from backend.data import expert_spend, human_review
 from backend.data.execution import ExecutionStatus, update_graph_execution_stats
 from backend.data.expert_access import owner_access_where, team_expert_at_work_where
 from backend.data.expert_spend import (
     SpendWindow,
     get_spend,
     spend_approved,
-    spend_now,
     window_start,
 )
 from backend.util.settings import Settings
@@ -149,7 +148,7 @@ async def approval_needed_by_team(
     """What an expert a team owns has spent and its threshold, while its paid work is
     refused until someone who manages the team's experts approves more. *spent* is what
     the caller read of the window *now* falls in."""
-    now = now or spend_now()
+    now = now or expert_spend.spend_now()
     past = await _past(expert.id, threshold_of(expert), spent=spent, now=now)
     if past is None or await spend_approved(expert.id, approval_window(), now):
         return None
