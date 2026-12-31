@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +7,12 @@ import { getGetV2GetOrganizationPlanStatusMockHandler } from "@/app/api/__genera
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL, ORG_ID, SECRET } from "../../__tests__/fixtures";
 import TeamPlacePage from "../page";
@@ -179,13 +185,13 @@ describe("Only you", () => {
     const box = await openBox("Only you");
     expect(getLastUsedTeam(ORG_ID)).toBeNull();
 
-    await userEvent.click(await box.findByRole("button", { name: /Alex/ }));
+    await userEvent.click(await box.findByRole("button", { name: "Alex" }));
     expect(route.push).toHaveBeenLastCalledWith(
       "/home?expertId=expert-alex&new=1",
     );
     expect(getLastUsedTeam(ORG_ID)).toBe(DESIGN.id);
 
-    await userEvent.click(box.getByRole("button", { name: /Otto/ }));
+    await userEvent.click(box.getByRole("button", { name: "Otto" }));
     expect(route.push).toHaveBeenLastCalledWith("/home");
   });
 
@@ -224,7 +230,9 @@ describe("Only you", () => {
     expect(list.getByText("Your own experts")).toBeDefined();
     expect(list.queryByText(/Hire for/)).toBeNull();
 
-    await userEvent.click(list.getByRole("button", { name: /Casey/ }));
+    await userEvent.click(
+      list.getByRole("button", { name: "Casey Casey's job" }),
+    );
     expect(route.push).toHaveBeenLastCalledWith(
       "/home?expertId=expert-casey&new=1",
     );
@@ -256,7 +264,7 @@ describe("Only you", () => {
       ),
     ).toBeDefined();
     expect(
-      box.getByRole<HTMLButtonElement>("button", { name: /Otto/ }).disabled,
+      box.getByRole<HTMLButtonElement>("button", { name: "Otto" }).disabled,
     ).toBe(true);
     expect(
       await box.findByRole("link", { name: /Launch page copy/ }),
@@ -416,7 +424,7 @@ describe("Everyone in the team", () => {
 
     const box = await openBox("Everyone in Design");
     expect(
-      await screen.findByRole("link", { name: "Team settings" }),
+      await screen.findByRole("button", { name: "Team settings" }),
     ).toBeDefined();
     expect(await box.findByText(admins)).toBeDefined();
     expect(box.queryByText(/to add someone/)).toBeNull();
@@ -428,13 +436,16 @@ describe("Everyone in the team", () => {
   ])("tells %s whom to ask", async (_who, person) => {
     signInAs(person);
     serveTeam();
-    render(<TeamPlacePage />);
+    const queryClient = new QueryClient();
+    render(<TeamPlacePage />, { queryClient });
 
     const box = await openBox("Everyone in Design");
     expect(
       await box.findByText("Team admin: Nadia. Ask Nadia to add someone."),
     ).toBeDefined();
-    expect(screen.queryByRole("link", { name: "Team settings" })).toBeNull();
+    // Until the organization's roles are read, nobody may change anything.
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByRole("button", { name: "Team settings" })).toBeNull();
   });
 
   it("counts the people behind five initials, and opens Members", async () => {
