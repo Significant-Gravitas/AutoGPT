@@ -111,3 +111,20 @@ test.each([
   ).toEqual([says]);
   expect(onClose).toHaveBeenCalledTimes(closes);
 });
+
+test("stays open with what was typed while it saved", async () => {
+  const { isAsked, answer } = holdSave(200);
+  const { result, onClose } = renderSoul();
+  act(() => result.current.updateField("voice_preferences", "Crisp."));
+  let saving = Promise.resolve();
+  act(() => {
+    saving = result.current.save(SUBMIT);
+  });
+  await isAsked;
+  act(() => result.current.updateField("voice_preferences", "Friendly."));
+  answer();
+  await act(() => saving);
+
+  expect(onClose).not.toHaveBeenCalled();
+  expect(result.current.soul.voice_preferences).toBe("Friendly.");
+});

@@ -24,6 +24,8 @@ export function useSoulDrawer({ expert, onClose }: Args) {
   const [soul, setSoul] = useState<ExpertSoulUpdate>(() =>
     expert ? soulFromExpert(expert) : EMPTY_SOUL,
   );
+  // What stands in the fields by the time a save is done.
+  const latest = useRef(soul);
   const { mutateAsync: updateSoul, isPending } = useUpdateExpertSoul();
   // Each opening is a drawer of its own: one that was closed while it saved must
   // not close the next.
@@ -36,7 +38,8 @@ export function useSoulDrawer({ expert, onClose }: Args) {
   }, []);
 
   function updateField(field: keyof ExpertSoulUpdate, value: string) {
-    setSoul((current) => ({ ...current, [field]: value }));
+    latest.current = { ...latest.current, [field]: value };
+    setSoul(latest.current);
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -52,7 +55,8 @@ export function useSoulDrawer({ expert, onClose }: Args) {
         }),
       ]);
       toast({ title: "Soul saved", variant: "success" });
-      if (isCurrent.current) onClose();
+      // It stays open for what was typed since.
+      if (isCurrent.current && isSameSoul(latest.current, soul)) onClose();
     } catch {
       toast({
         title: "Couldn't save Soul",
@@ -71,6 +75,15 @@ export function useSoulDrawer({ expert, onClose }: Args) {
     isPending,
     canSave: Boolean(soul.name.trim() && soul.identity.trim()),
   };
+}
+
+function isSameSoul(one: ExpertSoulUpdate, other: ExpertSoulUpdate) {
+  return (
+    one.name === other.name &&
+    one.identity === other.identity &&
+    one.voice_preferences === other.voice_preferences &&
+    one.boundaries === other.boundaries
+  );
 }
 
 function soulFromExpert(expert: Expert): ExpertSoulUpdate {
