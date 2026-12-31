@@ -76,7 +76,8 @@ export function useTeamCustomers() {
         variant: "destructive",
       });
     }
-    setPanel({ kind: "set-up", email: user?.email });
+    // Not over what staff opened while it loaded.
+    setPanel((current) => current ?? { kind: "set-up", email: user?.email });
   }
 
   // Admin > Users sends staff here to set an account up, by its id.
@@ -165,6 +166,9 @@ export function useTeamCustomers() {
       setPanel({ kind: "set-up", email });
     },
     customer: panel?.kind === "customer" ? panel : null,
+    // An answer that comes late doesn't take away what staff opened meanwhile.
+    openFound: (org: OrgPlanSummary) =>
+      setPanel((current) => current ?? { kind: "customer", org }),
     openCustomer: (org: OrgPlanSummary, job?: CustomerJob, invoice?: string) =>
       setPanel({ kind: "customer", org, job, invoice }),
     isRecordOpen: panel?.kind === "record",

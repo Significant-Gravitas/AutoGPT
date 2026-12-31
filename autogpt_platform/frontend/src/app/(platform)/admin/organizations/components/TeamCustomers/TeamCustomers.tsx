@@ -57,7 +57,10 @@ export function TeamCustomers() {
         onTurnOn={customers.askToTurnOn}
         onTurnOff={customers.askToTurnOff}
       />
-      <FindCustomer onOpen={customers.openCustomer} />
+      <FindCustomer
+        onOpen={customers.openCustomer}
+        onFound={customers.openFound}
+      />
       {customers.settingUp ? (
         <SetUpCustomer
           initialEmail={customers.settingUp.email}
