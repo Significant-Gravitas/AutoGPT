@@ -612,6 +612,28 @@ describe("Leaving", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("asks an owner without a name by role, and names their address beside it", async () => {
+    const [owner, ...others] = membersViewedAs(PLAIN_MEMBER);
+    serveOrg([{ ...owner, name: null }, ...others]);
+    render(<OrganizationSettingsPage />);
+    const panel = await open("Bob");
+    await userEvent.click(
+      panel.getByRole("button", { name: /^Leave Acme Inc/ }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Leaving Acme Inc" }),
+    );
+
+    expect(
+      dialog.getByRole("link", { name: "Ask the owner to remove you" }),
+    ).toBeDefined();
+    expect(
+      dialog.getByText(
+        "The button opens an email to jane@acme.test. Nothing is removed until jane@acme.test does it.",
+      ),
+    ).toBeDefined();
+  });
+
   it("leaves a long name out of the button and the mark", async () => {
     const org = { ...TEAM_ORG, name: "Northwind Trading Company" };
     seedActiveOrg(org);

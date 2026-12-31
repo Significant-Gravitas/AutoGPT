@@ -42,6 +42,13 @@ export function firstName(name: string | null | undefined) {
   return trimmed.split(/\s+/)[0];
 }
 
+// For a button. The server gives an address in place of a missing name, which
+// belongs in the sentence beside it.
+export function nameOnRecord(name: string | null | undefined) {
+  const first = firstName(name);
+  return first.includes("@") ? "" : first;
+}
+
 export function signOff(name: string) {
   return name ? `Thanks,\n${name}` : "Thanks,";
 }

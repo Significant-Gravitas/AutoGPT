@@ -13,6 +13,7 @@ import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { useNowMinute } from "@/hooks/useNowMinute";
 import { msUntilPlanStatusChanges } from "@/services/org-team/plan-status";
+import { askedAs } from "@/components/contextual/PlanContact/owner-message";
 
 import { flagsToRole } from "../../roleAccess";
 import {
@@ -143,6 +144,7 @@ export function useMembersSection({
       waiting.length + expired.length + shownMembers.length === 0,
     isPlainMember,
     ownerName,
+    askedName: owner ? askedAs(owner) : "the owner",
     whoInvites: hasAdmins ? `${ownerName} and the admins` : ownerName,
     whomToAsk: hasAdmins ? `${ownerName} or an admin` : ownerName,
     askOwnerHref:

@@ -6,7 +6,13 @@ import {
   hasPlanEnded,
 } from "@/services/org-team/plan-status";
 
-import { BLANK_LINE, firstName, signOff, type Message } from "./message";
+import {
+  BLANK_LINE,
+  firstName,
+  nameOnRecord,
+  signOff,
+  type Message,
+} from "./message";
 
 const WHERE = "The button is in Settings, under Billing.";
 
@@ -34,6 +40,12 @@ export function displayName(member: OrgMemberResponse) {
   return firstName(member.name) || member.email;
 }
 
+// "Ask {whom}", on every button and link.
+export function askedAs(member: OrgMemberResponse) {
+  const role = member.is_owner ? "the owner" : "the billing manager";
+  return nameOnRecord(member.name) || role;
+}
+
 export function recipientLabel(member: OrgMemberResponse) {
   return `${displayName(member)}, ${member.is_owner ? "owner" : "billing manager"}`;
 }
@@ -44,8 +56,8 @@ export function askTitle(
   recipient: OrgMemberResponse,
 ) {
   return hasPlanEnded(plan)
-    ? `Ask ${displayName(recipient)} to renew`
-    : `Ask ${displayName(recipient)} about ${orgName}'s plan`;
+    ? `Ask ${askedAs(recipient)} to renew`
+    : `Ask ${askedAs(recipient)} about ${orgName}'s plan`;
 }
 
 export function writeToOwner({

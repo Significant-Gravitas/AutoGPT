@@ -506,6 +506,26 @@ describe("A plan that stopped", () => {
     );
   });
 
+  it.each([
+    ["ended", "Ask the owner to renew"],
+    ["canceled", "Ask the owner"],
+  ] as const)(
+    "that %s: an owner without a name is asked for by role",
+    async (state, button) => {
+      const [owner, ...others] = membersViewedAs(PLAIN_MEMBER);
+      mockOrg({
+        members: [{ ...owner, name: null }, ...others],
+        plan: { ...ENDED, state, can_renew: false },
+      });
+      const section = await openMembers();
+
+      const ask = await section.findByRole("link", { name: button });
+      expect(new URL(ask.getAttribute("href") ?? "").pathname).toBe(
+        "jane@acme.test",
+      );
+    },
+  );
+
   it("that ended: an odd address adds nothing to the email", async () => {
     const address = "o@x?cc=eve@evil.test&body=hi@acme.test";
     mockOrg({

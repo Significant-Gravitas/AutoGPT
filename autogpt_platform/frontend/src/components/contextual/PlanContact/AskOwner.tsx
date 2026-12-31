@@ -4,8 +4,8 @@ import { Button } from "@/components/atoms/Button/Button";
 import { hasPlanEnded } from "@/services/org-team/plan-status";
 
 import { AskOwnerDialog } from "./components/AskOwnerDialog";
-import { firstName } from "./message";
-import { displayName } from "./owner-message";
+import { nameOnRecord } from "./message";
+import { askedAs } from "./owner-message";
 import { useAskOwner } from "./useAskOwner";
 
 interface Props {
@@ -33,13 +33,11 @@ export function AskOwner({ organizationID, look = "button" }: Props) {
     stopAsking,
   } = useAskOwner(organizationID);
   if (!plan || isNobodyReachable) return null;
+  if (!recipients[0] && !plan.owner_name) return null;
 
-  const name = recipients[0]
-    ? displayName(recipients[0])
-    : firstName(plan.owner_name);
-  // An address in place of a name is too long for a link.
-  const owner = look === "link" && name.includes("@") ? "the owner" : name;
-  if (!owner) return null;
+  const owner = recipients[0]
+    ? askedAs(recipients[0])
+    : nameOnRecord(plan.owner_name) || "the owner";
   return (
     <>
       <Button

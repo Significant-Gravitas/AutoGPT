@@ -99,6 +99,7 @@ function serveRole(isOwner: boolean) {
         is_owner: isOwner,
         is_admin: false,
         is_billing_manager: false,
+        is_you: true,
         joined_at: new Date("2026-12-01T00:00:00Z"),
       },
     ]),

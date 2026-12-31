@@ -133,7 +133,7 @@ export function MembersSection({
         {plan && isPlanStopped(plan) ? (
           <PlanAction
             plan={plan}
-            ownerName={list.ownerName}
+            askedName={list.askedName}
             askOwnerHref={list.askOwnerHref}
           />
         ) : null}
