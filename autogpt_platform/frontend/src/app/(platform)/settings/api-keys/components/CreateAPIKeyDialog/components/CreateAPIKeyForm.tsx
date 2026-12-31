@@ -24,6 +24,7 @@ interface Props {
   teamId: string | null;
   setTeamId: (teamId: string | null) => void;
   hasTeams: boolean;
+  teamsFailed: boolean;
   isReady: boolean;
 }
 
@@ -34,6 +35,7 @@ export function CreateAPIKeyForm({
   teamId,
   setTeamId,
   hasTeams,
+  teamsFailed,
   isReady,
 }: Props) {
   return (
@@ -78,6 +80,7 @@ export function CreateAPIKeyForm({
 
       <TeamPicker
         hasTeams={hasTeams}
+        teamsFailed={teamsFailed}
         value={teamId}
         onChange={setTeamId}
         label="Restrict to team"

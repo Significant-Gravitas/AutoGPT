@@ -16,11 +16,13 @@ import { server } from "@/mocks/mock-server";
 import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -233,7 +235,7 @@ describe("AddToLibraryButton", () => {
   });
 
   it("renders the plain Add button with no caret for solo users", async () => {
-    seedTeams([]);
+    seedTeams([], null, { isPersonal: true });
     renderButton();
 
     const button = screen.getByRole("button", {
@@ -365,6 +367,40 @@ describe("AddToLibraryButton", () => {
     expect(
       screen.queryByRole("menuitem", { name: "Add to Growth" }),
     ).toBeNull();
+  });
+
+  it("says the teams can't be loaded, also when the organization has the workflow, and keeps Try again's keys from the card behind it", async () => {
+    seedTeams([]);
+    server.use(
+      getGetV2ListLibraryAgentsMockHandler(
+        getGetV2ListLibraryAgentsResponseMock({ agents: [LIB_AGENT] }),
+      ),
+    );
+    const openCard = vi.fn();
+    const queryClient = new QueryClient();
+    render(
+      <div onKeyDown={openCard} onClick={openCard}>
+        <AddToLibraryButton
+          creatorSlug="creator"
+          agentSlug="agent"
+          agentName="Test Agent"
+          agentGraphID="graph-1"
+        />
+      </div>,
+      { queryClient },
+    );
+    const add = screen.getByRole("button", {
+      name: "Add Test Agent to library",
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const retry = screen.getByRole("button", { name: /Try again$/ });
+    expect(add).toHaveProperty("disabled", true);
+
+    const before = useOrgTeamStore.getState().teamRetries;
+    act(() => retry.focus());
+    await userEvent.keyboard("{Enter}");
+    expect(useOrgTeamStore.getState().teamRetries).toBe(before + 1);
+    expect(openCard).not.toHaveBeenCalled();
   });
 
   it("undoes an install with the returned destination scope after nav changes", async () => {

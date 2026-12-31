@@ -1,17 +1,23 @@
 "use client";
 
+import { useState } from "react";
+
 import { useGetV2ListGrantsSharedWithMyTeams } from "@/app/api/__generated__/endpoints/grants/grants";
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
 import { isTeamOrg } from "../ShareAgentDialog/helpers";
+
+const SHOWN_AT_FIRST = 6;
 
 export function useSharedWithTeamsSection() {
   const orgId = useOrgTeamStore((s) => s.activeOrgID);
   const allTeams = useOrgTeamStore((s) => s.teams);
   const inTeamOrg = useOrgTeamStore(isTeamOrg);
   const isEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
+  const [isExpanded, setIsExpanded] = useState(false);
   const teams = allTeams.filter((team) => team.orgId === orgId);
   const isShown = isEnabled && inTeamOrg && teams.length > 0;
 
@@ -21,12 +27,21 @@ export function useSharedWithTeamsSection() {
       select: (res) => res.data as ReceivedGrantResponse[],
     },
   });
+  const error: unknown = query.error;
+  // Refused, as after leaving the organization: asking again changes nothing.
+  const isRefused = error instanceof ApiError && error.status === 403;
+  const grants = isShown ? (query.data ?? []) : [];
 
   return {
-    isShown,
-    teams,
-    grants: isShown ? (query.data ?? []) : [],
-    isLoading: query.isLoading,
-    isError: query.isError,
+    orgId,
+    grants,
+    shownGrants: isExpanded ? grants : grants.slice(0, SHOWN_AT_FIRST),
+    teamOf: (grant: ReceivedGrantResponse) =>
+      teams.find((team) => team.id === grant.principal_id),
+    hasMore: !isExpanded && grants.length > SHOWN_AT_FIRST,
+    showAll: () => setIsExpanded(true),
+    couldNotLoad: isShown && query.isError && !query.data && !isRefused,
+    isRetrying: query.isFetching,
+    retry: () => void query.refetch(),
   };
 }

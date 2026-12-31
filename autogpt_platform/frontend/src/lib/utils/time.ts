@@ -30,3 +30,24 @@ export function formatDate(date: Date) {
     minute: "2-digit",
   }).format(new Date(date));
 }
+
+const CALENDAR_DAY_MS =
+  HOURS_PER_DAY * MINUTES_PER_HOUR * MILLISECONDS_PER_MINUTE;
+
+/** A day inside a sentence: "today", "yesterday", "Dec 18", and with the year
+ *  when it isn't this one. */
+export function formatDayInSentence(value: Date | string, now: Date) {
+  const date = new Date(value);
+  const midnight = (day: Date) =>
+    Date.UTC(day.getFullYear(), day.getMonth(), day.getDate());
+  const daysAgo = Math.round(
+    (midnight(now) - midnight(date)) / CALENDAR_DAY_MS,
+  );
+  if (daysAgo === 0) return "today";
+  if (daysAgo === 1) return "yesterday";
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: date.getFullYear() === now.getFullYear() ? undefined : "numeric",
+  });
+}
