@@ -1307,12 +1307,16 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_deel",
     "mcp_dial",
     "mcp_drata",
+    "mcp_duda",
     "mcp_evernote",
+    "mcp_fathom_finance",
     "mcp_fieldcamp",
     "mcp_found",
     "mcp_givebutter",
     "mcp_godaddy",
+    "mcp_gorilladesk",
     "mcp_harvest",
+    "mcp_helium_10",
     "mcp_highlevel",
     "mcp_hospitable",
     "mcp_ignition",
@@ -1333,6 +1337,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_planning_center",
     "mcp_proposify",
     "mcp_quo",
+    "mcp_recharge",
     "mcp_recruit_crm",
     "mcp_samsara",
     "mcp_scalepad",
@@ -1345,6 +1350,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_syncro",
     "mcp_tax1099",
     "mcp_tiktok_ads",
+    "mcp_togal_ai",
     "mcp_trello",
     "mcp_whitespark",
     "mcp_wisk",
@@ -1395,7 +1401,8 @@ READ_WORDS = {
 # Tools whose names sound risky but that, by the vendor's description, only
 # compute or check, edit templates, settings or drafts, bring back an archived
 # record or an earlier version, change records in bulk without notifying anyone,
-# or report feedback to the vendor.
+# report feedback to the vendor, or start or stop the vendor's own assistant on a
+# draft.
 RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_activecampaign", "add_form_blocked_email_domains"),
     ("mcp_activecampaign", "bulk_import_status_list"),
@@ -1405,6 +1412,14 @@ RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_activecampaign", "restore_campaign_version"),
     ("mcp_cal_com", "create_cal_event_phone_invite_link"),
     ("mcp_deel", "hiring_insights_take_home_pay_calculate"),
+    ("mcp_duda", "conversation_cancel"),
+    ("mcp_duda", "conversation_send_message"),
+    ("mcp_duda", "marketing_create_email_tmpl"),
+    ("mcp_duda", "marketing_email_recipe"),
+    ("mcp_duda", "marketing_email_tmpl_library"),
+    ("mcp_duda", "marketing_find_email_tmpls"),
+    ("mcp_duda", "marketing_update_email_tmpl"),
+    ("mcp_duda", "restore_aeo_prompts"),
     ("mcp_evernote", "restore_note"),
     ("mcp_ignition", "bulk_attach_project_template"),
     ("mcp_ignition", "bulk_create_projects_from_template"),
@@ -1458,7 +1473,14 @@ def test_every_small_business_server_has_an_effect_map_or_is_read_only(name):
 
 
 @pytest.mark.parametrize(
-    "name", ["mcp_fieldcamp", "mcp_jibble", "mcp_recruit_crm", "mcp_stack"]
+    "name",
+    [
+        "mcp_fieldcamp",
+        "mcp_jibble",
+        "mcp_recharge",
+        "mcp_recruit_crm",
+        "mcp_stack",
+    ],
 )
 def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name):
     # These names come from copies of the vendors' listings, so any may be out
