@@ -1,7 +1,7 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import type { Org } from "@/services/org-team/store";
-import { describeHire, hireLabel } from "./helpers";
+import { describeFailed, describeHire, hireLabel } from "./helpers";
 import { HireForField } from "./HireForField";
 import type { Hiring } from "./useHiring";
 
@@ -44,8 +44,22 @@ interface LineProps {
   hiring: Hiring;
 }
 
-/** Who will have the expert, and whose connections it uses. */
+/** Who will have the expert, and whose connections it uses; or why it can't be
+ *  hired for them now. */
 export function HireLine({ expertName, hiring }: LineProps) {
+  const { failedTeams, askAgain } = hiring.hireFor;
+  if (failedTeams.length > 0) {
+    return (
+      <div role="status" className="flex flex-col items-start gap-1.5">
+        <Text variant="small" tone="secondary">
+          {describeFailed(failedTeams)}
+        </Text>
+        <Button variant="link" size="inline-xs" onClick={askAgain}>
+          Try again
+        </Button>
+      </div>
+    );
+  }
   const line = describeHire(expertName, hiring.hireFor.targets);
   return line ? (
     <Text variant="small" tone="secondary">
@@ -61,14 +75,16 @@ interface ButtonProps {
 }
 
 export function HireButton({ hiring, isHiring, onHire }: ButtonProps) {
-  const { targets, isNobody, isReadOnly, isUndecided } = hiring.hireFor;
+  const { targets, isNobody, isReadOnly, isUndecided, failedTeams } =
+    hiring.hireFor;
+  const isWaiting = isUndecided && failedTeams.length === 0;
   return (
     <Button
       variant="primary"
       size="small"
       className="w-full"
-      loading={isHiring || isUndecided}
-      disabled={isNobody || isReadOnly}
+      loading={isHiring || isWaiting}
+      disabled={isNobody || isReadOnly || isUndecided}
       onClick={onHire}
     >
       {hireLabel(targets)}

@@ -107,12 +107,16 @@ interface RowProps {
 
 // Asks who manages the team itself, so only an open list asks.
 function HiringTeamRow({ expertName, company, option }: RowProps) {
-  const { team, mayHire, hasExpert, isLoading } = option;
+  const { team, mayHire, hasExpert, isLoading, isFailed } = option;
   const { data: members } = useGetV2ListWorkspaceMembers(company.id, team.id, {
-    query: { enabled: !mayHire && !hasExpert && !isLoading, select: okData },
+    query: {
+      enabled: !mayHire && !hasExpert && !isLoading && !isFailed,
+      select: okData,
+    },
   });
 
   function getDetail() {
+    if (isFailed) return "Couldn't check this team.";
     if (hasExpert)
       return `${expertName} is already ${nameInSentence(team.name)}'s.`;
     const managers = mayHire || !members ? null : whoManages(team, members);

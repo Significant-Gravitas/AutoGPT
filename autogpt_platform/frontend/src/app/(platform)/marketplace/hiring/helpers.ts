@@ -68,6 +68,12 @@ export function describeHire(expertName: string, targets: HireTargets) {
   return teams.length === 1 ? describeOneTeam(expertName, teams[0]) : null;
 }
 
+/** Why nothing is hired: some of those it is for couldn't be asked. */
+export function describeFailed(failed: HireTargets["teams"]) {
+  const names = listNames(failed.map(({ team }) => team.name));
+  return `Couldn't check ${names}. Try again, or take ${failed.length === 1 ? "it" : "them"} off to hire without ${failed.length === 1 ? "it" : "them"}.`;
+}
+
 function describeOneTeam(
   expertName: string,
   { team, canChat }: HireTargets["teams"][number],
@@ -133,7 +139,7 @@ export function describeOutcome(expertName: string, outcomes: HireOutcome[]) {
     const again = pickTargets(outcomes, ["failed", "unfinished"]);
     const details = [
       first &&
-        `A team can have 20 experts at work. Fire one on ${fullName}'s Experts tab first.`,
+        `A team can have 20 experts at work. Fire one of ${fullName}'s on the Experts page first.`,
       isAnyone(unfinished) &&
         `Some workflows didn't install: ${listFailures(outcomes)}.`,
     ].filter(Boolean);

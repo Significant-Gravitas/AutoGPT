@@ -8,6 +8,10 @@ export function isFree({ mayHire, hasExpert }: HiringTeam) {
   return mayHire && !hasExpert;
 }
 
+function isUnanswered({ isLoading, isFailed }: HiringTeam) {
+  return isLoading || isFailed;
+}
+
 /** Who one hire is for: the person, teams, or both. */
 export interface HireTargets {
   isYou: boolean;
@@ -24,7 +28,7 @@ interface Args {
  *  for somebody who may hire for no team, that is the person alone. */
 export function useHireFor({ templateID, isYours }: Args) {
   const company = useCompany();
-  const { hiringTeams, isPending, unansweredIDs } = useHiringTeams(
+  const { hiringTeams, isPending, askAgain } = useHiringTeams(
     company,
     templateID,
   );
@@ -34,36 +38,41 @@ export function useHireFor({ templateID, isYours }: Args) {
   const mayHireForTeams = hiringTeams.some(({ mayHire }) => mayHire);
 
   const wanted = getWanted();
-  const free = hiringTeams.filter(
-    (option) => isFree(option) || option.isLoading,
+  // A team that hasn't answered stays among them: a hire never leaves out
+  // somebody who is wanted without saying so.
+  const possible = hiringTeams.filter(
+    (option) => isFree(option) || isUnanswered(option),
   );
   const targets: HireTargets = {
     isYou: !isYours && wanted.includes(JUST_YOU),
     // In the order they were ticked in.
-    teams: wanted.flatMap((id) => free.filter(({ team }) => team.id === id)),
+    teams: wanted.flatMap((id) =>
+      possible.filter(({ team }) => team.id === id),
+    ),
   };
 
-  const isUndecided = targets.teams.some(({ isLoading }) => isLoading);
   const canPickTeams =
     company !== null &&
     !isPending &&
-    (mayHireForTeams || wanted.some((id) => unansweredIDs.includes(id)));
+    (mayHireForTeams || targets.teams.some(isUnanswered));
 
   function getWanted() {
     if (!company) return [JUST_YOU];
     // A team that hasn't answered never turns into a hire for the person alone.
     if (chosen?.orgID === company.id) {
-      return mayHireForTeams ||
-        chosen.ids.some((id) => unansweredIDs.includes(id))
-        ? chosen.ids
-        : [JUST_YOU];
+      const isPossible = hiringTeams.some(
+        (option) =>
+          option.mayHire ||
+          (isUnanswered(option) && chosen.ids.includes(option.team.id)),
+      );
+      return isPossible ? chosen.ids : [JUST_YOU];
     }
     const last = getLastUsedTeam(company.id);
-    if (!last) return [JUST_YOU];
-    const mayHireForLast = hiringTeams.some(
-      ({ team, mayHire }) => mayHire && team.id === last,
+    const isPossible = hiringTeams.some(
+      (option) =>
+        option.team.id === last && (option.mayHire || isUnanswered(option)),
     );
-    return mayHireForLast || unansweredIDs.includes(last) ? [last] : [JUST_YOU];
+    return last && isPossible ? [last] : [JUST_YOU];
   }
 
   return {
@@ -73,8 +82,11 @@ export function useHireFor({ templateID, isYours }: Args) {
     canPickTeams,
     /** Not known yet who the hire is for: nothing may be hired meanwhile. */
     isPending,
-    /** One of the teams it is for hasn't answered yet. */
-    isUndecided,
+    /** One of the teams it is for hasn't answered yet: nothing is hired. */
+    isUndecided: targets.teams.some(isUnanswered),
+    /** Those of them that couldn't be asked. */
+    failedTeams: targets.teams.filter(({ isFailed }) => isFailed),
+    askAgain,
     /** The company's plan has ended: nobody can be hired. */
     isReadOnly,
     targets,
@@ -91,13 +103,18 @@ export function useHireFor({ templateID, isYours }: Args) {
     pick: (ids: string[]) => {
       if (!company) return;
       // The ticks hold for every expert: one that this expert can't take now
-      // stays for the others.
+      // stays for the others. A team that couldn't be asked goes with the first
+      // choice made after that.
       const offered = [
         ...(isYours ? [] : [JUST_YOU]),
-        ...free.map(({ team }) => team.id),
+        ...possible.map(({ team }) => team.id),
       ];
+      const failed = possible.filter(({ isFailed }) => isFailed);
       const kept = wanted.filter((id) => !offered.includes(id));
-      choose({ orgID: company.id, ids: [...kept, ...ids] });
+      const picked = ids.filter((id) =>
+        failed.every(({ team }) => team.id !== id),
+      );
+      choose({ orgID: company.id, ids: [...kept, ...picked] });
     },
   };
 }

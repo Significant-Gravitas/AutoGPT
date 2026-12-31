@@ -12,7 +12,7 @@ import type { Expert } from "@/app/api/__generated__/models/expert";
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
-import { useHireTargetStore } from "@/services/experts/hire-target";
+import { JUST_YOU, useHireTargetStore } from "@/services/experts/hire-target";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
@@ -430,25 +430,98 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     await waitFor(() => expect(waiting.hasAttribute("disabled")).toBe(false));
   });
 
-  it("never turns a chosen team that didn't load into the person", async () => {
-    useHireTargetStore
-      .getState()
-      .choose({ orgID: "org-acme", ids: ["Platform"] });
-    server.use(
-      http.get(EXPERTS_URL, () =>
-        HttpResponse.json({ detail: "Down" }, { status: 500 }),
-      ),
-    );
-    renderList();
-    await screen.findByRole("button", {
-      name: "Choose who to hire Remy for",
-    });
-    const [nobody] = screen.getAllByRole("button", { name: "Hire" });
-    expect(nobody.hasAttribute("disabled")).toBe(true);
+  describe("with a team that couldn't be asked", () => {
+    let isDown: boolean;
+    const own = vi.fn();
 
-    await openList();
-    await tick("Just you");
-    await waitFor(() => expect(nobody.hasAttribute("disabled")).toBe(false));
+    beforeEach(() => {
+      isDown = true;
+      own.mockClear();
+      useHireTargetStore
+        .getState()
+        .choose({ orgID: "org-acme", ids: [JUST_YOU, "Platform"] });
+      server.use(
+        http.get("*/api/orgs/org-acme/workspaces/Platform/experts", () =>
+          isDown
+            ? HttpResponse.json({ detail: "Down" }, { status: 500 })
+            : HttpResponse.json({
+                experts: [],
+                permissions: { can_manage: true, can_chat: false },
+              }),
+        ),
+        http.post("*/api/experts", () => {
+          own();
+          return HttpResponse.json({});
+        }),
+      );
+    });
+
+    async function findRefused() {
+      renderList();
+      const [button] = await screen.findAllByRole("button", {
+        name: "Hire for you and Platform",
+      });
+      await openList();
+      const panel = screen.getByRole("dialog");
+      await within(panel).findByText(
+        "Couldn't check Platform. Try again, or take it off to hire without it.",
+      );
+      return { button, panel };
+    }
+
+    it("names it and hires nobody, not the person alone either", async () => {
+      const { button, panel } = await findRefused();
+      const inPanel = within(panel).getByRole("button", {
+        name: "Hire for you and Platform",
+      });
+      for (const hire of [button, inPanel]) {
+        expect(hire.hasAttribute("disabled")).toBe(true);
+        await userEvent.click(hire);
+      }
+      expect(
+        getRows().filter((row) => row?.includes("Couldn't check this team.")),
+      ).toHaveLength(1);
+      expect(own).not.toHaveBeenCalled();
+      expect(asked).toEqual([]);
+    });
+
+    it("hires for both once it answers", async () => {
+      const { panel } = await findRefused();
+      isDown = false;
+      await userEvent.click(
+        within(panel).getByRole("button", { name: "Try again" }),
+      );
+      const hire = within(panel).getByRole("button", {
+        name: "Hire for you and Platform",
+      });
+      await waitFor(() => expect(hire.hasAttribute("disabled")).toBe(false));
+      await userEvent.click(hire);
+      expect(
+        await screen.findByText(
+          "You and Platform each have your own Remy now.",
+        ),
+      ).toBeDefined();
+      expect(own).toHaveBeenCalledOnce();
+      expect(asked).toEqual(["Platform"]);
+    });
+
+    it.each([
+      [
+        "taken off",
+        () =>
+          userEvent.click(
+            screen.getByRole("button", { name: "Remove Platform" }),
+          ),
+        "Hire",
+      ],
+      ["passed over", () => tick("Design"), "Hire for you and Design"],
+    ])("leaves it out once it is %s", async (_, choose, label) => {
+      const { panel } = await findRefused();
+      await choose();
+      const hire = await within(panel).findByRole("button", { name: label });
+      expect(hire.hasAttribute("disabled")).toBe(false);
+      expect(within(panel).queryByText(/^Couldn't check Platform/)).toBeNull();
+    });
   });
 
   it("leaves out a team whose experts were closed meanwhile", async () => {
@@ -547,13 +620,20 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
       });
       render(<ExpertsSection />, { queryClient });
 
-      const [button] = await screen.findAllByRole("button", { name: "Hire" });
-      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-      expect(answers).toHaveBeenCalledTimes(3 * tries);
       // The team they work in may be wanted: nobody is hired in its place.
-      const choice = screen.queryAllByRole("button", { name: /^Choose who/ });
-      expect(choice).toHaveLength(isYou ? 0 : 2);
-      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(!isYou));
+      const name = isYou ? "Hire" : "Hire for Platform";
+      await waitFor(() => {
+        expect(answers).toHaveBeenCalledTimes(3 * tries);
+        expect(queryClient.isFetching()).toBe(0);
+        expect(
+          screen
+            .getAllByRole("button", { name })
+            .map((button) => button.hasAttribute("disabled")),
+        ).toEqual([!isYou, !isYou]);
+      });
+      expect(
+        screen.queryAllByRole("button", { name: /^Choose who/ }),
+      ).toHaveLength(isYou ? 0 : 2);
     },
   );
 

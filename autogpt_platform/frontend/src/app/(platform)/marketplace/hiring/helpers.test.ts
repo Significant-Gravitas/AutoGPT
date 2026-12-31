@@ -15,6 +15,7 @@ function team(name: string, over: Partial<HiringTeam> = {}): HiringTeam {
     mayHire: true,
     hasExpert: false,
     isLoading: false,
+    isFailed: false,
     canChat: false,
     ...over,
     team: {
@@ -151,7 +152,9 @@ describe("describeOutcome", () => {
     expect(title).toBe(
       "Remy joined Design. The team can't add another expert yet",
     );
-    expect(detail).toContain("20 experts at work");
+    expect(detail).toBe(
+      "A team can have 20 experts at work. Fire one of the team's on the Experts page first.",
+    );
     expect(retry).toBeNull();
   });
 
