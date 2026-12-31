@@ -16,11 +16,12 @@ import { cn } from "@/lib/utils";
 
 interface Props {
   setup: PendingCustomerSetup;
+  isNew: boolean;
   onOpen: () => void;
   onFix: (fix: SetupFix) => void;
 }
 
-export function CustomerRow({ setup, onOpen, onFix }: Props) {
+export function CustomerRow({ setup, isNew, onOpen, onFix }: Props) {
   const { fix } = describeState(setup);
   const name = getSetupName(setup);
   const plan = describePlan(setup.tier, setup.seats);
@@ -48,6 +49,7 @@ export function CustomerRow({ setup, onOpen, onFix }: Props) {
       className={cn(
         "relative flex items-center gap-3 px-4 py-3 hover:bg-surface-muted md:grid md:gap-4",
         COLUMNS,
+        isNew && "bg-surface-muted",
       )}
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">

@@ -29,7 +29,7 @@ from backend.api.features.experts.models import (
     RaisedExpertProfile,
     strip_expert_name,
 )
-from backend.api.features.experts.spend_approval import threshold_of
+from backend.api.features.experts.spend_approval import approval_window, threshold_of
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.expert_access import ExpertAccess, TeamExpertStanding
 from backend.data.shared_credentials import SharedCredential
@@ -113,6 +113,11 @@ class TeamExpertBudgets(BaseModel):
         "manages the team's experts approves more; null is never. The web app has no "
         "field for it yet."
     )
+    approval_window: Literal["week", "day"] = Field(
+        default="week",
+        description="What `approval_threshold` counts in, for every expert of this "
+        "installation: the calendar week, or the day, in UTC.",
+    )
 
 
 class TeamExpertBudgetUpdate(ExpertBudgetUpdate):
@@ -121,6 +126,32 @@ class TeamExpertBudgetUpdate(ExpertBudgetUpdate):
 
     approval_threshold: int | None = Field(
         default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS
+    )
+
+
+class PauseOfTeamExpert(BaseModel):
+    """Why the expert is paused, and who paused it. `paused_at` says since when."""
+
+    why: Literal["weekly_budget", "by_hand"]
+    used: int | None = Field(
+        default=None,
+        description="Credits used this week, for one its weekly budget paused.",
+    )
+    weekly_budget: int | None = Field(
+        default=None, description="In credits, for one its weekly budget paused."
+    )
+    paused_by_user_id: str | None = Field(
+        default=None, description="For one paused by hand, if that is on record."
+    )
+    paused_by_name: str | None = Field(
+        default=None,
+        description="Null for somebody who gave no name, and once their account is "
+        "gone.",
+    )
+    from_outside_the_team: bool = Field(
+        default=False,
+        description="The organization's owner or an admin paused it without being in "
+        "the team.",
     )
 
 
@@ -160,6 +191,11 @@ class TeamExpert(BaseModel):
         "loosest a member may choose; null is the platform's default.",
     )
     paused_at: datetime | None
+    pause: PauseOfTeamExpert | None = Field(
+        default=None,
+        description="Why, and by whom, while it is paused. Null for someone who only "
+        "looks at the team.",
+    )
     setup_status: ExpertSetupStatus
     setup_failures: list[str] = Field(
         description="Workflows and routines the hire couldn't install; hiring again "
@@ -179,10 +215,12 @@ class TeamExpert(BaseModel):
         connected_providers: list[str],
         *,
         needs_someone_responsible: bool,
+        pause: PauseOfTeamExpert | None,
     ) -> "TeamExpert":
         """*row*, a team's, with its workflows included, as someone of *standing*
-        sees it. Its limits, who hired it and what its routines need are for the team,
-        and for the organization's owner and admins, who may stop it."""
+        sees it. Its limits, who hired it, why it is paused and what its routines need
+        are for the team, and for the organization's owner and admins, who may stop
+        it."""
         if row.organizationId is None or row.teamId is None:
             raise ValueError(f"Expert #{row.id} is not a team's")
         expert = to_model(row)
@@ -214,11 +252,13 @@ class TeamExpert(BaseModel):
                     daily=expert.daily_budget,
                     five_hour=expert.five_hour_budget,
                     approval_threshold=threshold_of(row),
+                    approval_window=approval_window(),
                 )
             ),
             connected_providers=connected_providers,
             autopilot_mode=expert.autopilot_mode,
             paused_at=expert.schedules_paused_at,
+            pause=None if only_looks else pause,
             setup_status=expert.setup_status,
             setup_failures=expert.setup_failures,
             needs_someone_responsible=(
