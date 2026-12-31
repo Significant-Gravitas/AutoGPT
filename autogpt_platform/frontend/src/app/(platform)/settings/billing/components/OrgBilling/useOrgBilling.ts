@@ -18,7 +18,7 @@ export function useOrgBilling() {
   const [tab, setTab] = useQueryState("tab", parseAsString);
 
   const { viewer } = people;
-  // Until it is, a tab's name and the closing line could still change. Known
+  // Until the teams are known, a tab's name and the closing line could still change. Known
   // once, it stays known, also when a month that failed answers after all and
   // only then says that there are teams: the cards mustn't give way to waiting.
   const [wasKnown, setWasKnown] = useState(false);

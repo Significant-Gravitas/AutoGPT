@@ -386,6 +386,45 @@ describe("The charges of an organization, by who reads them", () => {
     expect(asked.at(-1)?.get("initiated_by_user_id")).toBeNull();
   });
 
+  it("looks further back for the viewer's own while it can't be told who they are", async () => {
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      search: "?tab=you",
+      handlers: [
+        http.get("*/api/credits/transactions", ({ request }) => {
+          const isOlder = new URL(request.url).searchParams.has("cursor");
+          return HttpResponse.json({
+            view: "org",
+            transactions: [
+              isOlder
+                ? {
+                    ...samsRun,
+                    id: "own-run",
+                    agent_name: "Invoice reader",
+                    initiated_by_you: true,
+                  }
+                : samsRun,
+            ],
+            next_cursor: isOlder ? null : "older",
+          });
+        }),
+        http.get("*/api/orgs/:orgId/spend", () =>
+          HttpResponse.json({ detail: "down" }, { status: 503 }),
+        ),
+      ],
+    });
+    const card = await findCharges("Your charges");
+    expect(
+      card.getByText("None of the newest charges were yours."),
+    ).toBeDefined();
+
+    await userEvent
+      .setup()
+      .click(card.getByRole("button", { name: "Show more" }));
+    expect(await card.findByText("Invoice reader")).toBeDefined();
+  });
+
   it("looks for no older charges of someone whose work never used anything", async () => {
     const { handler } = chargesOf(
       "org",
@@ -443,6 +482,30 @@ describe("The charges of an organization, by who reads them", () => {
     );
   });
 
+  it("keeps the end of days that are over when it shows earlier ones", async () => {
+    const { asked, handler } = chargesOf("org", [samsRun]);
+    openUsed({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
+    const user = userEvent.setup();
+    await findCharges("Latest charges");
+    await user.click(
+      (await screen.findAllByRole("button", { name: "Dec 1 to 23" }))[0],
+    );
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Last month" }),
+    );
+    await screen.findByText("Nov 1 to 30 · Newest first");
+    const november = await findCharges("Latest charges");
+    await user.click(november.getByRole("button", { name: "Show earlier" }));
+
+    await screen.findByText("Mar 3 to Nov 30 · Newest first");
+    const all = await findCharges("Latest charges");
+    expect(all.queryByRole("button", { name: "Show earlier" })).toBeNull();
+    expect(Object.fromEntries(asked.at(-1) ?? [])).toEqual({
+      transaction_count_limit: "25",
+      transaction_time: "2026-11-30T23:59:59.999Z",
+    });
+  });
+
   it("says so only once the days are shown to their end", async () => {
     const { handler } = chargesOf(
       "org",
@@ -470,6 +533,7 @@ describe("The charges of an organization, by who reads them", () => {
       plan: planOf(),
       handlers: [handler],
     });
+    await screen.findByText(/^When a workflow runs in Acme/);
     const card = await findCharges("Latest charges");
     expect(asked).toHaveLength(1);
     expect(card.getByText("Newest first")).toBeDefined();

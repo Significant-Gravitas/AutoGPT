@@ -40,7 +40,10 @@ beforeEach(() => {
   vi.setSystemTime(TODAY);
 });
 
-afterEach(closeOrgBilling);
+afterEach(() => {
+  closeOrgBilling();
+  focusManager.setFocused(undefined);
+});
 
 const PAYS =
   "Acme pays for you here, so you don't need a plan of your own. Nicholas looks after the plan.";
@@ -422,6 +425,7 @@ describe("A team admin's Billing", () => {
       handlers: [
         chargesOf([
           charge("Lead list", "Sales", SAM),
+          charge("Weekly post", "Growth", SAM),
           charge("Release notes", "Platform", SAM),
         ]),
       ],
@@ -442,10 +446,11 @@ describe("A team admin's Billing", () => {
     const latest = within(
       within(
         await screen.findByRole("dialog", { name: /^Sam Okafor/ }),
-      ).getByRole("region", { name: "Latest charges" }),
+      ).getByRole("region", { name: "Latest charges in Platform" }),
     );
     expect(await latest.findByText("Release notes")).toBeDefined();
     expect(latest.queryByText("Lead list")).toBeNull();
+    expect(latest.queryByText("Weekly post")).toBeNull();
   });
 
   it("doesn't go back to waiting when a month that failed answers after all", async () => {
@@ -518,7 +523,6 @@ describe("A team admin's Billing", () => {
   });
 
   it("keeps its tabs while the month is read again, and when that fails", async () => {
-    onTestFinished(() => focusManager.setFocused(undefined));
     let answer: OrgSpend | null = spendOf(PLATFORM, ELSEWHERE);
     const refused = vi.fn();
     openOrgBilling({
@@ -549,7 +553,6 @@ describe("A team admin's Billing", () => {
       expect(screen.getByText(/^\$250\.00 this month/)).toBeDefined();
     });
     expect(screen.getByRole("tab", { name: "Platform" })).toBe(tab);
-    focusManager.setFocused(undefined);
   });
 
   it("puts a plan that has ended above both sides", async () => {

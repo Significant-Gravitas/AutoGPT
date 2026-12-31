@@ -360,7 +360,7 @@ describe("Where an organization's credits went", () => {
     ],
     [
       "the organization's own work",
-      /Company-wide/,
+      /^A?Acme ?Company-wide/,
       null,
       "Every company-wide charge",
       "Company-wide charges",
@@ -577,6 +577,46 @@ describe("Where an organization's credits went", () => {
     expect(charges.queryByText("Couldn't load")).toBeNull();
   });
 
+  it("leaves the way back to all charges when a team's can't be read", async () => {
+    const { handler } = spendByDays({ month: DECEMBER });
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      teams: TEAMS,
+      handlers: [
+        handler,
+        http.get("*/api/credits/transactions", ({ request }) =>
+          new URL(request.url).searchParams.has("team_id")
+            ? HttpResponse.json({ detail: "down" }, { status: 503 })
+            : HttpResponse.json({
+                view: "org",
+                transactions: chargesBy(SAM, 1),
+                next_cursor: null,
+              }),
+        ),
+      ],
+    });
+    const user = userEvent.setup();
+    await user.click((await card()).getByRole("button", { name: /^S?Sales/ }));
+    const panel = within(await screen.findByRole("dialog"));
+    await user.click(
+      await panel.findByRole("button", { name: "Every charge in Sales" }),
+    );
+
+    const failed = await findCharges("Sales's charges");
+    await failed.findByRole("button", { name: "Try Again" });
+    expect(
+      failed.getByRole("heading", { name: "Sales's charges" }),
+    ).toBeDefined();
+    await user.click(failed.getByRole("button", { name: "Show all charges" }));
+
+    const all = await findCharges("Latest charges");
+    expect(await all.findByText("Run 0")).toBeDefined();
+    expect(document.activeElement).toBe(
+      screen.getByRole("region", { name: "Latest charges" }),
+    );
+  });
+
   it("tells a billing manager in the panel who sees what a charge was for", async () => {
     const { handler } = spendByDays({
       month: spendOf("billing", [
@@ -607,14 +647,14 @@ describe("Where an organization's credits went", () => {
     const panel = within(await screen.findByRole("dialog"));
     expect(
       await panel.findByText(
-        "Which workflow it was is shown to the person who ran it, Sales's team admins, the owner and admins.",
+        "Which workflow it was is shown to the person who ran it, Sales's team admins, and the owner and admins.",
       ),
     ).toBeDefined();
 
     await user.click(panel.getByRole("button", { name: /^Sam Okafor/ }));
     expect(
       await panel.findByText(
-        "Which workflow it was is shown to the person who ran it, their team's admins, the owner and admins.",
+        "Which workflow it was is shown to the person who ran it, their team's admins, and the owner and admins.",
       ),
     ).toBeDefined();
   });
@@ -901,7 +941,9 @@ describe("The spend of someone who doesn't look after the plan", () => {
       "A deleted team$5.00",
     ]);
     expect(region.queryByRole("link")).toBeNull();
-    expect(region.queryByRole("button", { name: /private team/ })).toBeNull();
+    expect(
+      region.queryByRole("button", { name: /^A private team/ }),
+    ).toBeNull();
     const charges = await findCharges("Your charges");
     expect(charges.getByText("A private team")).toBeDefined();
   });
