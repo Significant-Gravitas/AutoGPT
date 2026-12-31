@@ -1362,6 +1362,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_samsara",
     "mcp_scalepad",
     "mcp_seekout",
+    "mcp_sellerboard",
     "mcp_shippo",
     "mcp_slack",
     "mcp_smartsheet",
@@ -1423,7 +1424,8 @@ READ_WORDS = {
 # Tools whose names sound risky but that, by the vendor's description, only
 # compute or check, edit templates, settings or drafts, bring back an archived
 # record or an earlier version, change records in bulk without notifying anyone,
-# or report feedback to the vendor.
+# report feedback to the vendor, start, stop or test the vendor's own assistant
+# on a draft or preview, or only prepare a change that another tool applies.
 RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_activecampaign", "add_form_blocked_email_domains"),
     ("mcp_activecampaign", "bulk_import_status_list"),
@@ -1455,6 +1457,10 @@ RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_kit", "bulk_create_subscribers"),
     ("mcp_kit", "bulk_create_tags"),
     ("mcp_kit", "bulk_update_subscriber_custom_field_values"),
+    ("mcp_sellerboard", "bulk_job_add_rows"),
+    ("mcp_sellerboard", "bulk_job_create"),
+    ("mcp_sellerboard", "bulk_job_list"),
+    ("mcp_sellerboard", "bulk_job_status"),
     ("mcp_slack", "slack_send_message_draft"),
 }
 
