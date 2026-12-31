@@ -26,7 +26,12 @@ export function useOwnExpertsHere({ orgID, teamID }: Args) {
       jobTitle: expert.job_title ?? null,
     }));
 
-  return { experts, isError: query.isError, refetch: query.refetch };
+  return {
+    experts,
+    isLoading: query.isLoading,
+    isError: query.isError,
+    refetch: query.refetch,
+  };
 }
 
 export type OwnExpert = ReturnType<typeof useOwnExpertsHere>["experts"][number];
