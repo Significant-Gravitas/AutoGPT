@@ -491,7 +491,7 @@ describe("Removing someone", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     // Bob's row is gone, so whoever uses the keyboard goes on from the top.
     await waitFor(() =>
-      expect(document.activeElement?.id).toBe("org-members-heading"),
+      expect(document.activeElement?.id).toBe("org-members"),
     );
   });
 

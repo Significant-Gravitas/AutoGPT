@@ -16,7 +16,7 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import {
   firstName,
   joinNames,
-  MEMBERS_HEADING_ID,
+  MEMBERS_SECTION_ID,
   memberRowId,
   personName,
   wordsFor,
@@ -72,7 +72,7 @@ export function RemoveMemberDialog({
     >
       <Dialog.Content>
         <ReturnFocusTo
-          elementId={isRemoved ? MEMBERS_HEADING_ID : memberRowId(member)}
+          elementId={isRemoved ? MEMBERS_SECTION_ID : memberRowId(member)}
         />
         {teamsToHandOver.length > 0 ? (
           <OnlyTeamAdmin member={member} teams={teamsToHandOver} />
