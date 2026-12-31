@@ -14,6 +14,8 @@ export interface LinkRow {
   // 1 when a merge set dirty_since, so only a higher merged count clears it.
   dirty_merge: number;
   apply_due_at: number | null;
+  // When the bot first found the member not in the server or at the rules screen.
+  waiting_since: number | null;
   linked_at: number;
   synced_at: number;
 }
@@ -133,6 +135,7 @@ export async function saveLink(env: Env, link: NewLink): Promise<LinkRow> {
          dirty_since = excluded.dirty_since,
          dirty_merge = 0,
          apply_due_at = excluded.apply_due_at,
+         waiting_since = NULL,
          linked_at = excluded.linked_at,
          synced_at = excluded.synced_at
        RETURNING *`,
@@ -243,21 +246,25 @@ export async function deferRecount(
 
 // Saves only if the extra-role record is still `expectedState`, the one the
 // apply started from or last wrote itself, so an apply that finishes late
-// can't overwrite a grant another apply recorded meanwhile. Returns whether
-// it saved.
+// can't overwrite a grant another apply recorded meanwhile. It clears the due
+// time and the waiting only if the link is still the one the apply read, so a
+// newer check's schedule stands. Returns whether it saved.
 export async function markApplied(
   env: Env,
   discordId: string,
   githubId: number,
+  linkedAt: number,
   roleId: string | null,
   extraState: string,
   expectedState: string,
 ): Promise<boolean> {
   const result = await env.DB.prepare(
-    `UPDATE links SET applied_role_id = ?, extra_state = ?, apply_due_at = NULL
+    `UPDATE links SET applied_role_id = ?, extra_state = ?,
+       apply_due_at = CASE WHEN linked_at = ? THEN NULL ELSE apply_due_at END,
+       waiting_since = CASE WHEN linked_at = ? THEN NULL ELSE waiting_since END
      WHERE discord_id = ? AND github_id = ? AND extra_state = ?`,
   )
-    .bind(roleId, extraState, discordId, githubId, expectedState)
+    .bind(roleId, extraState, linkedAt, linkedAt, discordId, githubId, expectedState)
     .run();
   return result.meta.changes > 0;
 }
@@ -320,6 +327,26 @@ export async function scheduleApply(env: Env, discordId: string, githubId: numbe
     .run();
 }
 
+// For a member who isn't in the server, or hasn't accepted the rules: the check
+// is due again at `dueAt`, and `now` is recorded as when the waiting started
+// unless an earlier time already is. It writes only to the link the check read,
+// so a check that finishes after the member signed in again writes nothing.
+export async function scheduleWait(
+  env: Env,
+  discordId: string,
+  githubId: number,
+  linkedAt: number,
+  dueAt: number,
+  now: number,
+): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE links SET apply_due_at = ?, waiting_since = COALESCE(waiting_since, ?)
+     WHERE discord_id = ? AND github_id = ? AND linked_at = ?`,
+  )
+    .bind(dueAt, now, discordId, githubId, linkedAt)
+    .run();
+}
+
 // Up to `size` rows: members with new PRs first (least recently synced
 // first), then roles that are due, then members not recounted for a day. One
 // slot is kept for a due role, so a busy day of new PRs can't hold every role
@@ -361,6 +388,7 @@ export async function selectBatch(
   const stale = await env.DB.prepare(
     `SELECT * FROM links
      WHERE dirty_since IS NULL AND (apply_due_at IS NULL OR apply_due_at > ?) AND synced_at < ?
+       AND waiting_since IS NULL
      ORDER BY synced_at LIMIT ?`,
   )
     .bind(now, now - DAY, size - items.length)

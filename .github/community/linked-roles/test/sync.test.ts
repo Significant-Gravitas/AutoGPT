@@ -3,7 +3,17 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { DAY, HOUR, MINUTE } from "../src/env";
 import { markDirty, saveLink, selectBatch, type LinkRow } from "../src/store";
 import { batchSize, runCron } from "../src/sync";
-import { allLinks, insertLink, makeWorld, resetDb, seedTiers, type World } from "./helpers";
+import {
+  allLinks,
+  CONTRIBUTOR,
+  insertLink,
+  linkThroughWeb,
+  makeWorld,
+  resetDb,
+  seedExtraRoles,
+  seedTiers,
+  type World,
+} from "./helpers";
 
 let world: World;
 
@@ -364,6 +374,320 @@ describe("recounts", () => {
 
     expect(report).toEqual({ members: 1, recounted: 0, applied: 1 });
     expect(world.discord.roles("d1")).toEqual(["role-merged"]);
+  });
+});
+
+describe("members the bot is waiting for", () => {
+  const memberReads = (discordId: string) => world.net.count("GET", new RegExp(`/guilds/guild-1/members/${discordId}$`));
+  const githubReads = () => world.net.count("GET", /^https:\/\/api\.github\.com\/(user\/\d+$|search\/issues\?)/);
+
+  it("costs a member who left one member read a day and no GitHub request", async () => {
+    const start = world.clock.now;
+    await linked(
+      "gone",
+      601,
+      { opened: 3, merged: 1 },
+      {
+        applied_role_id: "role-merged",
+        linked_at: start - 30 * DAY,
+        synced_at: start - 5 * DAY,
+        waiting_since: start - 5 * DAY,
+        apply_due_at: start,
+      },
+    );
+    world.discord.members.delete("gone");
+
+    // A run every six hours for 10 days: each daily check falls on one.
+    for (let hour = 0; hour < 10 * 24; hour += 6) {
+      world.clock.now = start + hour * HOUR;
+      await runCron(world.env, world.deps);
+    }
+
+    expect(memberReads("gone")).toBe(10);
+    expect(githubReads()).toBe(0);
+  });
+
+  it("checks a long-time member who just left again a day later, and daily after that", async () => {
+    const now = world.clock.now;
+    await linked(
+      "leaver",
+      602,
+      { opened: 3, merged: 1 },
+      { applied_role_id: "role-merged", linked_at: now - 365 * DAY, synced_at: now - DAY - MINUTE },
+      ["role-merged"],
+    );
+    world.discord.members.delete("leaver");
+
+    await runCron(world.env, world.deps);
+    expect((await link("leaver"))?.apply_due_at).toBe(now + DAY);
+
+    for (const minutes of [5, 12 * 60, 24 * 60, 24 * 60 + 5, 48 * 60]) {
+      world.clock.now = now + minutes * MINUTE;
+      await runCron(world.env, world.deps);
+    }
+
+    expect(memberReads("leaver")).toBe(3);
+    // Only the recount that found them gone.
+    expect(githubReads()).toBe(3);
+    expect((await link("leaver"))?.apply_due_at).toBe(now + 3 * DAY);
+  });
+
+  it("records once when the waiting started, and later checks don't move it", async () => {
+    const now = world.clock.now;
+    await linked("gone", 603, { opened: 1, merged: 0 }, { linked_at: now - 30 * DAY, apply_due_at: 0 });
+    world.discord.members.delete("gone");
+
+    await runCron(world.env, world.deps);
+    expect((await link("gone"))?.waiting_since).toBe(now);
+
+    for (const day of [1, 2, 3]) {
+      world.clock.now = now + day * DAY;
+      await runCron(world.env, world.deps);
+    }
+
+    expect(memberReads("gone")).toBe(4);
+    expect((await link("gone"))?.waiting_since).toBe(now);
+  });
+
+  it("gives a quiet rejoin their roles back from the stored counts at the next check, then recounts them", async () => {
+    await seedExtraRoles();
+    const now = world.clock.now;
+    const given = [{ role_id: CONTRIBUTOR.role_id, by: "bot", at: now - 30 * DAY, off: false }];
+    await linked(
+      "d1",
+      604,
+      { opened: 8, merged: 7 },
+      {
+        applied_role_id: "role-merged-5",
+        extra_state: JSON.stringify(given),
+        linked_at: now - 60 * DAY,
+        synced_at: now - 3 * DAY,
+        waiting_since: now - 3 * DAY,
+        apply_due_at: now + HOUR,
+      },
+    );
+    // PRs merged while they were away, and no webhook reached the Worker.
+    world.github.users.set(604, { login: "user604", opened: 11, merged: 10 });
+    // They come back with no roles, since Discord gives none back.
+    world.discord.members.set("d1", { roles: [], pending: false, joinedAt: now });
+
+    world.clock.now = now + HOUR;
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-5"]);
+    expect(await link("d1")).toMatchObject({ merged_prs: 7, waiting_since: null, apply_due_at: null });
+
+    world.clock.advance(5 * MINUTE);
+    await runCron(world.env, world.deps);
+
+    expect(await link("d1")).toMatchObject({ merged_prs: 10, synced_at: world.clock.now });
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-10"]);
+  });
+
+  it("gives a member who rejoins and opens a PR their roles on the next run, before their check is due", async () => {
+    const now = world.clock.now;
+    await linked(
+      "d1",
+      605,
+      { opened: 1, merged: 0 },
+      {
+        applied_role_id: "role-opened",
+        linked_at: now - 60 * DAY,
+        synced_at: now - 3 * DAY,
+        waiting_since: now - 3 * DAY,
+        apply_due_at: now + 20 * HOUR,
+      },
+    );
+    world.discord.members.set("d1", { roles: [], pending: false, joinedAt: now });
+    world.github.users.set(605, { login: "user605", opened: 2, merged: 0 });
+    await markDirty(world.env, 605, now, false);
+
+    world.clock.advance(5 * MINUTE);
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-opened"]);
+    expect(await link("d1")).toMatchObject({
+      opened_prs: 2,
+      dirty_since: null,
+      waiting_since: null,
+      apply_due_at: null,
+    });
+  });
+
+  it("starts over when someone outside the server signs in again: every run for the first hour", async () => {
+    const now = world.clock.now;
+    await linked(
+      "d1",
+      606,
+      { opened: 1, merged: 0 },
+      { linked_at: now - 5 * DAY, waiting_since: now - 5 * DAY, apply_due_at: now + 6 * HOUR },
+    );
+    world.discord.members.delete("d1");
+
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "d1", githubUserId: 606 });
+    expect((await link("d1"))?.apply_due_at).toBe(now + 4 * MINUTE);
+
+    for (let run = 1; run <= 11; run++) {
+      world.clock.advance(5 * MINUTE);
+      await runCron(world.env, world.deps);
+    }
+
+    expect(memberReads("d1")).toBe(12);
+    expect((await link("d1"))?.apply_due_at).toBe(world.clock.now + 4 * MINUTE);
+  });
+
+  it("treats someone who hasn't accepted the rules the same, and gives the role at the check after they accept", async () => {
+    const now = world.clock.now;
+    await linked(
+      "d1",
+      607,
+      { opened: 2, merged: 1 },
+      { linked_at: now - 3 * DAY, synced_at: now - 2 * DAY, apply_due_at: 0 },
+    );
+    world.discord.members.set("d1", { roles: [], pending: true });
+
+    await runCron(world.env, world.deps);
+    expect(await link("d1")).toMatchObject({ waiting_since: now, apply_due_at: now + DAY });
+
+    world.discord.members.set("d1", { roles: [], pending: false });
+    world.clock.now = now + 12 * HOUR;
+    await runCron(world.env, world.deps);
+    expect(world.discord.roles("d1")).toEqual([]);
+
+    world.clock.now = now + DAY;
+    await runCron(world.env, world.deps);
+    expect(world.discord.roles("d1")).toEqual(["role-merged"]);
+    expect((await link("d1"))?.waiting_since).toBeNull();
+    expect(githubReads()).toBe(0);
+  });
+
+  it("takes a waiting member whose check is due as due, and never as stale, however old their counts", async () => {
+    const now = world.clock.now;
+    await linked(
+      "waiting-due",
+      608,
+      { opened: 1, merged: 0 },
+      { waiting_since: now - 5 * DAY, apply_due_at: now - MINUTE, synced_at: now - 30 * DAY },
+    );
+    await linked(
+      "waiting-later",
+      609,
+      { opened: 1, merged: 0 },
+      { waiting_since: now - 5 * DAY, apply_due_at: now + HOUR, synced_at: now - 60 * DAY },
+    );
+    await linked("stale", 610, { opened: 1, merged: 0 }, { synced_at: now - 2 * DAY });
+
+    const batch = await selectBatch(world.env, now, 5, { recount: true });
+
+    expect(batch.map((item) => [item.kind, item.row.discord_id])).toEqual([
+      ["due", "waiting-due"],
+      ["stale", "stale"],
+    ]);
+  });
+
+  it("marks a member who left before waiting was recorded at their next check, and stops their recount", async () => {
+    const now = world.clock.now;
+    await linked(
+      "gone",
+      611,
+      { opened: 1, merged: 0 },
+      { linked_at: now - 30 * DAY, synced_at: now - 2 * HOUR, apply_due_at: now - MINUTE },
+    );
+    world.discord.members.delete("gone");
+
+    await runCron(world.env, world.deps);
+    expect(await link("gone")).toMatchObject({ waiting_since: now, apply_due_at: now + DAY });
+
+    world.clock.now = now + 23 * HOUR;
+    await runCron(world.env, world.deps);
+    expect(githubReads()).toBe(0);
+  });
+
+  it("leaves a new sign-in alone when a check that found the member outside the server writes after it", async () => {
+    const now = world.clock.now;
+    await linked(
+      "d1",
+      612,
+      { opened: 1, merged: 1 },
+      { linked_at: now - 3 * DAY, synced_at: now - HOUR, apply_due_at: now - MINUTE },
+    );
+    world.discord.members.delete("d1");
+    // After the cron reads that they aren't a member, and before it writes,
+    // they sign in at /link, which adds them to the server and sets their role.
+    world.discord.afterMemberRead = async () => {
+      await linkThroughWeb(world, { entry: "link", discordUserId: "d1", githubUserId: 612 });
+    };
+
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-merged"]);
+    expect(await link("d1")).toMatchObject({ linked_at: now, waiting_since: null, apply_due_at: null });
+  });
+
+  it("keeps a newer check's schedule when an apply that read the link before a sign-in saves after it", async () => {
+    const now = world.clock.now;
+    await linked(
+      "d2",
+      614,
+      { opened: 1, merged: 1 },
+      { linked_at: now - 3 * DAY, synced_at: now - HOUR, apply_due_at: now - MINUTE },
+    );
+    // After this run's apply reads the member, they sign in again with the same
+    // GitHub account, and a newer check finds them outside the server and
+    // schedules the next one.
+    world.discord.afterMemberRead = async () => {
+      await env.DB.prepare("UPDATE links SET linked_at = ?, waiting_since = ?, apply_due_at = ? WHERE discord_id = ?")
+        .bind(now, now, now + DAY, "d2")
+        .run();
+    };
+
+    await runCron(world.env, world.deps);
+    expect(await link("d2")).toMatchObject({ linked_at: now, waiting_since: now, apply_due_at: now + DAY });
+
+    // That check still comes round, and with the member back it ends the waiting.
+    world.clock.now = now + DAY;
+    await runCron(world.env, world.deps);
+    expect(await link("d2")).toMatchObject({ waiting_since: null, apply_due_at: null });
+  });
+
+  it("reads the daily recount through an index that leaves out waiting members", async () => {
+    const { results } = await env.DB.prepare(
+      `EXPLAIN QUERY PLAN SELECT * FROM links
+       WHERE dirty_since IS NULL AND (apply_due_at IS NULL OR apply_due_at > ?) AND synced_at < ?
+         AND waiting_since IS NULL
+       ORDER BY synced_at LIMIT ?`,
+    )
+      .bind(0, 0, 5)
+      .all<{ detail: string }>();
+    expect(results.map((row) => row.detail).join("\n")).toContain("links_recount");
+  });
+
+  it("makes a waiting member due once on a tier change, then keeps their daily check", async () => {
+    const now = world.clock.now;
+    await linked(
+      "gone",
+      613,
+      { opened: 1, merged: 1 },
+      {
+        applied_role_id: "role-merged",
+        linked_at: now - 30 * DAY,
+        synced_at: now - 2 * DAY,
+        waiting_since: now - 2 * DAY,
+        apply_due_at: now + 12 * HOUR,
+      },
+    );
+    world.discord.members.delete("gone");
+
+    await env.DB.prepare(
+      "INSERT INTO tiers (role_id, name, min_opened, min_merged) VALUES ('role-merged-50', '50+ Merged PRs', 1, 50)",
+    ).run();
+    await runCron(world.env, world.deps);
+    world.clock.advance(5 * MINUTE);
+    await runCron(world.env, world.deps);
+
+    expect(memberReads("gone")).toBe(1);
+    expect(githubReads()).toBe(0);
+    expect(await link("gone")).toMatchObject({ waiting_since: now - 2 * DAY, apply_due_at: now + DAY });
   });
 });
 
