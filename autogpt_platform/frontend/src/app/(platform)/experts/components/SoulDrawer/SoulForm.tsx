@@ -51,7 +51,7 @@ export function SoulForm({
           {isKept || changedName ? (
             <Text variant="small" tone="warning" role="status" className="mb-5">
               {changedName
-                ? `${changedName}'s Soul has changed since you wrote this. Save Soul puts your text in its place. Cancel shows the new one.`
+                ? `${changedName}'s Soul has changed since you wrote this. Save Soul puts your text in its place. Cancel throws your text away.`
                 : "Your changes are still here. They aren't saved yet."}
             </Text>
           ) : null}

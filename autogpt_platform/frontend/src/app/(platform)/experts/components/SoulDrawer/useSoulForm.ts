@@ -18,7 +18,7 @@ export function useSoulForm({ expert, send, readAgain, onClose }: Args) {
   const saved = soulOf(expert);
   // Until something is typed, the fields follow what is saved.
   const [typed, setTyped] = useState(keptSoul.kept?.text ?? null);
-  const [wasKept, setWasKept] = useState(keptSoul.kept !== null);
+  const [wasKept] = useState(keptSoul.kept !== null);
   const soul = typed ?? saved;
   // What stands in the fields by the time a save is done.
   const latest = useRef(typed);
@@ -80,9 +80,7 @@ export function useSoulForm({ expert, send, readAgain, onClose }: Args) {
 
   function cancel() {
     show(null);
-    setWasKept(false);
-    // It shows the new one then.
-    if (!hasChanged) onClose();
+    onClose();
   }
 
   return {

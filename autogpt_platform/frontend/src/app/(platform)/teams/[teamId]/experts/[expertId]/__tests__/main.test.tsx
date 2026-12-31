@@ -637,7 +637,7 @@ describe("A team's expert's page", () => {
 
   describe("a Soul that somebody else saves meanwhile", () => {
     const CHANGED =
-      "Maria's Soul has changed since you wrote this. Save Soul puts your text in its place. Cancel shows the new one.";
+      "Maria's Soul has changed since you wrote this. Save Soul puts your text in its place. Cancel throws your text away.";
     const voice = () => screen.getByLabelText<HTMLTextAreaElement>("Voice");
     const press = async (name: string | RegExp) =>
       userEvent.click(await screen.findByRole("button", { name }));
@@ -662,7 +662,7 @@ describe("A team's expert's page", () => {
       expert = { ...expert, voice_preferences: "Warm." };
     }
 
-    it("is named over the waiting text, and cancelling shows the new one", async () => {
+    it("is named over the waiting text, which cancelling throws away", async () => {
       await leaveTextWaiting();
       await press(/^Edit Soul/);
       expect(await screen.findByText(CHANGED)).toBeDefined();
@@ -670,15 +670,43 @@ describe("A team's expert's page", () => {
       expect(voice().value).toBe("Crisp.");
 
       await press("Cancel");
+      await waitFor(() => expect(screen.queryByLabelText("Voice")).toBeNull());
+      await press("Edit Soul");
       expect(voice().value).toBe("Warm.");
       expect(screen.queryByText(CHANGED)).toBeNull();
-      // Still the same panel: a new one would say that this text was kept.
-      await userEvent.type(voice(), " Kind.");
-      await press("Edit Soul");
-      expect(voice().value).toBe("Warm. Kind.");
-      expect(screen.queryByText(/^Your changes are still here/)).toBeNull();
-      await press("Cancel");
-      await waitFor(() => expect(screen.queryByLabelText("Voice")).toBeNull());
+    });
+
+    it("leaves the fields and the caret alone when it is named while typing", async () => {
+      renderPage();
+      const edit = await screen.findByRole("button", { name: "Edit Soul" });
+      let answer = () => {};
+      const isHeld = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      onTestFinished(() => answer());
+      server.use(
+        http.get(EXPERT_URL, async () => {
+          await isHeld;
+          return HttpResponse.json({
+            expert: { ...expert, voice_preferences: "Warm." },
+            permissions,
+          });
+        }),
+      );
+      await userEvent.click(edit);
+      const field = voice();
+      await userEvent.type(field, "Crisp.");
+      field.setSelectionRange(2, 2);
+      answer();
+      expect(await screen.findByText(CHANGED)).toBeDefined();
+
+      expect(voice()).toBe(field);
+      expect(document.activeElement).toBe(field);
+      expect(field.value).toBe("Crisp.");
+      expect([field.selectionStart, field.selectionEnd]).toEqual([2, 2]);
+      await userEvent.keyboard("aft-c");
+      expect(field.value).toBe("Craft-cisp.");
+      expect(field.selectionStart).toBe(7);
     });
 
     it("gives way to the waiting text once that is saved", async () => {
