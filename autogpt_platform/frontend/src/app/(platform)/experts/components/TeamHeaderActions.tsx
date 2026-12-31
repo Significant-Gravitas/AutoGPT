@@ -2,21 +2,44 @@
 
 import { Button } from "@/components/atoms/Button/Button";
 import { MARKETPLACE_EXPERTS_HREF } from "@/lib/constants";
+import { useExpertsLabels } from "@/services/experts/experts-label";
+import { Search01Icon } from "@hugeicons/core-free-icons";
+import { PlanLinkButton } from "./PlanLinkButton";
 
-export function TeamHeaderActions() {
+interface Props {
+  /** The company's plan has ended: nobody can be hired or created. */
+  isReadOnly: boolean;
+  /** Shows a round search button, for a page that keeps its search folded. */
+  search?: { isOpen: boolean; onToggle: () => void };
+}
+
+export function TeamHeaderActions({ isReadOnly, search }: Props) {
+  const { createExpert } = useExpertsLabels();
+
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button as="NextLink" href="/raise" variant="secondary" size="small">
-        Create an Expert
-      </Button>
-      <Button
-        as="NextLink"
+      <PlanLinkButton href="/raise" variant="secondary" isReadOnly={isReadOnly}>
+        {createExpert}
+      </PlanLinkButton>
+      <PlanLinkButton
         href={MARKETPLACE_EXPERTS_HREF}
         variant="primary"
-        size="small"
+        isReadOnly={isReadOnly}
       >
         Hire expert
-      </Button>
+      </PlanLinkButton>
+      {search ? (
+        <Button
+          variant="secondary"
+          size="icon-sm"
+          leadingIcon={Search01Icon}
+          aria-label="Search experts"
+          aria-expanded={search.isOpen}
+          withTooltip={false}
+          className="ml-auto"
+          onClick={search.onToggle}
+        />
+      ) : null}
     </div>
   );
 }

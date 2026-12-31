@@ -165,16 +165,24 @@ class TeamExpert(BaseModel):
         description="Workflows and routines the hire couldn't install; hiring again "
         "retries them."
     )
+    needs_someone_responsible: bool | None = Field(
+        default=None,
+        description="One of its routines is on and doesn't run until somebody who "
+        "manages the team's experts takes it over. Null for someone who only looks at "
+        "the team.",
+    )
 
     @staticmethod
     def of(
         row: prisma.models.Expert,
         standing: TeamExpertStanding,
         connected_providers: list[str],
+        *,
+        needs_someone_responsible: bool,
     ) -> "TeamExpert":
         """*row*, a team's, with its workflows included, as someone of *standing*
-        sees it. Its limits and who hired it are for the team, and for the
-        organization's owner and admins, who may stop it."""
+        sees it. Its limits, who hired it and what its routines need are for the team,
+        and for the organization's owner and admins, who may stop it."""
         if row.organizationId is None or row.teamId is None:
             raise ValueError(f"Expert #{row.id} is not a team's")
         expert = to_model(row)
@@ -213,6 +221,9 @@ class TeamExpert(BaseModel):
             paused_at=expert.schedules_paused_at,
             setup_status=expert.setup_status,
             setup_failures=expert.setup_failures,
+            needs_someone_responsible=(
+                None if only_looks else needs_someone_responsible
+            ),
         )
 
 

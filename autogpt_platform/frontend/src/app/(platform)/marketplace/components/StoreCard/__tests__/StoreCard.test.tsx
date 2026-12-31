@@ -37,4 +37,32 @@ describe("StoreCard keyboard handling", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
     expect(event.defaultPrevented).toBe(true);
   });
+
+  it("formats run counts with singular and plural forms", () => {
+    const { rerender } = render(
+      <StoreCard
+        agentName="Single run workflow"
+        agentImage=""
+        description="Runs once"
+        runs={1}
+        rating={0}
+        onClick={vi.fn()}
+        avatarSrc=""
+      />,
+    );
+    expect(screen.getByText("1 run")).toBeDefined();
+
+    rerender(
+      <StoreCard
+        agentName="Multi run workflow"
+        agentImage=""
+        description="Runs twice"
+        runs={2}
+        rating={0}
+        onClick={vi.fn()}
+        avatarSrc=""
+      />,
+    );
+    expect(screen.getByText("2 runs")).toBeDefined();
+  });
 });
