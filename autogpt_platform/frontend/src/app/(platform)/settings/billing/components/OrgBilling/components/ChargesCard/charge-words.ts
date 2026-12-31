@@ -3,9 +3,9 @@ import { differenceInCalendarDays } from "date-fns";
 
 import { formatCents } from "../../../../helpers";
 import {
-  DELETED_TEAM,
   COMPANY_WIDE,
   NOBODY,
+  teamName,
   withYou,
 } from "../../../../org-places";
 import {
@@ -92,11 +92,7 @@ export function chargedTo(
     return charge.initiated_by_user_id ? (person ?? "") : "";
   return [
     view === "own" ? null : person,
-    isOneTeam
-      ? null
-      : charge.team_id
-        ? charge.team_name || DELETED_TEAM
-        : COMPANY_WIDE,
+    isOneTeam ? null : charge.team_id ? teamName(charge) : COMPANY_WIDE,
     isRunActive(charge) ? statusLabel(charge.execution_status || "") : null,
   ]
     .filter(Boolean)

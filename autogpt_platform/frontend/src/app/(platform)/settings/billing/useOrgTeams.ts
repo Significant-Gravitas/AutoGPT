@@ -1,37 +1,33 @@
 import { useGetV2ListWorkspaces } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import type { TeamSpend } from "@/app/api/__generated__/models/teamSpend";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
-// The organization's teams the viewer may know of. A billing manager isn't
-// told of a private team they aren't in, so its spend shows no padlock.
+import type { TeamMark } from "./org-places";
+
+// The organization's teams the viewer may know of.
 export function useOrgTeams() {
   const organizationID = useOrgTeamStore((state) => state.activeOrgID);
-  const { data, isError, refetch } = useGetV2ListWorkspaces(
-    organizationID ?? "",
-    undefined,
-    {
-      request: getTenantRequestInit(organizationID, null),
-      query: {
-        enabled: Boolean(organizationID),
-        select: (response) =>
-          response.status === 200 ? response.data : undefined,
-      },
+  const { data } = useGetV2ListWorkspaces(organizationID ?? "", undefined, {
+    request: getTenantRequestInit(organizationID, null),
+    query: {
+      enabled: Boolean(organizationID),
+      select: (response) =>
+        response.status === 200 ? response.data : undefined,
     },
-  );
+  });
   const teams = data ?? [];
 
-  function describeTeam(teamID: string | null) {
-    const team = teams.find(({ id }) => id === teamID);
+  // The spend row says itself that a team is private to a reader who isn't in
+  // it, and finds it in no list.
+  function describeTeam(spend: TeamSpend & TeamMark) {
+    const team = teams.find(({ id }) => id === spend.team_id);
     return {
       isGeneral: team?.is_default ?? false,
-      isPrivate: team?.join_policy === "PRIVATE",
+      isPrivate:
+        team?.join_policy === "PRIVATE" || spend.team_is_private === true,
     };
   }
 
-  return {
-    teams,
-    describeTeam,
-    // Only while there are none to go by.
-    retryTeams: isError && !data ? () => void refetch() : undefined,
-  };
+  return { teams, describeTeam };
 }

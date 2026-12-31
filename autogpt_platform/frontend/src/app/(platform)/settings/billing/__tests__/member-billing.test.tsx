@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
-import { screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { screen, within } from "@/tests/integrations/test-utils";
 
 import {
   closeOrgBilling,
@@ -259,6 +259,46 @@ describe("A team admin's Billing", () => {
     const yourUse = await screen.findByRole("button", { name: /^Your use/ });
     expect(yourUse.textContent).toBe("Your useThis month$210.00");
   });
+
+  it.each([
+    ["keeps both sides", "anything was spent before", spendOf(PLATFORM)],
+    ["has no sides", "nothing ever was", spendOf()],
+  ])("without a plan %s when %s", async (_sides, _when, ever) => {
+    const noPlan = planForMember({ state: "none", tier: null, ends_at: null });
+    openOrgBilling({
+      viewer: SAM,
+      plan: noPlan,
+      teams: administers("Platform"),
+      handlers: [
+        http.get("*/api/orgs/:orgId/spend", ({ request }) =>
+          HttpResponse.json(
+            new URL(request.url).searchParams.has("from") ? spendOf() : ever,
+          ),
+        ),
+        chargesOf([]),
+      ],
+    });
+
+    await screen.findByRole("region", { name: "Your organization's plan" });
+    if (ever.teams.length > 0) {
+      expect(
+        await screen.findByRole("tab", { name: "Platform" }),
+      ).toBeDefined();
+      expect(
+        await screen.findByRole("region", {
+          name: "Where Platform's credits went",
+        }),
+      ).toBeDefined();
+      return;
+    }
+    expect(
+      await screen.findByText(
+        "A plan of your own lives in your personal account.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(cards()).toEqual(["Your organization's plan"]);
+  });
 });
 
 describe("The end of the plan, to those who can't renew it", () => {
@@ -439,24 +479,4 @@ describe("The end of the plan, to those who can't renew it", () => {
       expect(screen.getAllByRole("button", { name: /^Ask/ })).toHaveLength(1);
     },
   );
-
-  it("shows nothing after a missing plan but the closing line", async () => {
-    openOrgBilling({
-      viewer: SAM,
-      plan: planForMember({ state: "none", tier: null, ends_at: null }),
-      spend: spendOf(PLATFORM),
-      teams: administers("Platform"),
-    });
-
-    expect(
-      await screen.findByText(
-        "Nicholas, Acme's owner, can ask AutoGPT for one.",
-      ),
-    ).toBeDefined();
-    expect(
-      screen.getByText("A plan of your own lives in your personal account."),
-    ).toBeDefined();
-    await waitFor(() => expect(cards()).toEqual(["Your organization's plan"]));
-    expect(screen.queryByRole("tab")).toBeNull();
-  });
 });

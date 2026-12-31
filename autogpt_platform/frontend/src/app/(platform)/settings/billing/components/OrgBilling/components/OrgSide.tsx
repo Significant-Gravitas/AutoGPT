@@ -8,6 +8,7 @@ import { ChargesCard } from "./ChargesCard/ChargesCard";
 import { ClosingLine } from "./ClosingLine";
 import { PlanCard } from "./PlanCard/PlanCard";
 import { SpendCard } from "./SpendCard/SpendCard";
+import { SpendPart } from "./SpendPart";
 import { YourUseCard } from "./YourUseCard/YourUseCard";
 
 interface Props {
@@ -17,30 +18,32 @@ interface Props {
 // What the organization has and where it went, for those who look after its
 // plan.
 export function OrgSide({ billing }: Props) {
-  const { plan, orgName, isPlanLoading, opensAtCharges } = billing;
+  const { plan, spend, orgName, isPlanLoading, opensAtCharges } = billing;
   // The person came for their own use, unless the plan needs something.
   const isPlanFirst = plan !== undefined && needsAttention(plan);
-  const yourUse =
-    plan?.state === "none" ? null : (
-      <YourUseCard
-        hasAllowance={!plan || hasAllowance(plan)}
-        onOpen={() => billing.setSide("you")}
-      />
-    );
+  // Without a plan there is a use of their own only where there was spend.
+  const hasUse =
+    spend.state === "shown" || (!isPlanLoading && plan?.state !== "none");
+  const yourUse = hasUse ? (
+    <YourUseCard
+      hasAllowance={!plan || hasAllowance(plan)}
+      onOpen={() => billing.setSide("you")}
+    />
+  ) : null;
 
   return (
     <div className="flex flex-col gap-5">
       {isPlanFirst ? null : yourUse}
       <PlanSection billing={billing} />
       {isPlanFirst ? yourUse : null}
-      {plan?.state === "none" ? (
-        <ClosingLine>{OWN_SIDE_CLOSING}</ClosingLine>
-      ) : (
-        <>
-          <SpendCard orgName={orgName} />
-          <ChargesCard scrollsIntoView={opensAtCharges && !isPlanLoading} />
-          <ClosingLine>{ORG_SIDE_CLOSING}</ClosingLine>
-        </>
+      <SpendPart spend={spend} title="Where the credits went">
+        <SpendCard orgName={orgName} />
+        <ChargesCard scrollsIntoView={opensAtCharges && !isPlanLoading} />
+      </SpendPart>
+      {spend.state === "loading" ? null : (
+        <ClosingLine>
+          {spend.state === "none" ? OWN_SIDE_CLOSING : ORG_SIDE_CLOSING}
+        </ClosingLine>
       )}
     </div>
   );

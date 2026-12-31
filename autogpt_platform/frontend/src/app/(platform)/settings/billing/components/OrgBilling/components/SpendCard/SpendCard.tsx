@@ -50,7 +50,6 @@ export function SpendCard({ orgName }: Props) {
         daysButton={<DaysButton orgName={orgName} spendDays={card.spendDays} />}
         isError={card.isError}
         onRetry={card.retry}
-        onRetryTeams={card.retryTeams}
         message={
           card.isEmpty
             ? `No workflow runs or paid tools from ${card.spendDays.days.label}.`
@@ -79,7 +78,7 @@ export function SpendCard({ orgName }: Props) {
                 team={team}
                 orgName={orgName}
                 totalCents={cents}
-                {...describeTeam(team.team_id)}
+                {...describeTeam(team)}
                 onOpen={() => card.open({ team: teamKey(team), person: null })}
               />
             ))}
