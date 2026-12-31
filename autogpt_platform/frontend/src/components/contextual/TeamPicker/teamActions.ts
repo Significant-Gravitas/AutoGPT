@@ -78,10 +78,6 @@ function isLongName(name: string) {
   return [...name].length > LONGEST_NAME_IN_SENTENCE;
 }
 
-function countMembers(count: number) {
-  return `${count} ${count === 1 ? "member" : "members"}`;
-}
-
 /** Under the button: who gets what it makes. */
 export function getActionLine(
   action: TeamAction,
@@ -97,22 +93,31 @@ export function getActionLine(
   // The workflow it is copied from stays as it is.
   const may = `can run and change ${action === "duplicate" ? "the duplicate" : "it"}.`;
   if (!team) {
-    return `All ${countMembers(organizationMemberCount)} of ${name} ${may}`;
+    if (organizationMemberCount === 1) {
+      return `You're the only one at ${name} so far. Everyone who joins ${may}`;
+    }
+    return `All ${organizationMemberCount} members of ${name} ${may}`;
   }
   const count = team.memberCount ?? null;
   if (count === null) return `Everyone in ${name} ${may}`;
+  if (count === 1) {
+    return isLongName(name)
+      ? `${name}: you're the only one in it so far.`
+      : `You're the only one in ${name} so far. Everyone who joins ${may}`;
+  }
   return isLongName(name)
-    ? `${name}: its ${countMembers(count)} ${may}`
-    : `The ${countMembers(count)} of ${name} ${may}`;
+    ? `${name}: its ${count} members ${may}`
+    : `The ${count} members of ${name} ${may}`;
 }
 
 /** Under the button of a workflow that has its place already. */
 export function getSavedLine({ name, team }: WorkPlace) {
   if (!team) return `For all of ${name}. Anyone here can run and change it.`;
   const count = team.memberCount ?? null;
+  if (count === 1) return `In ${name}. You're the only one in it so far.`;
   return count === null
     ? `In ${name}. Everyone in it can run and change it.`
-    : `In ${name}. Its ${countMembers(count)} can run and change it.`;
+    : `In ${name}. Its ${count} members can run and change it.`;
 }
 
 /** Of a workflow added from the marketplace. It is the person's own entry, in

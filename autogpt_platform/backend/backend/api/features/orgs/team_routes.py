@@ -272,6 +272,7 @@ async def join_team(
     summary="Leave workspace",
     tags=["orgs", "workspaces"],
     status_code=204,
+    responses={409: {"model": member_removal.TeamNotLeft}},
 )
 @org_rollout_cleanup
 @_rejects_as_400
@@ -378,6 +379,7 @@ async def update_member(
     summary="Remove member from workspace",
     tags=["orgs", "workspaces"],
     status_code=204,
+    responses={409: {"model": member_removal.TeamNotLeft}},
 )
 @org_rollout_cleanup
 @_rejects_as_400

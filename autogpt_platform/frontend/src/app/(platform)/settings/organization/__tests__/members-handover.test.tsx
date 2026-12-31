@@ -4,6 +4,7 @@ import type { UpdateMemberRequest } from "@/app/api/__generated__/models/updateM
 import { server } from "@/mocks/mock-server";
 import {
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -12,6 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useLastSeenOwner } from "../components/MembersSection/useLastSeenOwner";
 import OrganizationSettingsPage from "../page";
 import {
   ADMIN_BILLING_MEMBER,
@@ -308,8 +310,13 @@ describe("Handing the organization over", () => {
         dialog.getByRole("button", { name: "Make Adam the owner" }),
       );
       await userEvent.keyboard("{Escape}");
+      const stillOpen = within(
+        screen.getByRole("dialog", {
+          name: "Make Adam the owner of Acme Inc?",
+        }),
+      );
       expect(
-        dialog.getByRole("button", { name: "Stay the owner" }),
+        stillOpen.getByRole("button", { name: "Stay the owner" }),
       ).toHaveProperty("disabled", true);
     } finally {
       answer();
@@ -381,6 +388,36 @@ describe("Handing the organization over", () => {
     ).toBeDefined();
   });
 
+  it("offers the note also when the members can't be read again", async () => {
+    let isHandedOver = false;
+    const readAgain = vi.fn();
+    serveOrg([OWNER_MEMBER, ADMIN_MEMBER]);
+    server.use(
+      http.post("*/api/orgs/:orgId/transfer-ownership", () => {
+        isHandedOver = true;
+        return HttpResponse.json(null);
+      }),
+      http.get("*/api/orgs/:orgId/members", () => {
+        if (!isHandedOver)
+          return HttpResponse.json([OWNER_MEMBER, ADMIN_MEMBER]);
+        readAgain();
+        return HttpResponse.json({ detail: "Down" }, { status: 500 });
+      }),
+    );
+    render(<OrganizationSettingsPage />);
+    const dialog = await openHandover();
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Make Adam the owner" }),
+    );
+    const card = within(
+      await screen.findByRole("region", { name: "Adam owns Acme Inc now" }),
+    );
+    expect(readAgain).toHaveBeenCalled();
+    expect(card.getByRole("button", { name: "Copy the note" })).toBeDefined();
+    const own = await open("Jane");
+    expect(own.getByRole("button", { name: /^Leave Acme Inc/ })).toBeDefined();
+  });
+
   it("speaks of no credits while the plan isn't known", async () => {
     serveOrg([OWNER_MEMBER, ADMIN_MEMBER]);
     server.use(
@@ -398,7 +435,10 @@ describe("Handing the organization over", () => {
     serveOrg(membersViewedAs(ADMIN_MEMBER, [PLAIN_MEMBER]));
     render(<OrganizationSettingsPage />);
     const panel = await open("Bob");
-    expect(panel.queryByText(/the owner$/)).toBeNull();
+    expect(
+      panel.getByRole("button", { name: "Remove Bob from Acme Inc" }),
+    ).toBeDefined();
+    expect(panel.queryByRole("button", { name: /the owner/ })).toBeNull();
   });
 
   it.each([
@@ -488,6 +528,30 @@ describe("Coming back as the owner", () => {
       "Only you can change roles or remove an admin",
       "Only you can hand Acme Inc over",
     ]);
+  });
+
+  it("is remembered for each organization and each person", async () => {
+    const adam = { ...ADMIN_MEMBER, user_id: "adam" };
+    const janes = [OWNER_MEMBER, adam];
+    const adams = [
+      { ...OWNER_MEMBER, is_owner: false },
+      { ...adam, is_owner: true },
+    ];
+    const as = (
+      orgId: string,
+      members: OrgMemberResponse[],
+      currentMember: OrgMemberResponse | null,
+    ) => ({ orgId, members, currentMember });
+    const { result, rerender } = renderHook(useLastSeenOwner, {
+      initialProps: as("org-a", janes, null),
+    });
+    rerender(as("org-a", janes, adam));
+    expect(result.current.isNewOwner).toBe(false);
+    rerender(as("org-b", adams, adams[1]));
+    expect(result.current.isNewOwner).toBe(false);
+    rerender(as("org-a", adams, adams[1]));
+    expect(result.current.isNewOwner).toBe(true);
+    expect(result.current.previousOwner?.name).toBe(OWNER_MEMBER.name);
   });
 
   it("says nothing to somebody who has owned it all along", async () => {
