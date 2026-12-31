@@ -591,6 +591,39 @@ describe("Sending", () => {
     );
   });
 
+  it("offers no seat when the plan can't be read again", async () => {
+    mockOrg({ plan: { ...TEAM_PLAN, seats: 3, seats_in_use: 2 } });
+    let hasSent = false;
+    const readAgain = vi.fn();
+    server.use(
+      getGetV2GetOrganizationPlanMockHandler(() => {
+        if (hasSent) {
+          readAgain();
+          throw HttpResponse.json({ detail: "Down" }, { status: 500 });
+        }
+        return { ...TEAM_PLAN, seats: 3, seats_in_use: 2 };
+      }),
+    );
+    serveInvitations(() => {
+      hasSent = true;
+      return refuse(409, "Try later.");
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const dialog = await openInvite({ queryClient });
+    await userEvent.type(field(dialog), "hana@acme.test ravi@acme.test ");
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Send 1 invitation" }),
+    );
+    await screen.findByRole("dialog", { name: "None were sent" });
+    await waitFor(() => expect(readAgain).toHaveBeenCalled());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(results(dialog)[1]).toBe(
+      "ravi@acme.testNot sent. No seat is free.Ask for more seats",
+    );
+  });
+
   it("asks for as many seats as were missing", async () => {
     mockOrg({ plan: { ...TEAM_PLAN, seats: 3, seats_in_use: 2 } });
     serveInvitations();

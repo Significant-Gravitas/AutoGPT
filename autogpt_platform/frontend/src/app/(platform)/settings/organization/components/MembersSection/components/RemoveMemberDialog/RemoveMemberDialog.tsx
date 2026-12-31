@@ -14,7 +14,6 @@ import {
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
 import {
-  firstName,
   joinNames,
   MEMBERS_SECTION_ID,
   memberRowId,
@@ -47,7 +46,11 @@ export function RemoveMemberDialog({
 }: Props) {
   const { isRemoving, isRemoved, refusal, teamsToHandOver, handleRemove } =
     useRemoveMemberDialog({ org, member, onRemoved: onClose });
-  const { They, them, verb } = wordsFor(member);
+  const isBlocked = teamsToHandOver.length > 0;
+  const { They, them, verb } = wordsFor(
+    member,
+    isBlocked ? personName(member) : undefined,
+  );
   const countsSeats = seatCount(plan) !== null;
 
   return (
@@ -74,8 +77,12 @@ export function RemoveMemberDialog({
         <ReturnFocusTo
           elementId={isRemoved ? MEMBERS_SECTION_ID : memberRowId(member)}
         />
-        {teamsToHandOver.length > 0 ? (
-          <OnlyTeamAdmin member={member} teams={teamsToHandOver} />
+        {isBlocked ? (
+          <OnlyTeamAdmin
+            name={personName(member)}
+            them={them}
+            teams={teamsToHandOver}
+          />
         ) : (
           <div className="flex flex-col gap-3">
             <Text variant="body" tone="secondary">
@@ -99,7 +106,7 @@ export function RemoveMemberDialog({
           <Button variant="secondary" disabled={isRemoving} onClick={onClose}>
             Keep {them}
           </Button>
-          {teamsToHandOver.length > 0 ? (
+          {isBlocked ? (
             // Where a team's admins are changed.
             <Button as="NextLink" href="/settings/organization?tab=teams">
               Go to Teams
@@ -120,19 +127,20 @@ export function RemoveMemberDialog({
 }
 
 function OnlyTeamAdmin({
-  member,
+  name,
+  them,
   teams,
 }: {
-  member: OrgMemberResponse;
+  name: string;
+  them: string;
   teams: TeamResponse[];
 }) {
-  const { them } = wordsFor(member);
   const teamNames = joinNames(teams.map((team) => team.name));
   return (
     <Alert variant="warning">
       <AlertTitle>
         <span className="[overflow-wrap:anywhere]">
-          {firstName(member)} is the only team admin of {teamNames}
+          {name} is the only team admin of {teamNames}
         </span>
       </AlertTitle>
       <AlertDescription>
