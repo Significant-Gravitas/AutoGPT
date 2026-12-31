@@ -10,6 +10,8 @@ interface Props {
   value: string;
   onChange: (value: string) => void;
   size?: "small" | "medium";
+  labelVariant?: "body" | "large";
+  placeholder?: string;
 }
 
 export function CompanyAboutField({
@@ -19,6 +21,8 @@ export function CompanyAboutField({
   value,
   onChange,
   size,
+  labelVariant,
+  placeholder = "What you do, who your customers are, the tools you use",
 }: Props) {
   const noteID = `${id}-note`;
 
@@ -27,12 +31,13 @@ export function CompanyAboutField({
       <Input
         id={id}
         label={label}
+        labelVariant={labelVariant}
         type="textarea"
         rows={5}
         size={size}
         textSize="body-lg"
         hint={countCharacters(value)}
-        placeholder="What you do, who your customers are, the tools you use"
+        placeholder={placeholder}
         aria-describedby={noteID}
         value={value}
         onChange={(event) => onChange(event.target.value)}

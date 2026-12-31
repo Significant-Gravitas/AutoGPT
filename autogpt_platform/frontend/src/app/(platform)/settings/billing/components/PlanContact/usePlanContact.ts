@@ -14,7 +14,7 @@ export function usePlanContact() {
   const { members, viewer, isLoading, refetch, ...people } = useOrgPeople();
   const { need, seatCount, openEmail, closeEmail } = useEmailAddress();
   const { balanceCents, isForbidden } = useAutomationCreditsBalance({
-    enabled: people.canSeeBalance,
+    enabled: plan?.can_renew === true,
   });
   // The server has the last word, on a role taken away since it was read.
   const canSeeBalance = people.canSeeBalance && !isForbidden;
