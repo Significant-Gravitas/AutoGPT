@@ -5,8 +5,8 @@ import Link from "next/link";
 import {
   ArrowDown01Icon,
   ArrowLeft02Icon,
-  Settings01Icon,
 } from "@hugeicons/core-free-icons";
+import type { IconSvgElement } from "@hugeicons/react";
 import { Icon as UIIcon } from "@/components/atoms/Icon/Icon";
 import {
   Popover,
@@ -21,7 +21,9 @@ interface Props {
   groups: SectionNavGroup[];
   /** The button names the owner of these pages too: "Acme / Members". */
   namedOwnerID?: string;
+  /** What the button says on a page the list leaves out. */
   sectionName: string;
+  sectionIcon: IconSvgElement;
   showBackLink?: boolean;
 }
 
@@ -29,6 +31,7 @@ export function SectionMobileNav({
   groups,
   namedOwnerID,
   sectionName,
+  sectionIcon,
   showBackLink,
 }: Props) {
   const [open, setOpen] = useState(false);
@@ -84,7 +87,7 @@ export function SectionMobileNav({
               </>
             ) : (
               <UIIcon
-                icon={current?.Icon ?? Settings01Icon}
+                icon={current?.Icon ?? sectionIcon}
                 size={16}
                 tone="base"
               />
