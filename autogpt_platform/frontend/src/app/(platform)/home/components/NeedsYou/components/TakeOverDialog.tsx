@@ -65,6 +65,7 @@ export function TakeOverDialog({
     if (!open) {
       setRefused(null);
       setPicked(null);
+      setIsPicking(false);
     }
     onOpenChange(open);
   }
