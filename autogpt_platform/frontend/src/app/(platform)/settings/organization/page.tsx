@@ -1,11 +1,12 @@
 "use client";
 
-import { notFound } from "next/navigation";
+import { notFound, useSearchParams } from "next/navigation";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { MembersSkeleton } from "./components/MembersSection/components/MembersSkeleton";
 import { MyInvitationsSection } from "./components/MyInvitationsSection/MyInvitationsSection";
 import { TeamOrgSettings } from "./components/TeamOrgSettings/TeamOrgSettings";
 import { useLeaveInOwnPlace } from "./useLeaveInOwnPlace";
@@ -37,6 +38,12 @@ function OrganizationSettingsGate() {
 }
 
 function OrganizationSettingsSkeleton() {
+  if (useSearchParams().get("tab") === "members")
+    return (
+      <div className="py-6">
+        <MembersSkeleton />
+      </div>
+    );
   return (
     <div className="flex flex-col gap-6 py-6">
       <Skeleton className="h-8 w-64" />
@@ -54,6 +61,7 @@ function OrganizationSettingsPageContent() {
     isAdmin,
     isLoading,
     isError,
+    errorMessage,
     refetchOrg,
     refetchMembers,
   } = useOrganizationSettingsPage();
@@ -62,7 +70,8 @@ function OrganizationSettingsPageContent() {
     return (
       <div className="py-6">
         <ErrorCard
-          responseError={{ message: "Failed to load organization" }}
+          responseError={{ message: errorMessage }}
+          reportMessage="Failed to load organization"
           context="organization settings"
           onRetry={() => {
             refetchOrg();
