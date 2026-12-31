@@ -19,6 +19,7 @@ interface Props {
   onViewInvitation: (invitation: UserInvitationResponse) => void;
   onBusyChange: (isBusy: boolean) => void;
   onPlanRefused: (name: string) => Promise<boolean>;
+  onCreated: () => void;
   onNotNow: () => void;
 }
 
@@ -29,6 +30,7 @@ export function NewOrganizationForm({
   onViewInvitation,
   onBusyChange,
   onPlanRefused,
+  onCreated,
   onNotNow,
 }: Props) {
   const organization = useNewOrganization({
@@ -37,6 +39,7 @@ export function NewOrganizationForm({
     isForPlan: plan !== null,
     onPlanRefused,
     onBusyChange,
+    onCreated,
   });
   const { isCreating, lockedName, name } = organization;
 
