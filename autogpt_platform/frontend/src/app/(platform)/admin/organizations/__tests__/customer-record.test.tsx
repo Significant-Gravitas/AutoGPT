@@ -249,19 +249,30 @@ describe("A customer's record", () => {
     const sent = savingPlan({ body: acme() });
     const record = await openAcme(acme(null));
     await choose(record, "Set only a plan…");
-    const dialog = await findDialog("Change Acme's plan");
+    const dialog = await findDialog("Set a plan for Acme");
+    expect(
+      dialog.getByText(
+        "Use this only when “Set up their plan” can't put a setup on Acme, because somebody other than its owner created it. It sets the plan alone: no credits are added, and there is no message for the buyer.",
+      ),
+    ).toBeDefined();
+    const set = dialog.getByRole("button", { name: "Set Acme's plan" });
+    expect(set).toHaveProperty("disabled", true);
     fireEvent.click(dialog.getByRole("combobox", { name: "Tier" }));
     const missing = "Choose the last day, or tick No last day.";
     expect(dialog.queryByText(missing)).toBeNull();
     fireEvent.click(await screen.findByRole("option", { name: "Pro" }));
     expect(dialog.getByText(missing)).toBeDefined();
+    expect(set).toHaveProperty("disabled", true);
     fireEvent.click(dialog.getByRole("checkbox", { name: "No last day" }));
-    press(dialog, "Save changes");
+    fireEvent.click(set);
 
     await waitFor(() =>
       expect(sent).toEqual([
         { tier: "PRO", seats: 14, ends_at: null, status: "active", note: null },
       ]),
+    );
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Acme has the Pro plan now." }),
     );
   });
 
