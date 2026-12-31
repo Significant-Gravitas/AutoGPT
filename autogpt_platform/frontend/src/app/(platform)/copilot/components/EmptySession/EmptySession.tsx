@@ -278,7 +278,7 @@ export function EmptySession({
               recipientPicker={recipientPicker}
               teamChip={teamChip.sentenceChip}
               teamChipRef={teamChip.sentenceChipRef}
-              isInOrganization={teamChip.organization !== null}
+              isInOrganization={teamChip.isInOrganization}
               isExpert={Boolean(selectedExpert)}
               expertRole={selectedExpert?.role}
             />
@@ -314,7 +314,7 @@ export function EmptySession({
                 <ChatInput
                   inputId={COMPOSER_ID}
                   describedBy={
-                    teamChip.organization && !plan.notice
+                    teamChip.isInOrganization && !plan.notice
                       ? OWNER_LINE_ID
                       : undefined
                   }
@@ -333,9 +333,9 @@ export function EmptySession({
                     isAtReset: Boolean(atReset),
                     expertName: selectedExpert?.name ?? null,
                     isInOrganization:
-                      teamChip.organization !== null && !intro.isVisible,
-                    placeName: teamChip.canChange
-                      ? (teamChip.place?.name ?? null)
+                      teamChip.isInOrganization && !intro.isVisible,
+                    team: teamChip.canChange
+                      ? (teamChip.place?.team ?? null)
                       : null,
                     defaultPlaceholder: inputPlaceholder,
                   })}
@@ -362,13 +362,8 @@ export function EmptySession({
                 {teamsFailed && !plan.notice && (
                   <TeamsNotLoaded onRetry={retryTeams} className="px-2 pt-3" />
                 )}
-                {teamChip.organization && !plan.notice && (
-                  <ChatOwnerLine
-                    id={OWNER_LINE_ID}
-                    place={teamChip.place}
-                    organizationName={teamChip.organization.name}
-                    makerName={recipient.name}
-                  />
+                {teamChip.isInOrganization && !plan.notice && (
+                  <ChatOwnerLine id={OWNER_LINE_ID} place={teamChip.place} />
                 )}
                 {/* Where the chat runs, as a quiet row on the composer's own
                     edges. Not in the card's bottom row: that already holds
