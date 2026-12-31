@@ -608,6 +608,19 @@ def test_home_shows_a_reason_only_when_it_is_about_the_call(kind, expected) -> N
     assert item.description == expected
 
 
+def test_home_says_what_a_command_does_rather_than_why_it_asks() -> None:
+    words = {
+        "title": "Delete the folder old",
+        "does": "It deletes the folder old and everything in it.",
+        "undo": "Deleted files can't be brought back.",
+    }
+    asked = {"reason": "You didn't ask for this.", "reason_kind": "subject"}
+
+    item = _one(_gate_review(**asked, plain_words=words))
+
+    assert item.description == "Automatic summary: Delete the folder old"
+
+
 def test_a_graph_row_keeps_its_workflow_copy() -> None:
     item = _one(_review(NOW - timedelta(hours=1)))
 
