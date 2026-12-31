@@ -16,6 +16,8 @@ export function useWaitingInvitations() {
     useGetV2ListPendingInvitationsForCurrentUser({
       query: {
         enabled: enabled === true,
+        // Home's bars wait for this answer, so a failing one gives up soon.
+        retry: 1,
         select: (response) => okData(response)?.toSorted(byLastDay),
       },
     });

@@ -11,7 +11,7 @@ import {
 } from "@/components/contextual/StartOrganization/helpers";
 import { StartOrganizationDialog } from "@/components/contextual/StartOrganization/StartOrganizationDialog";
 import {
-  formatInvitationDay,
+  formatOpenUntil,
   invitedRole,
 } from "@/services/org-team/invitation-words";
 import { Building03Icon, Mail01Icon } from "@hugeicons/core-free-icons";
@@ -94,7 +94,7 @@ function HomeNotice({ onStart }: Props) {
 function describeInvitation(invitation: UserInvitationResponse) {
   const isPlainMember = !invitation.is_admin && !invitation.is_billing_manager;
   const role = isPlainMember ? "" : ` as ${invitedRole(invitation)}`;
-  return `You're invited to join ${invitation.org_name}${role}. It stays open until ${formatInvitationDay(invitation.expires_at)}.`;
+  return `You're invited to join ${invitation.org_name}${role}. It stays open until ${formatOpenUntil(invitation.expires_at)}.`;
 }
 
 function describePlan(name: string | null) {

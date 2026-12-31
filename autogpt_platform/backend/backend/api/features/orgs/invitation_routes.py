@@ -307,7 +307,7 @@ async def _email_invitation(invitation: OrgInvitation) -> InvitationCreateRespon
     """Email *invitation*'s link and answer with it, so the link the inviter
     can copy is the one the email carries."""
     join_url = invitation_join_url(invitation.token)
-    email_sent = await send_invitation_email(invitation, join_url, INVITATION_TTL_DAYS)
+    email_sent = await send_invitation_email(invitation, join_url)
     return InvitationCreateResponse.from_db(
         invitation, email_sent=email_sent, join_url=join_url
     )
