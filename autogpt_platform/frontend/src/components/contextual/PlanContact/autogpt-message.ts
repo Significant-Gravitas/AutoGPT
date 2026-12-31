@@ -5,8 +5,8 @@ import {
   formatComingPlanDay,
   formatPlanDay,
 } from "@/services/org-team/plan-status";
+import { formatCents } from "@/lib/money";
 
-import { formatCents } from "@/app/(platform)/settings/billing/helpers";
 import {
   BLANK_LINE,
   firstName,

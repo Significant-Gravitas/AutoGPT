@@ -4,8 +4,8 @@ import type { ReactNode } from "react";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Progress } from "@/components/atoms/Progress/Progress";
 import { Text } from "@/components/atoms/Text/Text";
+import { formatCents } from "@/lib/money";
 
-import { formatCents } from "../../../../../helpers";
 import { PrivateMark } from "./SpendRow";
 
 interface Props {

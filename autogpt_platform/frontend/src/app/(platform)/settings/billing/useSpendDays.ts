@@ -18,6 +18,10 @@ export function useSpendDays(orgName: string) {
 
   const days = describeDays({ choice, chosen, now, orgName, madeAt });
 
+  // Nothing comes before the organization.
+  const hasEarlier =
+    days.from !== undefined && !(madeAt && days.from <= madeAt);
+
   // Days that ended before today still end there.
   function showEarlier() {
     if (days.to) chooseDays({ to: days.to });
@@ -32,6 +36,6 @@ export function useSpendDays(orgName: string) {
     setChoice,
     chooseDays,
     // Undefined once the days reach back to the start.
-    showEarlier: days.from ? showEarlier : undefined,
+    showEarlier: hasEarlier ? showEarlier : undefined,
   };
 }

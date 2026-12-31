@@ -7,7 +7,7 @@ import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 import { useCreditsPace } from "@/services/org-team/useCreditsPace";
 import { useOrgSpend } from "@/services/org-team/useOrgSpend";
 import { useAutomationCreditsBalance } from "@/services/org-team/useAutomationCreditsBalance";
-import { formatCents } from "../../../../helpers";
+import { formatCents } from "@/lib/money";
 import { balanceLine, mostUsedLine, whoSeesBalance } from "./money-words";
 import { lastDayFact } from "./plan-words";
 import { describeSeats } from "./seat-words";

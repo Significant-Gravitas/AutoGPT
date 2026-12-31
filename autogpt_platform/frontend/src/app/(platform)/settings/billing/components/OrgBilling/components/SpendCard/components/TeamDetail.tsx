@@ -7,8 +7,8 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { formatUsagePercent } from "@/services/usageExperience/helpers";
+import { formatCents } from "@/lib/money";
 
-import { formatCents } from "../../../../../helpers";
 import { personName, placeName, placeNote } from "../spend-words";
 import { personKey } from "../spend-scope";
 import { PanelHeading } from "./PanelHeading";

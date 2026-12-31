@@ -506,6 +506,58 @@ describe("The charges of an organization, by who reads them", () => {
     });
   });
 
+  it("offers nothing earlier than the organization's first day", async () => {
+    openUsed({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      madeAt: new Date("2026-12-03T00:00:00Z"),
+      handlers: [chargesOf("org", [samsRun]).handler],
+    });
+    const card = await findCharges("Latest charges");
+    await waitFor(() =>
+      expect(card.queryByRole("button", { name: "Show earlier" })).toBeNull(),
+    );
+    expect(card.getByText("Lead enrichment")).toBeDefined();
+  });
+
+  it("speaks of days without a known beginning, and opens them the right way round", async () => {
+    openUsed({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      handlers: [
+        chargesOf("org", []).handler,
+        http.get("*/api/orgs/:orgId", () =>
+          HttpResponse.json({ detail: "down" }, { status: 503 }),
+        ),
+      ],
+    });
+    const user = userEvent.setup();
+    await findCharges("Latest charges");
+    await user.click(
+      (await screen.findAllByRole("button", { name: "Dec 1 to 23" }))[0],
+    );
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Last month" }),
+    );
+    await screen.findByText("No charges from Nov 1 to 30.");
+    await user.click(screen.getByRole("button", { name: "Show earlier" }));
+
+    expect(await screen.findByText("No charges until Nov 30.")).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Until Nov 30" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Choose dates" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Choose dates" }),
+    );
+    expect(dialog.getByLabelText<HTMLInputElement>("From").value).toBe(
+      "2026-11-30",
+    );
+    expect(dialog.getByLabelText<HTMLInputElement>("To").value).toBe(
+      "2026-11-30",
+    );
+  });
+
   it("says so only once the days are shown to their end", async () => {
     const { handler } = chargesOf(
       "org",

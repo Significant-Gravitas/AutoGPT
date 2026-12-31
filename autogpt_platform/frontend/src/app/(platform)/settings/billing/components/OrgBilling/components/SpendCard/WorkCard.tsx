@@ -1,4 +1,5 @@
-import { formatCents } from "../../../../helpers";
+import { formatCents } from "@/lib/money";
+
 import { DaysButton } from "./components/DaysButton";
 import { NothingUsedCard, SpendFrame } from "./components/SpendFrame";
 import { SpendRow } from "./components/SpendRow";
@@ -39,9 +40,7 @@ export function WorkCard({ card, orgName, hasAllowance }: Props) {
       isError={usage.isError}
       onRetry={usage.retry}
       message={
-        usage.isEmpty
-          ? `No workflow runs or paid tools from ${days.label}.`
-          : null
+        usage.isEmpty ? `No workflow runs or paid tools ${days.within}.` : null
       }
     >
       {rows.map(({ team, total_spent: used }) => {
