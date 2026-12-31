@@ -6,6 +6,7 @@ import { BillingPage } from "./components/BillingPage";
 import { BillingSides } from "./components/BillingSides";
 import { MemberBilling } from "./components/MemberBilling/MemberBilling";
 import { OrgSide } from "./components/OrgSide";
+import { OwnSide } from "./components/OwnSide";
 import { orgSideSentence, orgTabLabel } from "./helpers";
 import { useOrgBilling } from "./useOrgBilling";
 
@@ -30,7 +31,12 @@ export function OrgBilling() {
       sentence={orgSideSentence(orgName)}
       isPlanCardShown={billing.side === "org"}
     >
-      <BillingSides billing={billing} label={orgTabLabel(orgName)}>
+      <BillingSides
+        side={billing.side}
+        onSideChange={billing.setSide}
+        own={<OwnSide billing={billing} />}
+        label={orgTabLabel(orgName)}
+      >
         <OrgSide billing={billing} />
       </BillingSides>
     </BillingPage>

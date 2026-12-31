@@ -11,10 +11,8 @@ import {
   chargeName,
   chargeTime,
 } from "../../ChargesCard/charge-words";
-import type { ManagedTeam } from "../../../helpers";
 import {
   historyPart,
-  isListed,
   shownInRows,
   type ChargesScope,
 } from "../../ChargesCard/charges-scope";
@@ -24,24 +22,21 @@ const SHOWN = 4;
 interface Props {
   scope: ChargesScope;
   days: SpendDays;
-  // Someone who manages several teams: those teams' charges alone.
-  teams?: ManagedTeam[];
+  heading: string;
 }
 
 // The newest charges of the team or the person a panel shows.
-export function PanelCharges({ scope, days, teams }: Props) {
+export function PanelCharges({ scope, days, heading }: Props) {
   const now = new Date(useNowMinute());
   const history = useTransactionHistoryCard(historyPart(scope, days));
-  const charges = history.transactions
-    .filter((charge) => isListed(charge, { scope, teams }))
-    .slice(0, SHOWN);
+  const charges = history.transactions.slice(0, SHOWN);
   if (!history.isLoading && !history.isError && charges.length === 0)
     return null;
 
   return (
-    <section aria-label="Latest charges" className="mt-5 flex flex-col">
+    <section aria-label={heading} className="mt-5 flex flex-col">
       <Text variant="small" tone="muted" as="h3">
-        Latest charges
+        {heading}
       </Text>
       {history.isLoading ? (
         <Skeleton className="mt-2 h-40 w-full" />
@@ -102,10 +97,8 @@ export function PanelCharges({ scope, days, teams }: Props) {
 }
 
 function detailsShownTo({ team }: ChargesScope) {
-  const admins = team
-    ? team.id
-      ? `${team.name}'s team admins, `
-      : ""
-    : "their team's admins, ";
-  return `Which workflow it was is shown to the person who ran it, ${admins}the owner and admins.`;
+  const ranIt = "Which workflow it was is shown to the person who ran it";
+  if (team && !team.id) return `${ranIt}, the owner and admins.`;
+  const admins = team ? `${team.name}'s team admins` : "their team's admins";
+  return `${ranIt}, ${admins}, and the owner and admins.`;
 }

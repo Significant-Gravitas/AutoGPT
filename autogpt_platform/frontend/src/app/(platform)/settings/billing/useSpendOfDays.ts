@@ -5,7 +5,7 @@ import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 
 import { sumOf } from "./components/OrgBilling/components/SpendCard/spend-scope";
 import { sameDaysLastMonth } from "./spend-days";
-import { useOrgSpend } from "./useOrgSpend";
+import { useOrgSpend } from "@/services/org-team/useOrgSpend";
 import type { useSpendDays } from "./useSpendDays";
 
 interface Args {

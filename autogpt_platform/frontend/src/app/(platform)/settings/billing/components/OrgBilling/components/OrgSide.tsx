@@ -1,7 +1,7 @@
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
-import { needsAttention } from "../../PlanContact/email-button";
+import { needsAttention } from "@/components/contextual/PlanContact/email-button";
 import { hasAllowance, ORG_SIDE_CLOSING, OWN_SIDE_CLOSING } from "../helpers";
 import type { useOrgBilling } from "../useOrgBilling";
 import { ClosingLine } from "./ClosingLine";

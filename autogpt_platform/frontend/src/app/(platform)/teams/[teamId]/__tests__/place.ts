@@ -18,7 +18,6 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetV2ListPendingInvitationsMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { getListWorkspaceFilesMockHandler } from "@/app/api/__generated__/endpoints/workspace/workspace.msw";
-import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import type { APIKeyInfo } from "@/app/api/__generated__/models/aPIKeyInfo";
 import type { ExpertIdentity } from "@/app/api/__generated__/models/expertIdentity";
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
@@ -218,7 +217,6 @@ export function serveTeam({
   experts = [],
   expertsTeamID = team.id,
 }: Place = {}) {
-  servePlan("active");
   server.use(
     getGetV2GetWorkspaceDetailsMockHandler(team),
     getGetV2ListWorkspaceMembersMockHandler(members),

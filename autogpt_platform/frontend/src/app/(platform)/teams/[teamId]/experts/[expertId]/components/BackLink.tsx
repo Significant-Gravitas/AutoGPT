@@ -6,21 +6,15 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { useExpertsLabels } from "@/services/experts/experts-label";
-import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
+
+import { getWayBack } from "../helpers";
 
 interface Props {
   team: TeamResponse | null;
   isInTeam: boolean;
 }
 
-/** Experts, or the team for somebody from outside it: they don't see its experts
- *  there. */
-export function getWayBack(team: TeamResponse | null, isInTeam: boolean) {
-  return team !== null && !isInTeam
-    ? { team, href: getTeamExpertsHref(team.id) }
-    : { team: null, href: "/experts" };
-}
-
+/** The way back, by its name. */
 export function BackLink({ team, isInTeam }: Props) {
   const labels = useExpertsLabels();
   const back = getWayBack(team, isInTeam);

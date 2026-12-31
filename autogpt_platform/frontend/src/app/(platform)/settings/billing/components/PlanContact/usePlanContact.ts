@@ -1,7 +1,7 @@
 import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 
 import { useEmailAddress } from "./useEmailAddress";
-import { usePlanWriter } from "./usePlanWriter";
+import { usePlanWriter } from "@/components/contextual/PlanContact/usePlanWriter";
 
 export function usePlanContact() {
   const { plan, orgName } = useOrgPlan();

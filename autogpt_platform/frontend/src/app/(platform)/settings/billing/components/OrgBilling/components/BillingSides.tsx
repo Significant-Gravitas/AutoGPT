@@ -7,23 +7,27 @@ import {
   TabsLineTrigger,
 } from "@/components/molecules/TabsLine/TabsLine";
 
-import type { useOrgBilling } from "../useOrgBilling";
-import { OwnSide } from "./OwnSide";
+import type { BillingSide } from "../helpers";
 
 interface Props {
-  billing: ReturnType<typeof useOrgBilling>;
+  side: BillingSide;
+  onSideChange: (side: string) => void;
   label: string;
   // What is under the first tab.
   children: ReactNode;
+  // What is under "Your use".
+  own: ReactNode;
 }
 
-export function BillingSides({ billing, label, children }: Props) {
+export function BillingSides({
+  side,
+  onSideChange,
+  label,
+  children,
+  own,
+}: Props) {
   return (
-    <TabsLine
-      variant="compact"
-      value={billing.side}
-      onValueChange={billing.setSide}
-    >
+    <TabsLine variant="compact" value={side} onValueChange={onSideChange}>
       <div className="w-full sm:w-80">
         <TabsLineList>
           <TabsLineTrigger value="org">{label}</TabsLineTrigger>
@@ -34,7 +38,7 @@ export function BillingSides({ billing, label, children }: Props) {
         {children}
       </TabsLineContent>
       <TabsLineContent value="you" className="mt-5">
-        <OwnSide billing={billing} />
+        {own}
       </TabsLineContent>
     </TabsLine>
   );
