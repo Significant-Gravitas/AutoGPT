@@ -2,11 +2,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 
-import {
-  getGetV2ListOrganizationMembersQueryKey,
-  usePatchV2UpdateMemberRole,
-  type getV2ListOrganizationMembersResponse,
-} from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { usePatchV2UpdateMemberRole } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
@@ -18,6 +14,7 @@ import {
 } from "../../roleAccess";
 import { firstName, personName } from "./helpers";
 import { refreshPeople } from "../../refreshPeople";
+import { useShowSavedMembers } from "./useShowSavedMembers";
 
 interface Args {
   orgId: string;
@@ -26,6 +23,7 @@ interface Args {
 
 export function useSaveRole({ orgId, member }: Args) {
   const queryClient = useQueryClient();
+  const showSavedMembers = useShowSavedMembers(orgId);
   const name = personName(member);
   // These run even if what asked for it was closed meanwhile.
   const { mutate: updateRole, isPending: isSaving } =
@@ -39,7 +37,11 @@ export function useSaveRole({ orgId, member }: Args) {
             is_admin: Boolean(data.is_admin),
             is_billing_manager: Boolean(data.is_billing_manager),
           });
-          await showSavedRole(saved);
+          await showSavedMembers((row) =>
+            row.user_id === member.user_id
+              ? { ...row, ...roleToFlags(saved) }
+              : row,
+          );
           toast({
             title: `${name} is now ${getRole(saved).withArticle}`,
             variant: "success",
@@ -62,27 +64,6 @@ export function useSaveRole({ orgId, member }: Args) {
       { orgId, uid: member.user_id, data: roleToFlags(role) },
       // Only while what asked for it is still there.
       { onSuccess: onSaved },
-    );
-  }
-
-  // Puts the saved role in the list the page reads, so the row keeps it while
-  // the list is read again.
-  async function showSavedRole(saved: OrgRole) {
-    const queryKey = getGetV2ListOrganizationMembersQueryKey(orgId);
-    await queryClient.cancelQueries({ queryKey });
-    queryClient.setQueryData<getV2ListOrganizationMembersResponse>(
-      queryKey,
-      (list) =>
-        list?.status === 200
-          ? {
-              ...list,
-              data: list.data.map((row) =>
-                row.user_id === member.user_id
-                  ? { ...row, ...roleToFlags(saved) }
-                  : row,
-              ),
-            }
-          : list,
     );
   }
 

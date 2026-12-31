@@ -56,6 +56,11 @@ class OrgAccessGrantInfo(BaseModel):
     granted_by_user_id: str
     granted_by_email: str | None
     note: str | None
+    from_setup: bool = Field(
+        default=False,
+        description="A customer's setup gave it, and no admin has turned it on by "
+        "hand since.",
+    )
 
 
 class OwnedOrganizationPlan(BaseModel):
@@ -263,6 +268,11 @@ async def grant_org_access(
         )
         if existing is None:
             await add_grant(tx, user_id, admin_user_id, clean_note)
+        elif existing.fromSetup:
+            await OrgAccessGrant.prisma(tx).update(
+                where={"userId": user_id}, data={"fromSetup": False}
+            )
+            await _audit(tx, admin_user_id, user_id, "confirm", clean_note)
         # An admin's grant is the account's own: canceling a customer setup must
         # not take it back.
         await OrgCustomerSetup.prisma(tx).update_many(
@@ -309,14 +319,24 @@ async def holds_grant(tx: Prisma, user_id: str) -> bool:
 
 
 async def add_grant(
-    tx: Prisma, user_id: str, admin_user_id: str, note: str | None
+    tx: Prisma,
+    user_id: str,
+    admin_user_id: str,
+    note: str | None,
+    *,
+    from_setup: bool = False,
 ) -> bool:
     """Give *user_id* a grant of its own, leaving the organizations it owns as
-    they are; False when it had one, which keeps its note."""
+    they are; False when it had one, which keeps its note and where it came from."""
     if await OrgAccessGrant.prisma(tx).find_unique(where={"userId": user_id}):
         return False
     await OrgAccessGrant.prisma(tx).create(
-        data={"userId": user_id, "grantedByUserId": admin_user_id, "note": note}
+        data={
+            "userId": user_id,
+            "grantedByUserId": admin_user_id,
+            "note": note,
+            "fromSetup": from_setup,
+        }
     )
     await _audit(tx, admin_user_id, user_id, "grant", note)
     return True
@@ -368,6 +388,7 @@ async def _grant_infos(
             granted_by_user_id=grant.grantedByUserId,
             granted_by_email=admin_emails.get(grant.grantedByUserId),
             note=grant.note,
+            from_setup=grant.fromSetup,
         )
         for grant, user in pairs
     ]
