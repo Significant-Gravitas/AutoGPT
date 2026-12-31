@@ -7,6 +7,8 @@ import { useParams } from "next/navigation";
 import { retryUnlessClientError } from "../NewAgentLibraryView/helpers";
 
 const LIBRARY_TITLE = "Library – AutoGPT Platform";
+// Not the Library's: Next announces a page only when this changes.
+const PLAIN_TITLE = "Workflow – AutoGPT Platform";
 
 interface Props {
   /** Says the workflow's name to a screen reader too. Next's own announcer
@@ -25,7 +27,7 @@ export function AgentTabTitle({ isAnnounced = false }: Props) {
 
   if (!agent) return <title>{LIBRARY_TITLE}</title>;
   const title = `${agent.name} - Library - AutoGPT Platform`;
-  const plainTitle = { [PLAIN_TITLE_ATTRIBUTE]: LIBRARY_TITLE };
+  const plainTitle = { [PLAIN_TITLE_ATTRIBUTE]: PLAIN_TITLE };
   return (
     <>
       <title {...plainTitle}>{title}</title>

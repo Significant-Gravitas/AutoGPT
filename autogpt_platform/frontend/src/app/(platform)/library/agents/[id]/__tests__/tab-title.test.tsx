@@ -112,7 +112,7 @@ test("the tab is named after the workflow once it has loaded", async () => {
   expect(tabTitle()).toBe(LIBRARY_TITLE);
   await waitFor(() => expect(tabTitle()).toBe(WORKFLOW_TITLE));
   // What the analytics and ads tags read.
-  expect(document.title).toBe(LIBRARY_TITLE);
+  expect(document.title).toBe("Workflow – AutoGPT Platform");
   // Next's announcer reads that too, so the page says its name itself.
   expect(screen.getByRole("alert").textContent).toBe(WORKFLOW_TITLE);
 });
