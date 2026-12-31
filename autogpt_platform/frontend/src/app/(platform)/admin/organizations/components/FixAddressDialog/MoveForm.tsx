@@ -25,7 +25,9 @@ export function MoveForm({ setup, fix, onShowSetup }: Props) {
   const { check, askedAbout, choice, name, isSending } = fix;
   const soFar = describeSoFar(fix.unanswered);
   const isSettled = check.isSettled && !fix.isThereAlready;
-  const atOnce = isSettled ? describeGivenAtOnce(setup, check.account) : null;
+  const atOnce = isSettled
+    ? describeGivenAtOnce(setup, check.account, fix.hasPlace)
+    : null;
 
   return (
     <>
@@ -62,7 +64,7 @@ export function MoveForm({ setup, fix, onShowSetup }: Props) {
             facts={getServerFacts(askedAbout)}
           />
           <Text variant="body" className="break-words">
-            {describeMaybeAtOnce(setup)}
+            {describeMaybeAtOnce(setup, fix.hasPlace)}
           </Text>
           <AccountQuestion
             disabled={isSending}

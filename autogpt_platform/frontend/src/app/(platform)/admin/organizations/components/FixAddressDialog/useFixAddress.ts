@@ -66,8 +66,10 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
   const [name, setName] = useState<string | null>(null);
   const [refusedName, setRefusedName] = useState("");
   // Once a move may have been made, back to this one can be what staff want.
+  // Somebody else may have moved it since the dialog opened.
+  const latest = setups.find(({ id }) => id === setup.id) ?? setup;
   const isThereAlready =
-    unanswered.length === 0 && check.checked === normalizeAddress(setup.email);
+    unanswered.length === 0 && check.checked === normalizeAddress(latest.email);
   const isNameAccepted =
     name === null || (name.trim() !== "" && !isSameName(name, refusedName));
   const isChosen = destination?.kind === "theirs" || !!destination?.name.trim();
@@ -124,10 +126,9 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
     }
     const code = getRefusalCode(moveError);
     if (unanswered.includes(email) && code === "setup_has_that_address") {
-      const moved = setups.find(({ id }) => id === setup.id);
       // The list may not be loaded again yet. The receipt follows it then.
-      const isListed = moved?.email === email;
-      finish(email, { pending: isListed ? moved : { ...setup, email } }, {});
+      const isListed = latest.email === email;
+      finish(email, { pending: isListed ? latest : { ...setup, email } }, {});
       return;
     }
     if (code === "setup_gone") {
@@ -220,6 +221,7 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
       (choice === null || isChosen) &&
       isNameAccepted,
     isThereAlready,
+    hasPlace: isChosen || !!name?.trim(),
     move: () => move(),
   };
 }
