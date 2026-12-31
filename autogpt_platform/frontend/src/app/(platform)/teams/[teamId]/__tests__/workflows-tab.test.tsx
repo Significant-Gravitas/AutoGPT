@@ -7,6 +7,7 @@ import { getGetV2ListGrantsSharedWithMyTeamsQueryKey } from "@/app/api/__generat
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
 import { server } from "@/mocks/mock-server";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -14,6 +15,7 @@ import {
 } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL, ORG_ID } from "../../__tests__/fixtures";
+import { TeamWorkflowsTab } from "../components/TeamWorkflowsTab/TeamWorkflowsTab";
 import TeamPlacePage from "../page";
 import { GRACE, serveTeam, signInAs, signOut, workflow } from "./place";
 
@@ -63,14 +65,32 @@ function answerReceived(...grants: ReceivedGrantResponse[]) {
 
 /** Answers once the test, or its end, lets go. */
 let letGo = () => {};
+let isReceivedAsked = false;
 function holdReceived(...grants: ReceivedGrantResponse[]) {
   const held = new Promise<void>((resolve) => (letGo = resolve));
   server.use(
     http.get(RECEIVED_URL, async () => {
+      isReceivedAsked = true;
       await held;
       return HttpResponse.json(grants);
     }),
   );
+}
+
+/** Moves the page's clock, and lets what is under way get on. */
+function pass(ms: number) {
+  return act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+}
+
+/** For a clock that stands still: waits a millisecond of it at a time, and
+ *  a quarter of a second at most, so the page's own second can't run out
+ *  meanwhile. */
+async function until(isTrue: () => unknown) {
+  for (let ms = 0; ms < 250 && !isTrue(); ms++) await pass(1);
+  expect(isTrue()).toBeTruthy();
 }
 
 const noRetries = () =>
@@ -120,6 +140,7 @@ beforeEach(() => {
 
 afterEach(() => {
   letGo();
+  isReceivedAsked = false;
   vi.useRealTimers();
   signOut();
 });
@@ -212,31 +233,47 @@ describe("a team's Workflows tab", () => {
     expect(screen.queryByText(/^Shared with/)).toBeNull();
   });
 
-  it("shows the team's own workflows only once it knows what goes above them", async () => {
-    holdReceived(shared("Release notes draft"));
-    const queryClient = noRetries();
-    render(<TeamPlacePage />, { queryClient });
-    await userEvent.click(
-      await screen.findByRole("tab", { name: "Workflows" }),
-    );
-    await waitFor(() => expect(queryClient.isFetching()).toBe(1));
-    expect(screen.queryByText("Launch page checker")).toBeNull();
+  describe("while what was shared is on its way", () => {
+    beforeEach(async () => {
+      holdReceived(shared("Release notes draft"));
+      const queryClient = noRetries();
+      vi.useFakeTimers({
+        now: new Date(2026, 11, 23, 15),
+        toFake: ["Date", "setTimeout", "clearTimeout"],
+      });
+      // The tab alone: the page keeps the open one in its address, which
+      // needs a clock that runs.
+      render(
+        <TeamWorkflowsTab
+          orgID={ORG_ID}
+          teamID={DESIGN.id}
+          teamName={DESIGN.name}
+        />,
+        { queryClient },
+      );
+      // Everything but the request held back has its answer.
+      await until(() => isReceivedAsked && queryClient.isFetching() === 1);
+    });
 
-    letGo();
-    expect(await screen.findByText("Launch page checker")).toBeDefined();
-    expect(screen.getByText("Release notes draft")).toBeDefined();
-  });
+    it("shows the team's own workflows once it knows what goes above them", async () => {
+      expect(screen.queryByText("Launch page checker")).toBeNull();
 
-  it("shows them after a second when that takes longer", async () => {
-    holdReceived(shared("Release notes draft"));
-    await openWorkflows();
+      letGo();
+      await until(() => screen.queryByText("Launch page checker"));
+      expect(screen.getByText("Release notes draft")).toBeDefined();
+    });
 
-    expect(await screen.findByText("Launch page checker")).toBeDefined();
-    expect(screen.queryByText("Release notes draft")).toBeNull();
+    it("shows them after a second when that takes longer", async () => {
+      expect(screen.queryByText("Launch page checker")).toBeNull();
 
-    letGo();
-    expect(await screen.findByText("Release notes draft")).toBeDefined();
-    expect(screen.getByText("Launch page checker")).toBeDefined();
+      await pass(1000);
+      expect(screen.getByText("Launch page checker")).toBeDefined();
+      expect(screen.queryByText("Release notes draft")).toBeNull();
+
+      letGo();
+      await until(() => screen.queryByText("Release notes draft"));
+      expect(screen.getByText("Launch page checker")).toBeDefined();
+    });
   });
 
   it("leaves out a share that opens nothing any more", async () => {
