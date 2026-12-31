@@ -927,8 +927,7 @@ async def get_library_agent_refs_by_graph_ids(
                 organization_id,
                 team_ids,
                 team_id_restriction=team_id_restriction,
-            ),
-            shared_entries.usable_entries_where(user_id),
+            )
         ]
     if not include_deleted:
         where["isDeleted"] = False
@@ -939,28 +938,40 @@ async def get_library_agent_refs_by_graph_ids(
     )
     agents.sort(
         key=lambda agent: (
+            agent.userId not in (None, user_id),
             agent.isDeleted,
             *graph_db.nearest_entry_first(agent, user_id),
         )
     )
     newest_by_scope = {
         (agent.agentGraphId, agent.organizationId, agent.teamId): (
-            library_model.LibraryAgentRef(
-                id=agent.id,
-                graph_id=agent.agentGraphId,
-                name=library_model.library_display_name(
-                    agent.name, agent.AgentGraph.name if agent.AgentGraph else None
-                ),
-                image_url=agent.imageUrl,
-                is_deleted=agent.isDeleted,
-                organization_id=agent.organizationId,
-                team_id=agent.teamId,
-            )
+            _ref_of(agent, user_id)
         )
         # The last one for a graph stays.
         for agent in reversed(agents)
     }
     return list(newest_by_scope.values())
+
+
+def _ref_of(
+    entry: prisma.models.LibraryAgent, user_id: str
+) -> library_model.LibraryAgentRef:
+    """How *user_id* names and opens *entry*'s workflow. A teammate's own entry only
+    lends the workflow's name: they can't open it, and its picture and the name it was
+    given are the teammate's."""
+    opens = entry.userId in (None, user_id)
+    return library_model.LibraryAgentRef(
+        id=entry.id if opens else None,
+        graph_id=entry.agentGraphId,
+        name=library_model.library_display_name(
+            entry.name if opens else None,
+            entry.AgentGraph.name if entry.AgentGraph else None,
+        ),
+        image_url=entry.imageUrl if opens else None,
+        is_deleted=entry.isDeleted,
+        organization_id=entry.organizationId,
+        team_id=entry.teamId,
+    )
 
 
 def _as_its_reader_has_it(

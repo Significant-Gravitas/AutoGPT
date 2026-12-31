@@ -13,6 +13,7 @@ import pytest_asyncio
 from prisma.enums import AgentExecutionStatus, CreditTransactionType
 from pydantic import BaseModel
 
+from backend.api.features.library import db as library_db
 from backend.api.request_path.conftest import Account, Accounts
 from backend.data import credit
 from backend.data import graph as graph_db
@@ -128,6 +129,9 @@ async def test_home_and_the_charges_link_no_entry_that_wouldnt_open(
     api: httpx.AsyncClient, pair: Pair
 ) -> None:
     run_id = await _bens_run(pair)
+    await prisma.libraryagent.update(
+        where={"id": pair.entry_id}, data={"name": "Ann's own"}
+    )
 
     async def linked(person: Account) -> tuple[str, set[str | None]]:
         home = await api.get("/api/home", headers=pair.headers(person))
@@ -140,6 +144,8 @@ async def test_home_and_the_charges_link_no_entry_that_wouldnt_open(
         assert [charge["usage_execution_id"] for charge in listed] == [run_id]
         # It is still named.
         assert listed[0]["agent_name"] == "Budget check"
+        # By the workflow's own name, not what its owner calls it.
+        assert "Budget check" in home.text and "Ann's own" not in home.text
         return home.text, {charge["library_agent_id"] for charge in listed}
 
     home, charges = await linked(pair.ben)
@@ -152,11 +158,37 @@ async def test_home_and_the_charges_link_no_entry_that_wouldnt_open(
     )
     await prisma.libraryagent.update(
         where={"id": pair.entry_id},
-        data={"userId": None, "ownerType": "TEAM", "folderId": None},
+        data={"userId": None, "ownerType": "TEAM", "folderId": None, "name": None},
     )
     home, charges = await linked(pair.ben)
     assert pair.entry_id in home
     assert charges == {pair.entry_id}
+
+
+async def test_ones_own_removed_entry_still_names_the_workflow_before_a_teammates(
+    pair: Pair,
+) -> None:
+    await prisma.libraryagent.create(
+        data={
+            "userId": pair.ben.user_id,
+            "organizationId": pair.org_id,
+            "teamId": pair.team_id,
+            "agentGraphId": pair.graph_id,
+            "agentGraphVersion": 1,
+            "name": "Ben's check",
+            "isDeleted": True,
+        }
+    )
+
+    [ref] = await library_db.get_library_agent_refs_by_graph_ids(
+        pair.ben.user_id,
+        [pair.graph_id],
+        pair.org_id,
+        pair.team_id,
+        include_deleted=True,
+    )
+
+    assert (ref.name, ref.is_deleted) == ("Ben's check", True)
 
 
 async def test_it_is_in_the_list_of_company_wide_workflows_for_its_owner_alone(
