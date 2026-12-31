@@ -1874,6 +1874,8 @@ class TestDeviceAuthEndpoints:
         )
         # And never the "newest for this provider" shortcut.
         mock_mgr.store.get_creds_by_provider.assert_not_called()
+        # One they had: it was found by the id of the one to renew.
+        assert response.json()["credentials"]["made_new"] is False
 
 
 class TestAyrshareSSOURL:

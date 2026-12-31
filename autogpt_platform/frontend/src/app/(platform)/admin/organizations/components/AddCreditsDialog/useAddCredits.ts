@@ -7,13 +7,12 @@ import { useStaffToast } from "../../useStaffToast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { formatDollars, parseDollars } from "../../dollars";
-import { describeFailure, isRefusal } from "../../failures";
+import { describeFailure, getRefusalCode, isRefusal } from "../../failures";
 import { refreshOrganizations } from "../../refresh";
 import { useSending } from "../../useSending";
 
-// How the server's refusals begin that say where the invoice's credits are
-// (org_plan_admin.py): not here.
-const IS_ABOUT_INVOICE = /^This payment reference (was|is) /;
+// The refusals that say where the invoice's credits are: not here.
+const ABOUT_INVOICE = ["invoice_used", "invoice_on_a_setup"];
 
 interface Args {
   org: OrgPlanSummary;
@@ -72,7 +71,9 @@ export function useAddCredits({ org, onClose }: Args) {
       } catch (addError) {
         const isRefused = isRefusal(addError);
         // Signed out, for one: that says nothing of the try before.
-        const isSettled = isRefused && IS_ABOUT_INVOICE.test(addError.message);
+        const isSettled = ABOUT_INVOICE.includes(
+          getRefusalCode(addError) ?? "",
+        );
         if (isRefused && (!isUnknown || isSettled)) {
           setIsUnknown(false);
           setError(describeFailure(addError, ""));
