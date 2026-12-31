@@ -8,12 +8,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
-import {
-  firstName,
-  memberRowId,
-  nameOnButton,
-  personName,
-} from "../../helpers";
+import { firstName, memberRowId, personName, wordsFor } from "../../helpers";
 import { leaveMail, mailtoHref } from "../../mail";
 import { Outcomes } from "../Outcomes";
 import { ReturnFocusTo } from "../ReturnFocusTo";
@@ -78,7 +73,7 @@ export function LeaveDialog({
             href={mailtoHref(mail)}
             leadingIcon={Mail01Icon}
           >
-            Ask {nameOnButton(owner)} to remove you
+            Ask {wordsFor(owner).them} to remove you
           </Button>
           <Button variant="secondary" onClick={onClose}>
             {stayWords(org.name).button}

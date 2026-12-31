@@ -24,7 +24,8 @@ export function mailText({ subject, lines }: Omit<Mail, "to">) {
 
 interface HandoverMailArgs {
   orgName: string;
-  newOwner: { email: string; name: string };
+  // Null for somebody without a display name.
+  newOwner: { email: string; name: string | null };
   senderName: string;
   // Null where payments are off.
   credits: { isSenderBillingManager: boolean; areOthersTold: boolean } | null;
@@ -50,7 +51,7 @@ export function handoverMail({
     to: newOwner.email,
     subject: `You own ${orgName} on AutoGPT now`,
     lines: [
-      `Hi ${newOwner.name},`,
+      newOwner.name ? `Hi ${newOwner.name},` : "Hi,",
       [
         `I've made you the owner of ${orgName} on AutoGPT. From now on you are the only one who can:`,
         ...only.filter((line) => line !== null),

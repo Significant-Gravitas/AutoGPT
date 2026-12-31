@@ -8,7 +8,7 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
-import { firstName } from "../../helpers";
+import { wordsFor } from "../../helpers";
 import { useSaveRole } from "../../useSaveRole";
 import { IconRow } from "../IconRow";
 
@@ -19,18 +19,21 @@ interface Props {
 
 export function PreviousOwnerCredits({ orgId, member }: Props) {
   const { isSaving, saveRole } = useSaveRole({ orgId, member });
-  const name = firstName(member);
+  const { They, them, verb } = wordsFor(member);
 
   if (member.is_billing_manager)
     return (
-      <IconRow icon={ViewIcon} title={`${name} is a billing manager too`}>
+      <IconRow
+        icon={ViewIcon}
+        title={`${They} ${verb("is", "are")} a billing manager too`}
+      >
         <Icon icon={Tick02Icon} size={16} tone="success" />
       </IconRow>
     );
   return (
     <IconRow
       icon={ViewOffSlashIcon}
-      title={`${name} can't see the credits any more`}
+      title={`${They} can't see the credits any more`}
       button={
         <Button
           variant="secondary"
@@ -40,7 +43,7 @@ export function PreviousOwnerCredits({ orgId, member }: Props) {
             saveRole(member.is_admin ? "admin_billing" : "billing_manager")
           }
         >
-          Make {name} a billing manager too
+          Make {them} a billing manager too
         </Button>
       }
     />
