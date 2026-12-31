@@ -29,16 +29,12 @@ import BackendAPI from "@/lib/autogpt-server-api/client";
 import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
+import { PLAIN_TITLE_ATTRIBUTE } from "@/services/analytics/page-title";
 import { TEAM_HEADER_NAME } from "@/services/org-team/header-names";
 import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import {
-  act,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@/tests/integrations/test-utils";
+import { tabTitle } from "@/tests/integrations/tab-title";
+import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
 
 import {
   DESIGN,
@@ -47,6 +43,7 @@ import {
   ORG_ID,
   openCompany,
 } from "../../__tests__/fixtures";
+import { renderPage } from "../../__tests__/render-page";
 import TeamPlacePage from "../page";
 
 const ME = "user-me";
@@ -220,7 +217,7 @@ describe("A member's team place", () => {
   it("opens on Chats, and only its chat, file, workflow and run requests name the team", async () => {
     openTeam(DESIGN);
 
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const own = await screen.findByRole("region", { name: "Only you" });
     expect(await within(own).findByText("Plan the Q1 launch")).toBeDefined();
@@ -253,6 +250,24 @@ describe("A member's team place", () => {
     await waitFor(() => expect(usesRecorded()).toHaveLength(1));
   });
 
+  it("names the tab after the team, and scripts read only that it is one", async () => {
+    openTeam(DESIGN);
+    renderPage(<TeamPlacePage />);
+
+    await waitFor(() =>
+      expect(tabTitle()).toBe("Design · Acme – AutoGPT Platform"),
+    );
+    expect(
+      document.querySelector("title")?.getAttribute(PLAIN_TITLE_ATTRIBUTE),
+    ).toBe("Team – AutoGPT Platform");
+    // Scripts and Next's announcer read the same for every team, so it is said.
+    expect(
+      await screen.findByText("Design · Acme – AutoGPT Platform", {
+        selector: "[role=status]",
+      }),
+    ).toBeDefined();
+  });
+
   it("shows a workflow running in this team, whatever runs elsewhere", async () => {
     openTeam(DESIGN);
     server.use(
@@ -265,7 +280,7 @@ describe("A member's team place", () => {
       ),
     );
 
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
     await userEvent.click(
       await screen.findByRole("tab", { name: "Workflows" }),
     );
@@ -277,7 +292,7 @@ describe("A member's team place", () => {
     openTeam(DESIGN);
     syncMemberTeams(ORG_ID, [GENERAL, DESIGN]);
 
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
     await userEvent.click(
       await screen.findByRole("tab", { name: "Workflows" }),
     );
@@ -315,7 +330,7 @@ describe("A member's team place", () => {
       ),
     );
 
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
     await userEvent.click(
       await screen.findByRole("tab", { name: "Workflows" }),
     );
@@ -338,7 +353,7 @@ describe("A member's team place", () => {
       ),
     );
 
-    render(<TeamPlacePage />, { queryClient: retryingQueryClient() });
+    renderPage(<TeamPlacePage />, { queryClient: retryingQueryClient() });
 
     expect(
       await screen.findByRole("tab", { name: "Chats", selected: true }),
@@ -363,7 +378,7 @@ describe("A team place for someone not in the team", () => {
       ]),
     );
 
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
     expect(await screen.findByText("You're not in Ops")).toBeDefined();
     expect(usesRecorded()).toHaveLength(0);
     expect(
@@ -391,7 +406,7 @@ describe("A team place for someone not in the team", () => {
     );
     teamListUnreadable();
 
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
     await userEvent.click(
       await screen.findByRole("button", { name: "Join team" }),
     );
@@ -407,7 +422,7 @@ describe("A team place for someone not in the team", () => {
       ),
     );
 
-    render(<TeamPlacePage />, { queryClient: retryingQueryClient() });
+    renderPage(<TeamPlacePage />, { queryClient: retryingQueryClient() });
 
     expect(
       await screen.findByText("This team isn't available to you"),
@@ -423,7 +438,7 @@ describe("A team place outside a company", () => {
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
     openTeam(DESIGN);
 
-    expect(() => render(<TeamPlacePage />)).toThrow("NEXT_NOT_FOUND");
+    expect(() => renderPage(<TeamPlacePage />)).toThrow("NEXT_NOT_FOUND");
     expect(recorded.seen).toHaveLength(0);
   });
 
@@ -432,7 +447,7 @@ describe("A team place outside a company", () => {
     useOrgTeamStore.setState({ personalOrgID: "org-own" });
     openTeam(DESIGN);
 
-    expect(() => render(<TeamPlacePage />)).toThrow("NEXT_NOT_FOUND");
+    expect(() => renderPage(<TeamPlacePage />)).toThrow("NEXT_NOT_FOUND");
     expect(recorded.seen).toHaveLength(0);
   });
 });

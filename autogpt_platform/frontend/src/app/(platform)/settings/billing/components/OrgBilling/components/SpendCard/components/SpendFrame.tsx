@@ -3,12 +3,13 @@ import type { ReactNode } from "react";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
-
-import { formatCents } from "../../../../../helpers";
+import { formatCents } from "@/lib/money";
 
 interface Props {
   id?: string;
   title: string;
+  // What couldn't be loaded, without anybody's name: error reports carry it.
+  errorContext: string;
   // Null while the days are being read.
   line: string | null;
   daysButton: ReactNode;
@@ -22,6 +23,7 @@ interface Props {
 export function SpendFrame({
   id,
   title,
+  errorContext,
   line,
   daysButton,
   isError,
@@ -37,7 +39,7 @@ export function SpendFrame({
         aria-label={title}
         className="scroll-mt-4 focus:outline-none"
       >
-        <ErrorCard context="what used credits" onRetry={onRetry} />
+        <ErrorCard context={errorContext} onRetry={onRetry} />
       </section>
     );
   return (

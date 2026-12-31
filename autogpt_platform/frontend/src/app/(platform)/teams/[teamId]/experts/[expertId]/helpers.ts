@@ -1,7 +1,9 @@
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { CREDITS_PER_USD } from "@/lib/credits";
+import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
 
 const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -84,4 +86,43 @@ export function describeSharedLimits(teamName: string, memberCount: number) {
   return memberCount > 1
     ? `For workflow runs and paid tools. All ${memberCount} members of ${team} share these limits.`
     : `For workflow runs and paid tools. Everyone in ${team} shares these limits.`;
+}
+
+interface OutsideArgs {
+  name: string;
+  teamName: string;
+  isPaused: boolean;
+  canStop: boolean;
+  /** Null when they aren't known. */
+  managers: string | null;
+}
+
+/** What somebody who isn't in the team may do. Without a detail there is
+ *  nothing but to join it. */
+export function describeOutside({
+  name,
+  teamName,
+  isPaused,
+  canStop,
+  managers,
+}: OutsideArgs) {
+  const team = nameInSentence(teamName);
+  if (!canStop) {
+    return { title: `Join ${team} to see what ${name} does.`, detail: null };
+  }
+  const state = isPaused
+    ? `${name} is paused.`
+    : `A pause stops ${name} for everyone in ${team}. Work already running goes on.`;
+  return {
+    title: `You're not in ${team}, so you can pause or fire its experts and nothing more.`,
+    detail: managers ? `${state} ${managers} can resume ${name}.` : state,
+  };
+}
+
+/** Experts, or the team for somebody from outside it: they don't see its experts
+ *  there. */
+export function getWayBack(team: TeamResponse | null, isInTeam: boolean) {
+  return team !== null && !isInTeam
+    ? { team, href: getTeamExpertsHref(team.id) }
+    : { team: null, href: "/experts" };
 }

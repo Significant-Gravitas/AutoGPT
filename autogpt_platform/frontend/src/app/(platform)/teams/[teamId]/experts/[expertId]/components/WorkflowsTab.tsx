@@ -1,4 +1,7 @@
-import { WorkflowSquare01Icon } from "@hugeicons/core-free-icons";
+import {
+  ArrowRight01Icon,
+  WorkflowSquare01Icon,
+} from "@hugeicons/core-free-icons";
 import Link from "next/link";
 
 import type { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
@@ -88,6 +91,12 @@ function WorkflowRow({ expert, workflow }: RowProps) {
       className="flex min-h-12 items-center gap-3 px-4 py-2.5 transition-colors outline-none hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset"
     >
       {row}
+      <Icon
+        icon={ArrowRight01Icon}
+        size={16}
+        tone="muted"
+        className="ml-auto shrink-0"
+      />
     </Link>
   );
 }

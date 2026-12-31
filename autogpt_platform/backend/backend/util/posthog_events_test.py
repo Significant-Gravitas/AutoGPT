@@ -27,6 +27,8 @@ LIVE_EVENT_NAMES = {
     "expert_fired",
     "expert_reset",
     "expert_mode_set_unsupervised",
+    "team_experts_near_limit",
+    "team_experts_limit_hit",
     "briefing_generated",
     "briefing_delivered",
     "chat_tool_called",

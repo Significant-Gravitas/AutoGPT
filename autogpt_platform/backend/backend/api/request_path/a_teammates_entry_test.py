@@ -55,7 +55,7 @@ async def pair(accounts: Accounts) -> Any:
     await accounts.join(ben, org_id, team_id)
     graph = await graph_db.create_graph(
         graph_db.make_graph_model(
-            graph_db.Graph(name="Budget check", description=""), ann.user_id
+            graph_db.Graph(name="Budget check", description="Checks it"), ann.user_id
         ),
         ann.user_id,
         organization_id=org_id,
@@ -76,6 +76,9 @@ async def pair(accounts: Accounts) -> Any:
             "folderId": folder.id,
             "isFavorite": True,
             "isHidden": True,
+            "name": "Ann's own",
+            "description": "What Ann uses it for",
+            "imageUrl": "https://example.com/anns.png",
             "createdAt": LONG_AGO,
             "lastRunAt": LONG_AGO + timedelta(days=1),
             "settings": SafeJson({"human_in_the_loop_safe_mode": False}),
@@ -121,17 +124,20 @@ async def test_it_shows_the_workflow_and_nothing_its_owner_did_with_it(
     workflow = await prisma.agentgraph.find_first_or_raise(where={"id": pair.graph_id})
     assert datetime.fromisoformat(bens["created_at"]) == workflow.createdAt
     assert datetime.fromisoformat(bens["updated_at"]) >= workflow.createdAt
-    assert bens["name"] == "Budget check"
-    assert "2026-01-0" not in str(bens)
+    named = ("name", "description", "image_url")
+    assert [anns[field] for field in named] == [
+        "Ann's own",
+        "What Ann uses it for",
+        "https://example.com/anns.png",
+    ]
+    assert [bens[field] for field in named] == ["Budget check", "Checks it", None]
+    assert "2026-01-0" not in str(bens) and "Ann" not in str(bens)
 
 
 async def test_home_and_the_charges_link_no_entry_that_wouldnt_open(
     api: httpx.AsyncClient, pair: Pair
 ) -> None:
     run_id = await _bens_run(pair)
-    await prisma.libraryagent.update(
-        where={"id": pair.entry_id}, data={"name": "Ann's own"}
-    )
 
     async def linked(person: Account) -> tuple[str, set[str | None]]:
         home = await api.get("/api/home", headers=pair.headers(person))

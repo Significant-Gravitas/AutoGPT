@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,7 +34,6 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
 const ORGS = "*/api/admin/org-plans/orgs";
 const ACME = `${ORGS}/org-acme`;
 const ACCESS = "*/api/admin/org-access";
-const FROM_SETUP = "Set up as a customer";
 
 const PLAN = {
   tier: "BUSINESS",
@@ -608,6 +608,7 @@ describe("Adding credits", () => {
         body: {
           detail:
             "This payment reference was already used: its credits went to Pinecrest.",
+          code: "invoice_used",
         },
       },
     );
@@ -650,9 +651,8 @@ describe("Adding credits", () => {
 
 describe("Taking a setup back", () => {
   function status(
-    note: string | null,
     owned: string[] = ["Acme"],
-    hasGrant = true,
+    { hasGrant = false, through = [] as string[] } = {},
   ) {
     return {
       user_id: "user-1",
@@ -665,50 +665,67 @@ describe("Taking a setup back", () => {
             granted_at: "2026-12-23T10:00:00Z",
             granted_by_user_id: "admin-1",
             granted_by_email: null,
-            note,
+            note: null,
+            from_setup: true,
           }
         : null,
-      inherited_from: [],
+      inherited_from: through.map((name) => ({
+        org_id: `org-${name.toLowerCase()}`,
+        org_name: name,
+        via: "membership",
+      })),
       owned_organizations: owned.map((name) => ({
         org_id: `org-${name.toLowerCase()}`,
         org_name: name,
         enabled: true,
       })),
       setup_keeps_waiting: false,
-      has_access: true,
+      has_access: hasGrant || through.length > 0,
     };
+  }
+
+  /** What the server says once it has decided about the owner's access. */
+  function decided(
+    outcome: "turned_off" | "kept" | "was_off",
+    kept_because: string[] = [],
+    now = status(["Acme"], { hasGrant: outcome === "kept" }),
+  ) {
+    return { outcome, kept_because, status: now };
   }
 
   // The steps in the order they were taken.
   function serveSteps(
-    owner: () => ReturnType<typeof status>,
     failing: { step?: string; status?: number } = {},
+    decision = decided("turned_off"),
   ) {
     const steps: string[] = [];
-    const plans: unknown[] = [];
-    function step(name: string) {
+    const sent: Record<string, unknown[]> = {};
+    function step(name: string, body: object = {}) {
       return async ({ request }: { request: Request }) => {
         steps.push(name);
-        if (name === "plan") plans.push(await request.json());
+        const text = await request.text();
+        (sent[name] ??= []).push(text ? JSON.parse(text) : null);
         if (failing.step === name) {
           return failing.status
             ? HttpResponse.json({ detail: "No" }, { status: failing.status })
             : HttpResponse.error();
         }
-        return HttpResponse.json({});
+        return HttpResponse.json(body);
       };
     }
     server.use(
-      http.get(`${ACCESS}/users/user-1`, () => HttpResponse.json(owner())),
+      http.get(`${ACCESS}/users/user-1`, () =>
+        HttpResponse.json(status(["Acme"], { hasGrant: true })),
+      ),
       http.put(ACME, step("plan")),
       http.delete(`${ACCESS}/orgs/org-acme`, step("organization")),
-      http.delete(`${ACCESS}/users/user-1`, step("account")),
+      http.post(`${ACCESS}/users/user-1/take-back`, step("account", decision)),
     );
-    return { steps, plans };
+    return { steps, sent };
   }
 
-  async function openTakeBack(setups: (typeof SETUP)[] = []) {
-    const record = await openAcme(acme(), setups);
+  async function openTakeBack() {
+    const record = await openAcme();
     await choose(record, "Take back this setup…");
     return findDialog("Take back Acme's setup?");
   }
@@ -723,12 +740,32 @@ describe("Taking a setup back", () => {
     fireEvent.click(button);
   }
 
-  it("turns the account off too when this setup gave its access and it owns nothing else", async () => {
-    const { steps, plans } = serveSteps(() => status(FROM_SETUP));
+  it("says plan instead of setup for one that no setup made", async () => {
+    serveSteps({}, decided("kept", ["turned_on_by_admin"]));
+    const record = await openAcme(acme({}, { from_setup: false }));
+    await choose(record, "Take back this plan…");
+    const dialog = await findDialog("Take back Acme's plan?");
+    type(dialog, "Type Acme to take it back", "Acme");
+    press(dialog, "Take back Acme's plan");
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Took back Acme's plan.",
+          description: expect.stringContaining(
+            `${EMAIL} keeps organizations: staff turned them on.`,
+          ),
+        }),
+      ),
+    );
+  });
+
+  it("cancels the plan, turns the organization off, and leaves its owner to the server", async () => {
+    const { steps, sent } = serveSteps();
     const dialog = await openTakeBack();
     expect(
-      await dialog.findByText(
-        `Turns organizations off for ${EMAIL} and for Acme, within a minute. Its members stop seeing it, unless they have organizations another way.`,
+      dialog.getByText(
+        `Turns organizations off for Acme, within a minute. For ${EMAIL} too, if nothing else needs them. Its members stop seeing it, unless they have organizations another way.`,
       ),
     ).toBeDefined();
     expect(
@@ -743,72 +780,211 @@ describe("Taking a setup back", () => {
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith({
         title: "Took back Acme's setup.",
-        description:
-          "Its plan is canceled and organizations are off. $2,174.40 of credits are still in its balance.",
+        description: `Its plan is canceled. Organizations are off for Acme and for ${EMAIL}. $2,174.40 of credits are still in its balance.`,
         variant: "success",
       }),
     );
     expect(steps).toEqual(["plan", "organization", "account"]);
-    expect(plans).toEqual([{ ...KEPT, status: "canceled" }]);
+    expect(sent.plan).toEqual([{ ...KEPT, status: "canceled" }]);
+    expect(sent.account).toEqual([{ org_id: "org-acme" }]);
   });
+
+  const OFF = "Organizations are off for Acme.";
 
   it.each([
     [
-      "owns another organization",
-      status(FROM_SETUP, ["Acme", "Cleaning"]),
-      [],
-      `${EMAIL} keeps organizations: they own Cleaning too.`,
+      "had none of their own",
+      decided("was_off"),
+      `${OFF} They were off for ${EMAIL} already.`,
     ],
     [
-      "had its access before",
-      status("Demo"),
-      [],
-      `${EMAIL} keeps organizations: they had them before this setup.`,
+      "had none of their own, and has them another way",
+      decided("was_off", [], status([], { through: ["Birch"] })),
+      `${OFF} ${EMAIL} still has them through Birch.`,
     ],
     [
-      "has another setup waiting",
-      status(FROM_SETUP),
-      [{ ...SETUP, organization_name: "Acme Two" }],
-      `${EMAIL} keeps organizations: another setup is waiting for them.`,
+      "loses theirs, and has them two other ways",
+      decided(
+        "turned_off",
+        [],
+        status(["Acme"], { through: ["Birch", "Cedar"] }),
+      ),
+      `${OFF} ${EMAIL} still has them through Birch and Cedar.`,
+    ],
+    [
+      "loses theirs, and has them many other ways",
+      decided(
+        "turned_off",
+        [],
+        status(["Acme"], { through: ["Birch", "Cedar", "Elm"] }),
+      ),
+      `${OFF} ${EMAIL} still has them through Birch and 2 others.`,
+    ],
+    [
+      "owns another one",
+      decided(
+        "kept",
+        ["other_organization"],
+        status(["Acme", "Cleaning"], { hasGrant: true }),
+      ),
+      `${OFF} ${EMAIL} keeps organizations: they own Cleaning too.`,
+    ],
+    [
+      "has a setup waiting",
+      decided("kept", ["setup_waiting"]),
+      `${OFF} ${EMAIL} keeps organizations: another setup is waiting for them.`,
+    ],
+    [
+      "was turned on by staff",
+      decided("kept", ["turned_on_by_admin"]),
+      `${OFF} ${EMAIL} keeps organizations: staff turned them on, not this setup.`,
+    ],
+    [
+      "has two reasons",
+      decided(
+        "kept",
+        ["other_organization", "setup_waiting"],
+        status(["Acme", "Cleaning", "Birch"], { hasGrant: true }),
+      ),
+      `${OFF} ${EMAIL} keeps organizations: they own Cleaning, Birch too, and another setup is waiting for them.`,
+    ],
+    [
+      "has every reason",
+      decided(
+        "kept",
+        ["other_organization", "setup_waiting", "turned_on_by_admin"],
+        status(["Acme", "Cleaning"], { hasGrant: true }),
+      ),
+      `${OFF} ${EMAIL} keeps organizations: they own Cleaning too, another setup is waiting for them and staff turned them on, not this setup.`,
+    ],
+    [
+      "owns another one that isn't named",
+      decided("kept", ["other_organization"]),
+      `${OFF} ${EMAIL} keeps organizations: they own another organization too.`,
+    ],
+    [
+      "is on again, turned on by somebody after the decision",
+      decided(
+        "turned_off",
+        [],
+        status(["Acme"], { hasGrant: true, through: ["Acme"] }),
+      ),
+      `Organizations were turned off for Acme and for ${EMAIL}, but somebody turned them on again meanwhile. Its record shows how it is now.`,
+    ],
+    [
+      "had none of their own, and is on with the organization now",
+      decided(
+        "was_off",
+        [],
+        status(["Acme"], { hasGrant: true, through: ["Acme"] }),
+      ),
+      "Organizations were turned off for Acme, but somebody turned them on again meanwhile. Its record shows how it is now.",
+    ],
+    [
+      "is kept, and the organization is on again",
+      decided(
+        "kept",
+        ["setup_waiting"],
+        status(["Acme"], { hasGrant: true, through: ["Acme"] }),
+      ),
+      "Organizations were turned off for Acme, but somebody turned them on again meanwhile. Its record shows how it is now.",
+    ],
+    [
+      "is kept without a reason",
+      decided("kept"),
+      `${OFF} ${EMAIL} keeps organizations: something else needs them.`,
+    ],
+    [
+      "has one of their own that is on by its own switch",
+      decided(
+        "was_off",
+        [],
+        status(["Acme", "Cleaning"], { through: ["Cleaning"] }),
+      ),
+      `${OFF} ${EMAIL} still has them through Cleaning.`,
+    ],
+    [
+      "is kept for a reason that this page doesn't know",
+      decided("kept", ["something_newer"]),
+      `${OFF} ${EMAIL} keeps organizations: something else needs them.`,
     ],
   ])(
-    "leaves the account's switch alone when the owner %s",
-    async (_, owner, setups, why) => {
-      const { steps } = serveSteps(() => owner);
-      const dialog = await openTakeBack(setups);
-      expect(await dialog.findByText(why)).toBeDefined();
-      expect(
-        dialog.getByText(
-          /^Turns organizations off for Acme, within a minute\./,
-        ),
-      ).toBeDefined();
-      await takeBack(dialog);
+    "says what came of the owner's access: %s",
+    async (_, decision, sentence) => {
+      serveSteps({}, decision);
+      await takeBack(await openTakeBack());
 
-      await waitFor(() => expect(mockToast).toHaveBeenCalled());
-      expect(steps).toEqual(["plan", "organization"]);
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(
+          expect.objectContaining({
+            description: `Its plan is canceled. ${sentence} $2,174.40 of credits are still in its balance.`,
+          }),
+        ),
+      );
     },
   );
 
-  it("leaves the account's switch alone when the owner made another organization meanwhile", async () => {
-    let owned = ["Acme"];
-    const { steps } = serveSteps(() => status(FROM_SETUP, owned));
-    const dialog = await openTakeBack();
-    await dialog.findByText(/^Turns organizations off for/);
-    owned = ["Acme", "Cleaning"];
+  it.each([
+    [
+      "turned_off" as const,
+      `Organizations were turned off for ${EMAIL}, but somebody turned them on again meanwhile.`,
+    ],
+    [
+      "was_off" as const,
+      `They were off for ${EMAIL} already, but somebody turned them on meanwhile.`,
+    ],
+  ])(
+    "links to the owner's account when only their own access is on now (%s)",
+    async (outcome, sentence) => {
+      serveSteps(
+        {},
+        decided(outcome, [], status(["Acme"], { hasGrant: true })),
+      );
+      await takeBack(await openTakeBack());
+      await waitFor(() => expect(mockToast).toHaveBeenCalled());
+      const { description, duration } = mockToast.mock.lastCall?.[0];
+      const message = render(<p>{description}</p>).container;
+
+      expect(message.textContent).toBe(
+        `Its plan is canceled. ${OFF} ${sentence} Admin > Users shows how it is now. $2,174.40 of credits are still in its balance.`,
+      );
+      // By the account's id, and long enough to be pressed.
+      expect(
+        within(message)
+          .getByRole("link", { name: "Admin > Users" })
+          .getAttribute("href"),
+      ).toBe("/admin/users?user=user-1");
+      expect(duration).toBe(10_000);
+    },
+  );
+
+  it("asks nothing about an owner when there is none", async () => {
+    const { steps } = serveSteps();
+    const record = await openAcme(
+      acme({}, { owner_user_id: null, owner_email: null } as object),
+    );
+    await choose(record, "Take back this setup…");
+    const dialog = await findDialog("Take back Acme's setup?");
+    expect(dialog.queryByText(/if nothing else needs them/)).toBeNull();
     await takeBack(dialog);
 
-    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description: expect.stringContaining(`canceled. ${OFF} $`),
+        }),
+      ),
+    );
     expect(steps).toEqual(["plan", "organization"]);
   });
 
   it("leaves a plan that is canceled already as it is", async () => {
-    const { steps } = serveSteps(() => status(FROM_SETUP));
+    const { steps } = serveSteps();
     const record = await openAcme(
       acme({ status: "canceled", in_effect: false }),
     );
     await choose(record, "Take back this setup…");
     const dialog = await findDialog("Take back Acme's setup?");
-    await dialog.findByText(/^Turns organizations off for/);
     expect(dialog.queryByText(/^Cancels the/)).toBeNull();
     await takeBack(dialog);
 
@@ -821,9 +997,8 @@ describe("Taking a setup back", () => {
       step: "organization",
       status: 500,
     };
-    const { steps } = serveSteps(() => status(FROM_SETUP), failing);
+    const { steps } = serveSteps(failing);
     const dialog = await openTakeBack();
-    await dialog.findByText(/^Turns organizations off for/);
     await takeBack(dialog);
     await dialog.findByText(/^The plan is canceled, but organizations/);
     failing.step = undefined;
@@ -833,83 +1008,18 @@ describe("Taking a setup back", () => {
     expect(steps.slice(2)).toEqual(["plan", "organization", "account"]);
   });
 
-  it("turns off the organization alone when its owner has no switch of their own", async () => {
-    const { steps } = serveSteps(() => status(null, ["Acme"], false));
-    const dialog = await openTakeBack();
-    expect(
-      await dialog.findByText(
-        /^Turns organizations off for Acme, within a minute\./,
-      ),
-    ).toBeDefined();
-    await takeBack(dialog);
-
-    await waitFor(() => expect(mockToast).toHaveBeenCalled());
-    expect(steps).toEqual(["plan", "organization"]);
-  });
-
-  it("leaves the account's switch alone when somebody saved another setup for the owner meanwhile", async () => {
-    let setups: (typeof SETUP)[] = [];
-    const { steps } = serveSteps(() => status(FROM_SETUP));
-    const dialog = await openTakeBack();
-    waiting(() => setups);
-    await dialog.findByText(/^Turns organizations off for/);
-    setups = [SETUP];
-    await takeBack(dialog);
-
-    await waitFor(() =>
-      expect(mockToast).toHaveBeenCalledWith(
-        expect.objectContaining({
-          description: `Its plan is canceled and organizations are off. ${EMAIL} keeps organizations: another setup is waiting for them. $2,174.40 of credits are still in its balance.`,
-        }),
-      ),
-    );
-    expect(steps).toEqual(["plan", "organization"]);
-  });
-
-  it("leaves the account's switch alone when it can't see every waiting setup", async () => {
-    const { steps } = serveSteps(() => status(FROM_SETUP));
-    const dialog = await openTakeBack();
-    await dialog.findByText(/^Turns organizations off for/);
-    let reads = 0;
-    server.use(
-      http.get("*/api/admin/org-customer-setups", () => {
-        reads += 1;
-        // One leaves the list during each pass, so another is on no page.
-        return HttpResponse.json({
-          setups: [{ ...SETUP, email: "sam@globex.test" }],
-          total: 2,
-          page: 1,
-          page_size: 50,
-        });
-      }),
-    );
-    await takeBack(dialog);
-
-    await waitFor(() =>
-      expect(mockToast).toHaveBeenCalledWith(
-        expect.objectContaining({
-          description: expect.stringContaining(
-            `${EMAIL} keeps organizations: another setup may be waiting for them, as the list didn't load.`,
-          ),
-        }),
-      ),
-    );
-    expect(steps).toEqual(["plan", "organization"]);
-    expect(reads).toBeGreaterThan(1);
-  });
-
   it.each([
     ["plan", 409, "No"],
     ["plan", 0, /it isn't known whether the plan was canceled/],
     [
       "organization",
       409,
-      `The plan is canceled, but organizations are still on for Acme and for ${EMAIL}.`,
+      "The plan is canceled, but organizations are still on for Acme.",
     ],
     [
       "organization",
       0,
-      `The plan is canceled, but organizations may still be on for Acme and for ${EMAIL}.`,
+      "The plan is canceled, but organizations may still be on for Acme.",
     ],
     [
       "account",
@@ -919,14 +1029,13 @@ describe("Taking a setup back", () => {
     [
       "account",
       0,
-      `The plan is canceled and organizations are off for Acme, but they may still be on for ${EMAIL}.`,
+      `The plan is canceled and organizations are off for Acme. No answer came, so it isn't known whether ${EMAIL} keeps them. Try again finds out.`,
     ],
   ])(
     "says how far it came when the step %s fails with %i",
     async (step, code, why) => {
-      serveSteps(() => status(FROM_SETUP), { step, status: code });
+      serveSteps({ step, status: code });
       const dialog = await openTakeBack();
-      await dialog.findByText(/^Turns organizations off for/);
       await takeBack(dialog);
 
       expect(await dialog.findByText(why)).toBeDefined();
@@ -942,9 +1051,8 @@ describe("Taking a setup back", () => {
     onRetry: () => void = () => {},
   ) {
     const failing: { step?: string; status?: number } = { step };
-    const served = serveSteps(() => status(FROM_SETUP), failing);
+    const served = serveSteps(failing);
     const dialog = await openTakeBack();
-    await dialog.findByText(/^Turns organizations off for/);
     onRetry();
     await takeBack(dialog);
     await dialog.findByText(lost);
@@ -960,7 +1068,8 @@ describe("Taking a setup back", () => {
   }
 
   it("doesn't say that access is still on when a try after a lost answer is refused", async () => {
-    const lost = `The plan is canceled, but organizations may still be on for Acme and for ${EMAIL}.`;
+    const lost =
+      "The plan is canceled, but organizations may still be on for Acme.";
     const { dialog } = await loseThenRefuse("organization", lost, failReads);
 
     await waitFor(() =>
@@ -980,9 +1089,8 @@ describe("Taking a setup back", () => {
   ])(
     "goes on when the step %s reads as done, though its answer was lost",
     async (step, now) => {
-      const { steps } = serveSteps(() => status(FROM_SETUP), { step });
+      const { steps } = serveSteps({ step });
       const dialog = await openTakeBack();
-      await dialog.findByText(/^Turns organizations off for/);
       server.use(http.get(ACME, () => HttpResponse.json(now)));
       await takeBack(dialog);
 
@@ -992,11 +1100,10 @@ describe("Taking a setup back", () => {
   );
 
   it("stops when the plan was started again meanwhile", async () => {
-    const { steps } = serveSteps(() => status(FROM_SETUP), {
+    const { steps } = serveSteps({
       step: "organization",
     });
     const dialog = await openTakeBack();
-    await dialog.findByText(/^Turns organizations off for/);
     server.use(
       http.get(ACME, () =>
         HttpResponse.json(acme({}, { access_enabled: false })),
@@ -1014,30 +1121,29 @@ describe("Taking a setup back", () => {
   });
 
   it("counts the account as off when it reads as off, though its answer was lost", async () => {
-    let hasGrant = true;
-    const { steps } = serveSteps(
-      () => (hasGrant ? status(FROM_SETUP) : status(null, ["Acme"], false)),
-      { step: "account" },
-    );
-    server.use(
-      http.delete(`${ACCESS}/users/user-1`, () => {
-        steps.push("account");
-        hasGrant = false;
-        return HttpResponse.error();
-      }),
-    );
+    const { steps } = serveSteps({ step: "account" });
     const dialog = await openTakeBack();
-    await dialog.findByText(/^Turns organizations off for/);
+    server.use(
+      http.get(`${ACCESS}/users/user-1`, () => HttpResponse.json(status())),
+    );
     await takeBack(dialog);
 
-    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description: expect.stringContaining(
+            `Organizations are off for Acme and for ${EMAIL}.`,
+          ),
+        }),
+      ),
+    );
     expect(steps).toEqual(["plan", "organization", "account"]);
   });
 
   it("doesn't say that the account is still on when a try after a lost answer is refused", async () => {
-    const lost = `The plan is canceled and organizations are off for Acme, but they may still be on for ${EMAIL}.`;
+    const lost = `The plan is canceled and organizations are off for Acme. No answer came, so it isn't known whether ${EMAIL} keeps them. Try again finds out.`;
     const failing: { step: string; status?: number } = { step: "account" };
-    const { steps } = serveSteps(() => status(FROM_SETUP), failing);
+    const { steps } = serveSteps(failing);
     function countTries() {
       return steps.filter((step) => step === "account").length;
     }
@@ -1045,11 +1151,10 @@ describe("Taking a setup back", () => {
       http.get(`${ACCESS}/users/user-1`, () =>
         countTries() === 2
           ? HttpResponse.error()
-          : HttpResponse.json(status(FROM_SETUP)),
+          : HttpResponse.json(status(["Acme"], { hasGrant: true })),
       ),
     );
     const dialog = await openTakeBack();
-    await dialog.findByText(/^Turns organizations off for/);
     await takeBack(dialog);
     await dialog.findByText(lost);
     failing.status = 429;

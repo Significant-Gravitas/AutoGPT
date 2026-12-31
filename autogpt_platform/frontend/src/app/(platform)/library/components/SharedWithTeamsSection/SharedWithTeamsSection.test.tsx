@@ -403,6 +403,38 @@ describe("SharedWithTeamsSection", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("keeps the message and Try again on the page while it asks again", async () => {
+    server.use(
+      http.get(RECEIVED_URL, () => HttpResponse.json({}, { status: 500 })),
+    );
+    render(<SharedWithTeamsSection />);
+    const retry = await screen.findByRole("button", { name: "Try again" });
+
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      http.get(RECEIVED_URL, async () => {
+        await held;
+        return HttpResponse.json([RECEIVED_GRANT]);
+      }),
+    );
+    try {
+      fireEvent.click(retry);
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Try again" }),
+        ).toHaveProperty("disabled", true),
+      );
+      expect(
+        screen.getByText("We couldn't load what was shared with your teams."),
+      ).toBeDefined();
+    } finally {
+      answer();
+    }
+    expect(await screen.findByText("Ops Copilot")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("takes loaded workflows off the page once the server refuses the person", async () => {
     answerWith([RECEIVED_GRANT]);
     const queryClient = new QueryClient({

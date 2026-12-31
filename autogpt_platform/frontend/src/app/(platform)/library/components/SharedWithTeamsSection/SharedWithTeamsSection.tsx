@@ -2,11 +2,11 @@
 
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
+import { ReceivedWorkflows } from "@/components/contextual/ReceivedWorkflows/ReceivedWorkflows";
+import { ReceiverLine } from "@/components/contextual/ReceivedWorkflows/ShareLines";
+import { sharerNameIn } from "@/services/org-team/grants";
 
 import { organizationPossessive } from "../ShareAgentDialog/helpers";
-import { ReceivedWorkflows } from "./components/ReceivedWorkflows";
-import { ReceiverLine } from "./components/ShareLines";
-import { sharerNameIn } from "./helpers";
 import { useSharedWithTeamsSection } from "./useSharedWithTeamsSection";
 
 export function SharedWithTeamsSection() {

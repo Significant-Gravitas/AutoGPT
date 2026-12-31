@@ -15,27 +15,39 @@ import {
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
+import { firstName } from "../../../people";
 import { useOwnExpertsHere } from "../../../useOwnExpertsHere";
 import { useRefreshTeams } from "../../../useRefreshTeams";
 import { useTeamChats } from "../../../useTeamChats";
 import { useTeamFileCount } from "../../../useTeamFileCount";
+import { useTeamRights } from "../../../useTeamRights";
 import { line } from "../../FateList/fates";
 import { describeChats, describeExperts, describeFiles } from "../helpers";
 
 interface Args {
   orgID: string;
   team: TeamResponse;
+  isAlone: boolean;
   onBusy: (isBusy: boolean) => void;
   onLeft: () => void;
 }
 
-export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
+export function useLeaveQuestion({
+  orgID,
+  team,
+  isAlone,
+  onBusy,
+  onLeft,
+}: Args) {
   const refreshTeams = useRefreshTeams(orgID);
+  const { userID, owner, isLoading: isOwnerLoading } = useTeamRights(orgID);
   const place = { orgID, teamID: team.id };
   const chats = useTeamChats(place);
   const files = useTeamFileCount(place);
   const own = useOwnExpertsHere(place);
-  // Unread, the line about keys shows anyway: no use in asking for long.
+  // Asked for across the organization: only a team admin may ask within the
+  // team, and somebody who was one keeps the keys they made. Unread, the line
+  // about keys shows anyway: no use in asking for long.
   const keys = useGetV1ListUserApiKeys({
     query: {
       select: okData,
@@ -43,10 +55,10 @@ export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
       queryKey: getTeamScopedQueryKey(
         getGetV1ListUserApiKeysQueryKey(),
         orgID,
-        team.id,
+        null,
       ),
     },
-    request: getTenantRequestInit(orgID, team.id),
+    request: getTenantRequestInit(orgID, null),
   });
   const { expertsById, hasExpertsLoaded, isExpertsError } = useExpertMap({
     organizationId: orgID,
@@ -120,7 +132,10 @@ export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
       chats.isLoading ||
       files.isLoading ||
       own.isLoading ||
+      // Only then does the list say who takes over.
+      (isAlone && isOwnerLoading) ||
       !hasExpertsLoaded,
+    heir: owner && owner.user_id !== userID ? firstName(owner) : null,
     isLeaving,
     leave,
   };

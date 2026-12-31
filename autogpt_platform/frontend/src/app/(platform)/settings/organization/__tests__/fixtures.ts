@@ -44,6 +44,7 @@ export const OWNER_MEMBER: OrgMemberResponse = {
   is_owner: true,
   is_admin: true,
   is_billing_manager: false,
+  is_you: true,
   joined_at: new Date("2026-01-01T00:00:00Z"),
 };
 
@@ -55,6 +56,7 @@ export const PLAIN_MEMBER: OrgMemberResponse = {
   name: "Bob",
   is_owner: false,
   is_admin: false,
+  is_you: false,
 };
 
 export const BILLING_MEMBER: OrgMemberResponse = {
@@ -113,6 +115,14 @@ export const ENGINEERING_TEAM: TeamResponse = {
   slug: "engineering",
   is_default: false,
 };
+
+// The teams of an invitation, as the server names them to whoever may list it.
+export function invitedTo(...teams: Pick<TeamResponse, "id" | "name">[]) {
+  return {
+    team_ids: teams.map(({ id }) => id),
+    teams: teams.map(({ id, name }) => ({ id, name, is_private: false })),
+  };
+}
 
 // As the server answers the owner, an admin or a billing manager. A member's
 // answer has no seats.
@@ -204,8 +214,13 @@ export function membersViewedAs(
   others: OrgMemberResponse[] = [],
 ): OrgMemberResponse[] {
   return [
-    { ...OWNER_MEMBER, user_id: "someone-else", name: "Olivia" },
-    { ...viewer, user_id: OWNER_USER_ID },
+    {
+      ...OWNER_MEMBER,
+      user_id: "someone-else",
+      name: "Olivia",
+      is_you: false,
+    },
+    { ...viewer, user_id: OWNER_USER_ID, is_you: true },
     ...others,
   ];
 }

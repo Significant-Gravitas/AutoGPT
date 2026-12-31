@@ -45,10 +45,11 @@ export function LeaveTeamDialog({
           : `Leave ${teamName}?`
       }
       styling={{ maxWidth: "30rem" }}
+      forceOpen={isBusy}
       controlled={{
         isOpen: true,
         set: (open) => {
-          if (!open && !isBusy) onClose();
+          if (!open) onClose();
         },
       }}
     >
@@ -84,6 +85,7 @@ export function LeaveTeamDialog({
           <LeaveQuestion
             orgID={orgID}
             team={team}
+            orgName={orgName}
             isAlone={isAlone}
             stay={stay}
             onStay={onClose}

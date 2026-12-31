@@ -62,6 +62,7 @@ from backend.util.exceptions import (
     NotFoundError,
     RoutineChangedError,
     RoutineNotFoundError,
+    RoutineTimePassedError,
     RoutineUnansweredAsksError,
 )
 from backend.util.timezone_utils import get_user_timezone_or_utc
@@ -666,5 +667,5 @@ def _too_often(times: list[CronTrigger]) -> bool:
 
 def _future(at: datetime) -> datetime:
     if at <= datetime.now(UTC):
-        raise ValueError("That time has already passed. Give a future one.")
+        raise RoutineTimePassedError()
     return at

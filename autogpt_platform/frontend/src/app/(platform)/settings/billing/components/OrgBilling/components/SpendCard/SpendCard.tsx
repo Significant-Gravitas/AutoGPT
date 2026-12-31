@@ -1,7 +1,8 @@
 import type { PersonSpend } from "@/app/api/__generated__/models/personSpend";
 import type { TeamSpend } from "@/app/api/__generated__/models/teamSpend";
 
-import { SPEND_CARD_ID } from "../../helpers";
+import { SPEND_CARD_ID, type ManagedTeam } from "../../helpers";
+import type { ChargesScope } from "../ChargesCard/charges-scope";
 import { DaysButton } from "./components/DaysButton";
 import { NothingUsedCard, SpendFrame, TotalRow } from "./components/SpendFrame";
 import { SpendPanel } from "./components/SpendPanel";
@@ -9,16 +10,24 @@ import { SpendRow } from "./components/SpendRow";
 import { PersonFace, PlaceTile } from "./components/Tiles";
 import { personKey, teamKey } from "./spend-scope";
 import { peopleCount, personName, placeName, placeNote } from "./spend-words";
-import { useSpendCard } from "./useSpendCard";
+import type { useSpendCard } from "./useSpendCard";
 
 interface Props {
+  card: ReturnType<typeof useSpendCard>;
   orgName: string;
+  // Of someone who manages several, for the charges behind it.
+  managedTeams?: ManagedTeam[];
+  onShowCharges: (scope: ChargesScope) => void;
 }
 
 // Where the credits went: by team, or, for someone who manages one team, by
 // person.
-export function SpendCard({ orgName }: Props) {
-  const card = useSpendCard(orgName);
+export function SpendCard({
+  card,
+  orgName,
+  managedTeams,
+  onShowCharges,
+}: Props) {
   const { teams, cents, managedNames, describeTeam } = card;
   const onlyTeam =
     card.seesEveryTeam === false &&
@@ -46,13 +55,14 @@ export function SpendCard({ orgName }: Props) {
       <SpendFrame
         id={SPEND_CARD_ID}
         title={title}
+        errorContext="where the credits went"
         line={card.line}
         daysButton={<DaysButton orgName={orgName} spendDays={card.spendDays} />}
         isError={card.isError}
         onRetry={card.retry}
         message={
           card.isEmpty
-            ? `No workflow runs or paid tools from ${card.spendDays.days.label}.`
+            ? `No workflow runs or paid tools ${card.spendDays.days.within}.`
             : null
         }
       >
@@ -93,6 +103,8 @@ export function SpendCard({ orgName }: Props) {
         card={card}
         orgName={orgName}
         startsWithPerson={onlyTeam !== null}
+        teams={managedTeams}
+        onShowCharges={onShowCharges}
       />
     </>
   );

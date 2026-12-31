@@ -40,6 +40,7 @@ from .model import (
     OrgAliasResponse,
     OrgMemberResponse,
     OrgResponse,
+    TeamPlanRefusal,
     TransferOwnershipRequest,
     UpdateMemberRequest,
     UpdateOrgData,
@@ -80,6 +81,7 @@ def _verify_org_path(ctx: RequestContext, org_id: str) -> None:
     "",
     summary="Create organization",
     tags=["orgs"],
+    responses={409: {"model": TeamPlanRefusal, "description": "Nothing was created"}},
     dependencies=[Security(requires_user)],
 )
 async def create_org(
@@ -96,6 +98,7 @@ async def create_org(
         description=request.description,
         needs_grant=needs_grant,
         for_team_plan=request.for_team_plan,
+        team_plan_version=request.team_plan_version,
     )
 
 
@@ -438,7 +441,7 @@ async def list_members(
     await require_org_collaboration(ctx.user_id)
     if ctx.org_id != org_id:
         raise HTTPException(403, detail="Not a member of this organization")
-    return await org_db.list_org_members(org_id)
+    return await org_db.list_org_members(org_id, ctx.user_id)
 
 
 @router.patch(

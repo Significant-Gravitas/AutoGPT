@@ -6,8 +6,15 @@ import type { Expert } from "@/app/api/__generated__/models/expert";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useHireFlow } from "@/services/experts/useHireFlow";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { type ReactNode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -95,6 +102,7 @@ function capturedEvent(name: string) {
 
 afterEach(() => {
   vi.useRealTimers();
+  useOrgTeamStore.setState({ activeOrgID: null });
 });
 
 describe("useHireFlow", () => {
@@ -164,6 +172,27 @@ describe("useHireFlow", () => {
     expect(result.current.isVoicePickOpen).toBe(false);
     expect(pushMock).toHaveBeenCalledWith(
       "/copilot?expertId=expert-maria&organizationId=__personal__&teamId=__org_home__&kickoff=1",
+    );
+  });
+
+  test("closes the message once its button leads to the experts", async () => {
+    const { result } = renderHireFlow({ ...mariaTemplate, voice_samples: [] });
+    await act(() => result.current.hire());
+
+    fireEvent.click(await screen.findByRole("link", { name: "View team" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: "View team" })).toBeNull(),
+    );
+  });
+
+  test("takes the message away once another organization is open", async () => {
+    const { result } = renderHireFlow({ ...mariaTemplate, voice_samples: [] });
+    await act(() => result.current.hire());
+
+    await screen.findByRole("link", { name: "View team" });
+    act(() => useOrgTeamStore.setState({ activeOrgID: "org-other" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: "View team" })).toBeNull(),
     );
   });
 

@@ -1,9 +1,6 @@
-import {
-  GrantCapability,
-  organizationInSentence,
-} from "@/app/(platform)/library/components/ShareAgentDialog/helpers";
-import { sharerFirstName } from "@/app/(platform)/library/components/SharedWithTeamsSection/helpers";
+import { organizationInSentence } from "@/app/(platform)/library/components/ShareAgentDialog/helpers";
 import { Button } from "@/components/atoms/Button/Button";
+import { GrantCapability, sharerFirstName } from "@/services/org-team/grants";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
 import { useDropRunLink } from "../../hooks/useDropRunLink";

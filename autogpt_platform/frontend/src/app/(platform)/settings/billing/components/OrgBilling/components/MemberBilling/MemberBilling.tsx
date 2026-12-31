@@ -21,15 +21,14 @@ interface Props {
 // spend of the teams they manage beside it. The plan shows only once it needs
 // something of them.
 export function MemberBilling({ billing }: Props) {
-  const { plan, orgName, ownerName, managedTeams, isManagingKnown, spend } =
-    billing;
+  const { plan, orgName, owner, managing, spend } = billing;
   const now = new Date(useNowMinute());
   const { status } = useOrgPlanStatus();
   const { badge, sentence } = memberNotice({
     plan,
     status,
     orgName,
-    ownerName,
+    owner,
     now,
   });
 
@@ -40,14 +39,19 @@ export function MemberBilling({ billing }: Props) {
       ) : !plan || plan.state === "not_required" ? (
         <PlanSection billing={billing} />
       ) : null}
-      {!isManagingKnown || spend.state === "loading" ? (
+      {managing.state === "loading" || spend.state === "loading" ? (
         <Skeleton className="h-72 w-full rounded-2xl" />
-      ) : managedTeams && spend.state === "shown" ? (
-        <BillingSides billing={billing} label={teamTabLabel(managedTeams)}>
-          <TeamSide billing={billing} teams={managedTeams} />
-        </BillingSides>
-      ) : (
+      ) : managing.state === "none" || spend.state !== "shown" ? (
         <OwnSide billing={billing} />
+      ) : (
+        <BillingSides
+          side={billing.side}
+          onSideChange={billing.setSide}
+          own={<OwnSide billing={billing} />}
+          label={teamTabLabel(managing)}
+        >
+          <TeamSide billing={billing} managing={managing} />
+        </BillingSides>
       )}
     </BillingPage>
   );

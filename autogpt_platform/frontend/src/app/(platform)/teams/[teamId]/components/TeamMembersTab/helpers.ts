@@ -2,6 +2,11 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 
+import {
+  formatOpenEnd,
+  openDaysLeft,
+} from "@/services/org-team/invitation-words";
+
 import { formatDay } from "../../../helpers";
 import { firstName, joinNames, personName } from "../../../people";
 
@@ -11,7 +16,8 @@ export const ROWS_SHOWN = 20;
 export const GENERAL_ROWS_SHOWN = 5;
 
 const MINUTE = 60_000;
-const DAY_MINUTES = 24 * 60;
+// The most between a team being made and its maker being in it.
+const MAKING = 1_000;
 
 /** You first, then the team admins, then by name. */
 export function sortMembers(
@@ -33,7 +39,30 @@ interface MemberLine {
   teamName: string;
   // The organization's name, on its owner's line.
   ownerOf: string | null;
+  // The team was made in the last minutes.
+  isNewTeam: boolean;
+  // They were in it first, so they made it.
+  isMaker: boolean;
   now: number;
+}
+
+/** Who made the team: the server puts them in it as it makes it. Null once
+ *  they have left. */
+export function findMaker(members: TeamMemberResponse[], createdAt: Date) {
+  const [first] = [...members].sort(
+    (a, b) => new Date(a.joined_at).getTime() - new Date(b.joined_at).getTime(),
+  );
+  if (!first) return null;
+  const wait =
+    new Date(first.joined_at).getTime() - new Date(createdAt).getTime();
+  return wait < MAKING ? first.user_id : null;
+}
+
+/** Whether a team was made just now. `now` is up to a minute behind; further
+ *  behind than that, the computer's clock is wrong and can't tell. */
+export function isJustMade(createdAt: Date, now: number) {
+  const age = now - new Date(createdAt).getTime();
+  return age > -MINUTE && age < 2 * MINUTE;
 }
 
 /** The grey line under a member's name. */
@@ -42,16 +71,27 @@ export function describeMember({
   isYou,
   teamName,
   ownerOf,
+  isNewTeam,
+  isMaker,
   now,
 }: MemberLine) {
+  const owner = ownerOf && !isYou ? `owner of ${ownerOf}` : null;
+  if (isNewTeam) {
+    const line = isMaker ? "made it just now" : "added just now";
+    return [
+      member.is_admin
+        ? `Team admin · ${line}`
+        : line[0].toUpperCase() + line.slice(1),
+      owner,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
   const day = formatDay(member.joined_at, now);
   if (isYou) {
     return `${member.is_admin ? "Team admin" : "Member"} · in ${teamName} since ${day}`;
   }
-  return [
-    member.is_admin ? `Team admin · since ${day}` : `Since ${day}`,
-    ownerOf ? `owner of ${ownerOf}` : null,
-  ]
+  return [member.is_admin ? `Team admin · since ${day}` : `Since ${day}`, owner]
     .filter(Boolean)
     .join(" · ");
 }
@@ -71,13 +111,12 @@ export function describeInvitation(
   teamName: string,
   now: number,
 ) {
-  // Whole minutes, as `now` is up to one behind: a new one has 7 days, not 8.
-  const minutes = Math.floor(
-    (new Date(invitation.expires_at).getTime() - now) / MINUTE,
-  );
-  const left = Math.max(1, Math.ceil(minutes / DAY_MINUTES));
-  const days = `${left} ${left === 1 ? "day" : "days"}`;
-  return `${invitation.email} is invited, with ${days} left. They join ${teamName} when they accept.`;
+  const days = openDaysLeft(invitation.expires_at, new Date(now));
+  const stands =
+    days === null
+      ? `is invited until ${formatOpenEnd(invitation.expires_at)}`
+      : `is invited, with ${days} ${days === 1 ? "day" : "days"} left`;
+  return `${invitation.email} ${stands}. They join ${teamName} when they accept.`;
 }
 
 export function orgRole(member: OrgMemberResponse) {

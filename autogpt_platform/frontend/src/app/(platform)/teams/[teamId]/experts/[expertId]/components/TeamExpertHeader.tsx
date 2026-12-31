@@ -11,11 +11,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Link } from "@/components/atoms/Link/Link";
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
-import {
-  getCategoryHex,
-  getExpertTopicHex,
-} from "@/components/molecules/ExpertAvatar/colors";
-import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
+import { getCategoryHex } from "@/components/molecules/ExpertAvatar/colors";
 import { ExpertIdentityDetails } from "@/components/molecules/ExpertIdentityDetails/ExpertIdentityDetails";
 import {
   nameInSentence,
@@ -23,20 +19,31 @@ import {
 } from "@/components/molecules/TeamRow/helpers";
 import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
 
+import { HeaderActions } from "./HeaderActions";
 import { TeamBudgetCard } from "./TeamBudgetCard";
+import { TeamFace } from "./TeamFace";
 
 interface Props {
   expert: TeamExpert;
   team: TeamResponse;
   permissions: TeamExpertPermissions;
+  isSoulWaiting: boolean;
+  onEditSoul: () => void;
+  onFired: () => void;
 }
 
 /** As on a person's own expert's page, with whose expert it is under the name. */
-export function TeamExpertHeader({ expert, team, permissions }: Props) {
+export function TeamExpertHeader({
+  expert,
+  team,
+  permissions,
+  isSoulWaiting,
+  onEditSoul,
+  onFired,
+}: Props) {
   const cover = getExpertCover(expert);
   const topic = expert.categories[0];
   const isInTeam = permissions.access !== "view";
-  const isChatOff = isInTeam && !permissions.can_chat;
 
   return (
     <header className="relative flex flex-col sm:grid sm:grid-cols-1">
@@ -57,17 +64,10 @@ export function TeamExpertHeader({ expert, team, permissions }: Props) {
 
       <div className="flex flex-col gap-4 sm:row-start-2 sm:flex-row sm:items-center">
         <span className="relative z-raised -mt-12 ml-4 block shrink-0">
-          <ExpertAvatar
-            name={expert.name}
-            avatarUrl={expert.avatar_url}
-            size={96}
-            // oxlint-disable-next-line design-system/no-restyle -- ExpertAvatar has no bordered variant
-            className="rounded-full border border-border-base ring-4 ring-canvas"
-            backgroundColor={getExpertTopicHex({
-              avatarUrl: expert.avatar_url,
-              categories: expert.categories,
-              role: expert.role,
-            })}
+          <TeamFace
+            expert={expert}
+            teamName={team.name}
+            canChange={permissions.can_manage}
           />
         </span>
         <div className="min-w-0 flex-1">
@@ -84,11 +84,14 @@ export function TeamExpertHeader({ expert, team, permissions }: Props) {
           </div>
           <TeamMark team={team} />
         </div>
-        {isChatOff ? (
-          <Text variant="small" tone="muted" className="shrink-0">
-            Chat with a team&apos;s expert is not ready yet.
-          </Text>
-        ) : null}
+        <HeaderActions
+          expert={expert}
+          team={team}
+          permissions={permissions}
+          isSoulWaiting={isSoulWaiting}
+          onEditSoul={onEditSoul}
+          onFired={onFired}
+        />
       </div>
       {isInTeam && expert.budgets ? (
         <TeamBudgetCard

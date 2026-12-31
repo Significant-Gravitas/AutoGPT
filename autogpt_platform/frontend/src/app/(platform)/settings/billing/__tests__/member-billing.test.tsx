@@ -1,7 +1,15 @@
 import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
@@ -11,6 +19,7 @@ import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
 import {
   closeOrgBilling,
   expectAddress,
+  findCharges,
   LAST_DAY_DEC_20,
   LAST_DAY_DEC_31,
   NADIA,
@@ -31,7 +40,10 @@ beforeEach(() => {
   vi.setSystemTime(TODAY);
 });
 
-afterEach(closeOrgBilling);
+afterEach(() => {
+  closeOrgBilling();
+  focusManager.setFocused(undefined);
+});
 
 const PAYS =
   "Acme pays for you here, so you don't need a plan of your own. Nicholas looks after the plan.";
@@ -106,14 +118,32 @@ function charge(name: string, team: string, by: OrgMemberResponse) {
   };
 }
 
-function chargesOf(transactions: unknown[], older: unknown[] = []) {
+// As the server answers them: narrowed to the team and the person asked for.
+function chargesOf(
+  transactions: ReturnType<typeof charge>[],
+  older: ReturnType<typeof charge>[] = [],
+) {
   return http.get("*/api/credits/transactions", ({ request }) => {
-    const isOlder = new URL(request.url).searchParams.has("cursor");
+    const query = new URL(request.url).searchParams;
+    const isOlder = query.has("cursor");
+    const team = query.get("team_id");
+    const person = query.get("initiated_by_user_id");
     return HttpResponse.json({
       view: "teams",
-      transactions: isOlder ? older : transactions,
+      transactions: (isOlder ? older : transactions).filter(
+        (one) =>
+          (!team || one.team_id === team) &&
+          (!person || one.initiated_by_user_id === person),
+      ),
       next_cursor: older.length > 0 && !isOlder ? "older" : null,
     });
+  });
+}
+
+function readAgain() {
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
   });
 }
 
@@ -149,7 +179,7 @@ describe("A team admin's Billing", () => {
     expect(screen.getByText(PAYS)).toBeDefined();
     const yourUse = await screen.findByRole("button", { name: /^Your use/ });
     expect(yourUse.textContent).toMatch(/This month\$210\.00$/);
-    await screen.findByRole("region", { name: "Platform's charges" });
+    await findCharges("Platform's charges");
     expect(cards()).toEqual([
       "Where Platform's credits went",
       "Platform's charges",
@@ -163,14 +193,20 @@ describe("A team admin's Billing", () => {
     await userEvent.setup().click(yourUse);
     await expectAddress("?tab=you");
     await screen.findByText("$210.00 this month. Acme pays, not you.");
-    const yours = within(
-      await screen.findByRole("region", { name: "Your charges" }),
-    );
     expect(cards()).toEqual([
       "Your allowance",
       "What your work used",
       "Your charges",
     ]);
+    expect(
+      screen.getByText("A plan of your own lives in your personal account."),
+    ).toBeDefined();
+  });
+
+  it("lists your own charges in every team, also those you don't manage", async () => {
+    await team(planForMember(), "?tab=you");
+    const yours = await findCharges("Your charges");
+
     expect(
       yours
         .getAllByTestId("charged-to")
@@ -179,14 +215,11 @@ describe("A team admin's Billing", () => {
       "Lead listGrowth · Today, 4:42 PMToday, 4:42 PM$0.71",
       "Release notesPlatform · Today, 4:42 PMToday, 4:42 PM$0.71",
     ]);
-    expect(
-      screen.getByText("A plan of your own lives in your personal account."),
-    ).toBeDefined();
   });
 
   it("lists the team's charges by person, without your work elsewhere", async () => {
     await team();
-    await screen.findByRole("region", { name: "Platform's charges" });
+    await findCharges("Platform's charges");
 
     expect(
       screen
@@ -202,19 +235,17 @@ describe("A team admin's Billing", () => {
     openOrgBilling({
       viewer: SAM,
       plan: planForMember(),
-      spend: spendOf(PLATFORM, ELSEWHERE),
-      teams: administers("Platform"),
+      spend: spendOf(PLATFORM, GROWTH),
+      teams: administers("Platform", "Growth"),
       handlers: [
         chargesOf(
-          [charge("Lead list", "Growth", SAM)],
+          [charge("Lead list", "Sales", SAM)],
           [charge("Nightly check", "Platform", NADIA)],
         ),
       ],
     });
 
-    const card = within(
-      await screen.findByRole("region", { name: "Platform's charges" }),
-    );
+    const card = await findCharges("Charges in your teams");
     expect(
       card.getByText("None of the newest charges were in your teams."),
     ).toBeDefined();
@@ -224,31 +255,35 @@ describe("A team admin's Billing", () => {
     expect(await card.findByText("Nightly check")).toBeDefined();
   });
 
-  it("doesn't call it no charges of yours when only the newest are others'", async () => {
-    openOrgBilling({
-      viewer: SAM,
-      plan: planForMember(),
-      search: "?tab=you",
-      spend: spendOf(PLATFORM, ELSEWHERE),
-      teams: administers("Platform"),
-      handlers: [
-        chargesOf(
-          [charge("Nightly check", "Platform", NADIA)],
-          [charge("Lead list", "Growth", SAM)],
-        ),
-      ],
-    });
+  it("opens a person to what they did in the team, and to their charges", async () => {
+    await team();
+    const user = userEvent.setup();
+    const spend = within(
+      await screen.findByRole("region", {
+        name: "Where Platform's credits went",
+      }),
+    );
+    await user.click(await spend.findByRole("button", { name: /^Nadia/ }));
 
-    const card = within(
-      await screen.findByRole("region", { name: "Your charges" }),
+    const panel = within(await screen.findByRole("dialog"));
+    expect(panel.getByText("$40.00 this month in Platform")).toBeDefined();
+    const latest = within(
+      await panel.findByRole("region", { name: "Latest charges" }),
     );
     expect(
-      card.getByText("None of the newest charges were yours."),
-    ).toBeDefined();
-    await userEvent
-      .setup()
-      .click(card.getByRole("button", { name: "Show more" }));
-    expect(await card.findByText("Lead list")).toBeDefined();
+      (await latest.findAllByRole("listitem")).map((row) => row.textContent),
+    ).toEqual(["Nightly checkPlatform · Today, 4:42 PM$0.71"]);
+
+    await user.click(
+      panel.getByRole("button", { name: "Every charge by Nadia" }),
+    );
+    const theirs = await findCharges("Nadia's charges");
+    expect(theirs.getByText("Nightly check")).toBeDefined();
+    expect(theirs.queryByText("Release notes")).toBeNull();
+
+    await user.click(theirs.getByRole("button", { name: "Show all charges" }));
+    const all = await findCharges("Platform's charges");
+    expect(all.getByText("Release notes")).toBeDefined();
   });
 
   it("speaks of both teams of someone who manages two", async () => {
@@ -263,9 +298,7 @@ describe("A team admin's Billing", () => {
     expect(
       await screen.findByRole("tab", { name: "Your teams" }),
     ).toBeDefined();
-    expect(
-      await screen.findByRole("region", { name: "Charges in your teams" }),
-    ).toBeDefined();
+    await findCharges("Charges in your teams");
     expect(screen.getByTestId("charged-to").textContent).toBe(
       "Nadia Rahman · Platform",
     );
@@ -315,20 +348,151 @@ describe("A team admin's Billing", () => {
     ).toBeDefined();
   });
 
-  it("has no side without a team to name, and still every charge sent", async () => {
+  it("has no side where no team of theirs ever used anything", async () => {
     openOrgBilling({
       viewer: SAM,
       plan: planForMember(),
       spend: spendOf(),
       teams: administers(),
-      handlers: [chargesOf([charge("Nightly check", "Platform", NADIA)])],
+      handlers: [chargesOf([])],
     });
 
-    const charges = await screen.findByRole("region", {
-      name: "Charges in your teams",
-    });
-    expect(within(charges).getByText("Nightly check")).toBeDefined();
+    expect(
+      await screen.findByRole("region", { name: "Your charges" }),
+    ).toBeDefined();
     expect(screen.queryByRole("tablist")).toBeNull();
+  });
+
+  it("names no team and leaves no charge out when it can't be told which they are", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      teams: administers("Platform"),
+      handlers: [
+        http.get("*/api/orgs/:orgId/spend", ({ request }) =>
+          new URL(request.url).searchParams.has("from")
+            ? HttpResponse.json(spendOf(PLATFORM))
+            : HttpResponse.json({ detail: "down" }, { status: 503 }),
+        ),
+        chargesOf([
+          charge("Nightly check", "Platform", NADIA),
+          charge("Lead list", "Growth", SAM),
+          charge("Ad report", "Growth", NADIA),
+        ]),
+      ],
+    });
+
+    expect(
+      await screen.findByRole("tab", { name: "Your teams" }),
+    ).toBeDefined();
+    const charges = await findCharges("Charges in your teams");
+    expect(
+      charges.getAllByTestId("charged-to").map((line) => line.textContent),
+    ).toEqual([
+      "Nadia Rahman · Platform",
+      "Sam Okafor (you) · Growth",
+      "Nadia Rahman · Growth",
+    ]);
+    expect(
+      screen.getByText(/^You manage billing for your teams, so/),
+    ).toBeDefined();
+  });
+
+  it("knows a team by its first use this month, before the spend of all days does", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      teams: administers(),
+      handlers: [
+        http.get("*/api/orgs/:orgId/spend", ({ request }) =>
+          HttpResponse.json(
+            new URL(request.url).searchParams.has("from")
+              ? spendOf(PLATFORM)
+              : spendOf(),
+          ),
+        ),
+      ],
+    });
+    expect(await screen.findByRole("tab", { name: "Platform" })).toBeDefined();
+  });
+
+  it("opens the manager of two teams to what they did there, not elsewhere", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      spend: spendOf(PLATFORM, GROWTH),
+      teams: administers("Platform", "Growth"),
+      handlers: [
+        chargesOf([
+          charge("Lead list", "Sales", SAM),
+          charge("Weekly post", "Growth", SAM),
+          charge("Release notes", "Platform", SAM),
+        ]),
+      ],
+    });
+    const user = userEvent.setup();
+    const spend = within(
+      await screen.findByRole("region", {
+        name: "Where your teams' credits went",
+      }),
+    );
+    await user.click(await spend.findByRole("button", { name: /^P?Platform/ }));
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: /^Sam Okafor/,
+      }),
+    );
+
+    const latest = within(
+      within(
+        await screen.findByRole("dialog", { name: /^Sam Okafor/ }),
+      ).getByRole("region", { name: "Latest charges in Platform" }),
+    );
+    expect(await latest.findByText("Release notes")).toBeDefined();
+    expect(latest.queryByText("Lead list")).toBeNull();
+    expect(latest.queryByText("Weekly post")).toBeNull();
+  });
+
+  it("doesn't go back to waiting when a month that failed answers after all", async () => {
+    let isDown = true;
+    const arrival = Promise.withResolvers<void>();
+    onTestFinished(() => arrival.resolve());
+    const askedForAll = vi.fn();
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      teams: administers("Platform"),
+      handlers: [
+        http.get("*/api/orgs/:orgId/spend", async ({ request }) => {
+          if (isDown)
+            return HttpResponse.json({ detail: "down" }, { status: 503 });
+          if (!new URL(request.url).searchParams.has("from")) {
+            askedForAll();
+            await arrival.promise;
+          }
+          return HttpResponse.json(spendOf(PLATFORM));
+        }),
+        // Not in yet either.
+        http.get("*/api/orgs/:orgId/workspaces", async () => {
+          await arrival.promise;
+          return HttpResponse.json(administers("Platform"));
+        }),
+      ],
+    });
+    const failed = within(
+      await screen.findByRole("region", { name: "What your work used" }),
+    );
+    const retry = await failed.findByRole("button", { name: "Try Again" });
+
+    isDown = false;
+    await userEvent.setup().click(retry);
+    await waitFor(() => expect(askedForAll).toHaveBeenCalled());
+    expect(
+      await screen.findByRole("tab", { name: "Your teams" }),
+    ).toBeDefined();
+
+    arrival.resolve();
+    expect(await screen.findByRole("tab", { name: "Platform" })).toBeDefined();
   });
 
   it("waits for the teams before it names them", async () => {
@@ -359,7 +523,7 @@ describe("A team admin's Billing", () => {
   });
 
   it("keeps its tabs while the month is read again, and when that fails", async () => {
-    let isDown = false;
+    let answer: OrgSpend | null = spendOf(PLATFORM, ELSEWHERE);
     const refused = vi.fn();
     openOrgBilling({
       viewer: SAM,
@@ -367,24 +531,28 @@ describe("A team admin's Billing", () => {
       teams: administers("Platform"),
       handlers: [
         http.get("*/api/orgs/:orgId/spend", () => {
-          if (!isDown) return HttpResponse.json(spendOf(PLATFORM, ELSEWHERE));
+          if (answer) return HttpResponse.json(answer);
           refused();
           return HttpResponse.json({ detail: "down" }, { status: 503 });
         }),
       ],
     });
     const tab = await screen.findByRole("tab", { name: "Platform" });
+    await screen.findByText(/^\$200\.00 this month/);
 
-    isDown = true;
-    act(() => {
-      focusManager.setFocused(false);
-      focusManager.setFocused(true);
-    });
+    answer = null;
+    readAgain();
     await waitFor(() => expect(refused).toHaveBeenCalled());
-    // Time for the refusal to reach the page.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
-    expect(tab.isConnected).toBe(true);
-    focusManager.setFocused(undefined);
+    // A later amount on the page is past the refusal and the read after it. The
+    // same tab, not one like it: it never left.
+    answer = spendOf(
+      inTeam("Platform", [used(SAM, 16_000), used(NADIA, 9_000)]),
+    );
+    await waitFor(() => {
+      readAgain();
+      expect(screen.getByText(/^\$250\.00 this month/)).toBeDefined();
+    });
+    expect(screen.getByRole("tab", { name: "Platform" })).toBe(tab);
   });
 
   it("puts a plan that has ended above both sides", async () => {
@@ -452,7 +620,7 @@ describe("The end of the plan, to those who can't renew it", () => {
     [
       "some days after its last day",
       new Date("2027-01-04T00:00:00Z"),
-      "Acme's plan ends on Thu, Dec 31. Everything works until Sun, Jan 3, 2027. After that it's read-only until renewed. Nothing you make will be deleted. Nicholas, its owner, looks after the plan.",
+      "Acme's plan ends on Thu, Dec 31. Everything works until Sun, Jan 3. After that it's read-only until renewed. Nothing you make will be deleted. Nicholas, its owner, looks after the plan.",
     ],
   ])(
     "is told two weeks ahead, when all stops %s",
@@ -476,6 +644,42 @@ describe("The end of the plan, to those who can't renew it", () => {
       expect(
         await screen.findByRole("region", { name: "Your allowance" }),
       ).toBeDefined();
+    },
+  );
+
+  it("speaks of an owner without a name by their role two weeks ahead", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember({ owner_name: "nicholas@acme.com" }),
+      status: {
+        state: "ending",
+        ends_at: LAST_DAY_DEC_31,
+        full_access_until: LAST_DAY_DEC_31,
+      },
+    });
+
+    expect(
+      await screen.findByText(
+        "Acme's plan ends on Thu, Dec 31. After that it's read-only until renewed. Nothing you make will be deleted. Its owner looks after the plan.",
+      ),
+    ).toBeDefined();
+  });
+
+  it.each([
+    [
+      planForMember({ owner_name: "nicholas@acme.com" }),
+      "Acme pays for you here, so you don't need a plan of your own. Its owner looks after the plan.",
+    ],
+    [
+      planForMember({ state: "none", owner_name: "nicholas@acme.com" }),
+      "Its owner can ask AutoGPT for one.",
+    ],
+  ])(
+    "speaks of an owner without a name by their role",
+    async (plan, sentence) => {
+      openOrgBilling({ viewer: SAM, plan });
+      expect(await screen.findByText(sentence)).toBeDefined();
+      expect(screen.queryByText(/nicholas@acme\.com/)).toBeNull();
     },
   );
 

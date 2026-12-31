@@ -17,11 +17,12 @@ interface Props {
   email: string;
   name?: string;
   image?: string | null;
-  isBanned?: boolean;
+  /** Why nothing is given to it. */
+  blocked?: string | null;
   facts: Fact[];
 }
 
-export function AccountCard({ email, name, image, isBanned, facts }: Props) {
+export function AccountCard({ email, name, image, blocked, facts }: Props) {
   return (
     <div className="rounded-xl border border-border-base">
       <div className="flex items-center gap-3 px-4 py-3">
@@ -57,10 +58,10 @@ export function AccountCard({ email, name, image, isBanned, facts }: Props) {
           </div>
         ))}
       </dl>
-      {isBanned ? (
+      {blocked ? (
         <div className="border-t border-separator px-4 py-3">
           <Text variant="body" tone="secondary">
-            This account is banned, so nothing is given while it is.
+            {blocked}
           </Text>
         </div>
       ) : null}

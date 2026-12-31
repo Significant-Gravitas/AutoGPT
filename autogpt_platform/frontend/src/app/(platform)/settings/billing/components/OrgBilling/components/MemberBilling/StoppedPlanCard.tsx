@@ -4,8 +4,8 @@ import { Text } from "@/components/atoms/Text/Text";
 import { useNowMinute } from "@/hooks/useNowMinute";
 import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 
-import { AskOwner } from "../../../PlanContact/AskOwner";
-import { firstName } from "../../../PlanContact/message";
+import { AskOwner } from "@/components/contextual/PlanContact/AskOwner";
+import { nameOnRecord } from "@/components/contextual/PlanContact/message";
 import { describeStoppedPlan } from "../../member-words";
 import { StoppedAndKept } from "../PlanCard/StoppedAndKept";
 import { WhoCanRenew } from "./WhoCanRenew";
@@ -25,7 +25,8 @@ export function StoppedPlanCard({ plan, orgName }: Props) {
     new Date(useNowMinute()),
   );
   const isEnded = plan.state === "ended";
-  const owner = firstName(plan.owner_name);
+  const ownerName = nameOnRecord(plan.owner_name);
+  const owner = ownerName ? `${ownerName}, ${orgName}'s owner,` : "Its owner";
 
   return (
     <section
@@ -54,9 +55,9 @@ export function StoppedPlanCard({ plan, orgName }: Props) {
       {isEnded ? <WhoCanRenew people={people} /> : null}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <AskOwner look="prominent" />
-        {plan.state === "none" && owner ? (
+        {plan.state === "none" && plan.owner_name ? (
           <Text variant="small" tone="secondary">
-            {`${owner}, ${orgName}'s owner, can ask AutoGPT for one.`}
+            {`${owner} can ask AutoGPT for one.`}
           </Text>
         ) : null}
       </div>

@@ -1,15 +1,15 @@
-// Spend keeps the internal `billing` id, so that ?tab=billing links stay valid.
-const TABS = ["members", "teams", "billing"] as const;
+export const TEAMS_TAB = "teams";
+const TABS = ["members", TEAMS_TAB] as const;
+
+export const TEAMS_TAB_URL = `/settings/organization?tab=${TEAMS_TAB}`;
+
+// Spend was a tab here, and old links to it still name it so.
+export const SPEND_TAB = "billing";
 
 type OrgSettingsTab = (typeof TABS)[number];
 
 // Old links to General and Invitations open Members, where both are now, and
-// so does one to a tab that isn't there: an installation with Billing has no
-// Spend here.
-export function resolveTab(
-  requested: string | null,
-  hasSpendTab: boolean,
-): OrgSettingsTab {
-  if (requested === "billing" && !hasSpendTab) return "members";
+// so does one to a tab that isn't there.
+export function resolveTab(requested: string | null): OrgSettingsTab {
   return TABS.find((tab) => tab === requested) ?? "members";
 }

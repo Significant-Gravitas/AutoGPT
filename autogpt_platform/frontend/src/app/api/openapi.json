@@ -13021,9 +13021,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -13134,9 +13132,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -15224,9 +15220,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -15304,9 +15298,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -17633,6 +17625,14 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": {
+            "description": "Nothing was created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamPlanRefusal" }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -18717,6 +18717,14 @@
               }
             }
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamRefusal" }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
@@ -18842,6 +18850,14 @@
                 "schema": { "$ref": "#/components/schemas/TeamResponse" }
               }
             }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamRefusal" }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
@@ -26299,7 +26315,7 @@
           "offer_id": { "type": "string", "title": "Offer Id" },
           "auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Auth Provider"
           },
           "provider_family": { "type": "string", "title": "Provider Family" },
@@ -28635,6 +28651,13 @@
             },
             "type": "object",
             "title": "Credential Inputs"
+          },
+          "step_credential_fields": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Step Credential Fields"
           }
         },
         "type": "object",
@@ -29220,7 +29243,7 @@
         "properties": {
           "llm_auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Llm Auth Provider"
           },
           "llm_credential_id": {
@@ -29577,7 +29600,7 @@
         "properties": {
           "auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Auth Provider"
           },
           "credential_id": {
@@ -30353,6 +30376,97 @@
         "type": "object",
         "title": "ConfirmedProfile",
         "description": "The profile's five rows as the person confirmed them on the ending\nscreen, each cut to :data:`MAX_PROFILE_ROW_CHARS`: shown back to them,\nand read by the plan's jobs as the person's checked word\n(``plan_context.confirmed_rows``). A row not sent is left out, and a\nkey that names no row is dropped."
+      },
+      "ConnectedResponse": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "provider": { "type": "string", "title": "Provider" },
+          "type": {
+            "type": "string",
+            "enum": [
+              "api_key",
+              "oauth2",
+              "user_password",
+              "host_scoped",
+              "device_code"
+            ],
+            "title": "Type"
+          },
+          "title": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Title"
+          },
+          "scopes": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Scopes"
+          },
+          "username": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Username"
+          },
+          "host": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Host",
+            "description": "Host pattern for host-scoped or MCP server URL for MCP credentials"
+          },
+          "scope": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Scope",
+            "description": "What a user/password login may be used for, e.g. smtp://host[:port]; null for a login saved before scopes existed"
+          },
+          "mcp_auth_scheme": {
+            "anyOf": [
+              { "type": "string", "enum": ["basic", "bearer"] },
+              { "type": "null" }
+            ],
+            "title": "Mcp Auth Scheme",
+            "description": "Manual authorization scheme for MCP credentials"
+          },
+          "is_managed": {
+            "type": "boolean",
+            "title": "Is Managed",
+            "default": false
+          },
+          "is_system": {
+            "type": "boolean",
+            "title": "Is System",
+            "description": "One of the platform's own keys, billed in credits, rather than a credential the user connected",
+            "default": false
+          },
+          "service": { "type": "string", "title": "Service", "default": "" },
+          "service_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Name"
+          },
+          "service_icon": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Icon"
+          },
+          "mcp_catalog_entry": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Mcp Catalog Entry",
+            "description": "The MCP catalog entry (e.g. mcp_linear) whose server this sign-in connects; null for other credentials and uncatalogued servers"
+          },
+          "microsoft_identity": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/MicrosoftIdentity" },
+              { "type": "null" }
+            ]
+          },
+          "made_new": {
+            "type": "boolean",
+            "title": "Made New",
+            "description": "True only when this created a new connection, rather than renewing or replacing one the person had. False when that isn't known; left out, it means false.",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": ["id", "provider", "type", "title", "scopes", "username"],
+        "title": "ConnectedResponse",
+        "description": "Returned when connecting an account is done."
       },
       "ConnectionTier": {
         "properties": {
@@ -31198,6 +31312,14 @@
             "title": "For Team Plan",
             "description": "Create it only together with the team plan AutoGPT set up for the caller (`team_plan_waiting`); refused (409) when that can't start.",
             "default": false
+          },
+          "team_plan_version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Team Plan Version",
+            "description": "The `version` of the `team_plan_terms` the caller was shown. When the plan that would start has other terms by now, nothing is created (409)."
           }
         },
         "type": "object",
@@ -31322,7 +31444,7 @@
           },
           "llm_auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Llm Auth Provider",
             "default": "platform"
           },
@@ -32451,7 +32573,7 @@
           },
           "credentials": {
             "anyOf": [
-              { "$ref": "#/components/schemas/CredentialsMetaResponse" },
+              { "$ref": "#/components/schemas/ConnectedResponse" },
               { "type": "null" }
             ]
           }
@@ -42134,6 +42256,11 @@
             "type": "boolean",
             "title": "Is Billing Manager"
           },
+          "is_you": {
+            "type": "boolean",
+            "title": "Is You",
+            "description": "Whether this is the person asking, or the one staff act as."
+          },
           "joined_at": {
             "type": "string",
             "format": "date-time",
@@ -42149,6 +42276,7 @@
           "is_owner",
           "is_admin",
           "is_billing_manager",
+          "is_you",
           "joined_at"
         ],
         "title": "OrgMemberResponse"
@@ -44258,7 +44386,7 @@
           },
           "llm_auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Llm Auth Provider",
             "default": "platform"
           },
@@ -46710,7 +46838,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": ["platform", "codex", "microsoft_365_copilot"]
+                "enum": ["platform", "codex", "microsoft_365_copilot", "xai"]
               },
               { "type": "null" }
             ],
@@ -49714,6 +49842,14 @@
             "title": "Run At",
             "description": "When it runs, if only once."
           },
+          "ran_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ran At",
+            "description": "When the run for `run_at` started. Null while it hasn't, also when that time has passed without one, and for a routine that repeats."
+          },
           "asks": {
             "items": { "type": "string" },
             "type": "array",
@@ -49959,15 +50095,55 @@
         "properties": {
           "detail": { "type": "string", "title": "Detail" },
           "code": {
-            "type": "string",
-            "const": "only_one_in_team",
-            "title": "Code"
+            "anyOf": [
+              { "type": "string", "const": "only_one_in_team" },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Absent when something changed meanwhile, and trying again may work."
           }
         },
         "type": "object",
-        "required": ["detail", "code"],
+        "required": ["detail"],
         "title": "TeamNotLeft",
         "description": "The body when somebody can't leave a team, or be removed from it, as nobody could\ntake over what others use of theirs there."
+      },
+      "TeamPlanRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["team_plan_changed", "team_plan_not_ready"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Absent or null when it isn't about the team plan."
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamPlanRefusal",
+        "description": "Why no organization was created."
+      },
+      "TeamRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              { "type": "string", "const": "team_name_taken" },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Set when another team has the name; absent for any other reason."
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamRefusal",
+        "description": "Why a team can't be made or changed as asked."
       },
       "TeamResponse": {
         "properties": {
@@ -53347,10 +53523,16 @@
             "type": "integer",
             "title": "Credits",
             "description": "Credits the organization starts with, 100 to a dollar."
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Changes with any of these terms, and only with them. Sent back as `team_plan_version` to start the plan as it was shown.",
+            "readOnly": true
           }
         },
         "type": "object",
-        "required": ["tier", "seats", "ends_at", "credits"],
+        "required": ["tier", "seats", "ends_at", "credits", "version"],
         "title": "WaitingPlanTerms",
         "description": "What the team plan set up for someone gives, as they may read it: not\nAutoGPT's own note, nor its payment reference."
       },

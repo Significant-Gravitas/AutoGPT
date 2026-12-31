@@ -35,6 +35,7 @@ import {
   PLAIN_MEMBER,
   TEAM_ORG,
   TEAM_PLAN,
+  invitedTo,
   membersViewedAs,
   mockOrg,
   seedActiveOrg,
@@ -76,9 +77,11 @@ function invitation(
   };
 }
 
-const LEO = invitation("leo@acme.test", "2026-12-24T16:00:00Z", {
-  team_ids: [MARKETING_TEAM.id, ENGINEERING_TEAM.id],
-});
+const LEO = invitation(
+  "leo@acme.test",
+  "2026-12-24T16:00:00Z",
+  invitedTo(MARKETING_TEAM, ENGINEERING_TEAM),
+);
 const MEI = invitation("mei@acme.test", "2026-12-28T16:00:00Z", {
   created_at: new Date("2026-12-23T09:00:00Z"),
 });
@@ -176,7 +179,7 @@ describe("The members list", () => {
     ).toBeDefined();
     expect(rowsOf(section, "Invited")).toEqual([
       "leo@acme.testInvited Thu, Dec 17, to join General, Marketing and EngineeringMemberEnds today",
-      "mei@acme.testInvited today, to join GeneralMember4 days left",
+      "mei@acme.testInvited today, to join GeneralMember5 days left",
     ]);
     expect(rowsOf(section, "Expired")).toEqual([
       "books@acme.testInvited Thu, Dec 17, to join GeneralBilling managerExpired Mon, Dec 21",
@@ -503,6 +506,47 @@ describe("A plan that stopped", () => {
     );
   });
 
+  it.each([
+    ["ended", "Ask the owner to renew"],
+    ["canceled", "Ask the owner"],
+  ] as const)(
+    "that %s: an owner without a name is asked for by role",
+    async (state, button) => {
+      const [owner, ...others] = membersViewedAs(PLAIN_MEMBER);
+      mockOrg({
+        members: [{ ...owner, name: null }, ...others],
+        plan: { ...ENDED, state, can_renew: false },
+      });
+      const section = await openMembers();
+
+      const ask = await section.findByRole("link", { name: button });
+      const mail = new URL(ask.getAttribute("href") ?? "");
+      expect(mail.pathname).toBe("jane@acme.test");
+      expect(mail.searchParams.get("body")).toMatch(/^Hi,\r\n/);
+      expect(
+        section.getByText(/To leave Acme Inc, ask the owner\.$/),
+      ).toBeDefined();
+    },
+  );
+
+  it.each([
+    [[], "To invite someone or to leave Acme Inc, ask the owner."],
+    [
+      [ADMIN_MEMBER],
+      "To invite someone or to leave Acme Inc, ask the owner or an admin.",
+    ],
+  ])(
+    "names an owner without a name by role, whose row has the address",
+    async (admins, sentence) => {
+      const [owner, ...others] = membersViewedAs(PLAIN_MEMBER, admins);
+      mockOrg({ members: [{ ...owner, name: null }, ...others] });
+      const section = await openMembers();
+
+      expect(await section.findByText(sentence)).toBeDefined();
+      expect(section.getAllByText("jane@acme.test").length).toBeGreaterThan(0);
+    },
+  );
+
   it("that ended: an odd address adds nothing to the email", async () => {
     const address = "o@x?cc=eve@evil.test&body=hi@acme.test";
     mockOrg({
@@ -582,7 +626,7 @@ describe("Who sees what", () => {
     expect(asked).not.toHaveBeenCalled();
   });
 
-  it("a billing manager reads who is invited, and which teams they may know of", async () => {
+  it("a billing manager reads who is invited, and to which teams", async () => {
     mockOrg({
       members: membersViewedAs(BILLING_MEMBER),
       plan: { ...TEAM_PLAN, seats: 4, seats_in_use: 4 },
@@ -591,8 +635,11 @@ describe("Who sees what", () => {
       // The server leaves out private teams they aren't in.
       getGetV2ListWorkspacesMockHandler([DEFAULT_TEAM, MARKETING_TEAM]),
       getGetV2ListPendingInvitationsMockHandler([
-        { ...MEI, team_ids: [MARKETING_TEAM.id] },
-        { ...LEO, team_ids: [MARKETING_TEAM.id, "team-private"] },
+        { ...MEI, ...invitedTo(MARKETING_TEAM) },
+        {
+          ...LEO,
+          ...invitedTo(MARKETING_TEAM, { id: "team-private", name: "Board" }),
+        },
         LAPSED,
       ]),
     );
@@ -603,8 +650,8 @@ describe("Who sees what", () => {
     ).toBeDefined();
     await section.findByText("Invited today, to join General and Marketing");
     expect(rowsOf(section, "Invited")).toEqual([
-      "leo@acme.testInvited Thu, Dec 17MemberEnds today",
-      "mei@acme.testInvited today, to join General and MarketingMember4 days left",
+      "leo@acme.testInvited Thu, Dec 17, to join General, Marketing and BoardMemberEnds today",
+      "mei@acme.testInvited today, to join General and MarketingMember5 days left",
     ]);
     expect(rowsOf(section, "Expired")).toHaveLength(1);
     const more = section.getByRole("link", { name: "Ask for more seats" });
@@ -612,6 +659,51 @@ describe("Who sees what", () => {
       "That takes all 4 of your seats. One comes back tomorrow if an invitation isn't accepted. Ask for more seats",
     );
     expect(section.queryByRole("button", { name: "Invite" })).toBeNull();
+  });
+
+  it.each([
+    ["an admin", ADMIN_MEMBER],
+    ["a billing manager", BILLING_MEMBER],
+  ])(
+    "%s reads the other teams when one was deleted since",
+    async (_, viewer) => {
+      mockOrg({ members: membersViewedAs(viewer) });
+      const { team_ids, teams } = invitedTo(MARKETING_TEAM);
+      server.use(
+        getGetV2ListWorkspacesMockHandler([DEFAULT_TEAM, MARKETING_TEAM]),
+        getGetV2ListPendingInvitationsMockHandler([
+          { ...MEI, team_ids: [...team_ids, "team-deleted"], teams },
+        ]),
+      );
+      const section = await openMembers();
+      expect(
+        await section.findByText(
+          "Invited today, to join General and Marketing",
+        ),
+      ).toBeDefined();
+    },
+  );
+
+  it.each([
+    ["the moment it is sent", "2026-12-23T15:00:00Z", "7 days left"],
+    ["a minute before midnight", "2026-12-23T23:59:00Z", "7 days left"],
+    ["a minute after midnight", "2026-12-24T00:01:00Z", "6 days left"],
+    ["the day before the last", "2026-12-28T12:00:00Z", "Ends tomorrow"],
+    ["on its last day", "2026-12-29T23:59:00Z", "Ends today"],
+    ["after its last day", "2026-12-30T00:01:00Z", "Ends Wed, 3:00 PM"],
+  ])("counts today in the days that are left: %s", async (_, now, left) => {
+    vi.setSystemTime(new Date(now));
+    mockOrg({
+      orgInvitations: [
+        invitation("hana@acme.test", "2026-12-30T15:00:00Z", {
+          created_at: new Date("2026-12-23T15:00:00Z"),
+        }),
+      ],
+    });
+    const section = await openMembers();
+    expect(rowsOf(section, "Invited")[0]?.replaceAll("\u00a0", " ")).toMatch(
+      new RegExp(`${left}$`),
+    );
   });
 
   it("an admin sees the invitations and may invite", async () => {

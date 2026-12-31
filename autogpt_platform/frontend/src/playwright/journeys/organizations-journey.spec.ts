@@ -56,9 +56,13 @@ import {
 import {
   closeMenus,
   expectMarkedActive,
+  HOME_WITHIN_MS,
   openAccountMenu,
   openOrgMenu,
+  openPlaceSheet,
   orgRow,
+  placeChip,
+  switchFromPlaceSheet,
   switchOrganization,
 } from "./organization-menu";
 import {
@@ -85,6 +89,7 @@ import {
   type Org,
   type OrgAPI,
 } from "./organizations";
+import { PHONE_VIEWPORT } from "./phone-layout";
 import { proveAddress } from "./verified-address";
 
 // A person in two organizations: the personal one every user has, and a team
@@ -344,7 +349,7 @@ test.describe("organizations journey: switching", () => {
     });
     releaseHome();
 
-    await expect(page).toHaveURL(/\/home(\?|$)/);
+    await expect(page).toHaveURL(/\/home(\?|$)/, { timeout: HOME_WITHIN_MS });
     await expectMarkedActive(await openOrgMenu(page), [team], team);
   });
 
@@ -667,7 +672,7 @@ test.describe("organizations journey: a plan that ends", () => {
       "a card on Home should say why",
     ).toBeVisible();
     await expect(
-      card.getByRole("link", { name: /^Ask .+ to renew$/ }),
+      card.getByRole("button", { name: /^Ask .+ to renew$/ }),
       "a member can ask the owner to renew",
     ).toBeVisible();
 
@@ -718,6 +723,58 @@ test.describe("organizations journey: a plan that ends", () => {
       (await started).status(),
       "the member's run should start once the plan is renewed",
     ).toBe(200);
+  });
+});
+
+test.describe("organizations journey: switching on a phone", () => {
+  test.skip(Boolean(noAdmin), noAdmin);
+  test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
+  test.use({ flagOverrides: ORGANIZATIONS_ON, viewport: PHONE_VIEWPORT });
+
+  test("the chip on the page says where the person is, and its sheet switches to an organization and back to their own place", async ({
+    page,
+    journeyUser: _user,
+    teamOrgs,
+  }) => {
+    const { personal, team, mine, teams } = await twoOrganizations(
+      page,
+      teamOrgs,
+    );
+    const both = [mine, teams];
+    await openLibraryOnAPhone(page, "Personal");
+    await expectListed(
+      page,
+      both,
+      [mine],
+      "the person's own Library should list only their own workflow",
+    );
+
+    const own = await openPlaceSheet(page, "Personal");
+    await expect(orgRow(own, team)).toBeVisible();
+    await expect(
+      orgRow(own, personal),
+      "the sheet should list the other places, not the open one",
+    ).toHaveCount(0);
+    await switchFromPlaceSheet(page, own, team, team.name);
+    await openLibraryOnAPhone(page, team.name);
+    await expectListed(
+      page,
+      both,
+      [teams],
+      "the organization's Library should list only its own workflow",
+    );
+
+    const theirs = await openPlaceSheet(page, team.name);
+    await expect(orgRow(theirs, personal)).toBeVisible();
+    await expect(orgRow(theirs, team)).toHaveCount(0);
+    await switchFromPlaceSheet(page, theirs, personal, "Personal");
+    await openLibraryOnAPhone(page, "Personal");
+    await expectListed(
+      page,
+      both,
+      [mine],
+      "switching back should bring back the person's own workflow, and only it",
+    );
   });
 });
 
@@ -1194,6 +1251,14 @@ async function holdHome(page: Page) {
     await route.continue().catch(() => {});
   });
   return release;
+}
+
+/** The Library at a phone's width, where the sidebar and its profile button
+ * are closed away: the page is ready once the chip says where the person is. */
+async function openLibraryOnAPhone(page: Page, place: string) {
+  await page.goto("/library");
+  await expect(placeChip(page)).toContainText(place);
+  await expect(page.getByText("Workflows in", { exact: true })).toBeVisible();
 }
 
 async function twoOrganizations(page: Page, teamOrgs: TeamOrgs) {

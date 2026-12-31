@@ -48,10 +48,11 @@ export function AddPeopleDialog({ orgID, orgName, team, onClose }: Props) {
       title={isLong ? "Add people" : `Add people to ${team.name}`}
       variant="compact"
       styling={{ maxWidth: "28rem" }}
+      forceOpen={isAdding}
       controlled={{
         isOpen: true,
         set: (open) => {
-          if (!open && !isAdding) onClose();
+          if (!open) onClose();
         },
       }}
     >

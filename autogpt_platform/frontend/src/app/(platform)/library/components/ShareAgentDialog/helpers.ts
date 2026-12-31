@@ -3,9 +3,11 @@ import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { CannotShareReason } from "@/app/api/__generated__/models/cannotShareReason";
 import type { GrantListResponse } from "@/app/api/__generated__/models/grantListResponse";
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { TeamToJoin } from "@/app/api/__generated__/models/teamToJoin";
 import { OwnerType } from "@/app/api/__generated__/models/ownerType";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { GrantCapability } from "@/services/org-team/grants";
 import type { Team } from "@/services/org-team/store";
 
 import { currentVersion } from "./keptVersion";
@@ -13,13 +15,6 @@ import { currentVersion } from "./keptVersion";
 // The grant's principal is always a team in this UI (org-home / user grants
 // aren't offered here).
 export const PRINCIPAL_TYPE_TEAM = "TEAM";
-
-// What a shared team can do with the agent. EXECUTE implies VIEW on the
-// backend, so the two are offered as a single either/or choice.
-export const GrantCapability = {
-  View: "VIEW",
-  Execute: "EXECUTE",
-} as const;
 
 export function capabilityLabel(capability: string): string {
   return capability === GrantCapability.Execute ? "Can run" : "Can view";
@@ -74,18 +69,22 @@ export function canShareWithATeam(state: OrgTeamScope): boolean {
 
 // A team's admins can share the team's workflows, and a person their own. An
 // organization owner or admin can share any workflow, once they're in the
-// team it lives in. The team's wording matches the server's refusal.
+// team it lives in. The team's wording matches the server's refusal. One that
+// belongs to the whole organization says that everyone has it instead.
 export function whoMayShare(ownerType: string | null | undefined): string {
   if (ownerType === OwnerType.TEAM)
     return "Only an admin of the team this workflow belongs to, or an organization owner or admin in that team, can share it.";
-  if (ownerType === OwnerType.ORG)
-    return "Only an organization owner or admin can share a workflow that belongs to the organization.";
   return "Only this workflow's owner, or an organization owner or admin, can share it.";
 }
 
 // What the dialog shows beside the list of shares, from the server's answer:
 // the form only once the server says they may share.
 export type ShareView =
+  /** Whether the server let them read which teams it was shared with before. */
+  | { kind: "everyones"; canSeeShares: boolean }
+  | { kind: "marketplace" }
+  /** The organization has no such workflow, or none any more. */
+  | { kind: "gone" }
   | { kind: "not-allowed" }
   | { kind: "loading" }
   | { kind: "error" }
@@ -94,14 +93,25 @@ export type ShareView =
   | { kind: "cannot"; reason: CannotShareReason | null; hasShares: boolean };
 
 export function shareView(args: {
+  isEveryones: boolean;
+  isMarketplaces: boolean;
+  isNotFound: boolean;
   isNotAllowed: boolean;
   isLoading: boolean;
   isError: boolean;
   listing: GrantListResponse | undefined;
 }): ShareView {
-  if (args.isNotAllowed) return { kind: "not-allowed" };
   if (args.isLoading) return { kind: "loading" };
+  if (args.isNotFound)
+    return { kind: args.isMarketplaces ? "marketplace" : "gone" };
+  if (args.isNotAllowed)
+    return args.isEveryones
+      ? { kind: "everyones", canSeeShares: false }
+      : { kind: "not-allowed" };
   if (args.isError || !args.listing) return { kind: "error" };
+  // Only after its list: it can have been shared with a team before, and this
+  // box is the only place to stop that.
+  if (args.isEveryones) return { kind: "everyones", canSeeShares: true };
   if (args.listing.may_share) return { kind: "form" };
   if (args.listing.team_to_join)
     return { kind: "join", team: args.listing.team_to_join };
@@ -127,6 +137,21 @@ export function cannotShareCopy(args: {
   if (args.reason === CannotShareReason.not_allowed)
     return whoMayShare(args.ownerType);
   return "You can’t share this workflow.";
+}
+
+/** Whether an entry is somebody else's workflow, added from the Marketplace.
+ *  Not being theirs to change isn't enough: a team's workflow isn't either.
+ *  The list of workflows sends only the version, a workflow's page both. */
+export function isFromMarketplace(
+  agent: Pick<
+    LibraryAgent,
+    "can_access_graph" | "marketplace_listing" | "store_listing_version_id"
+  >,
+) {
+  return (
+    !agent.can_access_graph &&
+    Boolean(agent.marketplace_listing || agent.store_listing_version_id)
+  );
 }
 
 /** Who can share it again, to someone who may stop a share but not make one,
@@ -155,6 +180,8 @@ export interface WorkflowOwner {
   /** Whether that team owns it, rather than a person who keeps it there. */
   isTeams: boolean;
   isYours: boolean;
+  /** Who made it, when the workflow's history says. */
+  makerId: string | null;
   /** The line under the title: whose it is and who made it. */
   line: string | null;
 }
@@ -169,7 +196,7 @@ export function describeOwner(args: {
   userId: string | null;
 }): WorkflowOwner {
   const { versions, teams, teamToJoin, members, userId } = args;
-  const current = currentVersion(versions) as GraphModel | undefined;
+  const current = currentVersion(versions);
   const teamId = current?.team_id ?? teamToJoin?.id ?? null;
   const team = teams.find(({ id }) => id === teamId) ?? null;
   const teamName = team?.name ?? teamToJoin?.name;
@@ -180,9 +207,8 @@ export function describeOwner(args: {
     current?.owner_type === OwnerType.USER &&
     userId !== null &&
     current.user_id === userId;
-  const makerId = versions.find(
-    ({ version }) => version === 1,
-  )?.created_by_user_id;
+  const makerId =
+    versions.find(({ version }) => version === 1)?.created_by_user_id ?? null;
   const maker = members.find(({ user_id }) => user_id === makerId)?.name;
 
   const whose = isYours
@@ -194,7 +220,7 @@ export function describeOwner(args: {
       : whose
         ? `${whose}, made by ${maker}`
         : `Made by ${maker}`;
-  return { teamId, team, isTeams, isYours, line };
+  return { teamId, team, isTeams, isYours, makerId, line };
 }
 
 /** The teams that can still get it: not those with a row, nor its own. */

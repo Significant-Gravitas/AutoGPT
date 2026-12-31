@@ -79,7 +79,7 @@ describe("Fixing a stuck setup", () => {
     );
     expect(
       dialog.getByText(
-        "Created now, with everything above. The $2,500.00 can't be taken back here.",
+        "May be created at once, with everything above. The $2,500.00 can't be taken back here.",
       ),
     ).toBeDefined();
     expect(
@@ -198,7 +198,7 @@ describe("Fixing a stuck setup", () => {
     expect(dialog.getByText("Passed 23 days ago")).toBeDefined();
     expect(
       await dialog.findByText(
-        "It goes back to waiting: Acme starts when they sign up and verify their address.",
+        "It goes back to waiting: Acme starts when they sign up and verify this address. If somebody had it already, it may be given at once.",
       ),
     ).toBeDefined();
     type(dialog, "Last day", "2026-12-22");
@@ -218,7 +218,7 @@ describe("Fixing a stuck setup", () => {
     });
   });
 
-  it("says that a buyer who signed up meanwhile gets it now", async () => {
+  it("says that a buyer who signed up meanwhile may get it at once", async () => {
     accounts({ email: EMAIL });
     await openFix("ended", "Change last day", {
       ends_at: "2026-12-01T00:00:00Z",
@@ -227,7 +227,7 @@ describe("Fixing a stuck setup", () => {
 
     expect(
       await dialog.findByText(
-        "They have signed up. Acme is created now, with everything above.",
+        "They have signed up. Acme may be created at once, with everything above.",
       ),
     ).toBeDefined();
   });
@@ -241,7 +241,7 @@ describe("Fixing a stuck setup", () => {
 
     expect(
       await dialog.findByText(
-        "They have signed up. They have an organization called Acme already, so this needs another name next.",
+        "They have signed up. They have an organization called Acme already, so this may need another name next.",
       ),
     ).toBeDefined();
   });
@@ -252,10 +252,10 @@ describe("Fixing a stuck setup", () => {
     await openFix("access_revoked", "Give it again");
     const dialog = await findDialog("Give Acme its plan again?");
     expect(
-      dialog.getByText("Organizations turn back on for them."),
+      await dialog.findByText("Organizations turn back on for them."),
     ).toBeDefined();
     expect(
-      dialog.getByText("Acme is created now, with everything above."),
+      dialog.getByText("Acme may be created at once, with everything above."),
     ).toBeDefined();
     expect(
       dialog.getByText("The $2,500.00 can't be taken back here."),
@@ -281,6 +281,7 @@ describe("Fixing a stuck setup", () => {
     );
     await openFix("access_revoked", "Give it again");
     const dialog = await findDialog("Give Acme its plan again?");
+    await dialog.findByText("Organizations turn back on for them.");
     press(dialog, "Give it again");
 
     expect(
@@ -310,6 +311,23 @@ describe("Fixing a stuck setup", () => {
     ]);
   });
 
+  it("shows the address that an account uses now, when it changed since", async () => {
+    accounts({ email: EMAIL });
+    const now = "nicholas@acme.example";
+    saving({ body: { choice: { account: { ...ACCOUNT, email_now: now } } } });
+    await openFix("access_revoked", "Give it again");
+    const dialog = await findDialog("Give Acme its plan again?");
+    await dialog.findByText("Organizations turn back on for them.");
+    press(dialog, "Give it again");
+
+    expect(await dialog.findByText(now)).toBeDefined();
+    expect(
+      dialog.getByText(
+        `They signed in with ${EMAIL} before, and changed their address since.`,
+      ),
+    ).toBeDefined();
+  });
+
   it.each([
     [
       "the server refuses",
@@ -331,6 +349,7 @@ describe("Fixing a stuck setup", () => {
     saving(answer);
     await openFix("access_revoked", "Give it again");
     const dialog = await findDialog("Give Acme its plan again?");
+    await dialog.findByText("Organizations turn back on for them.");
     press(dialog, "Give it again");
 
     expect(await dialog.findByText(why)).toBeDefined();

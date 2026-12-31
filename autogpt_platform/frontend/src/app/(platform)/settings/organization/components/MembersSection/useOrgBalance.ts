@@ -4,8 +4,8 @@ import {
   getGetV1GetUserCreditsQueryKey,
   useGetV1GetUserCredits,
 } from "@/app/api/__generated__/endpoints/credits/credits";
-import { formatCents } from "@/app/(platform)/settings/billing/helpers";
 import { getOrgWalletQueryOptions } from "@/services/org-team/org-wallet";
+import { formatCents } from "@/lib/money";
 
 interface Args {
   orgId: string;

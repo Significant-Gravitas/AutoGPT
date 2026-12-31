@@ -13,10 +13,13 @@ import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { useNowMinute } from "@/hooks/useNowMinute";
 import { msUntilPlanStatusChanges } from "@/services/org-team/plan-status";
+import {
+  nameOnRecord,
+  theOwner,
+} from "@/components/contextual/PlanContact/message";
 
 import { flagsToRole } from "../../roleAccess";
 import {
-  firstName,
   invitedTeamNames,
   matchesSearch,
   personName,
@@ -93,7 +96,7 @@ export function useMembersSection({
   const isSearching = search.trim() !== "";
 
   const owner = members.find((member) => member.is_owner);
-  const ownerName = owner ? firstName(owner) : "the owner";
+  const ownerName = nameOnRecord(owner?.name);
   const hasAdmins = members.some(
     (member) => member.is_admin && !member.is_owner,
   );
@@ -118,7 +121,7 @@ export function useMembersSection({
     isPlanLoading: planQuery.isLoading,
     teams,
     teamNamesOf: (invitation: InvitationResponse) =>
-      invitedTeamNames(invitation, teams, isAdmin),
+      invitedTeamNames(invitation, teams),
     hasInvitations: invitationsQuery.data !== undefined,
     isLoadingInvitations,
     hasInvitationsFailed,
@@ -143,8 +146,10 @@ export function useMembersSection({
       waiting.length + expired.length + shownMembers.length === 0,
     isPlainMember,
     ownerName,
-    whoInvites: hasAdmins ? `${ownerName} and the admins` : ownerName,
-    whomToAsk: hasAdmins ? `${ownerName} or an admin` : ownerName,
+    hasAdmins,
+    whomToAsk: hasAdmins
+      ? `${theOwner(ownerName)} or an admin`
+      : theOwner(ownerName),
     askOwnerHref:
       plan && isPlanStopped(plan) && owner && currentMember && isPlainMember
         ? planMailHref({

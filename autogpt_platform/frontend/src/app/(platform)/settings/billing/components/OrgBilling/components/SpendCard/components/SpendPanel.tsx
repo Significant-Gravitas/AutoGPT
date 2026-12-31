@@ -5,10 +5,16 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 
-import { CHARGES_ID, showCard } from "../../../helpers";
+import { CHARGES_ID, showCard, type ManagedTeam } from "../../../helpers";
+import {
+  chargesKey,
+  everyChargeLabel,
+  type ChargesScope,
+} from "../../ChargesCard/charges-scope";
 import { personKey } from "../spend-scope";
 import { placeName } from "../spend-words";
 import type { useSpendCard } from "../useSpendCard";
+import { PanelCharges } from "./PanelCharges";
 import { PersonDetail, PersonHeading } from "./PersonDetail";
 import { SidePanel } from "./SidePanel";
 import { TeamDetail, TeamHeading } from "./TeamDetail";
@@ -18,11 +24,19 @@ interface Props {
   orgName: string;
   // The list outside holds people, so a person has no team to go back to.
   startsWithPerson: boolean;
+  teams?: ManagedTeam[];
+  onShowCharges: (scope: ChargesScope) => void;
 }
 
 // A team opened to its people, and a person opened to their teams, in one
 // panel with a way back.
-export function SpendPanel({ card, orgName, startsWithPerson }: Props) {
+export function SpendPanel({
+  card,
+  orgName,
+  startsWithPerson,
+  teams,
+  onShowCharges,
+}: Props) {
   const { opened, openedTeam, isPanelOpen, open, closePanel, spendDays } = card;
   const goesToCharges = useRef(false);
   const person =
@@ -40,6 +54,27 @@ export function SpendPanel({ card, orgName, startsWithPerson }: Props) {
   const whole = card.seesEveryTeam
     ? { cents: card.cents, of: `${orgName}'s total` }
     : null;
+
+  const team = { id: openedTeam.team_id, name: placeName(openedTeam, orgName) };
+  // A person's charges in all their teams, or in the one team the list is of.
+  // Without an id theirs can't be told from the others' in the team.
+  function chargesShown(): ChargesScope | null {
+    if (!person) return { team, person: null };
+    if (!person.user_id) return null;
+    return {
+      team: startsWithPerson ? team : null,
+      person: {
+        id: person.user_id,
+        name: person.name ?? "",
+        isYou: person.is_you,
+      },
+    };
+  }
+  const scope = chargesShown();
+  // The viewer's own newest charges can all be in teams they don't manage, so
+  // theirs are asked for in the opened team alone.
+  const isInOpenedTeam = teams !== undefined && scope?.person?.isYou === true;
+  const latestScope = scope && isInOpenedTeam ? { ...scope, team } : scope;
 
   return (
     <SidePanel
@@ -60,6 +95,7 @@ export function SpendPanel({ card, orgName, startsWithPerson }: Props) {
             person={person}
             teams={card.teams}
             when={spendDays.days.when}
+            managedNames={card.seesEveryTeam ? null : card.managedNames}
           />
         ) : (
           <TeamHeading
@@ -81,30 +117,41 @@ export function SpendPanel({ card, orgName, startsWithPerson }: Props) {
           describeTeam={card.describeTeam}
         />
       ) : (
+        <TeamDetail
+          key={openedTeam.team_id}
+          team={openedTeam}
+          onOpenPerson={(one) =>
+            open({ team: opened?.team ?? "", person: personKey(one) })
+          }
+        />
+      )}
+      {scope && latestScope ? (
         <>
-          <TeamDetail
-            key={openedTeam.team_id}
-            team={openedTeam}
-            onOpenPerson={(one) =>
-              open({ team: opened?.team ?? "", person: personKey(one) })
+          <PanelCharges
+            key={chargesKey(latestScope, spendDays.days)}
+            scope={latestScope}
+            days={spendDays.days}
+            heading={
+              isInOpenedTeam
+                ? `Latest charges in ${team.name}`
+                : "Latest charges"
             }
           />
-          {card.seesEveryTeam ? (
-            <Button
-              variant="secondary"
-              size="small"
-              className="mt-4 w-full"
-              rightIcon={<Icon icon={ArrowRight01Icon} size={16} />}
-              onClick={() => {
-                goesToCharges.current = true;
-                closePanel();
-              }}
-            >
-              Every charge at {orgName}
-            </Button>
-          ) : null}
+          <Button
+            variant="secondary"
+            size="small"
+            className="mt-4 w-full"
+            rightIcon={<Icon icon={ArrowRight01Icon} size={16} />}
+            onClick={() => {
+              goesToCharges.current = true;
+              onShowCharges(scope);
+              closePanel();
+            }}
+          >
+            <span className="truncate">{everyChargeLabel(scope)}</span>
+          </Button>
         </>
-      )}
+      ) : null}
     </SidePanel>
   );
 }

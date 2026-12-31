@@ -1,13 +1,12 @@
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
-import { needsAttention } from "../../PlanContact/email-button";
+import { needsAttention } from "@/components/contextual/PlanContact/email-button";
 import { hasAllowance, ORG_SIDE_CLOSING, OWN_SIDE_CLOSING } from "../helpers";
 import type { useOrgBilling } from "../useOrgBilling";
-import { ChargesCard } from "./ChargesCard/ChargesCard";
 import { ClosingLine } from "./ClosingLine";
 import { PlanCard } from "./PlanCard/PlanCard";
-import { SpendCard } from "./SpendCard/SpendCard";
+import { SpendAndCharges } from "./SpendAndCharges";
 import { SpendPart } from "./SpendPart";
 import { YourUseCard } from "./YourUseCard/YourUseCard";
 
@@ -37,8 +36,10 @@ export function OrgSide({ billing }: Props) {
       <PlanSection billing={billing} />
       {isPlanFirst ? yourUse : null}
       <SpendPart spend={spend} title="Where the credits went">
-        <SpendCard orgName={orgName} />
-        <ChargesCard scrollsIntoView={opensAtCharges && !isPlanLoading} />
+        <SpendAndCharges
+          orgName={orgName}
+          scrollsIntoView={opensAtCharges && !isPlanLoading}
+        />
       </SpendPart>
       {spend.state === "loading" ? null : (
         <ClosingLine>
