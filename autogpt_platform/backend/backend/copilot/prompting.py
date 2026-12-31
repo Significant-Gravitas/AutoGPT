@@ -135,6 +135,10 @@ When `read_tool_result` reads an SDK tool-result file from the first line, with 
 - Connect only if not logged in or `gh`/`git` fails with an auth error (such as exit code 128), then retry. For wider access pass scopes, e.g. `input={"provider": "github", "scopes": ["repo", "read:org"]}`.
 - If the token changes mid-session, run `gh auth setup-git`. """
 
+ISOLATED_SHELL_NOTES = """
+### GitHub in the shell
+This shell has no network access. For cloning, pushing or using `gh`, explain this up front and skip sign-in (`tool:connect_integration`), which won't help. Suggest a Local PC chat with GitHub access or ask the administrator to enable a cloud sandbox. Standalone GitHub setup and capabilities still work. """
+
 
 # Prepended to the user's message on voice turns only. A voice turn is
 # someone sitting in silence: nothing is spoken while tools run, and a chain
@@ -207,6 +211,7 @@ def _get_local_storage_supplement(cwd: str) -> str:
         ],
         file_move_name_1_to_2="Ephemeral → Persistent",
         file_move_name_2_to_1="Persistent → Ephemeral",
+        extra_notes=ISOLATED_SHELL_NOTES,
     )
 
 

@@ -6,8 +6,10 @@ sender is real, except the RPC hop to that service, which is called in-process.
 
 import asyncio
 import base64
+import logging
 import threading
 from datetime import UTC, datetime
+from html import escape
 from types import SimpleNamespace
 from typing import Self
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -17,8 +19,11 @@ import pytest
 import requests
 from postmarker.exceptions import ClientError
 
+from backend.api.features.experts.models import EXPERT_NAME_MAX_LENGTH
 from backend.blocks import email_me
 from backend.blocks.email_me import SendEmailToMeBlock
+from backend.copilot.expert_check import remember_expert_check, sharing_expert_checks
+from backend.copilot.expert_check_test_data import CHECK
 from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.models import BlockOutputResponse, SetupRequirementsResponse
 from backend.copilot.tools.run_block import RunBlockTool
@@ -34,7 +39,12 @@ from backend.notifications import (
 from backend.notifications.email import EmailSender
 from backend.util import file as file_module
 from backend.util import workspace as workspace_module
-from backend.util.exceptions import BlockExecutionError
+from backend.util.exceptions import (
+    BlockExecutionError,
+    ExpertNotFoundError,
+    ExpertPrivateTenancyNotFoundError,
+)
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 REFUSED = ClientError("[406] Recipient is marked inactive", error_code=406)
 OWNER = "owner-user"
@@ -123,8 +133,13 @@ def copilot_runtime():
 RUN_SESSION_ID = "email-me-run-session"
 
 
-async def run(input_data: dict, user_id: str = OWNER):
-    session = make_session(user_id=user_id)
+async def run(input_data: dict, user_id: str = OWNER, *, expert_id: str | None = None):
+    session = make_session(
+        user_id=user_id,
+        expert_id=expert_id,
+        organization_id=CHECK.organization_id if expert_id else None,
+        team_id=CHECK.team_id if expert_id else None,
+    )
     session.session_id = RUN_SESSION_ID
     return await RunBlockTool()._execute(
         user_id=user_id,
@@ -146,7 +161,228 @@ async def test_an_ask_in_chat_emails_the_owner_with_no_sign_in_card(postmark):
     assert isinstance(response, BlockOutputResponse)
     assert response.outputs == {"status": ["Email sent to your account address"]}
     assert sent_to(postmark) == [OWNER_ADDRESS]
-    assert postmark.emails.send.call_args.kwargs["Subject"] == "Your digest"
+    sent = _sent(postmark)
+    assert sent["Subject"] == "Your digest"
+    for body in (sent["HtmlBody"], sent["TextBody"]):
+        assert "FROM OTTO" in body
+        assert "You requested this email from Otto." in body
+
+
+async def test_chat_email_names_the_expert_from_the_turn(postmark):
+    hazel = CHECK.model_copy(
+        update={"expert": CHECK.expert.model_copy(update={"name": "Hazel"})}
+    )
+    with sharing_expert_checks(), patch(
+        "backend.copilot.tools.helpers._bills_own_wallet", AsyncMock(return_value=True)
+    ):
+        remember_expert_check(OWNER, hazel.expert.id, hazel)
+        await run({"subject": "Digest", "body": "News"}, expert_id=hazel.expert.id)
+
+    sent = _sent(postmark)
+    for body in (sent["HtmlBody"], sent["TextBody"]):
+        assert "FROM HAZEL" in body
+        assert "You requested this email from Hazel." in body
+        assert "turn off its schedule" in body
+
+
+def _workflow_context(
+    *,
+    expert_id: str | None = CHECK.expert.id,
+    organization_id: str | None = CHECK.organization_id,
+    team_id: str | None = CHECK.team_id,
+) -> ExecutionContext:
+    return ExecutionContext(
+        user_id=OWNER,
+        graph_id="workflow",
+        expert_id=expert_id,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
+
+
+async def _run_email_block(context: ExecutionContext):
+    block = SendEmailToMeBlock()
+    async with asyncio.timeout(30):
+        return [
+            output
+            async for output in block.run(
+                block.Input(subject="Digest", body="News"),
+                user_id=OWNER,
+                execution_context=context,
+            )
+        ]
+
+
+async def test_an_email_without_a_chat_or_workflow_uses_the_platform_name(postmark):
+    await _run_email_block(ExecutionContext(user_id=OWNER))
+    sent = _sent(postmark)
+    for body in (sent["HtmlBody"], sent["TextBody"]):
+        assert "FROM AUTOGPT" in body
+        assert "You requested this email from AutoGPT." in body
+
+
+@pytest.mark.parametrize("name", ["   ", "A" * (EXPERT_NAME_MAX_LENGTH + 1)])
+async def test_workflow_with_an_unusable_expert_name(postmark, name):
+    check = CHECK.model_copy(
+        update={"expert": CHECK.expert.model_copy(update={"name": name})}
+    )
+    with sharing_expert_checks():
+        remember_expert_check(OWNER, check.expert.id, check)
+        await _run_email_block(_workflow_context())
+    sent = _sent(postmark)
+    for body in (sent["HtmlBody"], sent["TextBody"]):
+        assert "FROM YOUR WORKFLOW" in body
+        assert "You requested this email from your workflow." in body
+
+
+@pytest.mark.parametrize(
+    "expert_id, organization_id, team_id, sender",
+    [
+        (None, CHECK.organization_id, CHECK.team_id, "your workflow"),
+        (CHECK.expert.id, CHECK.organization_id, CHECK.team_id, "A&B <News>"),
+        (CHECK.expert.id, CHECK.organization_id, "another-team", "your workflow"),
+        (CHECK.expert.id, "another-org", CHECK.team_id, "your workflow"),
+        ("missing", CHECK.organization_id, CHECK.team_id, "your workflow"),
+        ("unavailable", CHECK.organization_id, CHECK.team_id, "your workflow"),
+    ],
+)
+async def test_workflow_email_uses_only_its_own_expert(
+    postmark, monkeypatch, expert_id, organization_id, team_id, sender
+):
+    lookup = AsyncMock(
+        return_value=CHECK.model_copy(
+            update={"expert": CHECK.expert.model_copy(update={"name": "A&B\n<News>"})}
+        )
+    )
+    if expert_id == "missing":
+        lookup.side_effect = ExpertNotFoundError(expert_id)
+    elif expert_id == "unavailable":
+        lookup.side_effect = RuntimeError("Database manager unavailable")
+    db = SimpleNamespace(check_private_expert=lookup)
+    monkeypatch.setattr(email_me, "expert_check_db", lambda: db)
+    context = _workflow_context(
+        expert_id=expert_id,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
+    results = await _run_email_block(context)
+
+    assert results == [("status", "Email sent to your account address")]
+    sent = _sent(postmark)
+    assert f"FROM {escape(sender.upper())}" in sent["HtmlBody"]
+    assert f"You requested this email from {escape(sender)}." in sent["HtmlBody"]
+    assert f"FROM {sender.upper()}" in sent["TextBody"]
+    assert f"You requested this email from {sender}." in sent["TextBody"]
+    if expert_id:
+        lookup.assert_awaited_once_with(OWNER, expert_id)
+    else:
+        lookup.assert_not_awaited()
+
+
+@pytest.mark.parametrize("operation", ["expert_lookup", "fetch_images"])
+async def test_a_dropped_cancel_still_stops_the_email(postmark, monkeypatch, operation):
+    rpc = DroppedCancel()
+
+    if operation == "fetch_images":
+        # This call runs on the task that sends the email.
+        async def images(*_):
+            await rpc.call()
+            return []
+
+        monkeypatch.setattr(email_me, "fetch_images", images)
+        context = _workflow_context(expert_id=None)
+    else:
+
+        async def lookup(*_):
+            await rpc.call()
+            return CHECK
+
+        db = SimpleNamespace(check_private_expert=lookup)
+        monkeypatch.setattr(email_me, "expert_check_db", lambda: db)
+        monkeypatch.setattr(email_me, "_SENDER_LOOKUP_TIMEOUT_SECONDS", 60)
+        context = _workflow_context()
+
+    task = asyncio.create_task(_run_email_block(context))
+    try:
+        await asyncio.wait_for(rpc.in_flight.wait(), 10)
+        task.cancel()
+        await asyncio.wait([task], timeout=10)
+        assert rpc.dropped
+        postmark.emails.send.assert_not_called()
+        assert task.cancelled()
+    finally:
+        await cancel_left_running(task)
+
+
+@pytest.mark.parametrize("image_error", [False, True])
+async def test_a_stalled_lookup_cannot_delay_the_email_or_an_image_error(
+    postmark, monkeypatch, image_error
+):
+    rpc = DroppedCancel()
+    release = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def lookup(*_):
+        try:
+            await rpc.call()
+            await release.wait()
+        finally:
+            stopped.set()
+
+    async def images(*_):
+        await rpc.in_flight.wait()
+        if image_error:
+            raise ValueError("Image failed")
+        return []
+
+    db = SimpleNamespace(check_private_expert=lookup)
+    monkeypatch.setattr(email_me, "expert_check_db", lambda: db)
+    monkeypatch.setattr(email_me, "fetch_images", images)
+    monkeypatch.setattr(
+        email_me, "_SENDER_LOOKUP_TIMEOUT_SECONDS", 60 if image_error else 0.01
+    )
+    task = asyncio.create_task(_run_email_block(_workflow_context()))
+    try:
+        await asyncio.wait([task], timeout=10)
+        assert rpc.dropped
+        assert task.done()
+        if image_error:
+            assert task.result() == [("error", "Image failed")]
+            postmark.emails.send.assert_not_called()
+        else:
+            assert task.result() == [("status", "Email sent to your account address")]
+            sent = _sent(postmark)
+            for body in (sent["HtmlBody"], sent["TextBody"]):
+                assert "FROM YOUR WORKFLOW" in body
+                assert "You requested this email from your workflow." in body
+        await asyncio.wait_for(stopped.wait(), 10)
+    finally:
+        release.set()
+        await cancel_left_running(task)
+
+
+@pytest.mark.parametrize(
+    "error", [ExpertNotFoundError, ExpertPrivateTenancyNotFoundError]
+)
+async def test_chat_with_an_unavailable_expert_keeps_the_expert_label(
+    postmark, monkeypatch, caplog, error
+):
+    db = SimpleNamespace(
+        check_private_expert=AsyncMock(side_effect=error(CHECK.expert.id))
+    )
+    monkeypatch.setattr(email_me, "expert_check_db", lambda: db)
+    with caplog.at_level(logging.DEBUG, logger=email_me.__name__), patch(
+        "backend.copilot.tools.helpers._bills_own_wallet", AsyncMock(return_value=True)
+    ):
+        await run({"subject": "Digest", "body": "News"}, expert_id=CHECK.expert.id)
+
+    levels = [r.levelno for r in caplog.records if r.name == email_me.__name__]
+    assert logging.DEBUG in levels
+    assert all(level < logging.WARNING for level in levels)
+    sent = _sent(postmark)
+    for body in (sent["HtmlBody"], sent["TextBody"]):
+        assert "FROM YOUR EXPERT" in body
+        assert "You requested this email from your expert." in body
 
 
 @pytest.mark.parametrize(
