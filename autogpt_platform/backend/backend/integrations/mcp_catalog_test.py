@@ -704,11 +704,19 @@ def test_every_regional_server_address_finds_its_service(name, urls):
         assert found is not None and found.name == name
 
 
-@pytest.mark.parametrize("name", ["mcp_apicbase", "mcp_vanta"])
-def test_a_regional_service_asks_for_its_region(name):
-    entry = next(e for e in get_mcp_catalog() if e.name == name)
+@pytest.mark.parametrize(
+    "name, regions",
+    [
+        ("mcp_apicbase", ["Europe", "Australia"]),
+        ("mcp_vanta", ["US", "EU", "Australia"]),
+    ],
+)
+def test_a_regional_service_asks_for_its_region(name, regions):
+    entry = next((e for e in get_mcp_catalog() if e.name == name), None)
+    assert entry is not None, f"{name} is missing from the catalog"
     assert entry.mcp_server.connection_mode == "custom"
     assert entry.mcp_server.auth_methods == ["oauth"]
+    assert [o.label for o in entry.mcp_server.server_url_options] == regions
 
 
 @pytest.mark.parametrize(

@@ -267,7 +267,7 @@
       ],
       "server_url_options": [
         {
-          "label": "Europe (default)",
+          "label": "Europe",
           "url": "https://mcp.apicbase.com/mcp"
         },
         {
@@ -975,7 +975,7 @@
     "mcp_server": {
       "server_url": "https://mcp-server.egnyte.com/mcp",
       "documentation_url": "https://helpdesk.egnyte.com/hc/en-us/articles/43305899030797-Egnyte-MCP-Server-Overview",
-      "setup_instructions": "You need the Essential, Elite or Ultimate plan, or Platform Enterprise or Enterprise Lite with the AI add-on. An Egnyte admin must first open Settings → AI → MCP Server, allow external LLM clients, and add AutoGPT as an allowed app with the redirect URL https://platform.agpt.co/auth/integrations/mcp_callback. Then enter your company's Egnyte domain and sign in. Otto sees only the files you can open in Egnyte. A share link can let people outside your company open a file.",
+      "setup_instructions": "You need the Essential, Elite or Ultimate plan, or Platform Enterprise or Enterprise Lite with the AI add-on. An Egnyte admin must first open Settings → AI → MCP Server, allow external LLM clients, and add AutoGPT as an allowed app with the redirect URL https://platform.agpt.co/auth/integrations/mcp_callback. Then enter your company's Egnyte domain on Egnyte's sign-in page and sign in. Otto sees only the files you can open in Egnyte. A share link can let people outside your company open a file.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
