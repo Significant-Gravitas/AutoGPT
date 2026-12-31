@@ -59,7 +59,12 @@ export function TurnOnDialog({ initialEmail, onSetUp, onClose }: Props) {
             disabled={on.isSending}
           />
           {check.isFailed ? (
-            <CheckFailed onRetry={check.check} disabled={on.isSending} />
+            <CheckFailed
+              onRetry={check.isRefused ? undefined : check.check}
+              disabled={on.isSending}
+            >
+              {check.failure}
+            </CheckFailed>
           ) : null}
           {check.isKnown && !check.account ? <NoAccount /> : null}
           {user && check.account ? (
