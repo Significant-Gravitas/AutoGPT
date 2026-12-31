@@ -20,7 +20,9 @@ describe("describeTimes", () => {
     ["0 9 * * 1,3,5", "Mondays, Wednesdays and Fridays at 9:00 AM"],
     // One from the roster, whose minute isn't picked yet.
     ["H 9 * * 1-5", "Weekdays, between 9:00 and 10:00 AM"],
-    ["H 11 * * 1", "Mondays, between 11:00 and 12:00 PM"],
+    ["H 11 * * 1", "Mondays, between 11:00 AM and 12:00 PM"],
+    ["H 12 * * 1", "Mondays, between 12:00 and 1:00 PM"],
+    ["H 23 * * *", "Every day, between 11:00 PM and 12:00 AM"],
     ["H 9 1 * *", "On day 1 of every month, between 9:00 and 10:00 AM"],
     [
       "H 9,15 * * *",
