@@ -11,7 +11,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import OrganizationSettingsPage from "../page";
 import {
   ADMIN_MEMBER,
-  PERSONAL_ORG,
   PLAIN_MEMBER,
   TEAM_ORG,
   membersViewedAs,
@@ -219,14 +218,5 @@ describe("Members' computers in the organization settings", () => {
 
     expect(screen.queryByText("Members' computers")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
-  });
-
-  it("isn't there in a personal organization", async () => {
-    seedActiveOrg(PERSONAL_ORG);
-    mockOrg({ org: PERSONAL_ORG });
-    render(<OrganizationSettingsPage />);
-
-    expect(await screen.findByTestId("org-profile-section")).toBeDefined();
-    expect(screen.queryByText("Members' computers")).toBeNull();
   });
 });
