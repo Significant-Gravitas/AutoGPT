@@ -10,7 +10,8 @@ export const SEARCH_FROM = 11;
 export const ROWS_SHOWN = 20;
 export const GENERAL_ROWS_SHOWN = 5;
 
-const DAY = 86_400_000;
+const MINUTE = 60_000;
+const DAY_MINUTES = 24 * 60;
 
 /** You first, then the team admins, then by name. */
 export function sortMembers(
@@ -59,7 +60,7 @@ export function describeMember({
  *  organization's when the team has none. */
 export function whomToAsk(members: TeamMemberResponse[], orgName: string) {
   const admins = members.filter((member) => member.is_admin).map(firstName);
-  if (!admins.length) return `an admin of ${orgName}`;
+  if (!admins.length) return `${orgName}'s owner or an admin`;
   return admins.length === 1 || admins.length === 2
     ? joinNames(admins, "or")
     : "a team admin";
@@ -70,11 +71,11 @@ export function describeInvitation(
   teamName: string,
   now: number,
 ) {
-  // Rounded, as `now` is up to a minute behind: a new one has 7 days, not 8.
-  const left = Math.max(
-    1,
-    Math.round((new Date(invitation.expires_at).getTime() - now) / DAY),
+  // Whole minutes, as `now` is up to one behind: a new one has 7 days, not 8.
+  const minutes = Math.floor(
+    (new Date(invitation.expires_at).getTime() - now) / MINUTE,
   );
+  const left = Math.max(1, Math.ceil(minutes / DAY_MINUTES));
   const days = `${left} ${left === 1 ? "day" : "days"}`;
   return `${invitation.email} is invited, with ${days} left. They join ${teamName} when they accept.`;
 }

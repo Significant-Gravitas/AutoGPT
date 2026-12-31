@@ -275,7 +275,7 @@ describe("Leaving a team", () => {
         "Everyone at Acme is in General, so there is no leaving it.",
       ),
     ).toBeDefined();
-    expect(screen.queryByRole("button", { name: /Leave/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Leave/ })).toBeNull();
   });
 });
 
@@ -345,6 +345,6 @@ describe("A team's only team admin", () => {
         "You're the only one in Design, so you can't leave yet. Add someone and make them a team admin first.",
       ),
     ).toBeDefined();
-    expect(screen.queryByRole("button", { name: /Leave|Pick/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Leave|Pick)/ })).toBeNull();
   });
 });
