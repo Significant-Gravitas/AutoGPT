@@ -1518,6 +1518,15 @@ def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name)
     assert not needs_review("get_renamed_tool", catalog_server=True, server_url=url)
 
 
+@pytest.mark.parametrize(
+    "name, tool", [("mcp_cloudflare", "execute"), ("mcp_jobtread", "query")]
+)
+def test_a_catch_all_tool_that_reads_and_writes_is_external(name, tool):
+    # As read, its writes would run unchecked; as irreversible, every read would
+    # count as permanent (docs/engineering/hosted-mcp-catalog.md).
+    assert get_mcp_effect_maps()[name].effect_of(tool) == "external"
+
+
 def test_no_catalogued_server_is_limited_to_read_access():
     for entry in get_mcp_catalog():
         server = entry.mcp_server
