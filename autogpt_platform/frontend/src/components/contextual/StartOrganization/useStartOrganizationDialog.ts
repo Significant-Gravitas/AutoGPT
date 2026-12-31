@@ -17,7 +17,7 @@ interface Args {
 
 export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   const router = useRouter();
-  const { isPaymentEnabled, isResolved: isPaymentKnown } = usePlatformPayment();
+  const payment = usePlatformPayment();
   const { plan, refetch, isOn } = useWaitingPlan();
   const { invitations } = useWaitingInvitations();
   const [isAsked, setIsAsked] = useState(false);
@@ -43,8 +43,9 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     if (!isOn) return null;
     if (refusal?.kind === "changed") return "changed";
     if (refusal?.kind === "no-plan") return "ask";
-    if (!isPaymentKnown) return null;
-    if (!isPaymentEnabled) return "plain";
+    if (!payment.isResolved) return null;
+    // Not known counts as on: nothing is then created without its plan.
+    if (!payment.isPaymentEnabled && !payment.isError) return "plain";
     if (plan) return "ready";
     return isAsked ? "ask" : null;
   }

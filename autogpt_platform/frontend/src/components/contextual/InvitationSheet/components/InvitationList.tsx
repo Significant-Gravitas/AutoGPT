@@ -37,6 +37,8 @@ export function InvitationList({
             </Text>
           </div>
           <Button
+            // Inside a form, Enter would press it instead of sending that.
+            type="button"
             size="small"
             variant={isAside ? "secondary" : "primary"}
             aria-label={

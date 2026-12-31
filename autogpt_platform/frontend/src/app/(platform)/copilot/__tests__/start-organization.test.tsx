@@ -474,6 +474,35 @@ describe("starting an organization with the plan that waits", () => {
     expect(router.push).toHaveBeenCalledWith("/home?invitation=inv-northwind");
   });
 
+  it("creates it on Enter, also with an invitation above the form", async () => {
+    invitations = [NORTHWIND];
+    mockCreating();
+    const dialog = await openDialog("One invitation is waiting for you");
+    await userEvent.type(nameField(dialog), "Acme{Enter}");
+
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ name: "Acme", for_team_plan: true });
+    expect(router.push).not.toHaveBeenCalled();
+  });
+
+  it("keeps to the plan when the payment setting can't be read", async () => {
+    server.use(
+      http.get("/api/proxy/api/platform-config", () => refusal(500, "Down")),
+    );
+    mockCreating();
+    openHome(START_ORGANIZATION_HREF);
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name: "Your team plan is ready" },
+      { timeout: 8_000 },
+    );
+    await userEvent.type(nameField(dialog), "Acme");
+    await press(dialog, "Create Acme");
+
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ for_team_plan: true });
+  });
+
   it("closes on Not now with nothing created", async () => {
     mockCreating();
     const dialog = await openDialog("Your team plan is ready");
