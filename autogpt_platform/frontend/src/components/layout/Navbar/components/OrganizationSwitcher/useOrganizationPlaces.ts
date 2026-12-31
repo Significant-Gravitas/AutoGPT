@@ -26,8 +26,7 @@ export function useOrganizationPlaces() {
   const isAlone =
     !isOn ||
     (orgs.length > 0 && ownPlaceID !== null && organizations.length === 0);
-  const listState =
-    orgs.length > 0 ? "ready" : isLoaded ? "failed" : "loading";
+  const listState = orgs.length > 0 ? "ready" : isLoaded ? "failed" : "loading";
   return {
     isOn,
     isAlone,

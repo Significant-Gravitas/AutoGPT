@@ -55,41 +55,41 @@ export function SwitchToList({ person, onSwitch, onStart }: Props) {
       <div className="flex flex-col gap-0.5">
         {listState === "ready" ? (
           <>
-          {organizations
-            .filter((org) => org.id !== active?.id)
-            .map((org) => (
+            {organizations
+              .filter((org) => org.id !== active?.id)
+              .map((org) => (
+                <PlaceRow
+                  key={org.id}
+                  data-org-id={org.id}
+                  picture={
+                    <OrgTile
+                      name={org.name}
+                      letters={getOrgLetters(org.name, names)}
+                      avatarUrl={org.avatarUrl}
+                      size="medium"
+                    />
+                  }
+                  name={org.name}
+                  line={rowLine(org, organizations)}
+                  onClick={() => handleSwitch(switchToOrganization, org)}
+                />
+              ))}
+            {ownPlace && ownPlace.id !== active?.id ? (
               <PlaceRow
-                key={org.id}
-                data-org-id={org.id}
+                data-org-id={ownPlace.id}
                 picture={
-                  <OrgTile
-                    name={org.name}
-                    letters={getOrgLetters(org.name, names)}
-                    avatarUrl={org.avatarUrl}
-                    size="medium"
+                  <InitialAvatar
+                    src={person.avatarSrc}
+                    name={person.name}
+                    username={person.handle}
+                    className="h-8 w-8"
                   />
                 }
-                name={org.name}
-                line={rowLine(org, organizations)}
-                onClick={() => handleSwitch(switchToOrganization, org)}
+                name={person.name ?? ownPlace.name}
+                line={JUST_YOU}
+                onClick={() => handleSwitch(switchToOwnPlace, ownPlace)}
               />
-            ))}
-          {ownPlace && ownPlace.id !== active?.id ? (
-            <PlaceRow
-              data-org-id={ownPlace.id}
-              picture={
-                <InitialAvatar
-                  src={person.avatarSrc}
-                  name={person.name}
-                  username={person.handle}
-                  className="h-8 w-8"
-                />
-              }
-              name={person.name ?? ownPlace.name}
-              line={JUST_YOU}
-              onClick={() => handleSwitch(switchToOwnPlace, ownPlace)}
-            />
-          ) : null}
+            ) : null}
           </>
         ) : null}
         <StartOrganizationRow onStart={onStart} />
