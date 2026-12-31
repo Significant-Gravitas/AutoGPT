@@ -235,8 +235,8 @@ async def spend_approved(expert_id: str, window: SpendWindow) -> bool:
         return False
 
 
-async def get_weekly_spend(expert_id: str) -> int:
-    return await get_spend(expert_id, "week")
+async def get_weekly_spend(expert_id: str, now: datetime | None = None) -> int:
+    return await get_spend(expert_id, "week", now)
 
 
 async def get_spend(

@@ -783,3 +783,79 @@ async def test_a_failed_thread_post_does_not_change_the_decision(mocker) -> None
 
     with pytest.raises(ExpertRunPausedError, match="daily"):
         await scheduling.enforce_expert_run_budget("owner", "expert-1")
+
+
+@pytest.mark.asyncio
+async def test_chat_turn_is_refused_once_the_weekly_budget_is_spent(mocker) -> None:
+    pause, post = _gate_mocks(mocker, _budget_row(weeklyBudget=1_000), {"week": 1_880})
+
+    with pytest.raises(ExpertRunPausedError, match="new chat turns are refused"):
+        await scheduling.enforce_expert_chat_budget("owner", "expert-1")
+
+    pause.assert_awaited_once()
+    post.assert_awaited_once()
+    assert "reset the weekly budget" in str(post.await_args)
+    assert "does not clear a daily or 5-hour limit" in str(post.await_args)
+
+
+@pytest.mark.asyncio
+async def test_chat_turn_is_refused_while_a_short_limit_is_spent(mocker) -> None:
+    pause, _post = _gate_mocks(
+        mocker,
+        _budget_row(dailyBudget=200, weeklyBudget=1_000),
+        {"day": 250, "week": 10},
+    )
+
+    with pytest.raises(ExpertRunPausedError, match="new chat turns and runs"):
+        await scheduling.enforce_expert_chat_budget("owner", "expert-1")
+
+    pause.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_started_runs_turn_is_not_held_by_a_short_limit(mocker) -> None:
+    _gate_mocks(mocker, _budget_row(dailyBudget=200), {"day": 250})
+
+    await scheduling.enforce_expert_chat_budget(
+        "owner", "expert-1", short_windows=False
+    )
+
+
+@pytest.mark.asyncio
+async def test_chat_turn_passes_while_under_every_limit(mocker) -> None:
+    pause, post = _gate_mocks(
+        mocker,
+        _budget_row(dailyBudget=200, fiveHourBudget=100, weeklyBudget=1_000),
+        {"day": 199, "fivehour": 99, "week": 10},
+    )
+
+    await scheduling.enforce_expert_chat_budget("owner", "expert-1")
+
+    pause.assert_not_awaited()
+    post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_paused_schedules_do_not_stop_a_chat_turn(mocker) -> None:
+    """Pausing the schedules stops runs, not a conversation with the expert."""
+    _gate_mocks(
+        mocker,
+        _budget_row(
+            schedulesPausedAt=datetime(2026, 9, 1, tzinfo=timezone.utc),
+            weeklyBudget=1_000,
+        ),
+        {"week": 10},
+    )
+
+    await scheduling.enforce_expert_chat_budget("owner", "expert-1")
+
+
+@pytest.mark.asyncio
+async def test_chat_gate_leaves_a_missing_or_team_expert_to_the_route(mocker) -> None:
+    """The lookup matches private experts alone, so a team's is not gated."""
+    _gate_mocks(mocker, None, {})
+
+    await scheduling.enforce_expert_chat_budget("owner", "gone")
+
+    where = prisma.models.Expert.prisma().find_first.await_args.kwargs["where"]
+    assert where["visibility"] == ResourceVisibility.PRIVATE

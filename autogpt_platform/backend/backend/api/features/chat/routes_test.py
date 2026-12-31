@@ -95,7 +95,7 @@ from backend.integrations.oauth.microsoft_365_copilot import (
 )
 from backend.integrations.providers import ProviderName
 from backend.platform_linking.models import BotChatRequest
-from backend.util.exceptions import DatabaseError, NotFoundError
+from backend.util.exceptions import DatabaseError, ExpertRunPausedError, NotFoundError
 from backend.util.sandbox_limits import SandboxLimitError
 from backend.util.settings import BehaveAs
 
@@ -420,6 +420,11 @@ def test_stream_chat_rejects_too_many_file_ids():
     assert response.status_code == 422
 
 
+_EXPERT_GATE = (
+    "backend.copilot.chats.admission.expert_scheduling.enforce_expert_chat_budget"
+)
+
+
 def _mock_stream_internals(
     mocker: pytest_mock.MockerFixture,
     *,
@@ -482,6 +487,9 @@ def _mock_stream_internals(
         new_callable=AsyncMock,
         return_value=True,
     )
+    # Likewise the expert's spend limits: no limit is spent unless a test
+    # re-patches this gate.
+    mocker.patch(_EXPERT_GATE, new_callable=AsyncMock)
     mocker.patch(
         "backend.copilot.chats.admission.chat_message_has_assistant_reply",
         new_callable=AsyncMock,
@@ -8079,6 +8087,123 @@ def test_a_refused_message_writes_nothing_first(
     assert response.status_code == 422
     apply_mode.assert_not_awaited()
     mocks.enqueue.assert_not_awaited()
+
+
+# ─── Expert spend limits on a chat turn ───────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_the_turn_gate_maps_a_spent_limit_to_a_429(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocker.patch(
+        _EXPERT_GATE,
+        new_callable=AsyncMock,
+        side_effect=ExpertRunPausedError("Maria hit her daily credit limit", "e1"),
+    )
+
+    with pytest.raises(fastapi.HTTPException) as exc:
+        await chat_admission.enforce_expert_turn_budget("owner", "e1")
+
+    assert exc.value.status_code == 429
+    assert exc.value.detail == {
+        "code": "expert_spend_limit",
+        "message": "Maria hit her daily credit limit",
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_turn_gate_ignores_a_session_with_no_expert(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    gate = mocker.patch(_EXPERT_GATE, new_callable=AsyncMock)
+
+    await chat_admission.enforce_expert_turn_budget("owner", None)
+
+    gate.assert_not_awaited()
+
+
+def test_a_turn_for_an_expert_over_budget_is_refused(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.expert_id = "expert-1"
+    gate = mocker.patch(
+        _EXPERT_GATE,
+        new_callable=AsyncMock,
+        side_effect=ExpertRunPausedError(
+            "Maria hit her weekly credit budget", "expert-1"
+        ),
+    )
+
+    response = client.post("/sessions/sess-1/stream", json={"message": "hi"})
+
+    assert response.status_code == 429
+    assert "weekly credit budget" in response.json()["detail"]["message"]
+    gate.assert_awaited_once_with(test_user_id, "expert-1")
+    mocks.enqueue.assert_not_awaited()
+
+
+def test_an_accepted_retry_replays_after_the_expert_budget_is_spent(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
+) -> None:
+    """The first send spent the remaining budget. Retrying that same
+    message_id starts no new spending, so it must still get the stream."""
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.expert_id = "expert-1"
+    gate = mocker.patch(_EXPERT_GATE, new_callable=AsyncMock)
+    body = {"message": "hi", "message_id": "client-click-id"}
+
+    first = client.post("/sessions/sess-1/stream", json=body)
+    assert first.status_code == 200
+    gate.side_effect = ExpertRunPausedError(
+        "Maria hit her weekly credit budget", "expert-1"
+    )
+
+    retry = client.post("/sessions/sess-1/stream", json=body)
+
+    assert retry.status_code == 200
+    assert mocks.enqueue.await_count == 1
+    gate.assert_awaited_once_with(test_user_id, "expert-1")
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ExpertRunPausedError("Maria hit her daily credit limit", "expert-1"),
+        RuntimeError("expert lookup failed"),
+    ],
+    ids=["refusal", "unexpected"],
+)
+def test_a_failed_budget_check_releases_the_message_id(
+    mocker: pytest_mock.MockerFixture, failure: Exception
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.expert_id = "expert-1"
+    mocker.patch(_EXPERT_GATE, new_callable=AsyncMock, side_effect=failure)
+    lenient = fastapi.testclient.TestClient(app, raise_server_exceptions=False)
+
+    response = lenient.post(
+        "/sessions/sess-1/stream",
+        json={"message": "hi", "message_id": "client-click-id"},
+    )
+
+    assert response.status_code >= 400
+    assert mocks.claims.keys == set()
+    mocks.enqueue.assert_not_awaited()
+
+
+def test_a_turn_for_ottos_own_session_skips_the_expert_gate(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.expert_id = None
+    gate = mocker.patch(_EXPERT_GATE, new_callable=AsyncMock)
+
+    response = client.post("/sessions/sess-1/stream", json={"message": "hi"})
+
+    assert response.status_code == 200
+    gate.assert_not_awaited()
 
 
 def test_a_turn_stream_stops_once_the_readers_access_goes(

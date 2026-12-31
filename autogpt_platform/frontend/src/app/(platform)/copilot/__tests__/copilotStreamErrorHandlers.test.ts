@@ -549,6 +549,48 @@ describe("handleStreamError — structured detail from a pre-stream 429/etc.", (
     expect(onRateLimit.mock.calls[0][2]).toBe("provider");
   });
 
+  // The AI SDK hands on a bare Error carrying the body and no status.
+  it("restores a send refused by an expert credit limit", () => {
+    const onRateLimit = vi.fn();
+    const onExpertLimit = vi.fn();
+
+    handleStreamError({
+      error: new Error(
+        '{"detail":{"code":"expert_spend_limit","message":"Maria hit her daily credit limit (10/10)."}}',
+      ),
+      onRateLimit,
+      onExpertLimit,
+      onReconnect: vi.fn(),
+      isUserStoppingRef: makeRef(false),
+    });
+
+    expect(onExpertLimit).toHaveBeenCalledTimes(1);
+    expect(onRateLimit).not.toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "This expert's credit limit is used up",
+      }),
+    );
+  });
+
+  // A follow-up over the queue's call cap is stored before the 429, so it
+  // must not be put back in the composer or blamed on the allowance.
+  it("leaves another 429 out of the allowance path", () => {
+    const onRateLimit = vi.fn();
+
+    handleStreamError({
+      error: Object.assign(
+        new Error('{"detail":"Too many queued message requests."}'),
+        { status: 429 },
+      ),
+      onRateLimit,
+      onReconnect: vi.fn(),
+      isUserStoppingRef: makeRef(false),
+    });
+
+    expect(onRateLimit).not.toHaveBeenCalled();
+  });
+
   it("still handles a plain string `detail` the old way (backward compat)", () => {
     const onRateLimit = vi.fn();
 

@@ -197,13 +197,17 @@ async def wait_for_session_result(
 
 def _budget_refusal(pause: TurnPause) -> str:
     """What the caller's model is told about a turn refused for budget."""
+    lead, budget = pause.summary, "The account's budget"
+    if pause.expert_id:
+        lead = (
+            "Not started: this expert's own credit limit is used up, not the "
+            "account's budget. It can be reset on the expert's page."
+        )
+        budget = "The limit"
     if pause.resets_at is None:
-        return f"{pause.summary} The account's budget doesn't reset on its own."
+        return f"{lead} {budget} doesn't reset on its own."
     resets_at = pause.resets_at.astimezone(UTC)
-    return (
-        f"{pause.summary} The account's budget resets "
-        f"{resets_at:%Y-%m-%d %H:%M} UTC."
-    )
+    return f"{lead} {budget} resets {resets_at:%Y-%m-%d %H:%M} UTC."
 
 
 async def run_copilot_turn_via_queue(

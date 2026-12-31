@@ -377,6 +377,10 @@ export function useCopilotStream({
           keepSendMemory = true;
           restoreUnsentSend();
         },
+        onExpertLimit: () => {
+          keepSendMemory = true;
+          restoreUnsentSend();
+        },
         // A kickoff is no one's message to hand back; it keeps its old path.
         onConflict: kickoffExpertId
           ? undefined

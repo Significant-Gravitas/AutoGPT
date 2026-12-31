@@ -4,6 +4,7 @@ import {
 } from "@/components/contextual/PaywallToast/paywall-detail";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { organizationRefusalMessage } from "@/services/org-team/lost-organization";
+import { expertLimitMessage } from "./expertLimit";
 import { CopilotAuthError } from "./helpers";
 import {
   ChatUnavailableError,
@@ -83,6 +84,12 @@ export function describeChatError(
     return {
       title: "Sending needs an active plan, so this message wasn't sent.",
       action: "plans",
+    };
+  if (expertLimitMessage(error) !== null)
+    return {
+      title:
+        "This expert's credit limit is used up, so this message wasn't sent.",
+      action: null,
     };
   if (status === 429 || /usage limit/i.test(error.message))
     return {

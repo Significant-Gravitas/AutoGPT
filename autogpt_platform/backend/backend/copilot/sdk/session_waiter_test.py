@@ -638,6 +638,28 @@ async def test_a_turn_refused_at_pickup_is_refused_not_completed():
 
 
 @pytest.mark.asyncio
+async def test_an_experts_spent_limit_is_not_reported_as_the_accounts():
+    pause = TurnPause(
+        reason="daily",
+        resets_at=datetime(2026, 10, 19, tzinfo=UTC),
+        checkpoint_saved=False,
+        started=False,
+        expert_id="expert-1",
+    )
+    _, result = await _wait_on(
+        StreamStart(messageId="msg-1"),
+        StreamTurnPaused(pause=pause.as_part()),
+        StreamFinish(),
+    )
+
+    assert result.refusal == (
+        "Not started: this expert's own credit limit is used up, not the "
+        "account's budget. It can be reset on the expert's page. "
+        "The limit resets 2026-10-19 00:00 UTC."
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_refusal_with_nothing_to_wait_for_says_so():
     pause = TurnPause(reason="trial", checkpoint_saved=False, started=False)
     outcome, result = await _wait_on(

@@ -1,11 +1,12 @@
 import type { AIConnectionOffer } from "@/app/api/__generated__/models/aIConnectionOffer";
 
+import { expertLimitMessage } from "../../../../expertLimit";
 import {
   parseProviderFailure,
   type ProviderFailure,
 } from "../../../../providerFailure";
 import type { TurnPause } from "../../../../turnPause";
-import { neverResets } from "../../helpers";
+import { isExpertLimit, neverResets } from "../../helpers";
 
 /** A budget pause waits on our own allowance, so the platform is the
  *  connection that's out and never the one to continue on. */
@@ -33,7 +34,8 @@ interface PrimaryArgs {
 
 /** What the card leads with. A trial, or a budget that never refills, has
  *  only Upgrade (and ChatGPT) as ways on; a resume already set shows in place
- *  of the button that would set it. */
+ *  of the button that would set it. An expert's own limit offers no resume,
+ *  since that only waits on the account's allowance. */
 export function primaryAction({
   pause,
   budgetBack,
@@ -43,6 +45,9 @@ export function primaryAction({
   if (pause.reason === "task" || pause.reason === "steps" || budgetBack) {
     return "keep_going";
   }
+  // The resume button schedules on the account's allowance, which an expert's
+  // own limit has nothing to do with: it would answer "not out of budget".
+  if (isExpertLimit(pause)) return null;
   return resume.resumesAt ? null : "resume";
 }
 
@@ -54,13 +59,20 @@ export function pauseAfterRefusal(
   resetsAt: string | null,
 ): TurnPause {
   if (window === "trial") {
-    return { ...pause, reason: "trial", resets_at: null, steps: null };
+    return {
+      ...pause,
+      reason: "trial",
+      resets_at: null,
+      steps: null,
+      expert_id: null,
+    };
   }
   return {
     ...pause,
     reason: window === "weekly" ? "weekly" : "daily",
     resets_at: resetsAt,
     steps: null,
+    expert_id: null,
   };
 }
 
@@ -80,6 +92,10 @@ export function continueOutcome(error: unknown): ContinueOutcome {
   }
   // One turn per chat: the one already running is the one to follow.
   if (failure?.status === 409) return { kind: "running" };
+  const expertLimit = error instanceof Error ? expertLimitMessage(error) : null;
+  if (expertLimit !== null) {
+    return { kind: "failed", description: expertLimit };
+  }
   const limit =
     failure?.status === 429 ? parseProviderFailure(failure.detail) : null;
   if (limit?.kind === "usage_limit") {

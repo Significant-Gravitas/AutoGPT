@@ -789,6 +789,7 @@ describe("a pause marker row", () => {
     steps: null,
     checkpoint_saved: true,
     started: true,
+    expert_id: null,
   };
 
   it("becomes the Paused card's part, riding the bubble it merges into", () => {

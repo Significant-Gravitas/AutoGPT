@@ -98,6 +98,10 @@ async def _schedule(attempt: SendAttempt) -> str | None:
         # the key.
         await enforce_onboarding_interview_allowance(user_id)
     session = attempt.session
+    # After the claim, so a retry of an accepted message still gets its stream
+    # once that turn has spent the expert's last credits.
+    if attempt.interview_plan is None:
+        await admission.enforce_expert_turn_budget(user_id, session.expert_id)
     return await schedule_chat_turn(
         session_id=attempt.chat_id,
         user_id=user_id,

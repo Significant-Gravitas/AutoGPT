@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 import pytest
 
 from backend.copilot.config import ChatConfig
+from backend.copilot.constants import AUTOPILOT_BLOCK_TOOL_NAME
 from backend.copilot.executor.processor import (
     RATE_LIMIT_UNAVAILABLE_CODE,
     RATE_LIMIT_UNAVAILABLE_MESSAGE,
@@ -69,9 +70,18 @@ class _Turn:
         self.engine = MagicMock(return_value=MagicMock())
         self.stream = MagicMock(return_value=_EmptyStream())
 
-    async def run(self, entry: CoPilotExecutionEntry, refusal: AsyncMock) -> None:
+    async def run(
+        self,
+        entry: CoPilotExecutionEntry,
+        refusal: AsyncMock,
+        expert_refusal: AsyncMock | None = None,
+    ) -> None:
         with (
             patch(f"{_PROC}.refusal_for", refusal),
+            patch(
+                f"{_PROC}.expert_refusal_for",
+                expert_refusal or AsyncMock(return_value=None),
+            ),
             patch(f"{_PROC}.stream_registry.publish_chunk", self.publish),
             patch(f"{_PROC}.stream_registry.mark_session_completed", self.complete),
             patch(f"{_PROC}.stream_registry.stream_and_publish", self.stream),
@@ -243,6 +253,63 @@ async def test_a_turn_the_allowance_covers_runs():
     turn.engine.assert_called_once()
     turn.stream.assert_called_once()
     turn.save.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_expert_turn_over_budget_ends_paused_without_running():
+    session = _session()
+    session.expert_id = "expert-1"
+    turn = _Turn(session)
+    expert_pause = TurnPause(
+        reason="weekly",
+        resets_at=None,
+        checkpoint_saved=False,
+        started=False,
+    )
+
+    with patch(
+        f"{_PROC}._normalize_private_expert_session_tenancy",
+        AsyncMock(return_value=session),
+    ):
+        await turn.run(
+            _entry(),
+            AsyncMock(return_value=None),
+            expert_refusal=AsyncMock(return_value=expert_pause),
+        )
+
+    turn.engine.assert_not_called()
+    paused = [c for c in turn.published() if isinstance(c, StreamTurnPaused)]
+    assert [c.pause for c in paused] == [expert_pause.as_part()]
+    assert pause_of(turn.session.messages[-1]) == expert_pause
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool_name, short_windows",
+    [("chat_stream", True), (AUTOPILOT_BLOCK_TOOL_NAME, False)],
+)
+async def test_only_a_blocks_turn_skips_the_experts_short_limits(
+    tool_name: str, short_windows: bool
+):
+    """The block's turn is part of a run that already started."""
+    session = _session()
+    session.expert_id = "expert-1"
+    turn = _Turn(session)
+    expert_refusal = AsyncMock(return_value=None)
+
+    with patch(
+        f"{_PROC}._normalize_private_expert_session_tenancy",
+        AsyncMock(return_value=session),
+    ):
+        await turn.run(
+            _entry(tool_name=tool_name),
+            AsyncMock(return_value=None),
+            expert_refusal=expert_refusal,
+        )
+
+    expert_refusal.assert_awaited_once_with(
+        session.user_id, "expert-1", short_windows=short_windows
+    )
 
 
 @pytest.mark.asyncio

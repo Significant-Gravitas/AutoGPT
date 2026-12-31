@@ -55,6 +55,9 @@ class TurnPause(BaseModel):
     # False when the turn was refused before it ran at all (out of budget at
     # the moment it was picked up), so there is nothing to pick back up from.
     started: bool = True
+    # Set when the pause is this expert's own credit limit, not the account
+    # allowance. The card uses it to offer resume and reset, not an upgrade.
+    expert_id: str | None = None
     # Where the account stood against the limit, for analytics; never sent to
     # the client or stored with the marker.
     reading: LimitReading | None = Field(default=None, exclude=True)

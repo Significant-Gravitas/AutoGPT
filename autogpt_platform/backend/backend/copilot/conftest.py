@@ -49,6 +49,21 @@ def _no_ended_org_plans(mocker):
 
 
 @pytest.fixture(autouse=True)
+def _expert_chat_budget_open(mocker):
+    """Expert spend limits have their own tests. Other copilot suites must
+    not reach the expert tables when a turn starts or a follow-up drains."""
+    open_budget = mocker.AsyncMock(return_value=None)
+    mocker.patch(
+        "backend.copilot.executor.processor.expert_refusal_for",
+        new=open_budget,
+    )
+    mocker.patch(
+        "backend.copilot.budget_gate.expert_refusal_for",
+        new=open_budget,
+    )
+
+
+@pytest.fixture(autouse=True)
 def _no_company_text(mocker):
     """No company says anything about itself unless a test says so, for the same
     reason: a first message with an organization would ask a DatabaseManager

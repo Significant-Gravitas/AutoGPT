@@ -669,25 +669,69 @@ async def enforce_expert_run_budget(
         await _enforce_short_windows(user_id, expert)
 
 
+async def enforce_expert_chat_budget(
+    user_id: str, expert_id: str, *, short_windows: bool = True
+) -> None:
+    """Turn-start gate for an expert's chat: the same weekly, daily and 5-hour
+    limits as ``enforce_expert_run_budget``, without its pause checks.
+
+    A chat turn spends the expert's credits like a run does, but a paused
+    schedule must not stop the owner from talking to her, so only the spend
+    limits apply here. Breaching the weekly budget still pauses her schedules
+    and posts the thread message (so the owner sees one reason in one place),
+    and Resume, which forgives the counters, lifts the block for chat too.
+
+    An AutoPilot block's turn belongs to a run that has already started, so it
+    passes ``short_windows=False``, as that run would.
+
+    Raises ExpertRunPausedError when a limit is spent. An expert that is gone
+    or archived is left to the route's own ownership check, and a team's
+    expert is not gated here: its limits count its runs and tools, while its
+    thinking in a chat counts toward the member's own allowance. The spend
+    read is a snapshot, as in ``enforce_expert_run_budget``: a turn already
+    running is not cut off, only the next one is refused.
+    """
+    expert = await prisma.models.Expert.prisma().find_first(
+        where={
+            "id": expert_id,
+            **owner_access_where(user_id),
+            "isArchived": False,
+        }
+    )
+    if expert is None:
+        return
+    await _enforce_weekly_budget(user_id, expert)
+    if short_windows:
+        await _enforce_short_windows(user_id, expert)
+
+
 async def _enforce_weekly_budget(user_id: str, expert: prisma.models.Expert) -> None:
     budget = effective_weekly_budget(expert)
     if budget is None:
         return
-    spent = await get_weekly_spend(expert.id)
+    now = spend_now()
+    spent = await get_weekly_spend(expert.id, now)
     if spent >= budget:
         await pause_expert_schedules(
             user_id,
             expert.id,
             reason=f"{WEEKLY_PAUSE_REASON_PREFIX} ({spent}/{budget})",
         )
-        await _post_budget_message(user_id, expert, spent, budget, breached=True)
+        await _post_budget_message(
+            user_id, expert, spent, budget, breached=True, now=now
+        )
         raise ExpertRunPausedError(
             f"{expert.name} hit her weekly credit budget ({spent}/{budget}); "
-            "schedules are paused until you resume them.",
+            "schedules are paused and new chat turns are refused until you "
+            "resume or reset the weekly budget. Resetting the weekly budget "
+            "does not clear a daily or 5-hour limit.",
             expert.id,
+            window_end("week", now),
         )
     if spent >= int(budget * _BUDGET_WARN_FRACTION):
-        await _post_budget_message(user_id, expert, spent, budget, breached=False)
+        await _post_budget_message(
+            user_id, expert, spent, budget, breached=False, now=now
+        )
 
 
 async def refuse_while_team_expert_is_stopped(user_id: str, expert_id: str) -> None:
@@ -825,8 +869,10 @@ async def _enforce_short_windows(user_id: str, expert: prisma.models.Expert) -> 
         label = _WINDOW_LABELS[window]
         raise ExpertRunPausedError(
             f"{expert.name} hit her {label} credit limit ({spent}/{cap}); "
-            "new runs can start again when it resets.",
+            "new chat turns and runs can start again when it resets. "
+            "Resetting the weekly budget does not clear this limit.",
             expert.id,
+            window_end(window, now),
         )
 
 
@@ -857,8 +903,9 @@ async def _post_window_message(
     resets = window_end(window, now).strftime("%H:%M UTC")
     content = (
         f"I've reached my {label} credit limit ({spent} of {cap} credits), "
-        f"so new runs are skipped until it resets at {resets}. You can also "
-        "reset it on my page, which you can open from the Team page."
+        f"so new chat turns and runs are skipped until it resets at {resets}. "
+        "You can also reset it on my page, which you can open from the Team "
+        "page. Resetting the weekly budget does not clear this limit."
     )
     try:
         await chat_db.append_expert_run_message(
@@ -882,13 +929,14 @@ async def _post_budget_message(
     spent: int,
     budget: int,
     breached: bool,
+    now: datetime | None = None,
 ) -> None:
     """Post the warning/pause message into the expert's thread. Deduped to
     once per expert per week per kind via the deterministic message id.
     Never raises — a failed post must not affect the run decision."""
     if expert.organizationId is None:
         return
-    year, week, _ = datetime.now(timezone.utc).isocalendar()
+    year, week, _ = (now or datetime.now(timezone.utc)).isocalendar()
     kind = "pause" if breached else "warn"
     message_id = str(
         uuid.uuid5(_POST_NAMESPACE, f"budget-{kind}:{expert.id}:{year}-W{week:02d}")
@@ -896,15 +944,17 @@ async def _post_budget_message(
     if breached:
         content = (
             f"I've hit my weekly credit budget ({spent} of {budget} credits), "
-            "so my scheduled runs and triggers are paused for now. Chat with "
-            "me anytime — and you can resume my schedules from the Team page "
-            "whenever you're ready."
+            "so my scheduled runs and triggers are paused, and new chat turns "
+            "are refused. Resume me or reset the weekly budget on my page to "
+            "chat and run again. Resetting the weekly budget does not clear a "
+            "daily or 5-hour limit."
         )
     else:
         content = (
             f"Heads up — I've used {spent} of my {budget} weekly credits. "
-            "If I reach the cap, my scheduled runs pause until you raise it "
-            "or resume me from the Team page."
+            "If I reach the cap, my scheduled runs pause and new chat turns "
+            "are refused until you raise the budget, reset it, or resume me "
+            "from the Team page."
         )
     try:
         await chat_db.append_expert_run_message(

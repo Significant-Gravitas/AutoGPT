@@ -80,6 +80,23 @@ describe("describeChatError", () => {
     expect(guidance.title).not.toMatch(RESEND);
   });
 
+  const expertRefusal =
+    '{"detail":{"code":"expert_spend_limit","message":"Maria hit her weekly credit budget (10/10)."}}';
+
+  it.each([
+    ["the stream runtime's refusal", new SendRefusedError(expertRefusal, 429)],
+    ["the AI SDK's bare error", new Error(expertRefusal)],
+  ])(
+    "an expert credit limit names that limit, not the account plan (%s)",
+    (_client, error) => {
+      expect(describeChatError(error)).toEqual({
+        title:
+          "This expert's credit limit is used up, so this message wasn't sent.",
+        action: null,
+      });
+    },
+  );
+
   it.each([
     [
       "a usage limit",

@@ -360,6 +360,30 @@ describe("TurnPausedCard — what it says and offers", () => {
     expect(calls.listed).toBe(0);
   });
 
+  it("does not offer an account upgrade for an expert credit limit", async () => {
+    backend({ offers: [PLATFORM, CHATGPT] });
+    renderCard(
+      pause({
+        reason: "weekly",
+        resets_at: null,
+        started: false,
+        expert_id: "expert-1",
+      }),
+    );
+    const card = await screen.findByRole("region", {
+      name: "Not started · out of this week's budget",
+    });
+    expect(
+      within(card).getByText(
+        /this expert's weekly budget is used up.*week rolls over/,
+      ),
+    ).toBeDefined();
+    expect(within(card).queryByRole("button", { name: "Upgrade" })).toBeNull();
+    expect(
+      within(card).queryByRole("button", { name: "Continue on ChatGPT" }),
+    ).toBeNull();
+  });
+
   it("speaks as the chat's own expert", async () => {
     backend();
     renderCard(pause({ reason: "task", resets_at: null }), { name: "Nova" });
@@ -469,6 +493,30 @@ describe("TurnPausedCard — Keep going", () => {
     );
     expect(onBackendTurn).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Keep going" })).toBeDefined();
+  });
+
+  it("says which expert limit refused Keep going", async () => {
+    backend();
+    const message = "Maria hit her daily credit limit (300/300).";
+    server.use(
+      http.post("*/api/chat/sessions/:id/continue", () =>
+        HttpResponse.json(
+          { detail: { code: "expert_spend_limit", message } },
+          { status: 429 },
+        ),
+      ),
+    );
+    renderCard(pause({ reason: "task", resets_at: null }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Keep going" }));
+
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith({
+        title: "Couldn't pick this back up",
+        description: message,
+        variant: "destructive",
+      }),
+    );
   });
 
   it("passes on the server's reason when too many tasks are running", async () => {

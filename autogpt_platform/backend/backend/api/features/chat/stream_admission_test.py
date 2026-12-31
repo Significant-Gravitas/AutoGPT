@@ -193,6 +193,11 @@ class _World:
         self.owns_expert = mocker.patch.object(
             experts_db, "owns_active_expert", new=AsyncMock(return_value=True)
         )
+        # The expert's spend limits read the database; none is spent here.
+        mocker.patch(
+            "backend.api.features.experts.scheduling.enforce_expert_chat_budget",
+            new=AsyncMock(),
+        )
         self.in_flight = _patch(
             mocker, "is_turn_in_flight", AsyncMock(return_value=False)
         )

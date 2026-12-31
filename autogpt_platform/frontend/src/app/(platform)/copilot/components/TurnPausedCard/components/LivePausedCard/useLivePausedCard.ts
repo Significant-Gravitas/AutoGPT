@@ -10,6 +10,7 @@ import { useProviderLimitDialog } from "../../../ProviderLimitDialog/useProvider
 import {
   hasReset,
   isBudgetPause,
+  isExpertLimit,
   neverResets,
   pauseBody,
   pauseTitle,
@@ -73,7 +74,7 @@ export function useLivePausedCard({
   });
   // Switching the chat's connection, then picking the task up on it.
   const chatGpt = useProviderLimitDialog({
-    failure: isBudget ? PLATFORM_BUDGET : null,
+    failure: isBudget && !isExpertLimit(shown) ? PLATFORM_BUDGET : null,
     sessionId,
     onDismiss: () => void keep.keepGoing(),
     eligible: canContinueTask,
@@ -87,10 +88,14 @@ export function useLivePausedCard({
     primary: primaryAction({ pause: shown, budgetBack, resume }),
     canStop: shown.reason === "task" || shown.reason === "steps",
     canUpgrade:
+      !isExpertLimit(shown) &&
       (isBudget || shown.reason === "trial") &&
       usage.isBillingEnabled &&
       experience.targetTier !== null,
-    chatGptName: isBudget ? (chatGpt.alternative?.display_name ?? null) : null,
+    chatGptName:
+      isBudget && !isExpertLimit(shown)
+        ? (chatGpt.alternative?.display_name ?? null)
+        : null,
     keep,
     resume,
     chatGpt,

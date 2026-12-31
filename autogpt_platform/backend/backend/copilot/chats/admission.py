@@ -10,6 +10,7 @@ import logging
 from fastapi import HTTPException
 from redis.exceptions import RedisClusterException, RedisError
 
+from backend.api.features.experts import scheduling as expert_scheduling
 from backend.api.features.onboarding_dump.interview import (
     record_onboarding_interview_turn_started,
     typed_message_accepted,
@@ -34,11 +35,29 @@ from backend.copilot.provider_failure import ProviderFailure, ProviderFailureKin
 from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
 from backend.data.entitlement import is_user_paywalled
 from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
+from backend.util.exceptions import ExpertRunPausedError
 from backend.util.feature_flag import Flag, is_feature_enabled
 
 logger = logging.getLogger(__name__)
 
 config = ChatConfig()
+
+# The frontend tells an expert's own limit from the account allowance by this.
+EXPERT_SPEND_LIMIT_CODE = "expert_spend_limit"
+
+
+async def enforce_expert_turn_budget(user_id: str, expert_id: str | None) -> None:
+    """Refuse a chat turn for an expert whose weekly, daily or 5-hour credit
+    limit is spent (429 with the reason). Otto's own sessions have none."""
+    if expert_id is None:
+        return
+    try:
+        await expert_scheduling.enforce_expert_chat_budget(user_id, expert_id)
+    except ExpertRunPausedError as e:
+        raise HTTPException(
+            status_code=429,
+            detail={"code": EXPERT_SPEND_LIMIT_CODE, "message": str(e)},
+        ) from e
 
 
 async def enforce_model_entitlement(

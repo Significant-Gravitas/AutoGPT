@@ -181,6 +181,12 @@ def test_a_step_check_in_is_not_a_limit(chat_blocked_events):
     assert chat_blocked_events == []
 
 
+def test_an_experts_own_limit_is_not_a_usage_limit(chat_blocked_events):
+    pause = TurnPause(reason="weekly", started=False, expert_id="expert-1")
+    track_turn_pause("user-1", pause, surface="schedule")
+    assert chat_blocked_events == []
+
+
 def test_the_reading_stays_off_the_paused_card():
     pause = TurnPause(reason="daily", reading=LimitReading(tier="PRO", cap=1.0))
     assert "reading" not in pause.as_part()

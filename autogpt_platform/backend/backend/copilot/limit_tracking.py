@@ -259,9 +259,10 @@ def track_turn_pause(
 ) -> None:
     """``chat_blocked`` for a turn that paused, or never started, on a limit.
 
-    A step check-in is not a limit, so it sends nothing.
+    A step check-in is not a limit, so it sends nothing. Nor does an expert's
+    own credit limit: it is not a limit of the account's plan.
     """
-    if pause.reason == "steps":
+    if pause.reason == "steps" or pause.expert_id:
         return
     track_chat_blocked(
         user_id,
