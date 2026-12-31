@@ -4,6 +4,7 @@ import { render, screen, within } from "@/tests/integrations/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 let mockIsBillingEnabled = true;
+let mockIsBillingResolved = true;
 let mockSkillLearningEnabled = false;
 vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
   const actual =
@@ -22,7 +23,7 @@ vi.mock("@/hooks/useIsBillingEnabled", () => ({
   useIsBillingEnabled: () => mockIsBillingEnabled,
   useBillingStatus: () => ({
     isBillingEnabled: mockIsBillingEnabled,
-    isResolved: true,
+    isResolved: mockIsBillingResolved,
   }),
 }));
 
@@ -82,6 +83,7 @@ describe("SettingsSidebar", () => {
     usePathnameMock.mockReturnValue("/settings/profile");
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
     mockIsBillingEnabled = true;
+    mockIsBillingResolved = true;
     mockSkillLearningEnabled = false;
     useOrgTeamStore.setState({ orgs: [], activeOrgID: null });
   });
@@ -165,9 +167,21 @@ describe("SettingsSidebar", () => {
     ).toBe("page");
   });
 
-  it("has no Billing for an organization where payments are off", () => {
+  it("has Spend instead of Billing for an organization where payments are off", () => {
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
     mockIsBillingEnabled = false;
+    seedActiveOrg(TEAM_ORG);
+    render(<SettingsSidebar />);
+    expect(linksOf(screen.getByRole("group", { name: "Acme Inc" }))).toEqual([
+      ["Members", "/settings/organization"],
+      ["Spend", "/settings/organization?tab=billing"],
+    ]);
+  });
+
+  it("names neither Billing nor Spend until it knows whether payments are on", () => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+    mockIsBillingEnabled = false;
+    mockIsBillingResolved = false;
     seedActiveOrg(TEAM_ORG);
     render(<SettingsSidebar />);
     expect(linksOf(screen.getByRole("group", { name: "Acme Inc" }))).toEqual([

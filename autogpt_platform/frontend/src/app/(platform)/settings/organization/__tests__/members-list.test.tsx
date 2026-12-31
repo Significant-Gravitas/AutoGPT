@@ -620,6 +620,29 @@ describe("Who sees what", () => {
     expect(section.queryByRole("button", { name: "Invite" })).toBeNull();
   });
 
+  it.each([
+    ["an admin", ADMIN_MEMBER],
+    ["a billing manager", BILLING_MEMBER],
+  ])(
+    "%s reads the other teams when one was deleted since",
+    async (_, viewer) => {
+      mockOrg({ members: membersViewedAs(viewer) });
+      const { team_ids, teams } = invitedTo(MARKETING_TEAM);
+      server.use(
+        getGetV2ListWorkspacesMockHandler([DEFAULT_TEAM, MARKETING_TEAM]),
+        getGetV2ListPendingInvitationsMockHandler([
+          { ...MEI, team_ids: [...team_ids, "team-deleted"], teams },
+        ]),
+      );
+      const section = await openMembers();
+      expect(
+        await section.findByText(
+          "Invited today, to join General and Marketing",
+        ),
+      ).toBeDefined();
+    },
+  );
+
   it("an admin sees the invitations and may invite", async () => {
     mockOrg({ members: membersViewedAs(ADMIN_MEMBER) });
     listInvitations();

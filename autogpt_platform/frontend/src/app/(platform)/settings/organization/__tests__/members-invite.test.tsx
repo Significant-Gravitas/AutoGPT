@@ -1042,6 +1042,9 @@ describe("An invitation's link", () => {
   });
 });
 
+const HOLDS_ONE = "Holds 1 of your 15 seats until then";
+const HOLDS_NONE = "Holds no seat now";
+
 describe("An invitation, opened", () => {
   it("shows where a waiting one stands, and sends it again", async () => {
     const asked: string[] = [];
@@ -1225,34 +1228,55 @@ describe("An invitation, opened", () => {
 
   it.each([
     [
+      "a waiting one",
       MEI,
       [ADMIN_MEMBER],
       "Olivia and the admins can send it again or take it back.",
+      HOLDS_ONE,
     ],
-    [MEI, [], "Olivia can send it again or take it back."],
-    [LAPSED, [ADMIN_MEMBER], "Olivia and the admins can send it again."],
     [
+      "a waiting one, where only the owner invites",
+      MEI,
+      [],
+      "Olivia can send it again or take it back.",
+      HOLDS_ONE,
+    ],
+    [
+      "an expired one",
+      LAPSED,
+      [ADMIN_MEMBER],
+      "Olivia and the admins can send it again.",
+      HOLDS_NONE,
+    ],
+    [
+      "a waiting one that gives a role",
       { ...MEI, is_admin: true },
       [ADMIN_MEMBER],
       "Only Olivia can send this again or take it back, because it gives a role.",
+      HOLDS_ONE,
     ],
     [
+      "an expired one that gives a role",
       LAPSED_BILLING,
       [ADMIN_MEMBER],
       "Only Olivia can send this again, because it gives a role.",
+      HOLDS_NONE,
     ],
-  ])("is only read by a billing manager", async (opened, admins, line) => {
-    mockOrg({
-      members: membersViewedAs(BILLING_MEMBER, admins),
-      orgInvitations: [opened],
-    });
-    const panel = await openInvitation(opened.email);
-    expect(panel.getByText(line)).toBeDefined();
-    expect(panel.queryByText(/seat/)).not.toBeNull();
-    expect(
-      panel.getAllByRole("button").map((button) => button.textContent),
-    ).toEqual(["Close"]);
-  });
+  ])(
+    "lets a billing manager only read %s",
+    async (_, opened, admins, line, seat) => {
+      mockOrg({
+        members: membersViewedAs(BILLING_MEMBER, admins),
+        orgInvitations: [opened],
+      });
+      const panel = await openInvitation(opened.email);
+      expect(panel.getByText(line)).toBeDefined();
+      expect(await panel.findByText(seat)).toBeDefined();
+      expect(
+        panel.getAllByRole("button").map((button) => button.textContent),
+      ).toEqual(["Close"]);
+    },
+  );
 
   it("names the day it was sent again", async () => {
     mockOrg({

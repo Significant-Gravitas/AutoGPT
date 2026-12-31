@@ -8,13 +8,13 @@ import type {
   SectionNavLink,
 } from "@/components/layout/SectionNav/SectionNavItem";
 import { InitialAvatar } from "@/components/layout/Navbar/components/AccountMenu/components/InitialAvatar";
-import { useIsBillingEnabled } from "@/hooks/useIsBillingEnabled";
+import { useBillingStatus } from "@/hooks/useIsBillingEnabled";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { matchesRoute } from "@/lib/utils";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
-import { BILLING, MEMBERS, yourNavItems } from "./helpers";
+import { BILLING, MEMBERS, SPEND, yourNavItems } from "./helpers";
 
 export interface OrgAnswers {
   members?: string;
@@ -27,7 +27,8 @@ export function useSettingsSidebar(answers: OrgAnswers = {}) {
   const pathname = usePathname();
   const { user } = useAuth();
   const isOrgSettingsEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
-  const isBillingEnabled = useIsBillingEnabled();
+  const { isBillingEnabled, isResolved } = useBillingStatus();
+  const hasSpend = isResolved && !isBillingEnabled;
   const activeOrg = useOrgTeamStore(({ orgs, activeOrgID }) =>
     orgs.find((org) => org.id === activeOrgID),
   );
@@ -78,6 +79,7 @@ export function useSettingsSidebar(answers: OrgAnswers = {}) {
           items: withActive([
             { ...MEMBERS, answer: answers.members },
             { ...BILLING, answer: answers.billing },
+            ...(hasSpend ? [SPEND] : []),
           ]),
         },
       ]
