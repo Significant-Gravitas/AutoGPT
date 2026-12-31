@@ -117,8 +117,7 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
 
 export type Hiring = ReturnType<typeof useHiring>;
 
-// The ending of a hire for teams. It goes to the first team's Experts tab, with
-// what the expert may use open over it, once that tab is there.
+// Says how a hire for teams went, and offers to try again for those it failed for.
 function endHire(
   expertName: string,
   outcomes: HireOutcome[],
@@ -132,6 +131,8 @@ function endHire(
     title,
     description: detail,
     variant: isGood ? "success" : "destructive",
+    // Time to read it and press the button.
+    duration: retry ? 10_000 : undefined,
     action: retry ? (
       <Button variant="secondary" size="small" onClick={() => onRetry(retry)}>
         Try again

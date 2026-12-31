@@ -272,9 +272,11 @@ describe("The Experts page in a company", () => {
 
   it("says nothing about a team's experts under a search before they have loaded", async () => {
     let isDown = true;
+    let asked = 0;
     let answer = () => {};
     server.use(
       http.get("*/api/orgs/org-acme/workspaces/General/experts", async () => {
+        asked += 1;
         await new Promise<void>((resolve) => {
           answer = resolve;
         });
@@ -306,6 +308,7 @@ describe("The Experts page in a company", () => {
     expect(screen.queryByText(nobodyThere)).toBeNull();
 
     // Not loaded, which a search doesn't hide.
+    await waitFor(() => expect(asked).toBe(1));
     answer();
     await screen.findByText("Couldn't load General's experts.");
     expect(screen.getByText(ofYourOwn)).toBeDefined();
@@ -332,6 +335,7 @@ describe("The Experts page in a company", () => {
     expect(screen.getByText(ofYourOwn)).toBeDefined();
 
     // There is nobody.
+    await waitFor(() => expect(asked).toBe(2));
     answer();
     expect(await screen.findByText(nobodyThere)).toBeDefined();
     expect(screen.getByText(ofYourOwn)).toBeDefined();
