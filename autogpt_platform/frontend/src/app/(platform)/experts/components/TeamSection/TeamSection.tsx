@@ -27,6 +27,7 @@ interface Props {
   visibleExperts: TeamExpert[];
   isReadOnly: boolean;
   isRows: boolean;
+  onEditSoul: (expert: TeamExpert) => void;
   /** A search or a filter is on. */
   isNarrowed: boolean;
   /** That filter, when it only finds the reader's own experts. */
@@ -41,6 +42,7 @@ export function TeamSection({
   visibleExperts,
   isReadOnly,
   isRows,
+  onEditSoul,
   isNarrowed,
   ownOnlyFilter,
 }: Props) {
@@ -135,6 +137,7 @@ export function TeamSection({
               permissions={permissions}
               isReadOnly={isReadOnly}
               isRow={isRows}
+              onEditSoul={onEditSoul}
             />
           ))}
         </ExpertList>
