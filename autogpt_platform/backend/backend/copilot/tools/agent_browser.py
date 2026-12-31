@@ -881,6 +881,16 @@ def _act(args: dict[str, Any]) -> Act:
     )
 
 
+def _lacks_something(act: Act) -> bool:
+    """It names nothing to act on, or not what to type there: the tool says so, and does
+    nothing."""
+    if act.verb in _TARGET_VALUE_ACTIONS:
+        return not act.target or not act.text
+    if act.verb == "press":
+        return not act.text
+    return act.verb in _TARGET_ONLY_ACTIONS and not act.target
+
+
 class BrowserActTool(BaseTool):
     """Perform an action on the current browser page and return the updated snapshot.
 
@@ -965,7 +975,7 @@ class BrowserActTool(BaseTool):
     ) -> Subject | None:
         """The page, and what it calls the thing that this clicks or types into."""
         act = _act(args)
-        if presses_keys(act):
+        if presses_keys(act) or _lacks_something(act):
             return NO_OP  # refused as it runs, with what to do instead
         page = await seen_page.last(seen_page.chat_key(session.session_id))
         return browser_subject(self.name, [act], page)

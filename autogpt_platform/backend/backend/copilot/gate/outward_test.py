@@ -406,6 +406,22 @@ async def test_a_no_to_that_card_does_not_either():
     assert (len(chat.tool.sent), len(chat.waiting())) == (10, 1)
 
 
+async def test_a_no_counts_for_what_the_card_was_about_though_its_call_is_lost():
+    chat = OutwardChat()
+    chat.says("consequential", "within_task")
+    with playing(chat):
+        await chat.send()
+        [card] = chat.waiting()
+        card.status = ReviewStatus.REJECTED
+        chat.redis.hashes.clear()
+        told = await chat.send()
+        chat.says("consequential", "explicit")
+        await chat.send("kim@example.com")
+
+    assert "The user declined this action." in told["message"]
+    assert (chat.tool.sent, chat.card()["reason_kind"]) == ([], "rule")
+
+
 async def test_the_persons_next_message_starts_it_again():
     chat = OutwardChat()
     with playing(chat):

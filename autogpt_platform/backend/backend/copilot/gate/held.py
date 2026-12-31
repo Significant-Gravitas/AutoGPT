@@ -242,10 +242,11 @@ async def _store(session_id: str, call: HeldCall, *, replace: bool) -> bool:
         return False
 
 
-async def rule_key(session_id: str, review_id: str, tool_name: str) -> str:
-    """What a rejection of this card sets to ask: its subject, else its tool."""
+async def rule_key(session_id: str, review_id: str, on_the_card: str) -> str:
+    """What a rejection of this card sets to ask: what its call acts on, which only the
+    card still says where the call is lost."""
     call = _by_review_id(await _held(session_id)).get(review_id)
-    return (call.rule_key if call else None) or tool_name
+    return (call.rule_key if call else None) or on_the_card
 
 
 async def subject_keys(session_id: str, review_ids: list[str]) -> dict[str, str]:

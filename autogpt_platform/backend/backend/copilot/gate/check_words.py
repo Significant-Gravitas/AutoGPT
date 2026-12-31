@@ -229,10 +229,12 @@ def _not_read(files: RunFiles) -> list[str]:
 
 
 def _naming(before: str, names: list[str], after: str) -> str:
-    """The names have what room the words leave, so that long ones cost none of those."""
+    """The names have what room the words leave, so that long ones cost none of those. They
+    stand in quotation marks, which they cannot end: anyone can have written them."""
     room = _LINE_CHARS - len(before) - len(after)
-    each = max(_NAME_CHARS, room // len(names) - len("…, "))
-    ends = [end_of_path(_plain(name), each) for name in names]
+    each = max(_NAME_CHARS, room // len(names) - len("“…”, "))
+    plain = (_plain(name.translate(_PLAIN_QUOTES)) for name in names)
+    ends = [f"“{end_of_path(name, each)}”" for name in plain]
     lines = (
         f"{before}{', '.join(shortened(ends, most))}{after}"
         for most in range(MAX_SHOWN, 0, -1)

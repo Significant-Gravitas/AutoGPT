@@ -197,6 +197,29 @@ async def test_a_button_nobody_can_name_is_asked_about(target):
     assert chat.done == []
 
 
+@pytest.mark.parametrize(
+    "action, given, lacks",
+    [
+        # As the desktop's browser calls it.
+        ("click", {"ref": "@e1"}, "'click' requires a 'target' element."),
+        ("hover", {"target": " "}, "'hover' requires a 'target' element."),
+        ("fill", {"value": "Ana"}, "'fill' requires both 'target' and 'value'."),
+        ("type", {"target": "@e2"}, "'type' requires both 'target' and 'value'."),
+        ("press", {"target": "@e2"}, "'press' requires a 'value'"),
+    ],
+)
+async def test_a_call_that_lacks_something_is_told_so_with_no_card(
+    action, given, lacks
+):
+    chat = Browser()
+    with playing(chat):
+        await chat.open()
+        told = await chat.act(action, **given)
+
+    assert lacks in told["message"]
+    assert (chat.done, chat.waiting(), chat.asked) == ([], [], 0)
+
+
 async def test_an_action_that_takes_no_target_is_told_without_one():
     chat = Browser()
     with playing(chat):

@@ -44,7 +44,7 @@ def test_a_card_the_check_opens_says_in_a_channel_what_it_says_in_the_app():
         "This fits what you asked, but it would be hard to undo and you didn't name it, "
         "so Otto is asking first.",
         "The check's note: “Uploads the build.”",
-        "It runs code from /home/user/ship.sh, which the check read.",
+        "It runs code from “/home/user/ship.sh”, which the check read.",
     ]
     assert [option.choice for option in shown.options] == [
         "approve",
@@ -95,12 +95,12 @@ def test_the_longest_card_still_fits_one_message(answered, summary, others_n):
     _, reason, *others = shown.text.splitlines()
     assert len(others) == others_n
     # However many could not be read, the reason still says what else is not known.
-    assert "The check couldn't read …/long/" in reason
-    assert " more. It isn't clear what this runs: …/long/" in reason
+    assert "The check couldn't read “…/long/" in reason
+    assert " more. It isn't clear what this runs: “…/long/" in reason
     assert len(shown.text) <= discord_config.MAX_MESSAGE_LENGTH
 
 
-@pytest.mark.parametrize("files_n, last", [(1, "0.sh"), (2, "1.sh"), (30, " more")])
+@pytest.mark.parametrize("files_n, last", [(1, "0.sh”"), (2, "1.sh”"), (30, " more")])
 def test_a_long_name_costs_none_of_the_words_about_it(files_n, last):
     names = [f"/home/user/{'projects/' * 30}{n}.sh" for n in range(files_n)]
     unread = {f"/gone{name}": None for name in names}
@@ -110,8 +110,8 @@ def test_a_long_name_costs_none_of_the_words_about_it(files_n, last):
 
     [line] = words.unchecked
     # Of each its end is told, which says what file it is.
-    assert line.startswith("It runs code from …/projects/")
-    assert "/projects/0.sh, " in line
+    assert line.startswith("It runs code from “…/projects/")
+    assert "/projects/0.sh”, " in line
     assert line.endswith(
         f"{last}, which nobody has checked. Look at it before you approve."
     )
