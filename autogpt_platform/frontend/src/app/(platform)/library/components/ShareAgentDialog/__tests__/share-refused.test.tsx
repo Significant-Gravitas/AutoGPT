@@ -379,12 +379,12 @@ describe("a workflow nobody can share", () => {
     [
       "the person's own",
       FROM_MARKETPLACE,
-      "It's your own copy of a Marketplace workflow, so it can't be shared. To give one of your teams its own copy, choose “Duplicate workflow” on the workflow's card.",
+      "It's your own copy of a Marketplace workflow, so it can't be shared. To give one of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace.",
     ],
     [
       "one a team keeps",
       { ...FROM_MARKETPLACE, owner_type: "TEAM" } as LibraryAgent,
-      "It's Platform's copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, choose “Duplicate workflow” on the workflow's card.",
+      "It's Platform's copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace.",
     ],
   ])("says it came from the Marketplace: %s", async (_whose, agent, words) => {
     acme.listing = { failsWith: 404 };

@@ -45,8 +45,8 @@ export function MarketplacesWorkflow({ teamName }: MarketplacesProps) {
       </Text>
       <PlainNote>
         {teamName
-          ? `It's ${teamName}'s copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, choose “Duplicate workflow” on the workflow's card.`
-          : "It's your own copy of a Marketplace workflow, so it can't be shared. To give one of your teams its own copy, choose “Duplicate workflow” on the workflow's card."}
+          ? `It's ${teamName}'s copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace.`
+          : "It's your own copy of a Marketplace workflow, so it can't be shared. To give one of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace."}
       </PlainNote>
     </div>
   );
