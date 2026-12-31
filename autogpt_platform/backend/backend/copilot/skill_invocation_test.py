@@ -429,6 +429,32 @@ async def test_a_skill_whose_copied_files_path_passes_the_cap_is_refused(
     assert "${CLAUDE_SKILL_DIR}" not in message
 
 
+async def test_a_skill_over_the_size_cap_is_reported_and_not_recorded(
+    owned: dict[str, ParsedSkill], mocker: pytest_mock.MockFixture
+):
+    owned["notes"] = _skill(name="notes")
+    mocker.patch.object(
+        si.skill_registry,
+        "materialise_skill_package",
+        AsyncMock(
+            side_effect=si.skill_registry.SkillPackageLoadError(
+                "skill_package_too_large",
+                "The skill is too large to load.",
+                user_facing=True,
+            )
+        ),
+    )
+
+    message = await inject_skill_invocation(
+        "/notes", "session-9", [], user_id="user-7", expert_id=None
+    )
+
+    assert message is not None
+    assert "was not loaded (skill_package_too_large)" in message
+    assert "The skill is too large to load." in message
+    si.skill_registry.record_skill_loaded.assert_not_awaited()  # type: ignore[attr-defined]
+
+
 def test_a_package_that_was_not_copied_leaves_the_skill_dir_alone():
     warning = "Could not copy 1 package file(s) into the working directory."
     found = InvocableSkill(

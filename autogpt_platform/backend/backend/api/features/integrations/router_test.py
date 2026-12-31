@@ -388,7 +388,8 @@ class TestCreateCredentialNoSecretInResponse:
 
         assert resp.status_code == 201
         data = resp.json()
-        assert data["id"] == "new-cred"
+        assert data["id"] == mock_mgr.create.await_args.args[1].id
+        assert data["id"] != "new-cred"
         assert "api_key" not in data
         assert "sk-newsecret" not in str(data)
 

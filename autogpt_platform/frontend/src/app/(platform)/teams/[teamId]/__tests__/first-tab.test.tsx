@@ -3,11 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SESSION_LIST_REFETCH_INTERVAL_MS } from "@/app/(platform)/copilot/useSessionList";
 import { getGetV2GetOrganizationPlanStatusMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -118,6 +120,71 @@ describe("Only you", () => {
     const files = box.getByRole("link", { name: /Your files here/ });
     expect(within(files).getByText("2")).toBeDefined();
     expect(files.getAttribute("href")).toBe("/artifacts?teamId=team-design");
+  });
+
+  it("asks for the latest chats, pinned or not, and again while one works", async () => {
+    vi.useFakeTimers({ now: NOW, shouldAdvanceTime: true });
+    const asked: URLSearchParams[] = [];
+    let isWorking = true;
+    serveTeam();
+    server.use(
+      http.get("/api/proxy/api/chat/sessions", ({ request }) => {
+        asked.push(new URL(request.url).searchParams);
+        return HttpResponse.json({
+          sessions: [chat({ id: "a", title: "Q1", is_processing: isWorking })],
+          total: 1,
+        });
+      }),
+    );
+    render(<TeamPlacePage />);
+
+    const box = await openBox("Only you");
+    expect(await box.findByText("Working")).toBeDefined();
+    expect(asked[0].get("pinned_first")).toBe("false");
+
+    isWorking = false;
+    act(() => {
+      vi.advanceTimersByTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+    });
+    await waitFor(() => expect(box.queryByText("Working")).toBeNull());
+
+    act(() => {
+      vi.advanceTimersByTime(3 * SESSION_LIST_REFETCH_INTERVAL_MS);
+    });
+    expect(asked).toHaveLength(2);
+  });
+
+  it("links to the files even when the newest ones are all hidden", async () => {
+    serveTeam({ files: [file("agent.json")], hasMoreFiles: true });
+    render(<TeamPlacePage />);
+
+    const box = await openBox("Only you");
+    expect(
+      (await box.findByRole("link", { name: /Your files here/ })).textContent,
+    ).toBe("Your files here");
+    expect(box.queryByText(/Nothing here yet/)).toBeNull();
+  });
+
+  it("says the person's experts couldn't be read, and reads them again", async () => {
+    let failures = 1;
+    serveTeam({ experts: [expert("Alex")] });
+    server.use(
+      http.get("/api/proxy/api/experts", () => {
+        if (failures-- > 0) {
+          return HttpResponse.json({ detail: "no" }, { status: 500 });
+        }
+      }),
+    );
+    render(<TeamPlacePage />);
+
+    const box = await openBox("Only you");
+    expect(
+      await box.findByText("We couldn't load your experts in Design."),
+    ).toBeDefined();
+    expect(box.getByRole("button", { name: "Otto" })).toBeDefined();
+    await userEvent.click(box.getByRole("button", { name: "Try again" }));
+
+    expect(await box.findByText("Alex")).toBeDefined();
   });
 
   it("shows four chats, and the rest when asked", async () => {
@@ -461,11 +528,9 @@ describe("Everyone in the team", () => {
     render(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Design");
-    const row = await box.findByRole("button", { name: /8 members/ });
-    expect(within(row).getByText("+3")).toBeDefined();
-    expect(
-      within(row).getByText("Team admins: Person and 2 others"),
-    ).toBeDefined();
+    const row = await box.findByRole("button", { name: "8 members" });
+    expect(box.getByText("+3")).toBeDefined();
+    expect(box.getByText("Team admins: Person and 2 others")).toBeDefined();
 
     await userEvent.click(row);
 

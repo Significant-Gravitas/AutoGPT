@@ -1,14 +1,10 @@
-import {
-  getGetWorkspaceStorageUsageQueryKey,
-  getListWorkspaceFoldersQueryKey,
-} from "@/app/api/__generated__/endpoints/workspace/workspace";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { useArtifactsFolders } from "../../useArtifactsFolders";
-import { ARTIFACTS_LIST_QUERY_KEY } from "../../useArtifactsPage";
 import { useFilesScope } from "../../useFilesScope";
+import { invalidateWorkspaceFileQueries } from "../ArtifactsList/helpers";
 import { uploadFiles } from "./helpers";
 
 export function useNewMenu(selectedFolderId: string | null) {
@@ -44,15 +40,7 @@ export function useNewMenu(selectedFolderId: string | null) {
         });
       }
     },
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ARTIFACTS_LIST_QUERY_KEY });
-      queryClient.invalidateQueries({
-        queryKey: getListWorkspaceFoldersQueryKey(),
-      });
-      queryClient.invalidateQueries({
-        queryKey: getGetWorkspaceStorageUsageQueryKey(),
-      });
-    },
+    onSettled: () => invalidateWorkspaceFileQueries(queryClient),
   });
 
   function openFilePicker() {
