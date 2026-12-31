@@ -76,12 +76,6 @@ export function staysOnThisDevice(redirectURI: string) {
   return destinationOf(redirectURI).kind !== "website";
 }
 
-// Sign-in brings the person back to this same approval, the app's request
-// unchanged, once they sign in with the account they meant.
-export function logInAgainPath(approvalPath: string) {
-  return `/login?next=${encodeURIComponent(approvalPath)}`;
-}
-
 // The marks this app ships for the hosts the backend verifies by default
 // (oauth_verified_client_hosts in backend/util/settings.py). A host verified
 // there but missing here keeps the placeholder.

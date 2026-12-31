@@ -300,8 +300,8 @@ test.describe("route crawl journey", () => {
               },
             ],
           },
-          // Organizations are off here, so any team's place is the
-          // not-found page (route-table.ts).
+          // Organizations are off here, and any team's place says so
+          // (route-table.ts).
           { route: "/teams/[teamId]", path: `/teams/${UNKNOWN_TEAM_ID}` },
         ],
         [user],

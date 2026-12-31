@@ -1,0 +1,212 @@
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { Toaster } from "@/components/molecules/Toast/toaster";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { getQueryClient } from "@/lib/react-query/queryClient";
+import { server } from "@/mocks/mock-server";
+import { FeatureFlagProvider } from "@/services/feature-flags/feature-flag-provider";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { tabTitle } from "@/tests/integrations/tab-title";
+import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
+
+import OrganizationSettingsPage from "../../settings/organization/page";
+import TeamPlacePage from "../[teamId]/page";
+import TeamExpertPage from "../[teamId]/experts/[expertId]/page";
+import AllTeamsPage from "../page";
+import { GENERAL, openCompany } from "./fixtures";
+
+const ADDRESS = "/teams/team-design?tab=members";
+
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useParams: () => ({ teamId: "team-design", expertId: "expert-maria" }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/teams/team-design",
+  useSearchParams: () => new URLSearchParams("tab=members"),
+}));
+
+const TEAMS = "Teams are part of organizations";
+const SETTINGS = "Organizations aren't switched on for this account";
+const PAGES = [
+  { address: "/teams", Page: AllTeamsPage, title: TEAMS },
+  { address: "/teams/[teamId]", Page: TeamPlacePage, title: TEAMS },
+  {
+    address: "/teams/[teamId]/experts/[expertId]",
+    Page: TeamExpertPage,
+    title: TEAMS,
+  },
+  {
+    address: "/settings/organization",
+    Page: OrganizationSettingsPage,
+    title: SETTINGS,
+  },
+];
+const NOT_LOADED = "Couldn't load your organizations.";
+
+const realLocation = Object.getOwnPropertyDescriptor(window, "location")!;
+let asked: string[];
+
+function flagsAnswer(isOn: boolean) {
+  return HttpResponse.json({
+    flags: { "show-org-settings": isOn, SHOW_ORG_SETTINGS: isOn },
+    configured: true,
+  });
+}
+
+function open(Page: () => React.ReactNode) {
+  return render(
+    <FeatureFlagProvider>
+      <Page />
+      <Toaster />
+    </FeatureFlagProvider>,
+    { queryClient: getQueryClient() },
+  );
+}
+
+beforeEach(() => {
+  asked = [];
+  vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "");
+  vi.stubEnv("NEXT_PUBLIC_PW_TEST", "false");
+  useAuthStore.setState({
+    user: {
+      id: "user-mei",
+      email: "mei@example.com",
+      role: "authenticated",
+      user_metadata: {},
+    },
+    isUserLoading: false,
+    hasLoadedUser: true,
+  });
+  // Their own place is open, as the provider leaves it.
+  openCompany(true);
+  server.use(
+    http.get("*/api/feature-flags", () => flagsAnswer(false)),
+    http.all("*/api/orgs*", ({ request }) => {
+      asked.push(new URL(request.url).pathname);
+    }),
+  );
+});
+
+afterEach(() => {
+  Object.defineProperty(window, "location", realLocation);
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  getQueryClient().clear();
+  useAuthStore.setState({ user: null, hasLoadedUser: false });
+});
+
+describe.each(PAGES)(
+  "$address for an account without organizations",
+  ({ Page, title }) => {
+    it("says why it can't open, and how it would", async () => {
+      open(Page);
+
+      expect(
+        await screen.findByRole("heading", { level: 1, name: title }),
+      ).toBeDefined();
+      expect(screen.getByText(/ask them to invite you/)).toBeDefined();
+      expect(
+        screen.getByRole("link", { name: "Go to Home" }).getAttribute("href"),
+      ).toBe("/home");
+      expect(screen.getByText("Signed in as mei@example.com.")).toBeDefined();
+      expect(asked).toEqual([]);
+    });
+
+    it("doesn't say so while nobody knows, and finds out with another try", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const user = userEvent.setup({
+        advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+      });
+      let isDown = true;
+      server.use(
+        http.get("*/api/feature-flags", () =>
+          isDown
+            ? HttpResponse.json({ detail: "error" }, { status: 503 })
+            : flagsAnswer(false),
+        ),
+      );
+      open(Page);
+      expect(screen.queryByText(title)).toBeNull();
+      // As long as a page waits for the answer, and more.
+      await act(() => vi.advanceTimersByTimeAsync(6_000));
+
+      expect(await screen.findByText(NOT_LOADED)).toBeDefined();
+      expect(screen.queryByText(title)).toBeNull();
+
+      isDown = false;
+      await user.click(screen.getByRole("button", { name: "Try Again" }));
+      expect(
+        await screen.findByRole("heading", { level: 1, name: title }),
+      ).toBeDefined();
+      expect(screen.queryByText(NOT_LOADED)).toBeNull();
+    });
+  },
+);
+
+it("names the tab of All teams", async () => {
+  open(AllTeamsPage);
+  await screen.findByText(TEAMS);
+  expect(tabTitle()).toBe("Teams – AutoGPT Platform");
+});
+
+it("opens once an invitation has switched organizations on", async () => {
+  open(AllTeamsPage);
+  await screen.findByText(TEAMS);
+
+  server.use(
+    http.get("*/api/feature-flags", () => flagsAnswer(true)),
+    getGetV2ListWorkspacesMockHandler([GENERAL]),
+  );
+  act(() => openCompany());
+  await act(() => getQueryClient().invalidateQueries());
+
+  expect(await screen.findByRole("region", { name: "Your teams" })).toBeDefined();
+  expect(screen.queryByText(TEAMS)).toBeNull();
+});
+
+describe("Not you? Sign out", () => {
+  function onAddress() {
+    const [pathname, search] = ADDRESS.split("?");
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { href: ADDRESS, pathname, search: `?${search}`, reload: vi.fn() },
+    });
+  }
+
+  it("signs out, and signing in comes back to the same address", async () => {
+    const logOut = vi.fn(() => Promise.resolve());
+    useAuthStore.setState({ logOut });
+    open(TeamPlacePage);
+    const signOut = await screen.findByRole("button", {
+      name: "Not you? Sign out",
+    });
+    onAddress();
+    await userEvent.click(signOut);
+
+    await waitFor(() =>
+      expect(window.location.href).toBe(
+        `/login?next=${encodeURIComponent(ADDRESS)}`,
+      ),
+    );
+    expect(logOut).toHaveBeenCalledOnce();
+  });
+
+  it("stays, and says so, when the sign-out doesn't reach the server", async () => {
+    useAuthStore.setState({ logOut: () => Promise.reject(new Error("down")) });
+    open(TeamPlacePage);
+    const signOut = await screen.findByRole("button", {
+      name: "Not you? Sign out",
+    });
+    onAddress();
+    await userEvent.click(signOut);
+
+    expect(await screen.findByText("Couldn't sign you out")).toBeDefined();
+    expect(window.location.href).toBe(ADDRESS);
+    expect(signOut.hasAttribute("disabled")).toBe(false);
+    expect(useOrgTeamStore.getState().isLoaded).toBe(true);
+  });
+});

@@ -76,24 +76,6 @@ describe("OrganizationSettingsPage", () => {
     seedActiveOrg(TEAM_ORG);
   });
 
-  it("returns not found for a direct link when org settings are disabled", () => {
-    let requests = 0;
-    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
-    server.use(
-      getGetV2GetOrganizationDetailsMockHandler(() => {
-        requests += 1;
-        return TEAM_ORG;
-      }),
-      getGetV2ListOrganizationMembersMockHandler(() => {
-        requests += 1;
-        return [OWNER_MEMBER];
-      }),
-    );
-
-    expect(() => render(<OrganizationSettingsPage />)).toThrow();
-    expect(requests).toBe(0);
-  });
-
   it("opens on Members, with the organization's own things above and below", async () => {
     mockOrg();
     render(<OrganizationSettingsPage />);

@@ -146,14 +146,6 @@ describe("All teams while the workspace loads", () => {
 });
 
 describe("All teams outside a company", () => {
-  it("is not found with organizations off", () => {
-    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
-    const asked = listTeams(() => [GENERAL]);
-
-    expect(() => render(<AllTeamsPage />)).toThrow("NEXT_NOT_FOUND");
-    expect(asked).toHaveLength(0);
-  });
-
   it("is not found in somebody else's personal organization", () => {
     openCompany(true);
     useOrgTeamStore.setState({ personalOrgID: "org-own" });

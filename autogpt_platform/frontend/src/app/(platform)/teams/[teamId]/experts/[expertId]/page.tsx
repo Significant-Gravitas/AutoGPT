@@ -2,6 +2,8 @@
 
 import { notFound, useParams, useSearchParams } from "next/navigation";
 
+import { OrganizationsOff } from "@/app/(platform)/components/OrganizationsOff/OrganizationsOff";
+
 import { TeamPagesError } from "../../../components/TeamPagesError";
 import { useTeamPagesGate } from "../../../useTeamPagesGate";
 import { TeamElsewhere } from "../../components/TeamElsewhere/TeamElsewhere";
@@ -18,6 +20,7 @@ export default function TeamExpertPage() {
   const search = useSearchParams().toString();
   const gate = useTeamPagesGate();
   if (gate.status === "hidden") notFound();
+  if (gate.status === "off") return <OrganizationsOff page="teams" />;
   if (gate.status === "loading") return <TeamExpertSkeleton />;
   if (gate.status === "failed") return <TeamPagesError />;
   if (gate.status !== "shown") {

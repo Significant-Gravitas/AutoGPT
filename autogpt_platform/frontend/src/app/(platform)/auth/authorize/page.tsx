@@ -18,6 +18,7 @@ import { CheckmarkBadge01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { useSignOutAndReturn } from "@/lib/auth/hooks/useSignOutAndReturn";
 import { ImpersonationState } from "@/lib/impersonation";
 import { AppLogo } from "./components/AppLogo";
 import { ClientIdentity } from "./components/ClientIdentity";
@@ -32,7 +33,6 @@ import {
   requestedScopesOf,
   staysOnThisDevice,
 } from "./helpers";
-import { useLogOutOfApproval } from "./useLogOutOfApproval";
 
 export default function AuthorizePage() {
   const searchParams = useSearchParams();
@@ -88,7 +88,8 @@ export default function AuthorizePage() {
   // wrong account.
   const signedInAs = useAuthStore((store) => store.user?.email ?? null);
   const account = ImpersonationState.get() ? null : signedInAs;
-  const { isLoggingOut, handleLogOut } = useLogOutOfApproval();
+  const { isSigningOut: isLoggingOut, signOutAndReturn: handleLogOut } =
+    useSignOutAndReturn();
   const [isAuthorizing, setIsAuthorizing] = useState(false);
   const [authorizeError, setAuthorizeError] = useState<string | null>(null);
 
