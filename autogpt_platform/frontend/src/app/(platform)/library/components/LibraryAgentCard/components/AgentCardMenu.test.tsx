@@ -104,7 +104,11 @@ describe.each([
   });
 
   it.each([
-    { who: "somebody who may not change it", label: "Look inside" },
+    {
+      who: "somebody who may not change it",
+      label: "Look inside",
+      canShare: false,
+    },
     { who: "an admin", canDelete: true, label: "Edit workflow" },
     {
       who: "a member where everybody may change it",
@@ -118,7 +122,13 @@ describe.each([
     },
   ])(
     "offers $label on a company-wide workflow to $who",
-    async ({ canDelete = false, managers, ownerType = "ORG", label }) => {
+    async ({
+      canDelete = false,
+      managers,
+      ownerType = "ORG",
+      label,
+      canShare = true,
+    }) => {
       vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
       useOrgTeamStore.setState({
         orgs: [{ ...TEAM_ORG, companyWorkflowManagers: managers }],
@@ -141,6 +151,9 @@ describe.each([
       expect(
         screen.queryByRole("menuitem", { name: "Delete workflow" }) !== null,
       ).toBe(canDelete);
+      expect(
+        screen.queryByRole("menuitem", { name: "Share with a team" }) !== null,
+      ).toBe(canShare);
     },
   );
 

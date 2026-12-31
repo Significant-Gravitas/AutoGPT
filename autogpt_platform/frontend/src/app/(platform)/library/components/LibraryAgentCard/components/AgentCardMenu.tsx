@@ -243,7 +243,7 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
           >
             Duplicate workflow
           </DropdownMenuItem>
-          {showOrgSettings && canShare && (
+          {showOrgSettings && canShare && !isKeptByAdmins && (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem

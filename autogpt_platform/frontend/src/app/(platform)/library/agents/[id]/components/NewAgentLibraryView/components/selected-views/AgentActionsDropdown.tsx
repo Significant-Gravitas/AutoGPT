@@ -247,7 +247,7 @@ export function AgentActionsDropdown({
           <DropdownMenuItem onClick={handleExport}>
             Export workflow to file
           </DropdownMenuItem>
-          {showOrgSettings && canShare ? (
+          {showOrgSettings && canShare && !isKeptByAdmins ? (
             <DropdownMenuItem
               onClick={() => setShowShareDialog(true)}
               data-testid="agent-actions-share"
