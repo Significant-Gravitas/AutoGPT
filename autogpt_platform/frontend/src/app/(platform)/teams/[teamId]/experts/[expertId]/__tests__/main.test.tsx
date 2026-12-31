@@ -249,7 +249,10 @@ describe("A team's expert's page", () => {
       within(list)
         .getAllByRole("link")
         .map((link) => link.getAttribute("href")),
-    ).toEqual(["/library/agents/library-2"]);
+    ).toEqual([
+      // In the expert's team, whichever one the person works in.
+      "/library/agents/library-2?organizationId=org-acme&teamId=design",
+    ]);
     expect(urls.mock.lastCall?.[0]).toMatchObject({
       queryString: "?tab=workflows",
       options: { history: "push" },
