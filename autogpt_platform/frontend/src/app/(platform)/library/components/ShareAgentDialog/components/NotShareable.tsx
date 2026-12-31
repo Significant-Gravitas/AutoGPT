@@ -48,6 +48,8 @@ interface MarketplacesProps {
 
 /** An entry for somebody else's workflow, which only its maker could share. */
 export function MarketplacesWorkflow({ isTeams, teamName }: MarketplacesProps) {
+  const whose = teamName ? `${teamName}'s` : "a team's";
+
   return (
     <div className="flex flex-col gap-5">
       <Text variant="small" tone="muted">
@@ -55,7 +57,7 @@ export function MarketplacesWorkflow({ isTeams, teamName }: MarketplacesProps) {
       </Text>
       <PlainNote>
         {isTeams
-          ? `It's ${teamName ? `${teamName}'s` : \"a team's\"} copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace.`
+          ? `It's ${whose} copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace.`
           : "It's your own copy of a Marketplace workflow, so it can't be shared. To give one of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace."}
       </PlainNote>
     </div>
