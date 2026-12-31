@@ -12,7 +12,7 @@ import pytest_asyncio
 from prisma.enums import OwnerType, ResourceVisibility
 from pydantic import BaseModel
 
-from backend.api.features.experts import team_expert_limits
+from backend.api.features.experts import team_expert_hiring, team_expert_limits
 from backend.api.features.experts.errors import TEAM_EXPERT_LIMITS
 from backend.api.features.experts.team_expert_limits import near_limit_key
 from backend.api.request_path.conftest import Account, Accounts
@@ -139,7 +139,10 @@ async def test_a_team_near_both_limits_at_once_is_reported_for_each(
 
 
 async def test_hires_from_the_roster_count_only_at_work(
-    api: httpx.AsyncClient, team: Team, sent: Sent
+    api: httpx.AsyncClient,
+    team: Team,
+    sent: Sent,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     template = await prisma.expert.create(
         data={
@@ -171,7 +174,13 @@ async def test_hires_from_the_roster_count_only_at_work(
             where={"teamId": team.id, "sourceTemplateId": template.id},
             data={"isArchived": True},
         )
-        await hire()
+        # Reported whatever becomes of its setup.
+        with monkeypatch.context() as failing:
+            failing.setattr(
+                team_expert_hiring, "claim_setup", AsyncMock(side_effect=OSError("no"))
+            )
+            with pytest.raises(OSError):
+                await hire()
         near = (team.lead.user_id, "team_experts_near_limit")
         assert sent == [(*near, team.reported("at_work", 4, 5))]
     finally:
@@ -246,24 +255,23 @@ async def test_a_report_that_is_kept_without_an_answer_was_sent(
     sent: Sent,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Redis keeps that it was sent, and the answer never comes."""
+    """Redis keeps that it was sent, and its answer doesn't come in time."""
     redis = await get_redis_async()
 
-    class KeepsAndHangs:
+    class KeepsUnanswered:
         exists = redis.exists
 
         async def set(self, *args: Any, **kwargs: Any) -> None:
             await redis.set(*args, **kwargs)
-            await asyncio.Event().wait()
+            raise TimeoutError
 
     await team.has(3)
     with monkeypatch.context() as hanging:
         hanging.setattr(
             team_expert_limits,
             "get_redis_async",
-            AsyncMock(return_value=KeepsAndHangs()),
+            AsyncMock(return_value=KeepsUnanswered()),
         )
-        hanging.setattr(team_expert_limits, "REPORT_TIMEOUT_SECONDS", 2)
         assert (await _raise(api, team)).status_code == 200
     assert [data["count"] for _, _, data in sent] == [4]
 

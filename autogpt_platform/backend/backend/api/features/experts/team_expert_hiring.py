@@ -74,10 +74,11 @@ async def hire_for_team(
             raise ExpertTemplateNotFoundError(template_id)
         await change.lock_team()
         expert, how = await _hired_once(change, template, name)
+    if how != "existing":
+        # Before the setup, which can fail and then be finished by a later hire.
+        await report_near_limits(user_id, change.standing)
     if how == "created" or await claim_setup(expert.id):
         await _set_up(user_id, organization_id, team_id, expert.id, template)
-    if how != "existing":
-        await report_near_limits(user_id, change.standing)
     return expert.id
 
 
