@@ -67,7 +67,11 @@ _ORGANIZATION_STEPS: dict[str, HistoryStep] = {
 _STEPS = _SETUP_STEPS | _ACCOUNT_STEPS | _ORGANIZATION_STEPS
 # Rows of one transaction can have one time. Then this is the order they are written in.
 _WRITTEN_BEFORE = ("org_customer_setup.create", "org_plan.set", "org_credits.grant")
-_WRITTEN_LAST = ("org_customer_setup.apply", "org_customer_setup.cancel")
+_WRITTEN_LAST = (
+    "org_customer_setup.claim",
+    "org_customer_setup.apply",
+    "org_customer_setup.cancel",
+)
 _THE_BUYERS: tuple[HistoryStep, ...] = ("buyer_signed_in", "started")
 
 
@@ -209,7 +213,7 @@ async def _told(rows: list[AuditLog]) -> CustomerHistory:
     started = [row for row in kept if _STEPS[row.action] == "started"]
     came = await asyncio.gather(*(_came_with(row) for row in started))
     starts = {row.id: gave for row, gave in zip(started, came)}
-    parts = {row.id for gave in came for row in gave} | _given_by_signing_in(kept)
+    parts = {row.id for gave in came for row in gave} | _given_by_signing_in(newest)
     shown = [row for row in kept if row.id not in parts]
     names, methods = await asyncio.gather(
         _staff_names({row.actorUserId for row in shown}),
@@ -231,7 +235,9 @@ async def _told(rows: list[AuditLog]) -> CustomerHistory:
 def _written(row: AuditLog) -> tuple[datetime, int, str]:
     if row.action in _WRITTEN_BEFORE:
         return row.createdAt, _WRITTEN_BEFORE.index(row.action), row.id
-    return row.createdAt, 4 if row.action in _WRITTEN_LAST else 3, row.id
+    if row.action in _WRITTEN_LAST:
+        return row.createdAt, 4 + _WRITTEN_LAST.index(row.action), row.id
+    return row.createdAt, 3, row.id
 
 
 async def _came_with(start: AuditLog) -> list[AuditLog]:

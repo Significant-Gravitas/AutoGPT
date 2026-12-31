@@ -235,6 +235,26 @@ async def test_a_long_history_says_that_it_is_not_whole(
     assert [e["plan_after"]["seats"] for e in cut["entries"]] == [5, 4]
 
 
+async def test_a_claim_comes_after_the_access_it_gave_at_the_same_moment(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    buyer = shop.buyer()
+    setup = (await shop.saved(buyer))["pending"]
+    await shop.sign_in(buyer)
+    claimed = {"entityId": setup["id"], "action": "org_customer_setup.claim"}
+    claim = await prisma.auditlog.find_first_or_raise(where={**claimed})
+    given = {"entityId": buyer, "action": "org_access.grant"}
+    # Their ids say nothing of the order.
+    await prisma.auditlog.update_many(
+        where={**given}, data={"id": f"zz-{claim.id}", "createdAt": claim.createdAt}
+    )
+    monkeypatch.setattr(customer_history, "MOST_ROWS", 1)
+
+    [entry] = (await _read(shop, f"/setups/{setup['id']}"))["entries"]
+
+    assert entry["step"] == "buyer_signed_in"
+
+
 async def test_only_staff_read_it_and_only_of_what_there_is(shop: Shop) -> None:
     buyer = await _team_owner(shop, "Acme")
     [org] = await shop.orgs(buyer)
