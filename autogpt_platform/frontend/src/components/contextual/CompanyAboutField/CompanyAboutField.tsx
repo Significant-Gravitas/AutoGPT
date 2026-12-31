@@ -10,6 +10,7 @@ interface Props {
   value: string;
   onChange: (value: string) => void;
   size?: "small" | "medium";
+  disabled?: boolean;
   labelVariant?: "body" | "large";
   placeholder?: string;
 }
@@ -21,6 +22,7 @@ export function CompanyAboutField({
   value,
   onChange,
   size,
+  disabled,
   labelVariant,
   placeholder = "What you do, who your customers are, the tools you use",
 }: Props) {
@@ -35,8 +37,11 @@ export function CompanyAboutField({
         type="textarea"
         rows={5}
         size={size}
+        disabled={disabled}
         textSize="body-lg"
-        hint={countCharacters(value)}
+        hint={
+          <span className="whitespace-nowrap">{countCharacters(value)}</span>
+        }
         placeholder={placeholder}
         aria-describedby={noteID}
         value={value}
