@@ -84,7 +84,8 @@ _DATED_VERSION_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _HTTP_RETRY_ATTEMPTS = 3
 # Bound on asking a server for its sign-in challenge and reading the metadata
 # it links to, together. The well-known lookups still run when it is spent.
-_LINKED_METADATA_TIMEOUT_SECONDS = 15
+_LINKED_METADATA_TIMEOUT_SECONDS = 8
+_PROBE_CLOSE_TIMEOUT_SECONDS = 2
 _SUPPORTED_AUTH_SCHEMES = {
     "basic": "Basic",
     "bearer": "Bearer",
@@ -234,6 +235,7 @@ class MCPClient:
         self.authorization = authorization
         self.follow_redirects = follow_redirects
         self.extra_url_validator = extra_url_validator
+        self.metadata_was_linked = False
         self._request_id = 0
         self._session_id: str | None = None
         self.era: MCPProtocolEra | None = None
@@ -307,6 +309,7 @@ class MCPClient:
         payload: dict[str, Any],
         headers: dict[str, str],
         reply_bytes: ReplyBytes | None = None,
+        max_body_bytes: int | None = None,
     ) -> Response:
         """POST one JSON-RPC message and return the raw reply.
 
@@ -323,7 +326,8 @@ class MCPClient:
         redirects there, where a GET is not the call that was made.
 
         The reply counts toward *reply_bytes*, and within its limit, as does
-        each one that was answered by a retry.
+        each one that was answered by a retry. *max_body_bytes* cuts the body
+        short, as ``Requests.request`` does.
         """
         requests = Requests(
             raise_for_status=False,
@@ -336,7 +340,10 @@ class MCPClient:
             extra_url_validator=self.extra_url_validator,
         )
         return await requests.post(
-            self.server_url, json=payload, allow_redirects=self.follow_redirects
+            self.server_url,
+            json=payload,
+            allow_redirects=self.follow_redirects,
+            max_body_bytes=max_body_bytes,
         )
 
     def _decode_reply(self, response: Response, *, strict: bool) -> _Reply:
@@ -766,7 +773,7 @@ class MCPClient:
             return await self._send_modern(method, params, reply_bytes=reply_bytes)
         return await self._send_legacy(method, params, reply_bytes=reply_bytes)
 
-    async def discover_auth(self) -> dict[str, Any] | None:
+    async def discover_auth(self, follow_link: bool = True) -> dict[str, Any] | None:
         """Probe the MCP server's OAuth metadata (RFC 9728 / MCP spec).
 
         Returns ``None`` if the server doesn't require auth, otherwise returns
@@ -777,6 +784,9 @@ class MCPClient:
 
         The caller can then fetch the authorization server metadata to get
         ``authorization_endpoint``, ``token_endpoint``, etc.
+
+        ``metadata_was_linked`` then says whether the server's own link led to
+        it. With *follow_link* false only the well-known URLs are tried.
         """
         from urllib.parse import urlparse
 
@@ -792,9 +802,12 @@ class MCPClient:
         # The server's own link to its metadata comes first (RFC 9728 §5.1). It
         # is held to a stricter check than the well-known URLs, which are tried
         # in full when it fails, even if it names one of them.
-        metadata = await self._linked_resource_metadata(well_known[0])
-        if metadata:
-            return metadata
+        self.metadata_was_linked = False
+        if follow_link:
+            metadata = await self._linked_resource_metadata(well_known[0])
+            if metadata:
+                self.metadata_was_linked = True
+                return metadata
 
         for url in well_known:
             metadata = await self._fetch_resource_metadata(url)
@@ -809,20 +822,30 @@ class MCPClient:
         """The metadata the server's 401 links to, if it describes the server.
         A link to *first_well_known* is left to the lookup that comes next."""
         host = server_host(self.server_url)
+        # A client of its own, so the call carries no credential and leaves
+        # this one's session alone.
+        probe = MCPClient(
+            self.server_url,
+            follow_redirects=self.follow_redirects,
+            extra_url_validator=keeps_https(self.server_url),
+        )
         try:
             async with asyncio.timeout(_LINKED_METADATA_TIMEOUT_SECONDS):
-                linked = await self._challenged_metadata_url()
+                linked = await probe._challenged_metadata_url()
                 if not linked or linked == first_well_known:
                     return None
                 metadata = await self._fetch_resource_metadata(linked)
         except TimeoutError:
-            logger.info(f"Gave up on a metadata link from {host}: it took too long")
+            logger.info("Gave up on a metadata link from %s: it took too long", host)
             return None
+        finally:
+            await probe._close_within(_PROBE_CLOSE_TIMEOUT_SECONDS)
         if metadata and describes_server(metadata, self.server_url):
             return metadata
         logger.info(
-            f"Not using the metadata {host} links to: it could not be read or "
-            "does not describe that server"
+            "Not using the metadata %s links to: it could not be read or does "
+            "not describe that server",
+            host,
         )
         return None
 
@@ -843,24 +866,18 @@ class MCPClient:
         return None
 
     async def _challenged_metadata_url(self) -> str | None:
-        """The metadata URL the server names when it refuses an unauthenticated call.
+        """The metadata URL the server names when it refuses this client's call.
 
         Best-effort: a server that lets the call through or fails it has named
-        nothing. The call is made by a client of its own, so it carries no
-        credential and leaves this one's session alone.
+        nothing. Any session it opens is left for the caller to close. The body
+        is not waited for, since a server may hold an event stream open.
         """
-        probe = MCPClient(
-            self.server_url,
-            follow_redirects=self.follow_redirects,
-            extra_url_validator=keeps_https(self.server_url),
-        )
         try:
-            response = await probe._post(
-                probe._build_jsonrpc_request("initialize", _initialize_params()),
-                probe._build_headers(),
+            response = await self._post(
+                self._build_jsonrpc_request("initialize", _initialize_params()),
+                self._build_headers(),
+                max_body_bytes=0,
             )
-            probe._session_id = response.headers.get(HEADER_SESSION_ID)
-            await probe.close()
         except Exception as e:
             logger.debug(
                 "No sign-in challenge from %s: %s",
@@ -868,10 +885,18 @@ class MCPClient:
                 type(e).__name__,
             )
             return None
+        self._session_id = response.headers.get(HEADER_SESSION_ID)
         if response.status != 401:
             return None
         url = resource_metadata_url(response.headers.getall("WWW-Authenticate", []))
         return url if url and is_safe_metadata_url(url, self.server_url) else None
+
+    async def _close_within(self, seconds: float) -> None:
+        try:
+            async with asyncio.timeout(seconds):
+                await self.close()
+        except TimeoutError:
+            logger.debug("%s was slow to close", server_host(self.server_url))
 
     async def discover_auth_server_metadata(
         self, auth_server_url: str

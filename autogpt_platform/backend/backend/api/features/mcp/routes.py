@@ -495,8 +495,13 @@ async def mcp_oauth_login(
     if not client_id:
         # A server with no DCR that only takes secret-holding clients rejects
         # the placeholder with "invalid client id" on its own page, after the
-        # user has left the platform. Say so here instead.
-        if requires_registered_client(metadata):
+        # user has left the platform. Say so here instead. One found only
+        # through its link may say it takes public clients and still refuse the
+        # placeholder, so it gets the same answer.
+        if requires_registered_client(metadata) or (
+            client.metadata_was_linked
+            and not await _resolves_at_well_known_urls(client, server_url)
+        ):
             raise fastapi.HTTPException(
                 status_code=400,
                 detail={
@@ -891,6 +896,16 @@ async def mcp_store_token(
 # ======================== Helpers ======================== #
 
 
+async def _resolves_at_well_known_urls(client: MCPClient, server_url: str) -> bool:
+    """Whether sign-in details are found without following the server's link."""
+    resource = await client.discover_auth(follow_link=False)
+    issuers = (resource or {}).get("authorization_servers")
+    found = await client.discover_auth_server_metadata(
+        issuers[0] if issuers else server_url
+    )
+    return found is not None and "token_endpoint" in found[0]
+
+
 def _trusted_resource(resource: Any, server_url: str) -> str:
     """The protected-resource ``resource`` identifier, if it names *server_url*.
 
@@ -898,6 +913,10 @@ def _trusted_resource(resource: Any, server_url: str) -> str:
     server naming another origin would have us request a token minted for a
     different API and then send it to itself (a mix-up); in that case the
     server URL is used as the resource indicator instead.
+
+    Only the origin has to match, because metadata at a well-known URL often
+    names the whole origin. Metadata reached through a server's link has already
+    had to name the exact URL (``describes_server``).
     """
     if not isinstance(resource, str) or not resource:
         return server_url

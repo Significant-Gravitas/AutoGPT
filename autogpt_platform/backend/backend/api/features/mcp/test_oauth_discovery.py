@@ -4,6 +4,7 @@ says to look: behind the link in its 401, and at the OpenID path-insertion URL.
 Nothing in discovery is stubbed: the route, the URL check and the MCP client
 talk to a real server on 127.0.0.1."""
 
+from typing import Any
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -16,7 +17,7 @@ from autogpt_libs.auth import get_request_context
 from autogpt_libs.auth.models import RequestContext
 
 from backend.api.credential_scope import credential_user_id
-from backend.api.features.mcp.routes import router
+from backend.api.features.mcp.routes import NO_OAUTH_CODE, router
 from backend.util.request_test_helpers import serve, trust_endpoints
 
 app = fastapi.FastAPI()
@@ -35,48 +36,64 @@ app.dependency_overrides[get_request_context] = lambda: RequestContext(
 )
 
 
-@pytest_asyncio.fixture
-async def origin(monkeypatch: pytest.MonkeyPatch):
-    """The server's origin, and the issuer paths its authorization server
-    metadata declares: the last one counts."""
-    server = web.Application()
-    issuer_paths = ["/tenant"]
+LINKED = "/meta/mcp"
+WELL_KNOWN = "/.well-known/oauth-protected-resource/mcp"
+ISSUER = "/.well-known/openid-configuration/tenant"
 
-    async def refuse(request: web.Request) -> web.Response:
-        challenge = f'Bearer resource_metadata="{url}/meta/mcp"'
-        return web.Response(status=401, headers={"WWW-Authenticate": challenge})
 
-    async def resource(request: web.Request) -> web.Response:
-        return web.json_response(
-            {
+class Server:
+    """An MCP server at ``/mcp`` that refuses the call and links to ``LINKED``.
+    It publishes *documents*, by path; a test may change them."""
+
+    def __init__(self) -> None:
+        self.url = ""
+        self.links = True
+        self.documents: dict[str, dict[str, Any]] = {}
+
+    def publish(self, url: str) -> None:
+        self.url = url
+        self.documents = {
+            LINKED: {
                 "resource": f"{url}/mcp",
                 "authorization_servers": [f"{url}/tenant"],
                 "scopes_supported": ["read"],
-            }
-        )
-
-    async def issuer(request: web.Request) -> web.Response:
-        return web.json_response(
-            {
-                "issuer": f"{url}{issuer_paths[-1]}",
+            },
+            ISSUER: {
+                "issuer": f"{url}/tenant",
                 "authorization_endpoint": f"{url}/tenant/authorize",
                 "token_endpoint": f"{url}/tenant/token",
                 "registration_endpoint": f"{url}/tenant/register",
                 "token_endpoint_auth_methods_supported": ["none"],
-            }
-        )
+            },
+        }
 
-    async def register(request: web.Request) -> web.Response:
+    async def refuse(self, request: web.Request) -> web.Response:
+        challenge = "Bearer"
+        if self.links:
+            challenge += f' resource_metadata="{self.url}{LINKED}"'
+        return web.Response(status=401, headers={"WWW-Authenticate": challenge})
+
+    async def register(self, request: web.Request) -> web.Response:
         return web.json_response({"client_id": "registered"}, status=201)
 
-    server.router.add_post("/mcp", refuse)
-    server.router.add_get("/meta/mcp", resource)
-    server.router.add_get("/.well-known/openid-configuration/tenant", issuer)
-    server.router.add_post("/tenant/register", register)
-    runner, url = await serve(server)
+    async def document(self, request: web.Request) -> web.Response:
+        document = self.documents.get(request.path)
+        if document is None:
+            return web.Response(status=404)
+        return web.json_response(document)
+
+
+@pytest_asyncio.fixture
+async def server(monkeypatch: pytest.MonkeyPatch):
+    server, routes = Server(), web.Application()
+    routes.router.add_post("/mcp", server.refuse)
+    routes.router.add_post("/tenant/register", server.register)
+    routes.router.add_get("/{path:.*}", server.document)
+    runner, url = await serve(routes)
+    server.publish(url)
     trust_endpoints(monkeypatch, url)
     try:
-        yield url, issuer_paths
+        yield server
     finally:
         await runner.cleanup()
 
@@ -95,29 +112,71 @@ async def _login(server_url: str) -> httpx.Response:
             return await c.post("/oauth/login", json={"server_url": server_url})
 
 
-@pytest.mark.asyncio
-async def test_login_reaches_a_server_that_only_links_to_its_sign_in(origin):
-    url, _ = origin
-
-    response = await _login(f"{url}/mcp")
-
+def _query(response: httpx.Response) -> dict[str, list[str]]:
     assert response.status_code == 200, response.text
-    login_url = urlsplit(response.json()["login_url"])
-    query = parse_qs(login_url.query)
-    assert login_url.path == "/tenant/authorize"
+    return parse_qs(urlsplit(response.json()["login_url"]).query)
+
+
+@pytest.mark.asyncio
+async def test_login_reaches_a_server_that_only_links_to_its_sign_in(server: Server):
+    response = await _login(f"{server.url}/mcp")
+
+    query = _query(response)
+    assert urlsplit(response.json()["login_url"]).path == "/tenant/authorize"
     assert query["client_id"] == ["registered"]
-    assert query["resource"] == [f"{url}/mcp"]
+    assert query["resource"] == [f"{server.url}/mcp"]
     assert query["scope"] == ["read"]
 
 
 @pytest.mark.asyncio
-async def test_login_refuses_path_inserted_metadata_for_another_issuer(origin):
-    url, issuer_paths = origin
-    issuer_paths.append("/another-tenant")
+async def test_login_refuses_path_inserted_metadata_for_another_issuer(server: Server):
+    server.documents[ISSUER]["issuer"] = f"{server.url}/another-tenant"
 
-    response = await _login(f"{url}/mcp")
+    response = await _login(f"{server.url}/mcp")
 
     assert response.status_code == 400
     assert "does not match where the metadata was published" in (
         response.json()["detail"]
     )
+
+
+@pytest.mark.asyncio
+async def test_a_server_found_by_its_link_alone_needs_a_way_to_register(server: Server):
+    del server.documents[ISSUER]["registration_endpoint"]
+
+    response = await _login(f"{server.url}/mcp")
+
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    # The connect panel offers the manual-token form off this code.
+    assert detail["code"] == NO_OAUTH_CODE
+    assert "an auth credential manually" in detail["message"]
+
+
+@pytest.mark.parametrize("links", [True, False], ids=["with-a-link", "without-one"])
+@pytest.mark.asyncio
+async def test_a_server_at_a_well_known_url_keeps_the_placeholder_client(
+    server: Server, links: bool
+):
+    del server.documents[ISSUER]["registration_endpoint"]
+    server.documents[WELL_KNOWN] = server.documents[LINKED]
+    server.links = links
+
+    assert _query(await _login(f"{server.url}/mcp"))["client_id"] == [
+        "autogpt-platform"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_linking_server_that_is_its_own_issuer_keeps_the_placeholder_client(
+    server: Server,
+):
+    del server.documents[ISSUER]["registration_endpoint"]
+    server.documents["/.well-known/oauth-authorization-server"] = {
+        **server.documents[ISSUER],
+        "issuer": server.url,
+    }
+
+    assert _query(await _login(f"{server.url}/mcp"))["client_id"] == [
+        "autogpt-platform"
+    ]

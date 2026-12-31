@@ -61,7 +61,10 @@ def describes_server(metadata: dict[str, Any], server_url: str) -> bool:
     """Whether metadata found through a challenge is usable for *server_url*.
 
     The link may point anywhere, so RFC 9728 §3.3 has the document name the
-    very URL the client requested, or not be used at all.
+    very URL the client requested, or not be used at all. This is stricter than
+    ``_trusted_resource`` in the MCP routes, which asks only for the server's
+    origin: a document at a well-known URL is already tied to the server by
+    where it was found, and many name the whole origin as the resource.
     """
     resource = metadata.get("resource")
     if not metadata.get("authorization_servers") or not isinstance(resource, str):

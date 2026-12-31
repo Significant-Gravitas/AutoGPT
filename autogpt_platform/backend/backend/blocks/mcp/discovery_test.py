@@ -54,6 +54,16 @@ class FakeHTTP:
         return _reply(404) if document is None else _reply(200, document)
 
 
+class StalledLink(FakeHTTP):
+    """The document at ``LINK`` is asked for and never arrives."""
+
+    async def get(self, url: str) -> MagicMock:
+        reply = await super().get(url)
+        if url == LINK:
+            await asyncio.Event().wait()
+        return reply
+
+
 def _challenge(url: str = LINK) -> MagicMock:
     return _reply(401, None, f'Bearer resource_metadata="{url}"')
 
@@ -71,6 +81,22 @@ async def test_the_servers_own_link_is_used_before_the_well_known_urls():
 
     assert await _discover(http) == _metadata("linked")
     assert http.fetched == [LINK]
+
+
+@pytest.mark.asyncio
+async def test_the_client_says_whether_the_link_led_to_the_metadata():
+    documents = {LINK: _metadata("linked"), PATH_FORM: _metadata("path")}
+    http = FakeHTTP(_challenge(), documents)
+    client = MCPClient(SERVER)
+
+    with patch.object(client_module, "Requests", http):
+        assert await client.discover_auth() == documents[LINK]
+        assert client.metadata_was_linked
+        assert await client.discover_auth(follow_link=False) == documents[PATH_FORM]
+        assert not client.metadata_was_linked
+
+    assert http.post.await_count == 1
+    assert http.fetched == [LINK, PATH_FORM]
 
 
 @pytest.mark.asyncio
@@ -175,13 +201,6 @@ async def test_a_server_too_slow_to_answer_does_not_hold_up_the_well_known_urls(
 async def test_a_link_that_never_answers_does_not_hold_up_the_well_known_urls(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    class StalledLink(FakeHTTP):
-        async def get(self, url: str) -> MagicMock:
-            reply = await super().get(url)
-            if url == LINK:
-                await asyncio.Event().wait()
-            return reply
-
     monkeypatch.setattr(client_module, "_LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
     http = StalledLink(_challenge(), {PATH_FORM: _metadata("path")})
 
@@ -207,6 +226,71 @@ async def test_a_session_opened_by_a_server_that_needs_no_sign_in_is_closed():
 
     assert await _discover(http) is None
     http.delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_session_slow_to_close_does_not_cost_the_link(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    async def never_answers(*args: Any, **kwargs: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(client_module, "_PROBE_CLOSE_TIMEOUT_SECONDS", 0.01)
+    challenge = _challenge()
+    challenge.headers["Mcp-Session-Id"] = "session-1"
+    http = FakeHTTP(challenge, {LINK: _metadata("linked")})
+    http.delete.side_effect = never_answers
+
+    assert await _discover(http) == _metadata("linked")
+    http.delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_session_is_closed_when_the_link_never_answers(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(client_module, "_LINKED_METADATA_TIMEOUT_SECONDS", 0.01)
+    challenge = _challenge()
+    challenge.headers["Mcp-Session-Id"] = "session-1"
+    http = StalledLink(challenge, {PATH_FORM: _metadata("path")})
+
+    assert await _discover(http) == _metadata("path")
+    http.delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_session_on_a_stream_held_open_is_closed(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The stream ends only when the session is deleted, so waiting for the
+    whole body would spend the time limit and lose the session id."""
+    closed = asyncio.Event()
+
+    async def hold_open(request: web.Request) -> web.StreamResponse:
+        stream = web.StreamResponse(
+            headers={"Content-Type": "text/event-stream", "Mcp-Session-Id": "s-1"}
+        )
+        await stream.prepare(request)
+        await stream.write(b'data: {"jsonrpc": "2.0", "id": 1, "result": {}}\n\n')
+        await closed.wait()
+        return stream
+
+    async def delete(request: web.Request) -> web.Response:
+        assert request.headers["Mcp-Session-Id"] == "s-1"
+        closed.set()
+        return web.Response(status=204)
+
+    app = web.Application()
+    app.router.add_post("/mcp", hold_open)
+    app.router.add_delete("/mcp", delete)
+    runner, url = await serve(app)
+    trust_endpoints(monkeypatch, url)
+    try:
+        assert await MCPClient(f"{url}/mcp").discover_auth() is None
+        assert closed.is_set()
+    finally:
+        closed.set()
+        await runner.cleanup()
 
 
 @pytest.mark.asyncio
