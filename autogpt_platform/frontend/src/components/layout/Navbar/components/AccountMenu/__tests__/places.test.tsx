@@ -742,7 +742,7 @@ test("while the organizations couldn't load, the button speaks of the invitation
   expect(screen.queryByTestId("start-organization-row")).toBeNull();
   expect(
     screen.getByRole("button", {
-      name: "Open profile menu. An invitation is waiting.",
+      name: "Open profile menu: Nicholas, Personal. An invitation is waiting.",
     }),
   ).toBeDefined();
 
