@@ -1,5 +1,9 @@
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import {
+  itsOwnerAtStart,
+  nameOnRecord,
+} from "@/components/contextual/PlanContact/message";
+import {
   formatComingPlanDay,
   formatPlanDay,
 } from "@/services/org-team/plan-status";
@@ -25,8 +29,7 @@ const DAY_MS = 24 * 60 * 60_000;
 const LAST_DAYS = 3;
 
 function asSubject(ownerName: string | null) {
-  const owner = ownerName?.trim().split(/\s+/)[0];
-  return owner && !owner.includes("@") ? `${owner}, its owner,` : "Its owner";
+  return itsOwnerAtStart(nameOnRecord(ownerName));
 }
 
 const STILL_OFF: Record<PlanNoticeKind, string> = {

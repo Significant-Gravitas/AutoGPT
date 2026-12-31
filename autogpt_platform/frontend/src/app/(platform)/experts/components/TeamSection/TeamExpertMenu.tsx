@@ -13,6 +13,7 @@ import {
   MoreVerticalIcon,
   PauseIcon,
   PlayIcon,
+  PlugSocketIcon,
   Wallet01Icon,
 } from "@hugeicons/core-free-icons";
 import type { TeamExpertActions } from "@/services/experts/useTeamExpertActions";
@@ -24,6 +25,8 @@ interface Props {
   actions: TeamExpertActions;
   isReadOnly: boolean;
   isQuiet?: boolean;
+  /** Opens what the expert may use, where the page can show it. */
+  onConnections?: () => void;
 }
 
 /** The dots of a team's expert: only what the server lets this person do. */
@@ -34,6 +37,7 @@ export function TeamExpertMenu({
   actions,
   isReadOnly,
   isQuiet = false,
+  onConnections,
 }: Props) {
   const { can_manage: canManage, can_stop: canStop } = permissions;
   if (!canManage && !canStop) return null;
@@ -53,6 +57,14 @@ export function TeamExpertMenu({
         />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" sideOffset={6}>
+        {onConnections ? (
+          <DropdownMenuItem onSelect={onConnections}>
+            <span className="flex items-center gap-2">
+              <Icon icon={PlugSocketIcon} size={14} />
+              Connections
+            </span>
+          </DropdownMenuItem>
+        ) : null}
         {isPaused || !canStop ? null : (
           <DropdownMenuItem
             disabled={actions.isChanging}
@@ -83,7 +95,9 @@ export function TeamExpertMenu({
             </span>
           </DropdownMenuItem>
         ) : null}
-        {isPaused && !canManage ? null : <DropdownMenuSeparator />}
+        {isPaused && !canManage && !onConnections ? null : (
+          <DropdownMenuSeparator />
+        )}
         <DropdownMenuItem onSelect={actions.openFire} tone="error-strong">
           <span className="flex items-center gap-2">
             <Icon icon={Logout03Icon} size={14} />
