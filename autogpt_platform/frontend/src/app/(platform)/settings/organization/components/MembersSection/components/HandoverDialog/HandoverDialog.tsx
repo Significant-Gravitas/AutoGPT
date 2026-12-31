@@ -54,6 +54,7 @@ export function HandoverDialog({
   const isHandingOver = state === "busy";
   const isDone = state === "done";
   const isUnknown = state === "unknown";
+  const hasFailed = isUnknown || state === "unchanged";
   // As it was before: once it is handed over, the server no longer tells.
   const [isBillingManager] = useState(owner.is_billing_manager);
   const balance = useOrgBalance({
@@ -65,7 +66,7 @@ export function HandoverDialog({
   return (
     <Dialog
       title={
-        <span className="block pr-10 [overflow-wrap:anywhere]">
+        <span className="block pr-10 leading-snug [overflow-wrap:anywhere]">
           Make {firstName(member)} the owner of {org.name}?
         </span>
       }
@@ -119,7 +120,16 @@ export function HandoverDialog({
                 : null,
             })}
           />
-          {isUnknown || state === "unchanged" ? (
+          {hasFailed ? null : (
+            <Text variant="small" tone="muted">
+              It happens at once. {They} {verb("isn't", "aren't")} asked, and{" "}
+              {verb("gets", "get")} no email from us. You can send a note next.
+            </Text>
+          )}
+        </div>
+        {/* On a phone the list is longer than the screen. */}
+        <div className="sticky bottom-0 flex flex-col gap-3 bg-surface pt-4 lg:static lg:gap-6 lg:pt-6">
+          {hasFailed ? (
             <Text
               variant="small"
               tone="error-strong"
@@ -131,31 +141,26 @@ export function HandoverDialog({
                 ? `We don't know whether ${org.name} was handed over.`
                 : `We couldn't hand ${org.name} over. Nothing has changed.`}
             </Text>
-          ) : (
-            <Text variant="small" tone="muted">
-              It happens at once. {They} {verb("isn't", "aren't")} asked, and{" "}
-              {verb("gets", "get")} no email from us. You can send a note next.
-            </Text>
-          )}
-        </div>
-        <div className="flex flex-col gap-2 pt-6 lg:flex-row-reverse">
-          <Button
-            loading={isHandingOver}
-            onClick={isUnknown ? check : handOver}
-          >
-            {isUnknown
-              ? "Check again"
-              : state === "unchanged"
-                ? "Try again"
-                : `Make ${them} the owner`}
-          </Button>
-          <Button
-            variant="secondary"
-            disabled={isHandingOver}
-            onClick={onClose}
-          >
-            {isUnknown ? "Close" : "Stay the owner"}
-          </Button>
+          ) : null}
+          <div className="flex flex-col gap-2 lg:flex-row-reverse">
+            <Button
+              loading={isHandingOver}
+              onClick={isUnknown ? check : handOver}
+            >
+              {isUnknown
+                ? "Check again"
+                : state === "unchanged"
+                  ? "Try again"
+                  : `Make ${them} the owner`}
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={isHandingOver}
+              onClick={onClose}
+            >
+              {isUnknown ? "Close" : "Stay the owner"}
+            </Button>
+          </div>
         </div>
       </Dialog.Content>
     </Dialog>
