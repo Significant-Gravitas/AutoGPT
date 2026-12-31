@@ -8,7 +8,7 @@ import { useOrgTeams } from "../../useOrgTeams";
 import { useSpendPart } from "../../useSpendPart";
 import { firstName } from "@/components/contextual/PlanContact/message";
 import { managedTeams, wholeTeams } from "./components/SpendCard/spend-scope";
-import type { BillingSide, ManagedTeam } from "./helpers";
+import type { BillingSide, Managing } from "./helpers";
 
 export function useOrgBilling() {
   const { plan, orgName, updatedAt, isLoading, retry } = useOrgPlan();
@@ -18,7 +18,6 @@ export function useOrgBilling() {
   const [tab, setTab] = useQueryState("tab", parseAsString);
 
   const { viewer } = people;
-  const managed = managedTeams(teams, spend.ever ? wholeTeams(spend.ever) : []);
   // Until it is, a tab's name and the closing line could still change. Known
   // once, it stays known, also when a month that failed answers after all and
   // only then says that there are teams: the cards mustn't give way to waiting.
@@ -26,6 +25,18 @@ export function useOrgBilling() {
   const isManagingKnown =
     spend.isScopeKnown && (!spend.seesTeams || areTeamsAnswered);
   if (isManagingKnown && !wasKnown) setWasKnown(true);
+
+  // A team's own billing manager is known by its spend alone, so the teams can
+  // be named only once the spend of all days was read.
+  function whichTeams(): Managing {
+    if (!isManagingKnown && !wasKnown) return { state: "loading" };
+    if (!spend.seesTeams) return { state: "none" };
+    if (!spend.ever) return { state: "unnamed" };
+    const managed = managedTeams(teams, wholeTeams(spend.ever));
+    return managed.length > 0
+      ? { state: "named", teams: managed }
+      : { state: "none" };
+  }
 
   const looksAfterPlan =
     plan?.can_renew ??
@@ -44,23 +55,11 @@ export function useOrgBilling() {
     // Whether the viewer looks after the plan, which decides the page's shape.
     isRoleKnown: plan !== undefined || !people.isLoading,
     looksAfterPlan,
-    managedTeams: spend.seesTeams
-      ? whichTeams(managed, spend.ever !== undefined)
-      : null,
-    isManagingKnown: isManagingKnown || wasKnown,
+    managing: whichTeams(),
     spend,
     side: (tab === "you" ? "you" : "org") as BillingSide,
     setSide: (side: string) => void setTab(side === "you" ? "you" : null),
     // `?tab=automation-credits` links land on the charges.
     opensAtCharges: tab === "automation-credits",
   };
-}
-
-// The teams somebody manages. Null for someone who manages none, or whose teams
-// can't be named: a team's own billing manager is known by its spend alone, and
-// there never was any. Empty while the spend of all days can't be read: one of
-// their teams may be missing then, so none is named and nothing left out.
-function whichTeams(managed: ManagedTeam[], isWhole: boolean) {
-  if (!isWhole) return [];
-  return managed.length > 0 ? managed : null;
 }
