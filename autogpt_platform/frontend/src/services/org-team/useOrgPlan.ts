@@ -17,6 +17,13 @@ export function useOrgPlan(organizationOverride?: string | null) {
     state.orgs.find((org) => org.id === organizationID),
   );
   const orgName = organization?.name ?? "Your organization";
+  // Until the list of organizations is in, an organization isn't known, which
+  // is no answer about its plan.
+  const isListLoading = useOrgTeamStore((state) => !state.isLoaded);
+  const isUnknown =
+    isListLoading &&
+    organization === undefined &&
+    organizationOverride !== null;
   const { data, isLoading, refetch, dataUpdatedAt } =
     useGetV2GetOrganizationPlan(organizationID ?? "", {
       request: getTenantRequestInit(organizationID, null),
@@ -37,7 +44,7 @@ export function useOrgPlan(organizationOverride?: string | null) {
     plan: data,
     orgName,
     updatedAt: dataUpdatedAt,
-    isLoading,
+    isLoading: isLoading || isUnknown,
     retry: refetch,
   };
 }
