@@ -20,7 +20,11 @@ from backend.copilot.sdk.tool_adapter import (
     _make_truncating_wrapper,
     set_execution_context,
 )
-from backend.copilot.tools.agent_browser import BrowserActTool, BrowserNavigateTool
+from backend.copilot.tools.agent_browser import (
+    BrowserActTool,
+    BrowserNavigateTool,
+    BrowserScreenshotTool,
+)
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.tools.desktop_browser import DesktopBrowserTool
 from backend.copilot.tools.desktop_browser_test import (
@@ -30,6 +34,7 @@ from backend.copilot.tools.desktop_browser_test import (
     _patched,
     _session,
 )
+from backend.copilot.tools.models import ErrorResponse
 
 _BROWSER = "backend.copilot.tools.agent_browser"
 _DESKTOP = "backend.copilot.tools.desktop_browser"
@@ -47,9 +52,13 @@ class Browser(OutwardChat):
 
     def __init__(self, variant: Any = "tuned") -> None:
         super().__init__(variant)
-        self.others = [BrowserActTool(), BrowserNavigateTool()]
+        self.others = [BrowserActTool(), BrowserNavigateTool(), BrowserScreenshotTool()]
         self.url, self.refs, self.text = _SHOP, _BUTTONS, ""
         self.done: list[tuple[str, ...]] = []
+        # Commands that are done, or half done, and then reported as failed.
+        self.fails: set[str] = set()
+        # Each gives what is on the page new numbers.
+        self.looks = 0
 
     def stand_ins(self) -> dict[str, Any]:
         return super().stand_ins() | {
@@ -57,19 +66,28 @@ class Browser(OutwardChat):
             f"{_BROWSER}._ensure_session": AsyncMock(),
             f"{_BROWSER}._fire_and_forget_save": lambda *_: None,
             f"{_BROWSER}._checked_url": AsyncMock(side_effect=lambda url: url),
+            "backend.copilot.tools.workspace_files.WriteWorkspaceFileTool._execute": (
+                AsyncMock(return_value=ErrorResponse(message="full"))
+            ),
             "backend.copilot.gate.seen_page.get_redis_async": AsyncMock(
                 return_value=self.redis
             ),
         }
 
-    async def _run(self, _: str, *command: str) -> tuple[int, str, str]:
+    async def _run(self, _: str, *command: str, **__: int) -> tuple[int, str, str]:
         if command[:2] == ("get", "url"):
             return 0, self.url, ""
-        if command[0] == "snapshot":
-            shown = {"snapshot": self.text, "refs": self.refs}
-            return 0, json.dumps({"data": shown}), ""
         if command[0] in ("click", "fill", "press", "type"):
             self.done.append(command)
+        if command[0] in self.fails:
+            return 1, "", "Command timed out after 45s."
+        if command[0] == "snapshot":
+            self.looks += 1
+            shown = {"snapshot": self.text, "refs": self.refs}
+            return 0, json.dumps({"data": shown}), ""
+        if command[1:3] == ("--annotate", "--json"):
+            labels = [{"ref": ref, **about} for ref, about in self.refs.items()]
+            return 0, json.dumps({"data": {"annotations": labels}}), ""
         return 0, "", ""
 
     async def open(self, url: str = _SHOP, refs: dict[str, Any] = _BUTTONS) -> None:
@@ -78,6 +96,10 @@ class Browser(OutwardChat):
 
     async def act(self, action: str, **more: str) -> dict[str, Any]:
         return await self._use(self.others[0], action=action, **more)
+
+    async def picture(self, annotate: str = "true") -> None:
+        """With a number on each button, or without."""
+        await self._use(self.others[2], annotate=annotate)
 
     async def _use(self, tool: BaseTool, **args: str) -> dict[str, Any]:
         self.calls += 1
@@ -279,7 +301,7 @@ async def test_what_was_typed_counts_where_the_call_began_too():
 
 def test_browser_calls_of_one_message_run_one_after_the_other():
     """Each acts on the page that the one before it leaves."""
-    assert all(tool.writes_files for tool in (BrowserActTool(), BrowserNavigateTool()))
+    assert all(tool.writes_files for tool in Browser().others)
 
 
 async def test_so_each_is_decided_on_the_page_that_the_one_before_it_left():

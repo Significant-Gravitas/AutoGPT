@@ -30,6 +30,7 @@ from .agent_browser import (
     _ensure_session,
     _fire_and_forget_save,
     _has_local_session,
+    _labels,
     _restore_browser_state,
     _run,
     _save_browser_state,
@@ -875,8 +876,9 @@ def chat_workspace(monkeypatch) -> dict[str, WorkspaceFile]:
     files: dict[str, WorkspaceFile] = {}
 
     def capture(session_name: str, *args: str, **kwargs) -> tuple:
-        with open(args[-1], "wb") as f:
-            f.write(b"\x89PNG\r\n\x1a\n" + b"\x00" * 100)
+        if args[0] == "screenshot":
+            with open(args[-1], "wb") as f:
+                f.write(b"\x89PNG\r\n\x1a\n" + b"\x00" * 100)
         return _run_result(rc=0)
 
     async def create_workspace_file(*, file_id: str, **row) -> WorkspaceFile:
@@ -1021,6 +1023,20 @@ class TestSnapshot:
         assert page.text.startswith("[snapshot failed")
         assert page.refs == {}
         assert output["rc"] == 0 or "daemon died" in page.text
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "no json",
+        '{"data": null, "error": "no page", "success": false}',
+        '{"data": {"path": "/tmp/shot.png"}}',
+        '{"data": {"annotations": null}}',
+        '{"data": {"annotations": ["Submit"]}}',
+    ],
+)
+def test_a_screenshot_whose_labels_cannot_be_read_names_nothing(stdout):
+    assert _labels(stdout) == {}
 
 
 # ---------------------------------------------------------------------------

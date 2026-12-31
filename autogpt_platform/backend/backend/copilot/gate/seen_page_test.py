@@ -126,6 +126,18 @@ async def test_typing_into_a_page_that_could_not_be_read_counts_everywhere(redis
     assert (await _page()).holds_typed_text
 
 
+async def test_where_nobody_looked_again_a_thing_keeps_its_name_and_number(redis):
+    await seen_page.keep("chat:1", _SHOP, None)
+    assert (await _page()).controls == {}
+
+    await seen_page.keep("chat:1", _SHOP, _REFS, focus=_NAME)
+    await seen_page.keep("chat:1", "https://pay.test/", None)
+
+    page = await _page()
+    assert (page.url, page.focus) == ("https://pay.test/", None)
+    assert page.controls["e2"] == _NAME
+
+
 async def test_a_page_that_cannot_be_kept_leaves_no_older_one(redis):
     await seen_page.keep("chat:1", _SHOP, _REFS)
     with patch.object(redis, "pipeline", side_effect=OSError):

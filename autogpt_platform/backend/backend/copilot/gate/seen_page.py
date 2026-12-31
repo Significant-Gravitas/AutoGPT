@@ -72,7 +72,7 @@ def chat_key(session_id: str) -> str:
 async def keep(
     key: str,
     url: str,
-    refs: dict[str, Any],
+    refs: dict[str, Any] | None,
     *,
     typed_at: tuple[str, ...] = (),
     focus: Control | None = None,
@@ -80,10 +80,17 @@ async def keep(
 ) -> None:
     """The page as the browser shows it now, with no address where it could not be read.
     ``refs`` is the browser tool's own map of what has a number, never read from the
-    snapshot's text, which a page can write lines into. ``typed_at``: the pages on which
-    the call that led here may have typed or picked something, empty for an unknown one.
+    snapshot's text, which a page can write lines into. None where nobody looked again:
+    the browser goes on finding a thing by the role and the name it had at the last look.
+    ``typed_at``: the pages on which the call that led here may have typed or picked
+    something, empty for an unknown one.
     """
-    page = SeenPage(url=url, controls=_controls(refs), scope=scope, focus=focus)
+    if refs is None:
+        before = await last(key)
+        controls = before.controls if before else {}
+    else:
+        controls = _controls(refs)
+    page = SeenPage(url=url, controls=controls, scope=scope, focus=focus)
     fields = {
         _PAGE: page.model_dump_json(exclude={"typed_on"}),
         **{_TYPED_ON + (_site(typed) or _ANYWHERE): "1" for typed in typed_at},

@@ -239,6 +239,39 @@ async def _snapshot(session_name: str) -> _Snapshot:
     return _Snapshot(text=text, refs=refs if isinstance(refs, dict) else {})
 
 
+def _labels(stdout: str) -> dict[str, Any]:
+    """What each number on an annotated screenshot stands for, by ref."""
+    try:
+        labels = json.loads(stdout)["data"]["annotations"]
+        return {label["ref"]: label for label in labels}
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
+async def _keep_page(
+    session_name: str,
+    refs: dict[str, Any] | None,
+    act: Act | None = None,
+    before: seen_page.SeenPage | None = None,
+) -> str:
+    """Keep for the gate what the browser shows once *act* was done on the page *before*,
+    and return its address. No *refs* where a call failed, so nobody looked again: it may
+    have typed something, moved the focus or gone to another page all the same."""
+    _, url_out, _ = await _run(session_name, "get", "url", timeout=10)
+    url = url_out.strip()
+    focus = focus_after([act] if act else [], before, url)
+    if refs is None and before and focus != before.focus:
+        focus = None
+    await seen_page.keep(
+        seen_page.chat_key(session_name),
+        url,
+        refs,
+        typed_at=(before.url if before else "", url) if act and act.types else (),
+        focus=focus,
+    )
+    return url
+
+
 # ---------------------------------------------------------------------------
 # Stateless session helpers — persist / restore browser state across pods
 # ---------------------------------------------------------------------------
@@ -751,6 +784,7 @@ class BrowserNavigateTool(BaseTool):
             logger.warning(
                 "[browser_navigate] open failed for %s: %s", url, stderr[:300]
             )
+            await _keep_page(session_name, None)
             # X answers a headless browser with an error status.
             notice = refused_page_notice(
                 url, content_withheld="ERR_HTTP_RESPONSE_CODE_FAILURE" in stderr
@@ -1056,6 +1090,7 @@ class BrowserActTool(BaseTool):
         rc, _, stderr = await _run(session_name, *cmd_args)
         if rc != 0:
             logger.warning("[browser_act] %s failed: %s", action, stderr[:300])
+            await _keep_page(session_name, None, act, before)
             return ErrorResponse(
                 message=f"Action '{action}' failed.",
                 error="action_failed",
@@ -1072,24 +1107,15 @@ class BrowserActTool(BaseTool):
             )
 
         snapshot = await _snapshot(session_name)
-        _, url_out, _ = await _run(session_name, "get", "url")
-        await seen_page.keep(
-            seen_page.chat_key(session_name),
-            url_out.strip(),
-            snapshot.refs,
-            typed_at=(
-                (before.url if before else "", url_out.strip()) if act.types else ()
-            ),
-            focus=focus_after([act], before, url_out.strip()),
-        )
+        current_url = await _keep_page(session_name, snapshot.refs, act, before)
 
         result = BrowserActResponse(
             message=f"Performed '{action}'" + (f" on '{target}'" if target else ""),
             action=action,
-            current_url=url_out.strip(),
+            current_url=current_url,
             snapshot=snapshot.text,
             session_id=session_name,
-        ).from_outside(snapshot.text, url_out.strip())
+        ).from_outside(snapshot.text, current_url)
 
         # Persist browser state to cloud for cross-pod continuity
         if user_id:
@@ -1105,6 +1131,10 @@ class BrowserActTool(BaseTool):
 
 class BrowserScreenshotTool(BaseTool):
     """Capture a screenshot of the current browser page and save it to the workspace."""
+
+    # An annotated one gives the things on the page new numbers, and a click beside it
+    # goes by those of the last look.
+    writes_files = True
 
     @property
     def name(self) -> str:
@@ -1180,12 +1210,19 @@ class BrowserScreenshotTool(BaseTool):
         try:
             cmd_args = ["screenshot"]
             if annotate:
-                cmd_args.append("--annotate")
+                cmd_args += ["--annotate", "--json"]
             cmd_args.append(tmp_path)
 
-            rc, _, stderr = await _run(session_name, *cmd_args)
+            rc, stdout, stderr = await _run(session_name, *cmd_args)
+            if annotate:
+                before = await seen_page.last(seen_page.chat_key(session_name))
+                # A failed one may have given new numbers all the same.
+                refs = _labels(stdout) or (await _snapshot(session_name)).refs
+                await _keep_page(session_name, refs, before=before)
             if rc != 0:
-                logger.warning("[browser_screenshot] failed: %s", stderr[:300])
+                logger.warning(
+                    "[browser_screenshot] failed: %s", (stderr or stdout)[:300]
+                )
                 return ErrorResponse(
                     message="Failed to take screenshot.",
                     error="screenshot_failed",
