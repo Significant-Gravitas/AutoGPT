@@ -18669,6 +18669,14 @@
               }
             }
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamRefusal" }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
@@ -18794,6 +18802,14 @@
                 "schema": { "$ref": "#/components/schemas/TeamResponse" }
               }
             }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamRefusal" }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
@@ -49838,6 +49854,23 @@
           "joined_at"
         ],
         "title": "TeamMemberResponse"
+      },
+      "TeamRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              { "type": "string", "const": "team_name_taken" },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Set when another team has the name; absent for any other reason."
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamRefusal",
+        "description": "Why a team can't be made or changed as asked."
       },
       "TeamResponse": {
         "properties": {
