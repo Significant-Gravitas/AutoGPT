@@ -7,6 +7,7 @@ import { Text } from "@/components/atoms/Text/Text";
 
 import { CHARGES_ID, showCard, type ManagedTeam } from "../../../helpers";
 import {
+  chargesKey,
   everyChargeLabel,
   type ChargesScope,
 } from "../../ChargesCard/charges-scope";
@@ -56,16 +57,20 @@ export function SpendPanel({
 
   const team = { id: openedTeam.team_id, name: placeName(openedTeam, orgName) };
   // A person's charges in all their teams, or in the one team the list is of.
-  const scope: ChargesScope = person?.user_id
-    ? {
-        team: startsWithPerson ? team : null,
-        person: {
-          id: person.user_id,
-          name: person.name ?? "",
-          isYou: person.is_you,
-        },
-      }
-    : { team, person: null };
+  // Without an id theirs can't be told from the others' in the team.
+  function chargesShown(): ChargesScope | null {
+    if (!person) return { team, person: null };
+    if (!person.user_id) return null;
+    return {
+      team: startsWithPerson ? team : null,
+      person: {
+        id: person.user_id,
+        name: person.name ?? "",
+        isYou: person.is_you,
+      },
+    };
+  }
+  const scope = chargesShown();
 
   return (
     <SidePanel
@@ -116,25 +121,29 @@ export function SpendPanel({
           }
         />
       )}
-      <PanelCharges
-        key={everyChargeLabel(scope)}
-        scope={scope}
-        days={spendDays.days}
-        teams={teams}
-      />
-      <Button
-        variant="secondary"
-        size="small"
-        className="mt-4 w-full"
-        rightIcon={<Icon icon={ArrowRight01Icon} size={16} />}
-        onClick={() => {
-          goesToCharges.current = true;
-          onShowCharges(scope);
-          closePanel();
-        }}
-      >
-        <span className="truncate">{everyChargeLabel(scope)}</span>
-      </Button>
+      {scope ? (
+        <>
+          <PanelCharges
+            key={chargesKey(scope, spendDays.days)}
+            scope={scope}
+            days={spendDays.days}
+            teams={teams}
+          />
+          <Button
+            variant="secondary"
+            size="small"
+            className="mt-4 w-full"
+            rightIcon={<Icon icon={ArrowRight01Icon} size={16} />}
+            onClick={() => {
+              goesToCharges.current = true;
+              onShowCharges(scope);
+              closePanel();
+            }}
+          >
+            <span className="truncate">{everyChargeLabel(scope)}</span>
+          </Button>
+        </>
+      ) : null}
     </SidePanel>
   );
 }

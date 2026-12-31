@@ -1,4 +1,5 @@
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { useRef, type RefObject } from "react";
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -10,9 +11,8 @@ import type { SpendDays } from "../../../../spend-days";
 import { CHARGES_ID, type ManagedTeam } from "../../helpers";
 import { noCharges } from "./charge-words";
 import { ChargeRow } from "./ChargeRow";
-import type { ChargesScope } from "./charges-scope";
-import { shownInRows } from "./charges-scope";
-import { useChargesCard } from "./useChargesCard";
+import { chargesKey, shownInRows, type ChargesScope } from "./charges-scope";
+import { useChargesCard, useFocusKept } from "./useChargesCard";
 
 interface Props {
   heading: string;
@@ -21,6 +21,8 @@ interface Props {
   days: SpendDays | null;
   // Someone who manages several teams: those teams' charges alone.
   teams?: ManagedTeam[];
+  // Whether it is known by now which charges to ask for.
+  isReady: boolean;
   scrollsIntoView: boolean;
   // Back from a team's or a person's charges to all of them.
   onShowAll?: () => void;
@@ -30,23 +32,64 @@ interface Props {
 
 // The charges the viewer's role covers, as the server answers them.
 export function ChargesCard({
+  isReady,
+  onShowAll,
+  onShowEarlier,
+  ...props
+}: Props) {
+  const keepFocus = useFocusKept();
+  const hasScrolledRef = useRef(false);
+
+  function keepingFocus(change: (() => void) | undefined) {
+    if (!change) return undefined;
+    return () => {
+      keepFocus();
+      change();
+    };
+  }
+
+  if (!isReady) return <Skeleton className="h-64 w-full rounded-2xl" />;
+  return (
+    <ChargesList
+      key={chargesKey(props.scope ?? null, props.days)}
+      {...props}
+      hasScrolledRef={hasScrolledRef}
+      onShowAll={keepingFocus(onShowAll)}
+      onShowEarlier={keepingFocus(onShowEarlier)}
+    />
+  );
+}
+
+interface ListProps extends Omit<Props, "isReady"> {
+  // The page goes to the charges once, not again for each list.
+  hasScrolledRef: RefObject<boolean>;
+}
+
+function ChargesList({
   heading,
   scope = null,
   days,
   teams,
   scrollsIntoView,
+  hasScrolledRef,
   onShowAll,
   onShowEarlier,
-}: Props) {
-  const card = useChargesCard({ scope, days, teams, scrollsIntoView });
-  const { charges, view, isLoading, canShowMore } = card;
+}: ListProps) {
+  const card = useChargesCard({
+    scope,
+    days,
+    teams,
+    scrollsIntoView,
+    hasScrolledRef,
+  });
+  const { charges, view, isLoading } = card;
+  const isYours = scope?.person?.isYou ?? false;
+  // The viewer's own charges are of no days only where their work never used
+  // anything, so there are no older ones to look for.
+  const canShowMore =
+    card.canShowMore && !(isYours && !days && charges.length === 0);
   const showEarlier =
-    days && onShowEarlier && !isLoading && !canShowMore
-      ? () => {
-          onShowEarlier();
-          card.cardRef.current?.focus({ preventScroll: true });
-        }
-      : undefined;
+    days && !isLoading && !canShowMore ? onShowEarlier : undefined;
 
   if (card.isError)
     return (
@@ -62,9 +105,10 @@ export function ChargesCard({
     );
 
   const nothing = noCharges({
-    view,
+    view: isYours ? "own" : view,
     days,
-    hasOlder: teams !== undefined && canShowMore,
+    onlyThose: teams ? "in your teams" : isYours ? "yours" : null,
+    hasOlder: canShowMore,
   });
   return (
     <section
@@ -106,7 +150,7 @@ export function ChargesCard({
         </div>
       ) : (
         <>
-          {view === "billing" && !scope?.person?.isYou ? (
+          {view === "billing" && !isYours ? (
             <div className="border-b border-separator py-3">
               <Text variant="small" tone="secondary">
                 What a charge was for is shown only to the person who ran it,
