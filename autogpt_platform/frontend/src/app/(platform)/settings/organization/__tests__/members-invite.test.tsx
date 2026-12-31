@@ -1089,6 +1089,18 @@ describe("An invitation, opened", () => {
     ).toBeDefined();
   });
 
+  it.each([
+    ["two days before its last day", "2026-12-25", "Open until Sun, Dec 27"],
+    ["the day before its last day", "2026-12-26", "Ends tomorrow, Sun, Dec 27"],
+    ["on its last day", "2026-12-27", "Ends today, Sun, Dec 27"],
+    ["after its last day", "2026-12-28", "Open until Mon, Dec 28, 4:00 PM"],
+  ])("says how long it is open %s", async (_, day, line) => {
+    vi.setSystemTime(new Date(`${day}T10:00:00Z`));
+    mockOrg({ orgInvitations: [MEI] });
+    const panel = await openInvitation(MEI.email);
+    expect(results(panel)[0]).toBe(line);
+  });
+
   it("stays open while a new link is on its way", async () => {
     let answer = () => {};
     const held = new Promise<void>((resolve) => (answer = resolve));

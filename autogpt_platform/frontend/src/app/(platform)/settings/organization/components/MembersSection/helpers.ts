@@ -3,6 +3,7 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 
 import {
+  endsShortly,
   openDaysLeft,
   openTimeLeft,
 } from "@/services/org-team/invitation-words";
@@ -135,10 +136,9 @@ export function isExpired(invitation: InvitationResponse, now = new Date()) {
 }
 
 export function endsSoon(invitation: InvitationResponse) {
-  // None is left once the last day is over.
-  return (
-    !isExpired(invitation) && (openDaysLeft(invitation.expires_at) ?? 0) <= 2
-  );
+  if (isExpired(invitation)) return false;
+  const isLastDayOver = openDaysLeft(invitation.expires_at) === null;
+  return isLastDayOver || endsShortly(invitation.expires_at) !== null;
 }
 
 export function timeLeft(invitation: InvitationResponse) {

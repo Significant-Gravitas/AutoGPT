@@ -67,14 +67,20 @@ export function openDaysLeft(expiresAt: Date | string, now = new Date()) {
   return Math.round((last - today) / (24 * HOUR_MS)) + 1;
 }
 
+/** On the last day and the one before: "Ends today", "Ends tomorrow". Null on
+ *  any other day. */
+export function endsShortly(expiresAt: Date | string, now = new Date()) {
+  const days = openDaysLeft(expiresAt, now);
+  if (days === 1) return "Ends today";
+  return days === 2 ? "Ends tomorrow" : null;
+}
+
 /** In a list: "7 days left", "Ends tomorrow", "Ends today". Once the last day is
  *  over, the end itself: "Ends Thu, 5:00 AM". */
 export function openTimeLeft(expiresAt: Date | string, now = new Date()) {
   const days = openDaysLeft(expiresAt, now);
   if (days === null) return `Ends ${formatOpenEnd(expiresAt)}`;
-  if (days === 1) return "Ends today";
-  if (days === 2) return "Ends tomorrow";
-  return `${days} days left`;
+  return endsShortly(expiresAt, now) ?? `${days} days left`;
 }
 
 /** The end of an invitation whose last day is over: "Thu, 5:00 AM". */

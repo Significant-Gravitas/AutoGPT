@@ -15,6 +15,8 @@ export const SEARCH_FROM = 11;
 export const ROWS_SHOWN = 20;
 export const GENERAL_ROWS_SHOWN = 5;
 
+const MINUTE = 60_000;
+
 /** You first, then the team admins, then by name. */
 export function sortMembers(
   members: TeamMemberResponse[],
