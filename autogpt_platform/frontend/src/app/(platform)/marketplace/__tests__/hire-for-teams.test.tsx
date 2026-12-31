@@ -122,11 +122,12 @@ function stopClock() {
     act(() => vi.advanceTimersByTimeAsync(milliseconds));
   return {
     step,
-    /** Lets requests be answered without time passing. */
+    /** Lets requests be answered, and React Query pass that on, which takes it
+     *  a timer of no length: a millisecond each round. */
     settle: async (isSettled: () => boolean) => {
       do {
         await act(() => new Promise<void>((resolve) => pause(resolve, 1)));
-        await step(0);
+        await step(1);
       } while (!isSettled());
     },
   };
@@ -365,9 +366,9 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     // Everything else has answered.
     await clock.settle(() => queryClient.isFetching() === 1);
     const [plain] = screen.getAllByRole("button", { name: "Hire" });
-    await clock.step(1_999);
+    await clock.step(1_000);
     expect(plain.hasAttribute("disabled")).toBe(true);
-    await clock.step(1);
+    await clock.step(1_000);
     vi.useRealTimers();
 
     // The team the person works in stays the choice, and waits.
