@@ -80,8 +80,8 @@ const BRIGHTBOOKS: UserInvitationResponse = {
   org_slug: "brightbooks",
   is_admin: false,
   is_billing_manager: false,
-  expires_at: new Date("2026-12-28T12:00:00Z"),
-  created_at: new Date("2026-12-21T12:00:00Z"),
+  expires_at: new Date("2027-01-11T17:00:00Z"),
+  created_at: new Date("2027-01-04T17:00:00Z"),
 };
 const GLOBEX: UserInvitationResponse = {
   ...BRIGHTBOOKS,
@@ -89,7 +89,7 @@ const GLOBEX: UserInvitationResponse = {
   org_id: "org-globex",
   org_name: "Globex",
   is_admin: true,
-  expires_at: new Date("2026-12-26T12:00:00Z"),
+  expires_at: new Date("2027-01-09T17:00:00Z"),
 };
 const ME = "user-nicholas";
 const DESKTOP_WIDTH = window.innerWidth;
@@ -822,9 +822,9 @@ test.each([
   expect(button.textContent).toBe("");
 });
 
-const GLOBEX_ROW = "GGlobex invited youAs an admin · until Sat, Dec 26";
+const GLOBEX_ROW = "GGlobex invited youAs an admin · until Fri, Jan 8";
 const BRIGHTBOOKS_ROW =
-  "BBrightbooks invited youAs a member · until Mon, Dec 28";
+  "BBrightbooks invited youAs a member · until Sun, Jan 10";
 
 test("invitations stand first under Switch to, the one that ends soonest on top, and open their sheet on Home", async () => {
   iAmInvited(BRIGHTBOOKS, GLOBEX);

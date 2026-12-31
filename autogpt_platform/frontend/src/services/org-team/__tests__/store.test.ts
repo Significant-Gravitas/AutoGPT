@@ -12,6 +12,7 @@ function seedStore() {
     orgs: [],
     teams: [],
     isLoaded: false,
+    orgLeftOn: null,
     switchCount: 0,
     personalOrgID: null,
     awaitingPersonalOrg: false,
