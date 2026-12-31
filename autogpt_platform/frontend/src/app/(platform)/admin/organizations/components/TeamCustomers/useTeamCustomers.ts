@@ -5,12 +5,13 @@ import type { CustomerSetupResult } from "@/app/api/__generated__/models/custome
 import type { OrgAccessGrantInfo } from "@/app/api/__generated__/models/orgAccessGrantInfo";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ACCOUNT_QUERY_PARAM,
   SET_UP_QUERY_PARAM,
   SOMEBODY_NEW,
 } from "../../helpers";
+import { describeRefusal } from "../../failures";
 import { useTakeParam } from "../../useTakeParam";
 import { getAdminUsersHref } from "../../../users/helpers";
 import { lookUpUser } from "../../../users/useAdminUserLookup";
@@ -54,6 +55,8 @@ export function useTeamCustomers() {
   const waiting = useWaitingSetups();
   const [tab, setTab] = useState<TabID>("all");
   const [search, setSearch] = useState("");
+  // Cleared again counts too, so an empty search doesn't say that it wasn't.
+  const wasSearchEdited = useRef(false);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const [access, setAccess] = useState<"turn-on" | OrgAccessGrantInfo | null>(
@@ -83,8 +86,13 @@ export function useTeamCustomers() {
 
   async function searchFor(userID: string) {
     const email = await loadEmail(userID);
-    // Not over what staff typed while it loaded.
-    setSearch((current) => current || (email ?? ""));
+    // Not over what staff did with the search while it loaded.
+    if (email && !wasSearchEdited.current) setSearch(email);
+  }
+
+  function changeSearch(value: string) {
+    wasSearchEdited.current = true;
+    setSearch(value);
   }
 
   async function loadEmail(userID: string) {
@@ -120,10 +128,10 @@ export function useTeamCustomers() {
         title: `No account signs in with ${email}.`,
         variant: "destructive",
       });
-    } catch {
+    } catch (error) {
       toast({
         title: "Couldn't open the account",
-        description: "Try again.",
+        description: describeRefusal(error) ?? "Try again.",
         variant: "destructive",
       });
     }
@@ -181,7 +189,7 @@ export function useTeamCustomers() {
     tab,
     setTab,
     search,
-    setSearch,
+    setSearch: changeSearch,
     receipt,
     isReceiptGone,
     shownSetup,
@@ -218,7 +226,7 @@ export function useTeamCustomers() {
       setDialog(null);
       setPanel(null);
       setTab("all");
-      setSearch(email);
+      changeSearch(email);
     },
     showInstead: (setupID: string) => {
       setDialog(null);

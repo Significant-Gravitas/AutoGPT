@@ -23,7 +23,7 @@ export const RUNNING: OrgPlanResponse["state"][] = [
 
 export const PLAN_LINE = /^Acme's plan ended on Dec 20\. It's read-only/;
 
-const PLATFORM: AIConnectionOffer = {
+export const PLATFORM: AIConnectionOffer = {
   offer_id: "platform",
   auth_provider: "platform",
   provider_family: "anthropic",
@@ -39,7 +39,7 @@ const PLATFORM: AIConnectionOffer = {
   limitations: [],
 };
 
-const OWN: AIConnectionOffer = {
+export const OWN: AIConnectionOffer = {
   ...PLATFORM,
   offer_id: "codex",
   auth_provider: "codex",

@@ -44,6 +44,12 @@ function isRefusalCode(value: unknown): value is RefusalCode {
   return typeof value === "string" && CODES.includes(value);
 }
 
+/** The server's own sentence for a no that it gave a code: asking the same
+ * again gets the same answer. Null for anything else. */
+export function describeRefusal(error: unknown) {
+  return getRefusalCode(error) ? describeFailure(error, "") : null;
+}
+
 /** The server's own sentence for a no, and *unknown* when no answer came. */
 export function describeFailure(error: unknown, unknown: string) {
   return isRefusal(error) ? toSentence(error.message) : unknown;

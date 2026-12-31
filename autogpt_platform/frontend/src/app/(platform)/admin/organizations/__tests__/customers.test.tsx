@@ -347,49 +347,83 @@ describe("Every customer in the list", () => {
     expect(checked).toEqual(["mia@acme.test"]);
   });
 
-  it("keeps what staff typed while the account of a link was loading", async () => {
-    let answer = () => {};
-    const isHeld = new Promise<void>((resolve) => {
-      answer = resolve;
-    });
+  it("gives the server's own reason when it doesn't look an address up", async () => {
+    const detail =
+      "More than one account signs in with this address, in different capitals, so nothing says which one is the customer's.";
     waiting(() => []);
     customers(() => ALL);
-    accounts({ email: "mia@acme.test" });
-    let isAsked = false;
-    let isAnswered = false;
     server.use(
-      http.get("*/api/auth/admin/get-user", async () => {
-        isAsked = true;
-        await isHeld;
-        isAnswered = true;
-        return HttpResponse.json({
-          id: "user-1",
-          email: "mia@acme.test",
-          name: "",
-          emailVerified: true,
-          createdAt: "2025-03-04T10:00:00Z",
-        });
-      }),
-    );
-    window.history.replaceState(
-      null,
-      "",
-      "/admin/organizations?account=user-1",
+      http.post(`${SETUPS}/check-address`, () =>
+        HttpResponse.json(
+          { detail, code: "several_accounts" },
+          { status: 409 },
+        ),
+      ),
     );
     render(<TeamCustomers />);
-    try {
-      await waitFor(() => expect(isAsked).toBe(true));
-      search("juni");
-    } finally {
-      answer();
-    }
+    await findRow("Acme");
+    search("mia@acme.test");
 
-    await waitFor(() => expect(isAnswered).toBe(true));
-    await waitFor(() => expect(rowNames()).toEqual(["Juniper Travel"]));
-    expect(
-      screen.getByRole("searchbox", { name: "Find a company" }),
-    ).toHaveProperty("value", "juni");
+    expect(await screen.findByText(detail)).toBeDefined();
+    expect(screen.queryByText("Couldn't load the customers.")).toBeNull();
+    expect(screen.queryByText("No company matches that.")).toBeNull();
+    // Asking again would get the same answer.
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
+
+  it.each([
+    ["typed", ["juni"], "juni", ["Juniper Travel"]],
+    ["cleared", ["juni", ""], "", [...ALL].map(({ name }) => name)],
+  ])(
+    "keeps what staff %s while the account of a link was loading",
+    async (_, typed, value, names) => {
+      let answer = () => {};
+      const isHeld = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      waiting(() => []);
+      customers(() => ALL);
+      accounts({ email: "mia@acme.test" });
+      let isAsked = false;
+      let isAnswered = false;
+      server.use(
+        http.get("*/api/auth/admin/get-user", async () => {
+          isAsked = true;
+          await isHeld;
+          isAnswered = true;
+          return HttpResponse.json({
+            id: "user-1",
+            email: "mia@acme.test",
+            name: "",
+            emailVerified: true,
+            createdAt: "2025-03-04T10:00:00Z",
+          });
+        }),
+      );
+      window.history.replaceState(
+        null,
+        "",
+        "/admin/organizations?account=user-1",
+      );
+      render(<TeamCustomers />);
+      try {
+        await waitFor(() => expect(isAsked).toBe(true));
+        typed.forEach(search);
+      } finally {
+        answer();
+      }
+
+      await waitFor(() => expect(isAnswered).toBe(true));
+      await waitFor(() =>
+        expect(rowNames().toSorted()).toEqual(names.toSorted()),
+      );
+      // Nothing comes over it later either.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+      expect(
+        screen.getByRole("searchbox", { name: "Find a company" }),
+      ).toHaveProperty("value", value);
+    },
+  );
 
   it("shows 25 at a time, and never a setup before customers that come first", async () => {
     const many = Array.from({ length: 60 }, (_, index) =>

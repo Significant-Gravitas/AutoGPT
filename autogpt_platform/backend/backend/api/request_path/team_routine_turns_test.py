@@ -332,7 +332,7 @@ async def test_one_that_runs_once_never_does_twice(
         assert refused.nextRunAt > datetime.now(UTC)
         # No empty chat is left, only that of the run nobody can tell of.
         assert await db.chatsession.count(where={"expertId": refused.expertId}) == 1
-    assert not await team_routine_runs.start_team_routine_once(unsure.id)
+    assert not await team_routine_runs.start_team_routine_once(unsure.id, unsure.runAt)
 
     # Another start was first, just before this one's turn is queued.
     mocker.patch.object(
@@ -508,6 +508,40 @@ async def test_a_run_nothing_pays_for_is_skipped_and_said(
     assert ((row.firedAt is None), (row.nextRunAt is not None)) == (
         (refusal.transient,) * 2
     )
+
+
+async def test_one_left_out_at_its_old_time_still_runs_at_its_new_one(
+    api: httpx.AsyncClient, scene: Scene, turns: Turns, mocker: MockerFixture
+) -> None:
+    routine = await _on(api, scene, {"crons": None, "run_at": "2099-01-01T09:00:00Z"})
+    old = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
+    new = datetime(2099, 1, 2, 9, tzinfo=UTC)
+    await db.expertroutine.update(where={"id": routine.id}, data={"runAt": old})
+    await _due(routine.id, minutes=1)
+    refusal = TurnRefusal(
+        reason="is rate-limited",
+        kind="usage",
+        window="weekly",
+        resets_at=datetime(2099, 1, 5, tzinfo=UTC),
+    )
+    mocker.patch.object(
+        team_routines,
+        "turn_refusal",
+        AsyncMock(return_value=TurnCheck(refusal=refusal)),
+    )
+
+    # It gets its new time just as its person is told that it was left out.
+    async def told(*_: Any, **__: Any) -> None:
+        await db.expertroutine.update(
+            where={"id": routine.id}, data={"runAt": new, "nextRunAt": new}
+        )
+
+    post = mocker.patch.object(team_routines, "post_notice", side_effect=told)
+    await team_routines.start_due_team_routines()
+
+    post.assert_awaited_once()
+    row = await _row(routine.id)
+    assert (row.firedAt, row.runAt, row.nextRunAt) == (None, new, new)
 
 
 # ---------------------------------------------------------------- what it may do
