@@ -324,7 +324,7 @@ describe("One team's experts on the Experts page", () => {
       expect(useHireTargetStore.getState().chosen).toBeNull();
       // Nor does creating one start with a team, or the app move to it.
       await userEvent.click(
-        screen.getByRole("link", { name: "Create an expert" }),
+        screen.getAllByRole("link", { name: "Create an expert" })[0],
       );
       expect(useHireTargetStore.getState().chosen).toBeNull();
       expect(getLastUsedTeam("org-acme")).toBe("general");

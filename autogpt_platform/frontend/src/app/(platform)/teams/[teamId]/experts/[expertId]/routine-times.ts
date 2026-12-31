@@ -1,6 +1,5 @@
-import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { safeHumanizeCronExpression } from "@/lib/cron-expression-utils";
-import { describeOnce, hasPassed } from "@/services/experts/routine-once";
+import { describeOnce } from "@/services/experts/routine-once";
 
 const DAYS = [
   "Sundays",
@@ -18,22 +17,22 @@ interface RoutineTimes {
   crons: string[];
   timezone: string | null;
   run_at: Date | string | null;
-  stopped_by?: TeamExpertRoutine["stopped_by"];
+  ran_at?: Date | string | null;
 }
 
 /** "Weekdays at 9:00 AM", "Once, on Dec 31 at 9:00 AM". The time zone
  *  stands behind it when it isn't the reader's. */
 export function describeTimes(
-  { crons, timezone, run_at, stopped_by }: RoutineTimes,
+  { crons, timezone, run_at, ran_at }: RoutineTimes,
   readerTimezone: string,
   now = new Date(),
 ) {
   if (run_at) {
-    const at = new Date(run_at);
-    // Only one that nobody is responsible for has surely missed it. Of any other
-    // it isn't known here whether it ran.
-    const wasMissed = Boolean(stopped_by) && hasPassed(at, now);
-    return describeOnce(at, { now, wasMissed, timeZone: readerTimezone });
+    return describeOnce(new Date(run_at), {
+      now,
+      hasRun: Boolean(ran_at),
+      timeZone: readerTimezone,
+    });
   }
   const times = LIST.format(crons.map(describeCron));
   const isElsewhere = timezone !== null && timezone !== readerTimezone;

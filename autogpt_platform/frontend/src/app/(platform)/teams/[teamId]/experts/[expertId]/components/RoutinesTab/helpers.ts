@@ -21,11 +21,11 @@ export function describeRoutine({
   orgName,
   readerTimezone,
 }: Args) {
-  const { enabled, stopped_by } = routine;
+  const { enabled, stopped_by, ran_at } = routine;
   const isStopped = enabled && Boolean(stopped_by);
   return {
     times: describeTimes(routine, readerTimezone),
-    state: isStopped ? "Not running" : enabled ? "On" : "Off",
+    state: isStopped ? "Not running" : ran_at ? "Done" : enabled ? "On" : "Off",
     isStopped,
     /** After the times, in the row. */
     note: isStopped
@@ -79,24 +79,27 @@ function sayWhyStopped(
 }
 
 interface TileArgs {
-  routines: Pick<TeamExpertRoutine, "enabled" | "stopped_by">[];
+  routines: Pick<TeamExpertRoutine, "enabled" | "stopped_by" | "ran_at">[];
   expertName: string;
   isPaused: boolean;
 }
 
-/** The Overview's figure: how many are on and would run. */
+/** The Overview's figure: how many are on and would run. One that ran its
+ *  single time is done, and neither on nor off. */
 export function describeRoutineTile({
-  routines,
+  routines: all,
   expertName,
   isPaused,
 }: TileArgs) {
+  const routines = all.filter(({ ran_at }) => !ran_at);
   const enabled = routines.filter((routine) => routine.enabled);
   const stopped = enabled.filter(({ stopped_by }) => stopped_by).length;
   const off = routines.length - enabled.length;
 
   function getDetail() {
     if (isPaused) return `Nothing runs while ${expertName} is paused`;
-    if (routines.length === 0) return "None yet";
+    if (all.length === 0) return "None yet";
+    if (routines.length === 0) return undefined;
     if (stopped > 0) {
       return stopped === 1 ? "1 isn't running" : `${stopped} aren't running`;
     }

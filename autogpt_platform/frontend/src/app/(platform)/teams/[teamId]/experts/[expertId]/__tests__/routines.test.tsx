@@ -479,6 +479,32 @@ describe("The Routines tab of a team's expert", () => {
     },
   );
 
+  it("says of one that ran its single time that it is done, and counts it nowhere", async () => {
+    const at = new Date("2026-12-01T09:00:00Z");
+    routines = [
+      routine("Launch", {
+        crons: [],
+        timezone: null,
+        run_at: at,
+        ran_at: at,
+        enabled: false,
+        responsible_user_id: null,
+      }),
+      routine("Posts check"),
+    ];
+    renderPage("");
+    const tile = await screen.findByRole("button", {
+      name: /^Routines\s*1 on/,
+    });
+    expect(tile.textContent).toBe("Routines1 onAll are on");
+    await userEvent.click(tile);
+    expect(
+      await screen.findByRole("button", {
+        name: /^LaunchRan once, on .*Done$/,
+      }),
+    ).toBeDefined();
+  });
+
   it("says on the Overview that nothing runs while the expert is paused", async () => {
     serveExpert(MANAGER, { paused_at: new Date("2026-12-28T00:00:00Z") });
     routines = [routine("One")];
