@@ -62,7 +62,8 @@ async def _report_near_limits(user_id: str, standing: TeamExpertStanding) -> Non
 
 
 def near_limit_key(team_id: str, kind: TeamExpertLimit) -> str:
-    return f"team_experts_near_limit:{team_id}:{kind}"
+    """With the limit in it, so that a team is reported again near a higher one."""
+    return f"team_experts_near_limit:{team_id}:{kind}:{TEAM_EXPERT_LIMITS[kind]}"
 
 
 def _emit(
