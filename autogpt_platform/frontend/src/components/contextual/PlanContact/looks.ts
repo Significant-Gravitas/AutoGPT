@@ -40,7 +40,7 @@ export const LOOKS = {
   "quiet-link": {
     variant: "link-quiet",
     size: "inline-xs",
-    className: "whitespace-nowrap",
+    className: "shrink-0 whitespace-nowrap",
     hasIcon: false,
   },
 } as const;

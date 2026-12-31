@@ -64,7 +64,11 @@ function StoppedLine({
     areChatsOff: chats.offReason !== null,
   });
   const link = (
-    <PlanLink plan={plan} organizationID={organizationID} isQuiet={isJoined} />
+    <PlanLink
+      plan={plan}
+      organizationID={organizationID}
+      look={isJoined ? "quiet-link" : "link"}
+    />
   );
   // Read aloud where it speaks for the whole page. Under one of several controls
   // it would be read once for each; there the control carries the reason.
