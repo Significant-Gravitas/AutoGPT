@@ -78,6 +78,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -307,8 +310,8 @@
           }
         ],
         "reference_totals": {
-          "agent_ids": 7,
-          "folder_id": 1
+          "folder_id": 1,
+          "agent_ids": 7
         },
         "tool_call_id": "call-move_agents_to_folder",
         "turn": 1,
@@ -328,6 +331,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -423,6 +429,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -518,6 +527,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -635,6 +647,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -730,6 +745,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -813,6 +831,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -896,6 +917,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -979,6 +1003,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -1081,8 +1108,8 @@
           }
         ],
         "reference_totals": {
-          "expert_id": 1,
-          "store_listing_version_id": 1
+          "store_listing_version_id": 1,
+          "expert_id": 1
         },
         "tool_call_id": "call-install_expert_workflow",
         "turn": 1,
@@ -1102,6 +1129,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -1178,6 +1208,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -1272,6 +1305,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -1379,6 +1415,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -1455,6 +1494,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -1556,6 +1598,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -1621,6 +1666,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -1716,6 +1764,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {

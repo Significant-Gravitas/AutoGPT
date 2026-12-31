@@ -1,6 +1,6 @@
 import type { User } from "@/lib/auth/types";
 import { SEND_AT_RESET_PLACEHOLDER } from "../SendAtReset/helpers";
-import type { ChatPlace } from "./chatPlace";
+import type { Team } from "@/services/org-team/store";
 import { getExpertRoleLabel as getExpertDisplayRoleLabel } from "@/services/experts/expert-role-label";
 
 export const AUTOPILOT_INTRO =
@@ -64,25 +64,14 @@ export function getGreetingTemplate(hasPlace: boolean) {
     : "Tell {recipient} about your work{ending}";
 }
 
-/** Who gets the workflows that Otto or an expert makes in a chat in `place`. */
-export function getTeamLineTemplate(place: ChatPlace) {
-  switch (place.kind) {
-    case "organization":
-      return "Workflows {maker} makes belong to all of {organization}: anyone here can run and change them.";
-    case "general":
-      return "Workflows {maker} makes belong to {place}, the team everyone at {organization} is in.";
-    case "private":
-      return "Workflows {maker} makes belong to {place}, a private team.";
-    case "open":
-      return "Workflows {maker} makes belong to {place}.";
-  }
-}
-
 const LONGEST_NAME_IN_PLACEHOLDER = 20;
 
-function getTeamPlaceholder(placeName: string | null) {
-  return placeName && [...placeName].length <= LONGEST_NAME_IN_PLACEHOLDER
-    ? `What should ${placeName} work on?`
+// General is everybody, so it isn't named.
+function getTeamPlaceholder(team: Team | null) {
+  return team &&
+    !team.isDefault &&
+    [...team.name].length <= LONGEST_NAME_IN_PLACEHOLDER
+    ? `What should ${team.name} work on?`
     : "What should we work on?";
 }
 
@@ -91,8 +80,8 @@ interface ComposerPlaceholderArgs {
   isAtReset: boolean;
   expertName: string | null;
   isInOrganization: boolean;
-  /** The place the greeting names, when it names one. */
-  placeName: string | null;
+  /** The team the greeting names, when it names one. */
+  team: Team | null;
   defaultPlaceholder: string;
 }
 
@@ -102,13 +91,13 @@ export function getComposerPlaceholder({
   isAtReset,
   expertName,
   isInOrganization,
-  placeName,
+  team,
   defaultPlaceholder,
 }: ComposerPlaceholderArgs) {
   if (readOnlyReason !== null) return readOnlyReason;
   if (isAtReset) return SEND_AT_RESET_PLACEHOLDER;
   if (expertName !== null) return getExpertInputPlaceholder(expertName);
-  if (isInOrganization) return getTeamPlaceholder(placeName);
+  if (isInOrganization) return getTeamPlaceholder(team);
   return defaultPlaceholder;
 }
 

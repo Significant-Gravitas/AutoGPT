@@ -4,7 +4,7 @@ import { isComposingEvent } from "@/lib/keyboard";
 import { useIsMobile } from "../../../../useIsMobile";
 
 interface Args {
-  onSelect: (teamID: string | null) => void;
+  onSelect: (teamID: string) => void;
   composerID: string;
   onOpenChange?: (isOpen: boolean) => void;
 }
@@ -25,7 +25,7 @@ export function useTeamChip({ onSelect, composerID, onOpenChange }: Args) {
     onOpenChange?.(next);
   }
 
-  function handleSelect(teamID: string | null) {
+  function handleSelect(teamID: string) {
     hasPickedRef.current = true;
     onSelect(teamID);
     setIsOpen(false);
