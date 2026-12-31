@@ -2883,7 +2883,7 @@
       "get": {
         "tags": ["admin"],
         "summary": "List organization access",
-        "description": "Accounts an admin has given organizations, newest first. Admin-only.",
+        "description": "Accounts an admin has given organizations, newest first, with the team\norganizations each owns and whether those have a plan. Admin-only.",
         "operationId": "getAdminList organization access",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -2922,6 +2922,18 @@
               "default": 50,
               "title": "Page Size"
             }
+          },
+          {
+            "name": "without_plan",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only accounts that own no organization with a plan, and that no customer's setup waits for.",
+              "default": false,
+              "title": "Without Plan"
+            },
+            "description": "Only accounts that own no organization with a plan, and that no customer's setup waits for."
           }
         ],
         "responses": {
@@ -38667,6 +38679,51 @@
         "title": "ListSessionsResponse",
         "description": "Response model for listing chat sessions."
       },
+      "ListedOrgAccessGrant": {
+        "properties": {
+          "user_id": { "type": "string", "title": "User Id" },
+          "email": { "type": "string", "title": "Email" },
+          "name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Name"
+          },
+          "granted_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Granted At"
+          },
+          "granted_by_user_id": {
+            "type": "string",
+            "title": "Granted By User Id"
+          },
+          "granted_by_email": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Granted By Email"
+          },
+          "note": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Note"
+          },
+          "owned_organizations": {
+            "items": { "$ref": "#/components/schemas/OwnedOrganizationPlan" },
+            "type": "array",
+            "title": "Owned Organizations",
+            "description": "The team organizations the account owns now, by name.",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "email",
+          "name",
+          "granted_at",
+          "granted_by_user_id",
+          "granted_by_email",
+          "note"
+        ],
+        "title": "ListedOrgAccessGrant"
+      },
       "LiveActivityRemoveRequest": {
         "properties": {
           "activity_id": {
@@ -41046,7 +41103,7 @@
       "OrgAccessGrantPage": {
         "properties": {
           "grants": {
-            "items": { "$ref": "#/components/schemas/OrgAccessGrantInfo" },
+            "items": { "$ref": "#/components/schemas/ListedOrgAccessGrant" },
             "type": "array",
             "title": "Grants"
           },
@@ -41598,6 +41655,20 @@
         "required": ["org_id", "org_name", "enabled"],
         "title": "OwnedOrganizationAccess",
         "description": "A team organization the account owns now, which its switch reaches."
+      },
+      "OwnedOrganizationPlan": {
+        "properties": {
+          "org_id": { "type": "string", "title": "Org Id" },
+          "org_name": { "type": "string", "title": "Org Name" },
+          "has_plan": {
+            "type": "boolean",
+            "title": "Has Plan",
+            "description": "A canceled or ended one counts too."
+          }
+        },
+        "type": "object",
+        "required": ["org_id", "org_name", "has_plan"],
+        "title": "OwnedOrganizationPlan"
       },
       "OwnerType": {
         "type": "string",
