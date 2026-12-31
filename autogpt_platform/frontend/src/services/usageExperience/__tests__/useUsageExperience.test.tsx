@@ -1,5 +1,5 @@
 import { http, HttpResponse } from "msw";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -103,6 +103,24 @@ function openBilling(answerPayments: () => Response | Promise<Response>) {
   render(<BillingProbe />);
 }
 
+// The setting is asked for three times, a second apart, before it fails:
+// skip the two waits instead of sitting through them.
+async function skipSettingRetries(asks: () => number) {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => void vi.useRealTimers());
+  for (const ask of [2, 3]) {
+    // A retry's wait starts only once the last ask has failed, so keep
+    // moving the clock until the next ask goes out.
+    await waitFor(
+      async () => {
+        await vi.advanceTimersByTimeAsync(250);
+        expect(asks()).toBe(ask);
+      },
+      { timeout: 5_000 },
+    );
+  }
+}
+
 async function read() {
   return JSON.parse((await screen.findByRole("status")).textContent ?? "");
 }
@@ -164,13 +182,15 @@ describe("useUsageExperience", () => {
   });
 
   it("says billing is unknown, not off, when the setting can't be read", async () => {
-    openBilling(() => HttpResponse.json({}, { status: 503 }));
+    let asks = 0;
+    openBilling(() => {
+      asks += 1;
+      return HttpResponse.json({}, { status: 503 });
+    });
 
-    // The setting is asked for three times, a second apart, before it fails.
-    await waitFor(
-      () =>
-        expect(screen.getByRole("status").textContent).toBe("unknown, unread"),
-      { timeout: 10_000 },
+    await skipSettingRetries(() => asks);
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe("unknown, unread"),
     );
   });
 
@@ -180,7 +200,9 @@ describe("useUsageExperience", () => {
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let asks = 0;
     openBilling(async () => {
+      asks += 1;
       await held;
       return HttpResponse.json({}, { status: 503 });
     });
@@ -190,9 +212,9 @@ describe("useUsageExperience", () => {
     } finally {
       release();
     }
-    await waitFor(
-      () => expect(screen.getByRole("status").textContent).toBe("on, unread"),
-      { timeout: 10_000 },
+    await skipSettingRetries(() => asks);
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe("on, unread"),
     );
   });
 
