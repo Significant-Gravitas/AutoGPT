@@ -5,8 +5,9 @@ import { formatTeamSize } from "@/components/molecules/TeamRow/helpers";
 import { getBuilderHref } from "@/services/org-team/builder";
 import type { Team } from "@/services/org-team/store";
 import { formatDayInSentence } from "@/lib/utils/time";
+import { GrantCapability } from "@/services/org-team/grants";
 
-import { capabilityLabel, GrantCapability } from "../../../helpers";
+import { capabilityLabel } from "../../../helpers";
 import { describeKept } from "../../../keptVersion";
 import { failureWords, type ShareActions } from "../useShareActions";
 import { ChangesSent } from "./ChangesSent";

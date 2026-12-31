@@ -1,3 +1,4 @@
+import { AiBrain01Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
@@ -14,10 +15,11 @@ interface Props {
   expert: TeamExpert;
   team: TeamResponse;
   canManage: boolean;
+  onReadSoul: () => void;
 }
 
 /** What the expert says of itself, and who brought it or who to ask. */
-export function OverviewTab({ expert, team, canManage }: Props) {
+export function OverviewTab({ expert, team, canManage, onReadSoul }: Props) {
   const { line, hasFailed, retry } = useOverviewLine({
     expert,
     team,
@@ -27,11 +29,24 @@ export function OverviewTab({ expert, team, canManage }: Props) {
   return (
     <div className="flex max-w-4xl flex-col gap-2">
       {expert.bio ? <OwnWords text={getBioLead(expert.bio)} /> : null}
-      {line ? (
-        <Text variant="small" tone="muted">
-          {line}
-        </Text>
-      ) : null}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {line ? (
+          <Text variant="small" tone="muted">
+            {line}
+          </Text>
+        ) : null}
+        {/* Who manages the expert has "Edit Soul" over the tabs. */}
+        {canManage ? null : (
+          <Button
+            variant="link"
+            size="inline-xs"
+            leadingIcon={AiBrain01Icon}
+            onClick={onReadSoul}
+          >
+            Read {expert.name}&apos;s Soul
+          </Button>
+        )}
+      </div>
       {hasFailed ? (
         <div role="alert" className="flex flex-wrap items-center gap-3">
           <Text variant="small" tone="muted">

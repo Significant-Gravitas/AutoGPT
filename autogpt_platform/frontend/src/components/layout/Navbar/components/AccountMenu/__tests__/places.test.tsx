@@ -732,6 +732,33 @@ test("shows rows on their way while the organizations load", async () => {
   expect(within(card()).queryByText("Personal · just you")).toBeNull();
 });
 
+test.each([
+  ["couldn't load", true],
+  ["are still loading", false],
+])(
+  "while the organizations %s, the button speaks of the invitation alone, as the menu does",
+  async (_, isLoaded) => {
+    mayCreate(true, true);
+    iAmInvited(BRIGHTBOOKS);
+    inPlaces(null, [], isLoaded);
+    await openMenu();
+    expect(await screen.findByTestId("invitation-row")).toBeDefined();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByTestId("start-organization-row")).toBeNull();
+    const button = screen.getByTestId("profile-popout-menu-trigger");
+    expect(button.getAttribute("aria-label")).toMatch(
+      /^Open profile menu[^.]*\. An invitation is waiting\.$/,
+    );
+
+    act(() => inPlaces(ACME, [OWN, ACME]));
+
+    expect(await screen.findByTestId("start-organization-row")).toBeDefined();
+    expect(button.getAttribute("aria-label")).toMatch(
+      /An invitation is waiting\. Your team plan is ready\.$/,
+    );
+  },
+);
+
 test("says when the organizations couldn't load, and asks again", async () => {
   inPlaces(null, []);
   const retries = useOrgTeamStore.getState().lookupRetries;
