@@ -145,7 +145,7 @@ export function useShareBox(orgId: string, agent: LibraryAgent) {
     grants,
     teams,
     mayShare: listing?.may_share ?? false,
-    members,
+    members: membersQuery.data ?? null,
     isLoadingMembers: membersQuery.isLoading,
     versions,
     owner,

@@ -88,13 +88,10 @@ export function ShareBox({ agent, orgId }: Props) {
     );
   }
   if (view.kind === "marketplace") {
-    const isTeams = agent.owner_type === OwnerType.TEAM;
     return (
       <MarketplacesWorkflow
-        teamName={
-          (isTeams && teams.find(({ id }) => id === agent.team_id)?.name) ||
-          null
-        }
+        isTeams={agent.owner_type === OwnerType.TEAM}
+        teamName={teams.find(({ id }) => id === agent.team_id)?.name ?? null}
       />
     );
   }

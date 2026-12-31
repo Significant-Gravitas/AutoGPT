@@ -45,8 +45,18 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
-  vi.unstubAllGlobals();
+  Reflect.deleteProperty(navigator, "clipboard");
 });
+
+/** The clipboard alone; the rest of the browser stays as it is. */
+function stubClipboard() {
+  const writeText = vi.fn();
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText },
+    configurable: true,
+  });
+  return writeText;
+}
 
 const inBox = () => within(screen.getByRole("dialog"));
 const people = () =>
@@ -163,21 +173,46 @@ describe("a member the server lets neither share nor see who has it", () => {
     ]);
   });
 
-  it("says a team admin can when the names can't be read", async () => {
-    acme.teamMembers = { failsWith: 403 };
+  it("tells two people with the same name apart by their addresses", async () => {
+    acme.teamMembers = [
+      inTeam("lee", "Lee Chen", true),
+      inTeam("lee-b", "Lee Chen", true),
+    ];
+    openBox();
+
+    await screen.findByRole("heading", {
+      name: "lee@acme.com or lee-b@acme.com can share this",
+    });
+    expect(people()).toEqual([
+      "Lee Chenlee@acme.com · Team admin of Platform · made this workflow",
+      "Lee Chenlee-b@acme.com · Team admin of Platform",
+    ]);
+  });
+
+  it.each([
+    [
+      "the team's members can't be read",
+      () => (acme.teamMembers = { failsWith: 403 }),
+    ],
+    [
+      "the organization's can't, so its owner and admins would be missing",
+      () => (acme.members = { failsWith: 500 }),
+    ],
+    ["the team has no admin", () => (acme.teamMembers = [inTeam("mo", "Mo")])],
+  ])("names nobody when %s", async (_why, arrange) => {
+    arrange();
     openBox();
 
     expect(
       await screen.findByRole("heading", {
-        name: "A team admin of Platform can share this",
+        name: "A team admin of Platform can share this, and Acme's owner and admins",
       }),
     ).toBeDefined();
     expect(inBox().queryAllByRole("listitem")).toHaveLength(0);
   });
 
   it("copies a link that opens the workflow in its team", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const writeText = stubClipboard().mockResolvedValue(undefined);
     openBox();
     fireEvent.click(
       await screen.findByRole("button", { name: "Copy a link to send them" }),
@@ -195,8 +230,7 @@ describe("a member the server lets neither share nor see who has it", () => {
   });
 
   it("says when the link couldn't be copied", async () => {
-    const writeText = vi.fn().mockRejectedValue(new Error("refused"));
-    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    stubClipboard().mockRejectedValue(new Error("refused"));
     openBox();
     fireEvent.click(
       await screen.findByRole("button", { name: "Copy a link to send them" }),
@@ -467,6 +501,21 @@ describe("a workflow nobody can share", () => {
     offersNoSharing();
   });
 
+  it("says who can in general when the workflow's team isn't one they see", async () => {
+    acme.listing = { failsWith: 403 };
+    acme.versions = [
+      version(1, day(11, 2), { is_active: true, team_id: "legal" }),
+    ];
+    openBox();
+
+    expect(
+      await screen.findByText(
+        "Only an admin of the team this workflow belongs to, or an organization owner or admin in that team, can share it.",
+      ),
+    ).toBeDefined();
+    offersNoSharing();
+  });
+
   const FROM_MARKETPLACE = {
     ...WORKFLOW,
     owner_type: "USER",
@@ -484,6 +533,15 @@ describe("a workflow nobody can share", () => {
       "one a team keeps",
       { ...FROM_MARKETPLACE, owner_type: "TEAM" } as LibraryAgent,
       "It's Platform's copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace.",
+    ],
+    [
+      "one kept by a team they don't see",
+      {
+        ...FROM_MARKETPLACE,
+        owner_type: "TEAM",
+        team_id: "legal",
+      } as LibraryAgent,
+      "It's a team's copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace.",
     ],
   ])("says it came from the Marketplace: %s", async (_whose, agent, words) => {
     acme.listing = { failsWith: 404 };

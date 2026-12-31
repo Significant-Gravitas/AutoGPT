@@ -12,6 +12,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { getBuilderHref } from "@/services/org-team/builder";
 import type { Team } from "@/services/org-team/store";
 
+import { organizationPossessive } from "../../helpers";
 import { useCopyLink } from "../../useCopyLink";
 import { headline, whoCanShare } from "./helpers";
 
@@ -20,8 +21,9 @@ interface Props {
   graphId: string;
   /** The team the workflow belongs to. */
   team: Team;
-  orgMembers: OrgMemberResponse[];
-  /** Without them an owner or admin in the team would be left out. */
+  /** Null when they can't be read: without them an owner or admin in the team
+   *  would be left out, and the rest look like everyone. */
+  orgMembers: OrgMemberResponse[] | null;
   isLoadingOrgMembers: boolean;
   makerId: string | null;
   organizationName: string;
@@ -48,13 +50,15 @@ export function WhoCanShare({
       },
     },
   );
-  const sharers = whoCanShare({
-    team,
-    teamMembers: teamMembers ?? [],
-    orgMembers,
-    makerId,
-    organizationName,
-  });
+  const sharers = orgMembers
+    ? whoCanShare({
+        team,
+        teamMembers: teamMembers ?? [],
+        orgMembers,
+        makerId,
+        organizationName,
+      })
+    : [];
 
   if (isLoading || isLoadingOrgMembers)
     return <Skeleton className="h-32 w-full" />;
@@ -65,7 +69,7 @@ export function WhoCanShare({
         <Text variant="large" weight="medium" as="h3" className="break-words">
           {sharers.length > 0
             ? headline(sharers)
-            : `A team admin of ${team.name} can share this`}
+            : `A team admin of ${team.name} can share this, and ${organizationPossessive(organizationName)} owner and admins`}
         </Text>
         <Text variant="body" tone="secondary" className="break-words">
           It is {team.name}&apos;s workflow, so they choose which other teams
