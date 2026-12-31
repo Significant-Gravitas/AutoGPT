@@ -25,7 +25,7 @@ export function useTeamActionButton({ action, selection }: Args) {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const listedTeamIDs = useOrgTeamStore((state) => state.listedTeamIDs);
   // A folder is the person's own, so none is for the whole company.
-  const canAddCompanyWide = useCanAddCompanyWide(
+  const { canAddCompanyWide } = useCanAddCompanyWide(
     hasTeams && action !== "folder",
   );
   const teams = allTeams.filter((team) => team.orgId === activeOrgID);

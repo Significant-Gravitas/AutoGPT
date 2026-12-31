@@ -7,9 +7,9 @@ import {
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { cn } from "@/lib/utils";
 
-const MESSAGE = "Couldn't load your teams.";
-
 interface Props {
+  /** What could not be read, if not the teams. */
+  message?: string;
   onRetry: () => void;
   /** For a card with no room for the sentence: it is Try again's tooltip. */
   isCompact?: boolean;
@@ -19,6 +19,7 @@ interface Props {
 /** Why a screen that makes something can't save it yet. The screen's own
  *  button is off meanwhile. */
 export function TeamsNotLoaded({
+  message = "Couldn't load your teams.",
   onRetry,
   isCompact = false,
   className,
@@ -28,7 +29,7 @@ export function TeamsNotLoaded({
       type="button"
       variant="link"
       size={isCompact ? "inline-xs" : "inline"}
-      aria-label={isCompact ? `${MESSAGE} Try again` : undefined}
+      aria-label={isCompact ? `${message} Try again` : undefined}
       withTooltip={false}
       onClick={onRetry}
     >
@@ -40,7 +41,7 @@ export function TeamsNotLoaded({
     return (
       <Tooltip>
         <TooltipTrigger asChild>{tryAgain}</TooltipTrigger>
-        <TooltipContent>{MESSAGE}</TooltipContent>
+        <TooltipContent>{message}</TooltipContent>
       </Tooltip>
     );
   }
@@ -50,7 +51,7 @@ export function TeamsNotLoaded({
       className={cn("flex flex-wrap items-center gap-x-2 gap-y-1", className)}
     >
       <Text variant="body" tone="secondary">
-        {MESSAGE}
+        {message}
       </Text>
       {tryAgain}
     </div>

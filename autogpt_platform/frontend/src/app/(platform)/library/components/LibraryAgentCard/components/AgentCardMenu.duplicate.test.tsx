@@ -10,6 +10,7 @@ import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -45,7 +46,10 @@ beforeEach(() => {
   openOrganization();
 });
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  useAuthStore.setState({ user: null });
+});
 
 function openOrganization({ isPersonal = false, hasTeams = true } = {}) {
   useOrgTeamStore.setState({
@@ -171,6 +175,15 @@ it("copies nothing while the teams can't be loaded, and says so", async () => {
   expect(duplicate).toHaveProperty("disabled", true);
   fireEvent.click(duplicate);
   expect(sent).toEqual([]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(useOrgTeamStore.getState().teamRetries).toBe(1);
+  act(() =>
+    useOrgTeamStore.setState({ teams: [team("team-general", "General")] }),
+  );
+  expect(
+    screen.getByRole("button", { name: "Duplicate to General" }),
+  ).toHaveProperty("disabled", false);
 });
 
 it("names no team for a copy in the person's own organization", async () => {

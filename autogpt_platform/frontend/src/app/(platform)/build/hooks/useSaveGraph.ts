@@ -24,6 +24,7 @@ import {
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { getDoneMessage } from "@/components/contextual/TeamPicker/teamActions";
 import { getWorkPlace } from "@/components/contextual/TeamPicker/workPlace";
+import { getNewWorkflowParams } from "@/services/org-team/builder";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { CustomEdge } from "../components/FlowEditor/edges/CustomEdge";
 import type { CustomNode } from "../components/FlowEditor/nodes/CustomNode/CustomNode";
@@ -67,6 +68,8 @@ export const useSaveGraph = ({
   const [{ flowID, flowVersion }, setQueryStates] = useQueryStates({
     flowID: parseAsString,
     flowVersion: parseAsInteger,
+    organizationId: parseAsString,
+    teamId: parseAsString,
   });
 
   const setGraphSchemas = useGraphStore(
@@ -113,10 +116,7 @@ export const useSaveGraph = ({
         onSuccess: async (response, request) => {
           const data = response.data as GraphModel;
           const sent = takeSent(request, data);
-          setQueryStates({
-            flowID: data.id,
-            flowVersion: data.version,
-          });
+          setQueryStates(getNewWorkflowParams(data));
 
           const tempFlowId = getTempFlowId(tenantScope.organizationId);
           if (

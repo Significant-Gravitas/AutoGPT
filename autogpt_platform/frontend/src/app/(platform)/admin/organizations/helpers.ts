@@ -27,7 +27,7 @@ export function pageCount(total: number, pageSize: number) {
 
 export function describeWaitingSetup(status: OrgAccessStatus | undefined) {
   if (!status?.setup_keeps_waiting) return undefined;
-  return "A customer setup is still waiting for this address and starts once they verify it. To stop it too, cancel it under Set up a customer on the Organization access page.";
+  return "A customer setup is still waiting for this address and starts once they verify it. To stop it too, cancel it under Waiting in Team customers.";
 }
 
 export function describeOwnedTurnedOn(owned: OwnedOrganizationAccess[]) {

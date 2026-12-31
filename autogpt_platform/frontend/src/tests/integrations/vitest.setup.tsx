@@ -93,6 +93,8 @@ beforeEach(async () => {
     teamRetries: 0,
     personalOrgID: null,
     awaitingPersonalOrg: false,
+    missesPersonalOrg: false,
+    lostOrg: null,
   });
 });
 afterEach(async () => {

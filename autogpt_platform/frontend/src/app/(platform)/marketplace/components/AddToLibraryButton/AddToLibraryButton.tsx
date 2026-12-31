@@ -28,7 +28,7 @@ import {
   getWorkPlace,
 } from "@/components/contextual/TeamPicker/workPlace";
 import { TeamsNotLoaded } from "@/components/contextual/TeamPicker/TeamsNotLoaded";
-import { useOrganizationRole } from "@/components/contextual/TeamPicker/useOrganizationRole";
+import { useCanAddCompanyWide } from "@/components/contextual/TeamPicker/useCanAddCompanyWide";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
@@ -135,8 +135,12 @@ export function AddToLibraryButton({
   // Only a team organization has teams to pick between; a personal workspace
   // offers one Add, like its other create screens.
   const picksTeam = showOrgSettings && isTeamOrg;
-  const role = useOrganizationRole(picksTeam);
-  const canAddCompanyWide = Boolean(role?.isOwner || role?.isAdmin);
+  const {
+    canAddCompanyWide,
+    role,
+    hasFailed: roleFailed,
+    retry: retryRole,
+  } = useCanAddCompanyWide(picksTeam);
   const orgs = useOrgTeamStore((s) => s.orgs);
   const orgName = orgs.find((org) => org.id === activeOrgID)?.name ?? "";
   const listedTeamIDs = useOrgTeamStore((s) => s.listedTeamIDs);
@@ -219,11 +223,21 @@ export function AddToLibraryButton({
     return availableTargets.some((target) => target.id === teamId);
   }
 
-  // Without the teams, the places that lack the workflow aren't all known.
-  const knowsTeams = isLoaded && !teamsFailed;
-  if (knowsTeams && !isLibraryLoading && availableTargets.length === 0) {
-    return null;
-  }
+  // Without the teams, or the viewer's role, the places that lack the workflow
+  // aren't all known.
+  const hasNowhere = availableTargets.length === 0;
+  const knowsPlaces = isLoaded && !teamsFailed && !roleFailed;
+  if (knowsPlaces && !isLibraryLoading && hasNowhere) return null;
+  const isCompact = size === "small";
+  const tryAgain = teamsFailed ? (
+    <TeamsNotLoaded onRetry={retryTeams} isCompact={isCompact} />
+  ) : roleFailed ? (
+    <TeamsNotLoaded
+      message="Couldn't check whether you can add it company-wide."
+      onRetry={retryRole}
+      isCompact={isCompact}
+    />
+  ) : null;
   const isCheckingLibrary = isLibraryLoading || libraryLookupPending;
 
   async function handleAdd(teamId: string | null, event: React.MouseEvent) {
@@ -301,13 +315,18 @@ export function AddToLibraryButton({
   // While the org/team store is still loading we render the same control but
   // disable it, so a team member can't click the solo button during the async
   // load window and accidentally add to org context instead of a team.
-  if (!isLoaded || currentTeams.length === 0) {
+  if (
+    !isLoaded ||
+    teamsFailed ||
+    currentTeams.length === 0 ||
+    (roleFailed && hasNowhere)
+  ) {
     const addButton = (
       <Button
         variant={variant}
         size={size}
         loading={isPending}
-        disabled={!isLoaded || teamsFailed || isCheckingLibrary}
+        disabled={!isLoaded || tryAgain !== null || isCheckingLibrary}
         leftIcon={<Icon icon={PlusSignIcon} size={14} />}
         onClick={(event) => handleAdd(personalTeamId, event)}
         onKeyDown={stopPropagation}
@@ -317,7 +336,7 @@ export function AddToLibraryButton({
         {isPending ? "Adding..." : "Add"}
       </Button>
     );
-    if (!teamsFailed) return addButton;
+    if (!tryAgain) return addButton;
     return (
       <span
         onClick={stopPropagation}
@@ -325,7 +344,7 @@ export function AddToLibraryButton({
         className="z-raised inline-flex flex-wrap items-center gap-2"
       >
         {addButton}
-        <TeamsNotLoaded onRetry={retryTeams} isCompact={size === "small"} />
+        {tryAgain}
       </span>
     );
   }
@@ -380,6 +399,7 @@ export function AddToLibraryButton({
           {getAddedLine(primaryPlace, orgName, role)}
         </Text>
       )}
+      {tryAgain}
     </span>
   );
 }

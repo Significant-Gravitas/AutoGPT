@@ -3,7 +3,7 @@
 import {
   getGetV2ListLibraryAgentsQueryKey,
   useDeleteV2DeleteLibraryAgent,
-  usePostV2ForkLibraryAgent,
+  postV2ForkLibraryAgent,
 } from "@/app/api/__generated__/endpoints/library/library";
 import {
   usePostV2BulkMoveAgents,
@@ -21,7 +21,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
@@ -33,8 +33,10 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { isInAPersonsLibrary } from "../helpers";
 import { ShareAgentDialog } from "../../ShareAgentDialog/ShareAgentDialog";
 import { canShareWithATeam } from "../../ShareAgentDialog/helpers";
-import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
-import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import {
+  getTenantRequestInit,
+  setLastUsedTeam,
+} from "@/components/contextual/TeamPicker/helpers";
 import { getDoneMessage } from "@/components/contextual/TeamPicker/teamActions";
 import { getWorkPlace } from "@/components/contextual/TeamPicker/workPlace";
 import { getBuilderHref } from "@/services/org-team/builder";
@@ -72,14 +74,11 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
   });
   // Where there are teams to pick from, a copy is new work and its dialog asks
   // where it goes. Elsewhere it stays beside the workflow.
-  const newWork = useCreateTeamSelection(agent.organization_id ?? null);
-  const asksForTeam =
-    newWork.hasTeams || newWork.teamsFailed || newWork.isLoadingTeams;
-  const canPlaceCopy = asksForTeam || Boolean(agent.team_id) || newWork.isReady;
-  const { mutateAsync: forkAgent } = usePostV2ForkLibraryAgent({
-    request:
-      agent.team_id && !asksForTeam ? tenantRequest : newWork.teamRequestInit,
-  });
+  const isInOpenCompany = useOrgTeamStore(
+    (state) =>
+      isTeamOrgActive(state) && state.activeOrgID === agent.organization_id,
+  );
+  const asksForTeam = showOrgSettings && isInOpenCompany;
   const { mutateAsync: bulkMoveAgents } = usePostV2BulkMoveAgents({
     mutation: {
       onSuccess: () => {
@@ -95,17 +94,20 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
   });
 
   function openDuplicateDialog() {
-    if (pageTeamId) newWork.setTeamId(pageTeamId);
+    if (pageTeamId && agent.organization_id) {
+      setLastUsedTeam(agent.organization_id, pageTeamId);
+    }
     setShowDuplicateDialog(true);
   }
 
-  async function handleDuplicateAgent() {
+  // `request` names the place the copy goes to.
+  async function handleDuplicateAgent(request: RequestInit) {
     if (!agent.id) return;
 
     setIsDuplicatingAgent(true);
 
     try {
-      const result = await forkAgent({ libraryAgentId: agent.id });
+      const result = await postV2ForkLibraryAgent(agent.id, request);
 
       if (result.status === 200) {
         await queryClient.refetchQueries({
@@ -120,7 +122,6 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
           description: `${result.data.name} has been created.`,
         });
         setShowDuplicateDialog(false);
-        newWork.forgetCompanyWide();
       }
     } catch (error: unknown) {
       toast({
@@ -234,9 +235,9 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
             onClick={(e) => {
               e.stopPropagation();
               if (asksForTeam) openDuplicateDialog();
-              else handleDuplicateAgent();
+              else handleDuplicateAgent(tenantRequest);
             }}
-            disabled={isDuplicatingAgent || !canPlaceCopy}
+            disabled={isDuplicatingAgent}
           >
             Duplicate workflow
           </DropdownMenuItem>
@@ -334,7 +335,6 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
 
       <DuplicateWorkflowDialog
         workflowName={agent.name}
-        selection={newWork}
         isOpen={showDuplicateDialog}
         setIsOpen={setShowDuplicateDialog}
         isDuplicating={isDuplicatingAgent}

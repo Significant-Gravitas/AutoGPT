@@ -28,6 +28,7 @@ import {
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
 import { useNewWorkScope } from "@/components/contextual/TeamPicker/useNewWorkScope";
+import { getNewWorkflowParams } from "@/services/org-team/builder";
 import { isKey } from "@/lib/keyboard";
 import { retryUnlessClientError } from "../../helpers/graphLoadError";
 import {
@@ -94,6 +95,8 @@ export function useBuilderChatPanel({
     flowID: parseAsString,
     flowExecutionID: parseAsString,
     flowVersion: parseAsInteger,
+    organizationId: parseAsString,
+    teamId: parseAsString,
   });
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -383,10 +386,7 @@ export function useBuilderChatPanel({
         if (response.status !== 200 || !response.data?.id) {
           throw new Error("failed_to_bootstrap_agent");
         }
-        setQueryStates({
-          flowID: response.data.id,
-          flowVersion: response.data.version,
-        });
+        setQueryStates(getNewWorkflowParams(response.data));
       } catch (err) {
         Sentry.captureException(err);
         setBootstrapError("failed_to_bootstrap_agent");

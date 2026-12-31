@@ -57,6 +57,8 @@ class SpendView(BaseModel):
     team_ids: list[str] = []
     # ...and of those, the teams whose charges they see in full.
     detail_team_ids: list[str] = []
+    # The teams they are in now, for one who doesn't see every charge.
+    member_team_ids: list[str] = []
 
 
 @asynccontextmanager
@@ -113,6 +115,7 @@ def spend_view_for(ctx: RequestContext, memberships: list[TeamMember]) -> SpendV
             if team.team_id
             and check_team_permission(team, TeamAction.VIEW_CHARGE_DETAILS)
         ),
+        member_team_ids=sorted(team.team_id for team in teams if team.team_id),
     )
 
 
