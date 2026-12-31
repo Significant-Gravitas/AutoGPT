@@ -23,6 +23,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { serveChatConnections } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { RunAgentModal } from "../components/NewAgentLibraryView/components/modals/RunAgentModal/RunAgentModal";
 import { SelectedRunActions } from "../components/NewAgentLibraryView/components/selected-views/SelectedRunView/components/SelectedRunActions/SelectedRunActions";
 import type { useSelectedRunActions } from "../components/NewAgentLibraryView/components/selected-views/SelectedRunView/components/SelectedRunActions/useSelectedRunActions";
@@ -140,6 +141,7 @@ describe("a workflow in an organization without a plan", () => {
     "doesn't run, nor do its schedules, when it is %s",
     async (state, line) => {
       workInAcme(planStatus({ state: "none" }));
+      serveChatConnections(false);
       server.use(
         http.get("*/api/orgs/:orgId/plan", () =>
           HttpResponse.json({

@@ -38,6 +38,8 @@ function EmailLink({ plan, organizationID, isQuiet }: Props) {
     isWriting: need !== null,
   });
   const email = emailButton(plan);
+  // Access to the balance can go while the email is open.
+  const isTopicOffered = need !== "credits" || writer.canSeeBalance;
   return (
     <>
       <Button
@@ -49,7 +51,7 @@ function EmailLink({ plan, organizationID, isQuiet }: Props) {
         {email.label}
       </Button>
       <EmailAutoGPTDialog
-        need={isReady ? need : null}
+        need={isReady && isTopicOffered ? need : null}
         seatCount={null}
         plan={plan}
         orgName={orgName}

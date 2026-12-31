@@ -43,8 +43,6 @@ export function useChatWork(
 
   return {
     offReason: isOff ? offReason : null,
-    // Known to start all the same, while everything else that is new can't.
-    startsWithoutPlan: isMissing && isOwn,
     isLoading: isMissing && (!scope.ready || isLoading),
   };
 }
