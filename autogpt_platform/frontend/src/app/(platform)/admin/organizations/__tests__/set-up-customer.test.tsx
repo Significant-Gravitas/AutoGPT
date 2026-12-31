@@ -741,7 +741,7 @@ describe("Setting a customer up", () => {
     lookAtThePageAgain();
     expect(
       await receipt.findByText(
-        "Saved Dec 23 at 2:14 PM by Dana. Its row stays in the list until they have their plan.",
+        "Saved Dec 23 at 2:14 PM by Dana. Its row stays in the list and turns to Active when they have their plan.",
       ),
     ).toBeDefined();
     expect(receipt.getByRole("button", { name: "Change it" })).toBeDefined();
