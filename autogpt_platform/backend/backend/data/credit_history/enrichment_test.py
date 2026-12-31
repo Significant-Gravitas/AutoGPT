@@ -216,10 +216,12 @@ async def test_org_billing_does_not_grant_private_names_or_links(mocker):
             {"visibility": {"in": [ResourceVisibility.TEAM, ResourceVisibility.ORG]}},
         ]
     } in where["AND"]
-    # Library entries by the Library's own placement rule, as workflows.
+    # Library entries by the Library's own rules, as workflows: by placement, and no
+    # teammate's own.
     assert actions["LibraryAgent"].find_many.call_args.kwargs["where"] == {
         "AND": [
             visibility_filter("user", "org", ["team"]),
+            {"OR": [{"userId": "user"}, {"userId": None}]},
             {"agentGraphId": {"in": ["graph"]}, "isDeleted": False},
         ]
     }

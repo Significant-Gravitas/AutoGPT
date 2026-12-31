@@ -460,7 +460,7 @@ async def list_library_agents(
                 can_delete=deletable.get(agent.id),
             )
             valid_library_agents.append(
-                _with_settings_that_count(library_agent, agent, user_id)
+                _as_its_reader_has_it(library_agent, agent, user_id)
             )
         except Exception as e:
             # Skip this agent if there was an error
@@ -927,7 +927,8 @@ async def get_library_agent_refs_by_graph_ids(
                 organization_id,
                 team_ids,
                 team_id_restriction=team_id_restriction,
-            )
+            ),
+            shared_entries.usable_entries_where(user_id),
         ]
     if not include_deleted:
         where["isDeleted"] = False
@@ -962,16 +963,35 @@ async def get_library_agent_refs_by_graph_ids(
     return list(newest_by_scope.values())
 
 
-def _with_settings_that_count(
+def _as_its_reader_has_it(
     shown: library_model.LibraryAgent,
     entry: prisma.models.LibraryAgent,
     user_id: str,
 ) -> library_model.LibraryAgent:
-    """*entry* as *user_id* sees it. Nobody runs with a teammate's settings: theirs
-    are the ones a workflow has without any."""
+    """*entry* as *user_id* sees it. What a teammate did with their own is theirs: its
+    folder, its marks, when they added and last ran it. Nor does anybody run with a
+    teammate's settings. Each is as a workflow has it without any."""
     if entry.userId in (None, user_id):
         return shown
-    return shown.model_copy(update={"settings": GraphSettings()})
+    workflow = entry.AgentGraph
+    return shown.model_copy(
+        update={
+            "settings": GraphSettings(),
+            "folder_id": None,
+            "folder_name": None,
+            "is_favorite": False,
+            "is_hidden": False,
+            "last_run_at": None,
+            **(
+                {
+                    "created_at": workflow.createdAt,
+                    "updated_at": workflow.updatedAt or workflow.createdAt,
+                }
+                if workflow
+                else {}
+            ),
+        }
+    )
 
 
 async def get_library_agent_by_graph_id(
@@ -1129,7 +1149,7 @@ async def get_library_agent_by_graph_id(
             organization_id,
             team_id_restriction,
         )
-    return _with_settings_that_count(result, agent, user_id)
+    return _as_its_reader_has_it(result, agent, user_id)
 
 
 async def add_generated_agent_image(

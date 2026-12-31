@@ -167,14 +167,15 @@ async def _load_agent_refs(
     )
     if not graph_ids:
         return {}, {}
-    # The Library entries the reader opens, by the Library's own placement rule:
-    # in an organization a team's workflow has the team's entry, which no one
-    # person owns. The entry for the latest version wins, and of two for the
-    # same version, the reader's own.
+    # The Library entries the reader opens, by the Library's own rules: their own,
+    # and in an organization the one a team keeps, which no one person owns
+    # (`shared_entries.usable_entries_where`). The entry for the latest version
+    # wins, and of two for the same version, the reader's own.
     libraries = await LibraryAgent.prisma().find_many(
         where={
             "AND": [
                 cast(LibraryAgentWhereInput, scope),
+                {"OR": [{"userId": user_id}, {"userId": None}]},
                 {"agentGraphId": {"in": graph_ids}, "isDeleted": False},
             ]
         },
