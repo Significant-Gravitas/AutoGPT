@@ -43,6 +43,7 @@ import {
   expect,
   it,
   onTestFinished,
+  vi,
 } from "vitest";
 import ExpertsPage from "../page";
 
