@@ -58,6 +58,40 @@ function profileButton(page: Page) {
   return page.getByRole("button", { name: "Open profile menu" });
 }
 
+// On a phone the menu lists no other place: a chip on the page says where the
+// person is, and opens a sheet with the others.
+
+export function placeChip(page: Page) {
+  return page.getByTestId("place-chip");
+}
+
+/** The sheet the chip opens, titled `place`: the open organization's name, or
+ * "Personal". */
+export async function openPlaceSheet(page: Page, place: string) {
+  const sheet = page.getByRole("dialog", { name: place, exact: true });
+  await openWith(placeChip(page), sheet);
+  return sheet;
+}
+
+/** Switches to `org` from the open sheet. Home opens there, and the chip then
+ * reads `place`. */
+export async function switchFromPlaceSheet(
+  page: Page,
+  sheet: Locator,
+  org: Org,
+  place: string,
+) {
+  await orgRow(sheet, org).click();
+  await expect(page, `switching to ${place} should open Home`).toHaveURL(
+    /\/home(\?|$)/,
+  );
+  await expect(sheet).toBeHidden();
+  await expect(
+    placeChip(page),
+    `on Home the chip should say that ${place} is open`,
+  ).toContainText(place);
+}
+
 /** The organization in the menu: the open one's card, or its row in the list.
  * By its id: a person's own goes by their name there. */
 export function orgRow(menu: Locator, org: Org) {
