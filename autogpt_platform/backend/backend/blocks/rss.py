@@ -33,6 +33,7 @@ MAX_FEED_SIZE = 100 * 1024 * 1024
 # failed polls in a row. The next one ends it.
 MAX_SKIPPED_POLLS = 2
 
+
 class RSSEntry(pydantic.BaseModel):
     title: str
     link: str
@@ -255,6 +256,7 @@ class ReadRSSFeedBlock(Block):
             if remaining_seconds <= 0:
                 break
             await sleep(min(max(input_data.polling_rate, 1), remaining_seconds))
+
 
 def _unreadable(url: str, e: Exception, why: str) -> ValueError:
     """The error to raise for a feed that can't be read, once *e* is logged."""

@@ -194,7 +194,7 @@ async def test_continuous_mode_stops_at_max_duration(monkeypatch):
     outputs = [output async for output in block.run(input_data)]
 
     assert outputs == [("entries", [])]
-    parse_feed.assert_awaited_once_with(input_data.rss_url)
+    parse_feed.assert_awaited_once_with(input_data.rss_url, ANY)
     sleep.assert_not_awaited()
 
 
