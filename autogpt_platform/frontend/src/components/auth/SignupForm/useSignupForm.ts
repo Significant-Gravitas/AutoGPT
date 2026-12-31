@@ -9,6 +9,7 @@ import {
 } from "@/lib/auth-redirect";
 import { providerCallbackPath } from "@/lib/auth/provider-callback";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { useSessionChecked } from "@/lib/auth/hooks/useSessionChecked";
 import { setMarketingOptOutFlag } from "@/services/analytics/marketing-opt-out-cookie";
 import { trackSignupMarketingOptOut } from "@/services/analytics/signup-analytics";
 import { environment } from "@/services/environment";
@@ -36,8 +37,8 @@ export function useSignupForm({ next: rawNext, onSignedUp }: Args) {
   useCaptureMarketingPrompt();
 
   const { user, isUserLoading, isLoggedIn } = useAuth();
+  const isSessionChecked = useSessionChecked(isUserLoading);
   const hasSessionCookie = useHasSessionCookie();
-  const [hasInitializedAuth, setHasInitializedAuth] = useState(false);
   const [isAddressTaken, setIsAddressTaken] = useState(false);
   const { toast } = useToast();
   const router = useRouter();
@@ -75,12 +76,6 @@ export function useSignupForm({ next: rawNext, onSignedUp }: Args) {
       if (loadingResetTimer.current) clearTimeout(loadingResetTimer.current);
     };
   }, []);
-
-  useEffect(() => {
-    if (!isUserLoading) {
-      setHasInitializedAuth(true);
-    }
-  }, [isUserLoading]);
 
   // Only honour explicit `?next=` deep links here. Generic "already logged in
   // on /signup, get me out" is handled by OnboardingProvider so the user lands
@@ -272,7 +267,7 @@ export function useSignupForm({ next: rawNext, onSignedUp }: Args) {
     isLoggedIn: !!user,
     // Without a session cookie the visitor is signed out, so the form shows at
     // once; with one, it waits for the session check.
-    isCheckingSession: hasSessionCookie && !hasInitializedAuth,
+    isCheckingSession: hasSessionCookie && !isSessionChecked,
     isHydrated,
     isLoading,
     isGoogleLoading: loadingProvider === "google",
