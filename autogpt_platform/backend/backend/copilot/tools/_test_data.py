@@ -2,6 +2,8 @@ import logging
 import uuid
 from datetime import UTC, datetime
 from os import getenv
+from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 import pytest_asyncio
@@ -44,6 +46,15 @@ async def _ensure_db_connected() -> None:
         except Exception:
             pass
         await db_module.connect()
+
+
+def mock_session(**attributes: Any) -> MagicMock:
+    """A chat that answers to anything, for tests of what surrounds a tool. It says
+    what a mock would get wrong by itself: any attribute of one counts as true, and
+    a chat with a team's expert is refused much."""
+    session = MagicMock(**attributes)
+    session.metadata.team_expert = False
+    return session
 
 
 def make_session(

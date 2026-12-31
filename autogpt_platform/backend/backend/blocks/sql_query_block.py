@@ -11,6 +11,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks.helpers.host_bound_login import login_may_go_to
 from backend.blocks.sql_query_helpers import (
     _DATABASE_TYPE_DEFAULT_PORT,
@@ -62,6 +63,9 @@ def DatabaseCredentialsField() -> DatabaseCredentialsInput:
 
 
 class SQLQueryBlock(Block):
+    # Asks whether a saved login may go to the server.
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         database_type: DatabaseType = SchemaField(
             default=DatabaseType.POSTGRES,
@@ -336,8 +340,14 @@ class SQLQueryBlock(Block):
             return host, "", "Unix socket connections are not allowed."
         try:
             resolved_ips = await self.check_host_allowed(host)
-        except (ValueError, OSError) as e:
-            return host, "", f"Blocked host: {str(e).strip()}"
+        except (ValueError, OSError):
+            # The check's own text names the host, which is a secret input.
+            return (
+                host,
+                "",
+                "The database host could not be found, or is on a private "
+                "network, which is not allowed.",
+            )
         return host, resolved_ips[0], None
 
     @staticmethod

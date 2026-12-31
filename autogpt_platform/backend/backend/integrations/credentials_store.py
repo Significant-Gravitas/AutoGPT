@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from autogpt_libs.utils.synchronize import AsyncRedisKeyedMutex
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from backend.data.db import prisma
 from backend.data.model import (
@@ -32,7 +32,8 @@ from backend.integrations.credential_scope import (
 )
 from backend.integrations.providers import canonical_provider
 from backend.util.cache import thread_cached
-from backend.util.exceptions import InvalidInputError
+from backend.util.encryption import JSONCryptor
+from backend.util.exceptions import InvalidInputError, UnreadableIntegrationsError
 from backend.util.settings import Settings
 
 settings = Settings()
@@ -508,7 +509,8 @@ class IntegrationCredentialsStore:
         credentials = await self.get_all_creds(user_id)
         return [c for c in credentials if provider_matches(c.provider, provider)]
 
-    async def update_creds(self, user_id: str, updated: Credentials) -> None:
+    async def update_creds(self, user_id: str, updated: Credentials) -> Credentials:
+        """Returns the stored item it replaced, as read under the lock."""
         if is_system_credential(updated.id):
             raise ValueError(
                 f"System credential #{updated.id} cannot be updated directly"
@@ -548,6 +550,7 @@ class IntegrationCredentialsStore:
                 )
 
             await self._store_updated_creds(user_id, persisted, updated)
+            return current
 
     async def _persisted_with(
         self, user_id: str, credentials_id: str
@@ -625,6 +628,7 @@ class IntegrationCredentialsStore:
             await self._set_user_integration_creds(
                 user_id,
                 [*kept, replacement],
+                replaced_provider=canonical_provider(credentials.provider),
             )
             return replacement
 
@@ -639,7 +643,9 @@ class IntegrationCredentialsStore:
                     f"AutoGPT-managed credential #{credentials_id} cannot be deleted"
                 )
             filtered_credentials = [c for c in persisted if c.id != credentials_id]
-            await self._set_user_integration_creds(user_id, filtered_credentials)
+            await self._set_user_integration_creds(
+                user_id, filtered_credentials, removed_id=credentials_id
+            )
 
     # ============== SYSTEM-MANAGED CREDENTIALS ============== #
 
@@ -707,19 +713,55 @@ class IntegrationCredentialsStore:
         )
         check_storable_size(state)
 
-        async with self.edit_user_integrations(user_id) as user_integrations:
-            # The single writer of `oauth_states`, so expired ones go here.
-            now = datetime.now(timezone.utc).timestamp()
-            pending = [s for s in user_integrations.oauth_states if s.expires_at > now]
-            if len(pending) >= MAX_PENDING_OAUTH_STATES_PER_USER:
-                raise InvalidInputError(
-                    f"An account holds at most "
-                    f"{MAX_PENDING_OAUTH_STATES_PER_USER} pending sign-ins; "
-                    "finish or abandon one before starting another"
-                )
-            user_integrations.oauth_states = [*pending, state]
+        try:
+            async with self.edit_user_integrations(user_id) as user_integrations:
+                # The single writer of `oauth_states`, so expired ones go here.
+                now = datetime.now(timezone.utc).timestamp()
+                pending = [
+                    s for s in user_integrations.oauth_states if s.expires_at > now
+                ]
+                if len(pending) >= MAX_PENDING_OAUTH_STATES_PER_USER:
+                    raise _too_many_pending()
+                user_integrations.oauth_states = [*pending, state]
+        except UnreadableIntegrationsError as e:
+            logger.warning(f"{e}, so a sign-in started without it")
+            kept = await (await get_redis_async()).eval(
+                _KEEP_STATE_SCRIPT,
+                2,
+                *_state_keys(user_id, token),
+                int(datetime.now(timezone.utc).timestamp()),
+                MAX_PENDING_OAUTH_STATES_PER_USER,
+                state.expires_at,
+                expires_in_seconds,
+                JSONCryptor().encrypt(state.model_dump()),
+            )
+            if not kept:
+                raise _too_many_pending()
 
         return token, code_challenge
+
+    async def _state_kept_in_redis(
+        self, user_id: str, token: str, provider: str, *, take: bool
+    ) -> OAuthState | None:
+        """The sign-in *token* started while the person's record couldn't be read, also
+        when it can be by now. With *take* only one caller gets it."""
+        redis = await get_redis_async()
+        pending, key = _state_keys(user_id, token)
+        stored = await redis.get(key)
+        # The client decodes responses, which its stubs can't know.
+        sealed = stored.decode() if isinstance(stored, bytes) else stored
+        data = JSONCryptor().decrypt(sealed) if sealed else None
+        if not data:
+            return None
+        try:
+            states = [OAuthState.model_validate(data)]
+        except ValidationError:
+            return None
+        state = _pending_state(states, token, provider)
+        if state is None or not take:
+            return state
+        taken = await redis.eval(_TAKE_STATE_SCRIPT, 2, pending, key)
+        return state if taken else None
 
     def _generate_code_challenge(self) -> tuple[str, str]:
         """
@@ -734,32 +776,8 @@ class IntegrationCredentialsStore:
     async def verify_state_token(
         self, user_id: str, token: str, provider: str
     ) -> Optional[OAuthState]:
-        async with await self.locked_user_integrations(user_id):
-            user_integrations = await self._get_user_integrations(user_id)
-            oauth_states = user_integrations.oauth_states
-
-            now = datetime.now(timezone.utc)
-            valid_state = next(
-                (
-                    state
-                    for state in oauth_states
-                    if secrets.compare_digest(state.token, token)
-                    and provider_matches(state.provider, provider)
-                    and state.expires_at > now.timestamp()
-                ),
-                None,
-            )
-
-            if valid_state:
-                # Remove the used state
-                oauth_states.remove(valid_state)
-                user_integrations.oauth_states = oauth_states
-                await self.db_manager.update_user_integrations(
-                    user_id, user_integrations
-                )
-                return valid_state
-
-        return None
+        """Validate and remove a state token (one-time consumption)."""
+        return await self.consume_state_token(user_id, token, provider)
 
     async def peek_state_token(
         self, user_id: str, token: str, provider: str
@@ -777,19 +795,13 @@ class IntegrationCredentialsStore:
         not seeing it, which are both valid poll outcomes; single-use
         consumption is still enforced under the lock in `consume_state_token`.
         """
-        user_integrations = await self._get_user_integrations(user_id)
-
-        now = datetime.now(timezone.utc)
-        return next(
-            (
-                state
-                for state in user_integrations.oauth_states
-                if secrets.compare_digest(state.token, token)
-                and provider_matches(state.provider, provider)
-                and state.expires_at > now.timestamp()
-            ),
-            None,
-        )
+        try:
+            states = (await self._get_user_integrations(user_id)).oauth_states
+        except UnreadableIntegrationsError:
+            states = []
+        return _pending_state(
+            states, token, provider
+        ) or await self._state_kept_in_redis(user_id, token, provider, take=False)
 
     async def consume_state_token(
         self, user_id: str, token: str, provider: str
@@ -800,30 +812,20 @@ class IntegrationCredentialsStore:
         token cannot be reused.
         """
         async with await self.locked_user_integrations(user_id):
-            user_integrations = await self._get_user_integrations(user_id)
-            oauth_states = user_integrations.oauth_states
-
-            now = datetime.now(timezone.utc)
-            valid_state = next(
-                (
-                    state
-                    for state in oauth_states
-                    if secrets.compare_digest(state.token, token)
-                    and provider_matches(state.provider, provider)
-                    and state.expires_at > now.timestamp()
-                ),
-                None,
-            )
-
-            if valid_state:
-                oauth_states.remove(valid_state)
-                user_integrations.oauth_states = oauth_states
+            try:
+                user_integrations = await self._get_user_integrations(user_id)
+            except UnreadableIntegrationsError:
+                return await self._state_kept_in_redis(
+                    user_id, token, provider, take=True
+                )
+            state = _pending_state(user_integrations.oauth_states, token, provider)
+            if state:
+                user_integrations.oauth_states.remove(state)
                 await self.db_manager.update_user_integrations(
                     user_id, user_integrations
                 )
-                return valid_state
-
-        return None
+                return state
+            return await self._state_kept_in_redis(user_id, token, provider, take=True)
 
     # =================== GET/SET HELPERS =================== #
 
@@ -837,12 +839,21 @@ class IntegrationCredentialsStore:
             )
 
     async def _set_user_integration_creds(
-        self, user_id: str, credentials: list[Credentials]
+        self,
+        user_id: str,
+        credentials: list[Credentials],
+        *,
+        removed_id: str | None = None,
+        replaced_provider: str | None = None,
     ) -> None:
         # Remove default credentials from the list
         credentials = [c for c in credentials if c not in DEFAULT_CREDENTIALS]
         await self.db_manager.set_user_credentials(
-            user_id, credentials, organization_id=self.organization_id
+            user_id,
+            credentials,
+            organization_id=self.organization_id,
+            removed_id=removed_id,
+            replaced_provider=replaced_provider,
         )
 
     async def _get_user_integrations(self, user_id: str) -> UserIntegrations:
@@ -857,13 +868,13 @@ class IntegrationCredentialsStore:
         channels) should reach for this method instead of the private
         ``_get_user_integrations`` or the edit-as-read trick, which would
         otherwise trigger a spurious DB write + Redis lock round-trip.
+
+        Empty in an organization, without reading it: what it holds is the
+        person's own.
         """
-        integrations = await self._get_user_integrations(user_id)
         if not await self.is_personal_scope(user_id):
-            integrations = integrations.model_copy(deep=True)
-            integrations.credentials = []
-            integrations.managed_credentials.ayrshare_profile_key = None
-        return integrations
+            return UserIntegrations()
+        return await self._get_user_integrations(user_id)
 
     async def is_personal_scope(self, user_id: str) -> bool:
         if self.organization_id is None:
@@ -877,6 +888,58 @@ class IntegrationCredentialsStore:
         key = (f"user:{user_id}", "integrations")
         locks = await self.locks()
         return locks.locked(key)
+
+
+# Keep a sign-in beside a record that can't be read, unless the account has the most
+# it may: counted and kept in one step. The first key lists the account's pending ones
+# by when they expire, and lasts as long as the last of them.
+# The limit is counted here and in the record apart: once the record can be read again,
+# an account can have up to the most in each, until the ones kept here expire.
+_KEEP_STATE_SCRIPT = (
+    'redis.call("zremrangebyscore", KEYS[1], "-inf", ARGV[1]) '
+    'if redis.call("zcard", KEYS[1]) >= tonumber(ARGV[2]) then return 0 end '
+    'redis.call("zadd", KEYS[1], ARGV[3], KEYS[2]) '
+    'if redis.call("ttl", KEYS[1]) < tonumber(ARGV[4]) then '
+    'redis.call("expire", KEYS[1], ARGV[4]) end '
+    'redis.call("set", KEYS[2], ARGV[5], "EX", ARGV[4]) '
+    "return 1"
+)
+
+
+# Take one, for one caller only, and free its place in the list, in one step.
+_TAKE_STATE_SCRIPT = (
+    'redis.call("zrem", KEYS[1], KEYS[2]) return redis.call("del", KEYS[2])'
+)
+
+
+def _state_keys(user_id: str, token: str) -> tuple[str, str]:
+    """The list of *user_id*'s pending sign-ins kept beside their record, and the one
+    of *token*. The braces put both in one slot, as one script writes them."""
+    pending = f"integrations:oauth-states:{{{user_id}}}"
+    return pending, f"{pending}:{hashlib.sha256(token.encode()).hexdigest()}"
+
+
+def _pending_state(
+    states: list[OAuthState], token: str, provider: str
+) -> OAuthState | None:
+    now = datetime.now(timezone.utc).timestamp()
+    return next(
+        (
+            state
+            for state in states
+            if secrets.compare_digest(state.token, token)
+            and provider_matches(state.provider, provider)
+            and state.expires_at > now
+        ),
+        None,
+    )
+
+
+def _too_many_pending() -> InvalidInputError:
+    return InvalidInputError(
+        f"An account holds at most {MAX_PENDING_OAUTH_STATES_PER_USER} pending "
+        "sign-ins; finish or abandon one before starting another"
+    )
 
 
 class CredentialsSnapshot:

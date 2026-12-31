@@ -6,6 +6,7 @@ request may touch, what a run's status has to be, or when execution resumes.
 
 import asyncio
 import logging
+from datetime import timedelta
 from typing import Any, Optional, Sequence
 
 from fastapi import HTTPException, status
@@ -13,9 +14,12 @@ from prisma.enums import ReviewStatus
 from pydantic import BaseModel, Field
 
 from backend.api.features.chat.removed_chat import chat_removed_error
+from backend.api.features.experts.scheduling import refuse_while_team_expert_is_stopped
 from backend.copilot.constants import parse_node_id_from_exec_id
 from backend.copilot.db import get_chat_session_metadata
+from backend.copilot.gate.chat_rules import ChatRule
 from backend.copilot.gate.chat_rules import set_answer_rules as set_chat_rules
+from backend.copilot.gate.decision_events import record_answer
 from backend.copilot.gate.held import subject_keys as held_subject_keys
 from backend.copilot.gate.held import wake as wake_for_held_calls
 from backend.copilot.gate.workflow import (
@@ -28,25 +32,44 @@ from backend.copilot.gate.workflow import (
 from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
+    GraphExecution,
+    GraphExecutionMeta,
+    end_waiting_run,
+    get_graph_execution,
     get_graph_execution_meta,
     get_node_ids_by_node_exec_id,
 )
 from backend.data.graph import get_graph_settings
 from backend.data.human_review import (
+    AnsweredRun,
     ProcessedReviews,
     create_auto_approval_record,
+    get_answered_runs_not_resumed,
     get_reviews_by_node_exec_ids,
     has_pending_reviews_for_graph_exec,
     process_all_reviews_for_execution,
 )
-from backend.data.model import USER_TIMEZONE_NOT_SET
+from backend.data.team_expert_connections import is_team_expert
 from backend.data.user import get_user_by_id
 from backend.data.workspace import get_or_create_workspace
 from backend.executor.utils import add_graph_execution
+from backend.util.clients import get_async_execution_event_bus
+from backend.util.exceptions import (
+    ExpertNotFoundError,
+    ExpertRunPausedError,
+    UserBannedError,
+    UserPaywalledError,
+)
 
 from .model import ReviewItem
 
 logger = logging.getLogger(__name__)
+
+# An answer queues its run at once, which takes seconds. After a week, the check no
+# longer acts on it.
+PICK_UP_AFTER = timedelta(minutes=2)
+PICK_UP_WITHIN = timedelta(days=7)
+PICK_UPS_AT_ONCE = 50
 
 
 class ReviewOutcome(BaseModel):
@@ -103,13 +126,17 @@ async def process_reviews(
         await _refuse_removed_chat(user_id, chat_session_id)
     # A run still running would finish its pass with nothing waiting, the step
     # unrun; a queued or ended run is safe to answer.
-    for review in reviews_map.values():
-        step = step_of(review)
-        if step is not None and await _running(user_id, step.graph_exec_id):
+    steps = [step for review in reviews_map.values() if (step := step_of(review))]
+    for run_id in dict.fromkeys(step.graph_exec_id for step in steps):
+        run = await get_graph_execution_meta(user_id=user_id, execution_id=run_id)
+        if run is None:
+            continue
+        if run.status == ExecutionStatus.RUNNING:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="This workflow is still running other steps. Answer once it pauses.",
             )
+        await _refuse_while_stopped(user_id, run)
     if graph_exec_id is not None:
         await _assert_awaiting_review(user_id, graph_exec_id)
 
@@ -136,6 +163,14 @@ async def process_reviews(
         },
     )
 
+    rules: dict[str, ChatRule | None] = {
+        review.node_exec_id: review.chat_rule for review in reviews
+    }
+    for node_exec_id, card in updated_reviews.items():
+        # An answer sent twice counts once.
+        if reviews_map[node_exec_id].status == ReviewStatus.WAITING:
+            record_answer(user_id, card, rules[node_exec_id])
+
     failed = await _record_auto_approvals(
         user_id,
         {r.node_exec_id: r.auto_approve_future for r in reviews},
@@ -148,7 +183,7 @@ async def process_reviews(
             chat_session_id,
             user_id,
             updated_reviews,
-            {review.node_exec_id: review.chat_rule for review in reviews},
+            rules,
             chat_rule_keys,
             {review.node_exec_id: review.chat_rule_scope for review in reviews},
         )
@@ -265,6 +300,21 @@ async def _assert_awaiting_review(user_id: str, graph_exec_id: str) -> None:
                 f"{graph_exec_meta.status}"
             ),
         )
+    await _refuse_while_stopped(user_id, graph_exec_meta)
+
+
+async def _refuse_while_stopped(user_id: str, run: GraphExecutionMeta) -> None:
+    """Keep the answer from being used up while the team's expert the run is for is
+    paused or switched off: the run would be refused, and the person not told."""
+    if run.expert_id is None:
+        return
+    try:
+        await refuse_while_team_expert_is_stopped(user_id, run.expert_id)
+    except ExpertRunPausedError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{error} Your answer wasn't saved, so you can give it again later.",
+        ) from error
 
 
 async def _record_auto_approvals(
@@ -399,9 +449,7 @@ async def _resume(
             graph_exec_id=graph_exec_id,
             execution_context=ExecutionContext(
                 human_in_the_loop_safe_mode=settings.human_in_the_loop_safe_mode,
-                user_timezone=(
-                    user.timezone if user.timezone != USER_TIMEZONE_NOT_SET else "UTC"
-                ),
+                user_timezone=user.timezone,
                 workspace_id=workspace.id,
                 organization_id=run_organization_id,
                 team_id=run_team_id,
@@ -410,10 +458,100 @@ async def _resume(
             team_id=team_id,
         )
         logger.info(f"Resumed execution {graph_exec_id}")
+    except (ExpertRunPausedError, UserBannedError, UserPaywalledError) as e:
+        # Whatever it is may pass, and the regular check asks again.
+        logger.info(f"Execution {graph_exec_id} can't be resumed now: {e}")
+    except ExpertNotFoundError as e:
+        logger.info(f"Execution {graph_exec_id} can't be resumed: {e}")
+        try:
+            await _end_run_of_gone_expert(user_id, graph_exec_id)
+        except Exception as error:
+            # The answer is saved, and the regular check tries again.
+            logger.error(f"Failed to end execution {graph_exec_id}: {error}")
     except Exception as e:
         logger.error(f"Failed to resume execution {graph_exec_id}: {e}")
 
 
-async def _running(user_id: str, graph_exec_id: str) -> bool:
-    meta = await get_graph_execution_meta(user_id=user_id, execution_id=graph_exec_id)
-    return meta is not None and meta.status == ExecutionStatus.RUNNING
+async def _end_run_of_gone_expert(user_id: str, graph_exec_id: str) -> None:
+    """End a run whose team's expert was archived, or whose person left the team, since
+    they were asked, and say why."""
+    run = await get_graph_execution(
+        user_id=user_id, execution_id=graph_exec_id, include_node_executions=False
+    )
+    if run is None or run.expert_id is None or not await is_team_expert(run.expert_id):
+        return
+    await _end_and_tell(
+        run,
+        "This run couldn't go on. The expert it was for isn't available to you any "
+        "more.",
+    )
+
+
+async def resume_answered_runs() -> None:
+    """Pick up the runs whose last answer was saved but which weren't queued again,
+    whatever failed in between. The scheduler starts this every few minutes.
+
+    Each is queued as its answer would have, which happens once however many try: the
+    status leaves REVIEW in one write. A run that can't go on now, while its expert
+    is paused for instance, is tried again the next time."""
+    picked = await get_answered_runs_not_resumed(
+        answered_for=PICK_UP_AFTER,
+        answered_within=PICK_UP_WITHIN,
+        limit=PICK_UPS_AT_ONCE,
+    )
+    for run_id in [run.id for run in picked]:
+        try:
+            await _pick_up(run_id)
+        except Exception as e:
+            logger.error(f"Failed to pick up execution {run_id}: {e}")
+
+
+async def _pick_up(run_id: str) -> None:
+    # Asked again: while the ones before it had their turn, somebody may have stopped
+    # it, or it went on and asks something new.
+    for run in await get_answered_runs_not_resumed(
+        answered_for=PICK_UP_AFTER,
+        answered_within=PICK_UP_WITHIN,
+        limit=1,
+        run_id=run_id,
+    ):
+        logger.info(f"Execution {run.id} was answered but not resumed")
+        if not run.has_step_left:
+            await _end_unfinished(run)
+            continue
+        await _resume(
+            run.user_id,
+            run.id,
+            run.graph_id,
+            run.graph_version,
+            run_scope=(run.organization_id, run.team_id),
+            organization_id=run.organization_id,
+            team_id=run.team_id,
+        )
+
+
+async def _end_unfinished(run: AnsweredRun) -> None:
+    """End a run whose steps were ended, but not the run itself. Queued again, it
+    would finish without its answered step."""
+    stored = await get_graph_execution(
+        user_id=run.user_id, execution_id=run.id, include_node_executions=False
+    )
+    if stored is None:
+        return
+    error = stored.stats and stored.stats.error
+    await _end_and_tell(
+        stored,
+        error
+        or "This run couldn't go on after its last answer. Start the workflow again.",
+    )
+
+
+async def _end_and_tell(run: GraphExecution, error: str) -> None:
+    ended = await end_waiting_run(run, error)
+    if ended is None:
+        return
+    try:
+        await get_async_execution_event_bus().publish(ended)
+    except Exception:
+        # The run has ended either way: an open list only learns of it later.
+        logger.warning(f"Could not tell that run {run.id} ended", exc_info=True)

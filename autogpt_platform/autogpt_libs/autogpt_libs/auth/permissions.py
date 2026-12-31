@@ -14,6 +14,10 @@ class OrgAction(str, Enum):
     DELETE_ORG = "DELETE_ORG"
     RENAME_ORG = "RENAME_ORG"
     MANAGE_MEMBERS = "MANAGE_MEMBERS"
+    # List who is invited, to which role and to which teams, private ones
+    # included, and until when. Sending an invitation, sending it again and
+    # taking it back are MANAGE_MEMBERS.
+    VIEW_INVITATIONS = "VIEW_INVITATIONS"
     MANAGE_WORKSPACES = "MANAGE_WORKSPACES"
     CREATE_WORKSPACES = "CREATE_WORKSPACES"
     MANAGE_BILLING = "MANAGE_BILLING"
@@ -98,6 +102,7 @@ _ORG_PERMISSIONS: dict[OrgAction, set[str]] = {
     OrgAction.DELETE_ORG: {"owner"},
     OrgAction.RENAME_ORG: {"owner", "admin"},
     OrgAction.MANAGE_MEMBERS: {"owner", "admin"},
+    OrgAction.VIEW_INVITATIONS: {"owner", "admin", "billing_manager"},
     OrgAction.MANAGE_WORKSPACES: {"owner", "admin"},
     OrgAction.CREATE_WORKSPACES: {"owner", "admin"},
     OrgAction.MANAGE_BILLING: {"owner", "billing_manager"},

@@ -25,7 +25,8 @@
         "origin": "interactive",
         "pending_question": null,
         "purpose": null,
-        "source_platform": null
+        "source_platform": null,
+        "team_expert": false
       },
       "organization_id": "<you's organization>",
       "team_id": "<you's team>",
@@ -94,7 +95,8 @@
           "origin": "interactive",
           "pending_question": null,
           "purpose": null,
-          "source_platform": null
+          "source_platform": null,
+          "team_expert": false
         },
         "oldest_sequence": null,
         "organization_id": "<you's organization>",

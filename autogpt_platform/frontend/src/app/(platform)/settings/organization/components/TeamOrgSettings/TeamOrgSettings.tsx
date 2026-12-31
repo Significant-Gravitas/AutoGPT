@@ -11,6 +11,7 @@ import {
 
 import { DangerZoneSection } from "../DangerZoneSection/DangerZoneSection";
 import { InvitationsSection } from "../InvitationsSection/InvitationsSection";
+import { MembersComputersSection } from "../MembersComputersSection/MembersComputersSection";
 import { MembersSection } from "../MembersSection/MembersSection";
 import { OrgProfileSection } from "../OrgProfileSection/OrgProfileSection";
 import { TeamSpendSection } from "../TeamSpendSection/TeamSpendSection";
@@ -61,6 +62,11 @@ export function TeamOrgSettings({
             isAdmin={isAdmin}
             onSaved={onOrgChanged}
           />
+          <MembersComputersSection
+            org={org}
+            isAdmin={isAdmin}
+            onSaved={onOrgChanged}
+          />
           <DangerZoneSection
             org={org}
             members={members}
@@ -75,12 +81,12 @@ export function TeamOrgSettings({
 
       <TabsLineContent value="members">
         <MembersSection
-          orgId={org.id}
+          org={org}
           members={members}
           currentMember={currentMember}
           isAdmin={isAdmin}
           isOwner={isOwner}
-          onChanged={onMembersChanged}
+          onInvite={() => handleTabChange("invitations")}
         />
       </TabsLineContent>
 

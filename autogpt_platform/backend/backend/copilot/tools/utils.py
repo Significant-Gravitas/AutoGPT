@@ -28,6 +28,7 @@ from backend.integrations.credential_scope import (
     CurrentCredentialScope,
     acting_team_expert,
     credential_organization_id,
+    usable_here,
 )
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.creds_manager import IntegrationCredentialsManager
@@ -251,6 +252,7 @@ async def get_or_create_library_agent(
                 organization_id=organization_id,
                 team_id_restriction=team_id,
                 exact_scope=True,
+                leave_out_teammates=True,
             )
             if existing and (existing.organization_id, existing.team_id) == (
                 organization_id,
@@ -432,7 +434,9 @@ async def scope_credentials_to_expert(
     from backend.api.features.experts.credentials import filter_credentials_for_expert
     from backend.data.db_accessors import experts_db
 
-    allowed = set(await experts_db().expert_allowed_credential_ids(user_id, expert_id))
+    allowed = usable_here(
+        await experts_db().expert_allowed_credential_ids(user_id, expert_id)
+    )
     return filter_credentials_for_expert(credentials, allowed)
 
 

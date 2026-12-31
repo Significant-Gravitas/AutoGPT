@@ -383,7 +383,7 @@ Conversation memory lives in FalkorDB through Graphiti.
 - **1.** Saves the user message and the session.
 - **2.** Creates the reply stream and keeps reading it with XREAD to return the reply to the UI.
 - **3.** Publishes the turn to the `copilot_execution` exchange with routing key `copilot.run`.
-- **4.** `copilot_executor` consumes the queue and processes the turn.
+- **4.** `copilot_executor` consumes the queue and processes the turn. A turn whose chat is still locked, by a pod that was killed for example, waits in `copilot_execution_lock_wait_v1`, which returns it to the queue every 10 seconds.
 - **5.** Calls an LLM such as Anthropic (direct or through OpenRouter). Tool use takes several round trips per turn.
 - **6.** Writes reply chunks to the Redis stream.
 - **7.** Calls `database_manager` over RPC to read the history and save the reply.

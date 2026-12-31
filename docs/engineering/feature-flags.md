@@ -95,7 +95,9 @@ the country must target `country`. A read of a flag in `EXPERIMENT_FLAGS`
 (`backend/util/feature_flag/__init__.py`) also sends `$feature_flag_called`,
 which is how PostHog counts an experiment's exposure; no other read sends it.
 `chat-connection-upsell` is there, and is read only for someone the ChatGPT
-upsell could reach.
+upsell could reach. So is `copilot-gate-judge`, read only when a judge is about
+to decide a call for the enforcing approval gate, and never in a chat that works
+on the person's own computer or for another chat.
 
 **The `environment` property.** Every PostHog flag read the backend makes, its
 own and the browser's, carries the person property `environment`: the
@@ -163,22 +165,26 @@ Every check, on a pull request, in the merge queue or on a push to `dev` or
 one PostHog was read for last, by the read time inside it.
 
 When that snapshot lacks a flag the code declares, the check asks the
-snapshot workflow for a fresh read, waits for it, up to about five minutes,
-and checks again. Only
-that second answer counts, so a flag created a minute ago passes without
-anyone refreshing anything. However many checks fail, PostHog is asked at
-most once every 10 minutes; a check that finds a read asked for since then
-waits for that one. So a flag created just after a fresh read can fail its
-check for up to 10 minutes; re-run it then. A pull request from a fork can't
-ask: GitHub gives it a read-only token, so there the newest snapshot decides.
-A maintainer can also run the snapshot workflow by hand.
+snapshot workflow on `dev` for a fresh read, waits for it, up to about seven
+minutes, and checks again. Only that second answer counts, so a flag created
+a minute ago passes without anyone refreshing anything. However many checks
+fail, PostHog is asked at most once every 10 minutes; a check that finds a
+read asked for on `dev` or `master` since then waits for that one. So a flag
+created just after a fresh read can fail its check for up to 10 minutes;
+re-run it then. A pull request from a fork can't ask: GitHub gives it a
+read-only token, so there the newest snapshot decides. A maintainer can also run the snapshot
+workflow by hand. A failing check's last line says which happened: PostHog
+was read again, a read was asked for but hadn't arrived in time, or none
+could be asked for.
 
 With no usable snapshot, none at all or none under 48 hours old, the
 comparison with PostHog warns and passes without asking for a read; a
 declaration the check can't read, or a string literal passed to a flag
-reader, still fails. Every fresh read also checks its own branch
-against what it read, so a flag deleted in PostHog turns that branch red at
-the next daily read or the next check that asks.
+reader, still fails. A check that waits for a fresh read can still use the
+snapshot it started with, even if that turns 48 hours old during the wait.
+Every fresh read also checks its own branch against what it read, so a flag
+deleted in PostHog turns that branch red at the next daily read or the next
+check that asks.
 
 **No key.** No PostHog key is stored anywhere. The snapshot job asks GitHub
 for an OIDC token and trades it with PostHog for a token that reads one

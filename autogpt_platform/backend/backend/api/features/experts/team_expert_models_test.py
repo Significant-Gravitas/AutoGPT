@@ -38,7 +38,6 @@ _LEFT_OUT = {
     "five_hour_spend",
     "five_hour_resets_at",
     "learning_paused_at",
-    "autopilot_mode",
     # A person's own grouping.
     "pod_id",
 }
@@ -47,6 +46,8 @@ _ITS_OWN = {
     "connected_providers",
     "created_at",
     "created_by_user_id",
+    # A person is responsible for the routines of an expert of their own.
+    "needs_someone_responsible",
     "paused_at",
 }
 

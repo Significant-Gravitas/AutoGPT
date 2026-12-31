@@ -90,7 +90,7 @@ from backend.data.tenancy import (
     has_live_resource_access,
     live_resource_permission_barrier,
 )
-from backend.data.user import is_user_refused
+from backend.data.user import is_user_refused, token_in_use
 from backend.executor.utils import add_graph_execution
 from backend.integrations.codex.access import (
     enforce_codex_access_http,
@@ -158,8 +158,13 @@ from backend.integrations.service_identity import (
     service_for_provider,
 )
 from backend.integrations.webhooks import get_webhook_manager, supports_webhooks
+from backend.integrations.webhooks.cleanup import (
+    WebhookCleanup,
+    local_record_removed,
+)
 from backend.integrations.webhooks.utils import loggable_event_type
 from backend.util import product_analytics
+from backend.util.background import spawn_background_task
 from backend.util.exceptions import (
     ExpertRunPausedError,
     GraphNotAccessibleError,
@@ -1504,6 +1509,12 @@ class CredentialsDeletionResponse(BaseModel):
 # What the provider gets to remove a login's webhooks, as most of its calls have no
 # limit of their own.
 WEBHOOK_REMOVAL_SECONDS = 15.0
+# When the token a new sign-in replaced is ended at the provider. A workflow's step
+# and a chat's command are done with it by then: they lease the login, which the
+# sign-in waits for. Caches keep it for a minute, and a process that a command left
+# running for as long as it runs.
+REVOKE_REPLACED_AFTER_SECONDS = 3600.0
+REVOKE_REPLACED_SECONDS = 10.0
 
 
 class Disconnected(BaseModel):
@@ -2504,8 +2515,47 @@ async def _upgrade_existing_credential(
         merged.refresh_token_expires_at = existing.refresh_token_expires_at
     if not merged.username and existing.username:
         merged.username = existing.username
-    await creds_manager.update(user_id, merged)
+    # Not ``existing``: another sign-in may have replaced that one meanwhile.
+    replaced = await creds_manager.update(user_id, merged)
+    if isinstance(replaced, OAuth2Credentials):
+        _revoke_replaced_later(user_id, replaced, merged)
     return merged
+
+
+def _revoke_replaced_later(
+    user_id: str, replaced: OAuth2Credentials, current: OAuth2Credentials
+) -> None:
+    """Have the provider end the access token a new sign-in replaced, where that
+    leaves the new one alone."""
+    if replaced.access_token == current.access_token:
+        return
+    provider = canonical_provider(replaced.provider)
+    handler = HANDLERS_BY_NAME.get(provider)
+    if handler is None or not handler.REVOKES_ONE_TOKEN:
+        return
+    spawn_background_task(
+        _revoke_replaced_token(user_id, ProviderName(provider), replaced),
+        name=f"revoke-replaced-{current.id}",
+    )
+
+
+async def _revoke_replaced_token(
+    user_id: str, provider: ProviderName, replaced: OAuth2Credentials
+) -> None:
+    """An attempt: it isn't tried again, nor made up for after a restart."""
+    try:
+        await asyncio.sleep(REVOKE_REPLACED_AFTER_SECONDS)
+        async with asyncio.timeout(REVOKE_REPLACED_SECONDS):
+            token = replaced.access_token.get_secret_value()
+            if not await token_in_use(user_id, provider.value, token):
+                await revoke_provider_tokens(provider, replaced)
+    except (Exception, asyncio.CancelledError) as error:
+        logger.warning(
+            f"Did not revoke the {provider.value} token that a new sign-in replaced "
+            f"for credential #{replaced.id}: {type(error).__name__}"
+        )
+        if isinstance(error, asyncio.CancelledError):
+            raise
 
 
 def _same_account(existing: OAuth2Credentials, new: OAuth2Credentials) -> bool:
@@ -2554,9 +2604,9 @@ async def remove_all_webhooks_for_credentials(
             triggers are detached all the same.
 
     Returns:
-        bool: Whether any could not be deregistered, refused or not reached. Such a
-            webhook is logged and left, so it can't keep the credentials from being
-            deleted.
+        bool: Whether any could not be deregistered, refused or not reached. A provider
+            may hide a hook from these credentials, in which case it may still exist
+            there, so the caller is warned whether or not its local record stays.
 
     Raises:
         NeedConfirmation: If any of the webhooks are still in use and `force` is `False`
@@ -2589,7 +2639,10 @@ async def remove_all_webhooks_for_credentials(
             )
             any_left = True
             continue
-        if not success:
+        if isinstance(success, WebhookCleanup):
+            # The provider may still have the hook, whether or not the record stays.
+            any_left = True
+        if not local_record_removed(success):
             # Attached to a trigger again meanwhile, so it isn't a leftover.
             logger.warning(f"Webhook #{mask_credential(webhook.id)} failed to prune")
     return any_left

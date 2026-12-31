@@ -13,19 +13,29 @@ ordinary one does, so callers read, lease and refresh the same way for both.
 """
 
 import logging
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, NoReturn, TypeVar
 
-from backend.data.db_accessors import experts_db, team_expert_connections_db
-from backend.data.model import Credentials, OAuth2Credentials
+from backend.data.db_accessors import (
+    chat_db,
+    experts_db,
+    team_expert_connections_db,
+)
+from backend.data.model import Credentials, OAuth2Credentials, is_sdk_default
 from backend.data.shared_credentials import SharedCredential
+from backend.data.team_expert_connections import ChatTeamExpert
 from backend.integrations.credential_lease import CredentialLease
 from backend.integrations.credential_scope import (
     PersonalConnectionsClosedError,
     TeamExpertActor,
     acting_team_expert,
 )
-from backend.integrations.credentials_store import IntegrationCredentialsStore
+from backend.integrations.credentials_store import (
+    IntegrationCredentialsStore,
+    is_system_credential,
+)
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.shared_credentials_store import SharedCredentialsStore
 from backend.util.cache import cached
@@ -51,8 +61,36 @@ def turn_connections(
     return TeamExpertConnections(actor)
 
 
+# What `one_look` read, by whose it is.
+_looked_at: ContextVar[dict[TeamExpertActor, list[Credentials]] | None] = ContextVar(
+    "_looked_at", default=None
+)
+
+
+@contextmanager
+def one_look() -> Iterator[None]:
+    """Inside, what a team's expert was given is read once, for work that asks about
+    several connections one after the other. Only for work over in a moment. If it
+    hands out keys, it asks `granted_now` once more at the end: some of them may
+    have waited for others."""
+    token = _looked_at.set({})
+    try:
+        yield
+    finally:
+        _looked_at.reset(token)
+
+
+def _worth_another_try(error: BaseException) -> bool:
+    return isinstance(error, UNANSWERED_CALL_ERRORS) and not isinstance(
+        error, MissingRouteError
+    )
+
+
 async def team_expert_actor(
-    user_id: str | None, expert_id: str | None
+    user_id: str | None,
+    expert_id: str | None,
+    *,
+    only: Iterable[str] | None = None,
 ) -> TeamExpertActor | None:
     """What to pass `acting_as` where work for *expert_id* starts: the team's
     expert, or None for a person's own, whose checks ask for its owner and so
@@ -62,6 +100,9 @@ async def team_expert_actor(
     row keeps the team from being deleted. Its work goes on as a person's, and
     what asks for its connections finds no expert.
 
+    *only* is which of its connections the work may use, where it is a run of one
+    of its routines (`ChatSessionMetadata.run_connection_ids`).
+
     Raises:
         ExpertNotFoundError: a team owns it and *user_id*, or nobody, may not
             start work with it; or nothing can say whose it is.
@@ -70,7 +111,81 @@ async def team_expert_actor(
         return None
     if user_id is None:
         raise ExpertNotFoundError(expert_id)
-    return await team_expert_connections_db().team_expert_actor(user_id, expert_id)
+    actor = await team_expert_connections_db().team_expert_actor(user_id, expert_id)
+    return actor.limited_to(only)
+
+
+async def granted_now(actor: TeamExpertActor) -> frozenset[str]:
+    """The connections the expert may use at this moment, by id."""
+    ids = await team_expert_connections_db().team_expert_connection_ids(
+        actor.user_id, actor.expert_id
+    )
+    return frozenset(filter(actor.may_use, ids))
+
+
+async def own_connections() -> list[Credentials]:
+    """The connections of the team's expert at work that this work may use, without
+    the platform's own keys. None for a person, or for a person's own expert."""
+    actor = acting_team_expert()
+    if actor is None:
+        return []
+    found = await TeamExpertConnectionsStore(actor).get_all_creds(actor.user_id)
+    return [each for each in found if not _is_the_platforms(each.id)]
+
+
+async def chat_actor(
+    user_id: str, session_id: str, *, box: str | None = None
+) -> TeamExpertActor | None:
+    """The team's expert the chat is with, at work for *user_id*, for work that
+    knows only the chat: what its own computer asks for, from the proxy or the
+    page. None for any other chat.
+
+    With *box*, the computer that asks, the answer is kept for a while. Not
+    without it: a chat's id can be used again once the chat is deleted, for one
+    with another expert, which gets a computer of its own.
+
+    Raises:
+        ExpertNotFoundError: as `team_expert_actor`.
+    """
+    try:
+        chat = await (
+            _team_expert_of_box(session_id, box)
+            if box
+            else _team_expert_of_chat(session_id)
+        )
+        expert_id = chat.expert_id if chat else None
+        only = chat.only_connections if chat else None
+    except MissingRouteError:
+        # An older database manager can say which expert the chat has, and
+        # `team_expert_actor` refuses one that isn't known to be the person's.
+        stored = await chat_db().get_chat_session_metadata(session_id)
+        expert_id = stored.expert_id if stored else None
+        only = stored.metadata.run_connection_ids if stored else None
+        if stored and stored.metadata.team_expert and expert_id is None:
+            raise ExpertNotFoundError(session_id)
+    return await team_expert_actor(user_id, expert_id, only=only)
+
+
+async def connections_of_chat(session_id: str, expert_id: str) -> list[str] | None:
+    """Which of the team expert's connections work from its chat may use: those of the
+    run, if the chat is one of a routine's, and None, all of them, for a member's. None
+    of them once the chat is gone: nobody can say any more which it was."""
+    chat = await _team_expert_of_chat(session_id)
+    if chat is None or chat.expert_id != expert_id:
+        return []
+    return chat.only_connections
+
+
+@cached(maxsize=10_000, ttl_seconds=_OWNER_TYPE_CACHE_SECONDS, cache_none=False)
+async def _team_expert_of_box(session_id: str, _box: str) -> ChatTeamExpert | None:
+    return await _team_expert_of_chat(session_id)
+
+
+@create_retry_decorator(max_attempts=2, max_wait=0.5, retry_if=_worth_another_try)
+async def _team_expert_of_chat(session_id: str) -> ChatTeamExpert | None:
+    return await team_expert_connections_db(should_retry=False).team_expert_of_chat(
+        session_id
+    )
 
 
 async def _is_teams(user_id: str | None, expert_id: str) -> bool:
@@ -87,15 +202,9 @@ async def _is_teams(user_id: str | None, expert_id: str) -> bool:
         return False
 
 
-def _worth_another_try(error: BaseException) -> bool:
-    return isinstance(error, UNANSWERED_CALL_ERRORS) and not isinstance(
-        error, MissingRouteError
-    )
-
-
 # Asked by every tool call, step and turn of every expert, a person's own too, so
-# a lost answer is asked for again, once and soon. Here, not by the client, which would go on asking an older
-# database manager for a route it lacks.
+# a lost answer is asked for again, once and soon. Here, not by the client, which
+# would go on asking an older database manager for a route it lacks.
 @cached(maxsize=10_000, ttl_seconds=_OWNER_TYPE_CACHE_SECONDS, cache_none=False)
 @create_retry_decorator(max_attempts=2, max_wait=0.5, retry_if=_worth_another_try)
 async def _is_team_expert(expert_id: str) -> bool | None:
@@ -106,7 +215,8 @@ async def _is_team_expert(expert_id: str) -> bool | None:
 
 class TeamExpertConnectionsStore(SharedCredentialsStore):
     """The connections one team's expert was granted, with the platform's own
-    keys, as a person's store lists them with theirs. Read afresh each time.
+    keys, as a person's store lists them with theirs. Read afresh each time, but
+    once in `one_look`.
     Like the store it extends, it refuses every change to the list, and like a
     person's (`IntegrationCredentialsStore`) it reads the whole list: the store
     it extends reads one connection at a time, of an owner it's told."""
@@ -126,10 +236,20 @@ class TeamExpertConnectionsStore(SharedCredentialsStore):
         self, user_id: str
     ) -> list[Credentials]:
         _check_starter(self._actor, user_id)
+        looked, whose = _looked_at.get(), self._actor
+        if looked is not None and whose in looked:
+            return [c.model_copy(deep=True) for c in looked[whose]]
         granted = await team_expert_connections_db().list_team_expert_connections(
             self._actor.user_id, self._actor.expert_id
         )
-        return [shared.credentials for shared in granted]
+        found = [
+            shared.credentials
+            for shared in granted
+            if self._actor.may_use(shared.credentials.id)
+        ]
+        if looked is not None:
+            looked[whose] = [c.model_copy(deep=True) for c in found]
+        return found
 
     async def get_all_creds(self, user_id: str) -> list[Credentials]:
         return await IntegrationCredentialsStore.get_all_creds(self, user_id)
@@ -181,7 +301,8 @@ class TeamExpertConnections(IntegrationCredentialsManager):
         _check_starter(self._actor, user_id)
         granted = await self.granted(credentials_id)
         if granted is None:
-            # One of the platform's keys, or nothing.
+            if not _is_the_platforms(credentials_id):
+                return None
             return await super().get(user_id, credentials_id, lock, allow_sdk_default)
         return await self._if_still_granted(
             credentials_id,
@@ -199,6 +320,10 @@ class TeamExpertConnections(IntegrationCredentialsManager):
         _check_starter(self._actor, user_id)
         granted = await self.granted(credentials_id)
         if granted is None:
+            # Not left to the lookup below: it would lease a connection given a
+            # moment later under this person's lock instead of its owner's.
+            if not _is_the_platforms(credentials_id):
+                raise ValueError(f"Credentials #{credentials_id} not found")
             return await super().acquire_lease(
                 user_id, credentials_id, allow_sdk_default, refresh=refresh
             )
@@ -237,14 +362,17 @@ class TeamExpertConnections(IntegrationCredentialsManager):
     async def create(self, user_id: str, credentials: Credentials) -> None:
         _refuse()
 
-    async def update(self, user_id: str, updated: Credentials) -> None:
+    async def update(self, user_id: str, updated: Credentials) -> Credentials:
         _refuse()
 
     async def delete(self, user_id: str, credentials_id: str) -> None:
         _refuse()
 
     async def granted(self, credentials_id: str) -> SharedCredential | None:
-        """The connection and who owns it, if the expert was granted it."""
+        """The connection and who owns it, if the expert was granted it and this work
+        may use it."""
+        if not self._actor.may_use(credentials_id):
+            return None
         return await team_expert_connections_db().get_team_expert_connection(
             self._actor.user_id, self._actor.expert_id, credentials_id
         )
@@ -266,7 +394,7 @@ class TeamExpertConnections(IntegrationCredentialsManager):
         value = await handed
         still = False
         try:
-            still = await self.granted(credentials_id) is not None
+            still = credentials_id in await granted_now(self._actor)
         finally:
             if not still and value is not None and let_go is not None:
                 await let_go(value)
@@ -274,6 +402,11 @@ class TeamExpertConnections(IntegrationCredentialsManager):
 
     def _owners(self) -> IntegrationCredentialsManager:
         return IntegrationCredentialsManager().shared(self._actor.organization_id)
+
+
+def _is_the_platforms(credentials_id: str) -> bool:
+    # A default key that may not be used included, which is refused by name.
+    return is_system_credential(credentials_id) or is_sdk_default(credentials_id)
 
 
 def _check_starter(actor: TeamExpertActor, user_id: str) -> None:

@@ -1423,11 +1423,41 @@ class TestOrgAvatarUpload:
     def test_org_response_carries_avatar_url(self):
         from backend.api.features.orgs.model import OrgResponse
 
-        org = _make_org(avatarUrl="https://cdn.example.com/logo.png")
+        # Written out, as existing rows hold it: a new format for uploads must
+        # keep giving these out.
+        uploaded = f"/api/orgs/{ORG_ID}/avatar/logo.png"
+        org = _make_org(id=ORG_ID, avatarUrl=uploaded)
 
         model = OrgResponse.from_db(org, member_count=3)
 
-        assert model.avatar_url == "https://cdn.example.com/logo.png"
+        assert model.avatar_url == uploaded
+
+    @pytest.mark.parametrize(
+        "address",
+        [
+            None,
+            "",
+            "https://cdn.example.com/logo.png",
+            "//cdn.example.com/logo.png",
+            f"https://cdn.example.com/api/orgs/{ORG_ID}/avatar/logo.png",
+            "/api/orgs/another-org/avatar/logo.png",
+            f"/api/orgs/{ORG_ID}/avatar/",
+            f"/api/orgs/{ORG_ID}/avatar/..",
+            f"/api/orgs/{ORG_ID}/avatar/%2E%2E",
+            f"/api/orgs/{ORG_ID}/avatar/../members",
+            f"/api/orgs/{ORG_ID}/avatar/a\\b.png",
+            f"/api/orgs/{ORG_ID}/avatar/a%2Fb.png",
+            f"/api/orgs/{ORG_ID}/avatar/logo.png?size=1",
+        ],
+    )
+    def test_org_response_leaves_out_an_address_that_is_no_upload(
+        self, address: str | None
+    ):
+        from backend.api.features.orgs.model import OrgResponse
+
+        org = _make_org(id=ORG_ID, avatarUrl=address)
+
+        assert OrgResponse.from_db(org, member_count=3).avatar_url is None
 
     def test_member_can_read_local_avatar(self, tmp_path, mocker):
         avatar = tmp_path / "orgs" / ORG_ID / "images" / "avatar.png"
@@ -2441,7 +2471,7 @@ class TestInvitationAcceptance:
         self.prisma.orgmember.upsert = AsyncMock()
         self.prisma.orginvitation.update_many = AsyncMock(return_value=1)
 
-        with pytest.raises(ValueError, match="at most 50 organizations"):
+        with pytest.raises(fastapi.HTTPException, match="at most 50 organizations"):
             await accept_invitation("tok-abc", user_id=test_user_id)
 
         self.prisma.orgmember.upsert.assert_not_awaited()
@@ -2565,6 +2595,7 @@ class TestInvitationListPending:
         inv.createdAt = FIXED_NOW
         inv.teamIds = []
         self.prisma.orginvitation.find_many = AsyncMock(return_value=[inv])
+        self.prisma.user.find_many = AsyncMock(return_value=[])
 
         resp = client.get("/invitations/pending")
 
@@ -5301,13 +5332,6 @@ class TestTeamManagementByTeamId:
 
         resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}{path}")
 
-        if (
-            path == "/members"
-            and join_policy == "PRIVATE"
-            and caller_status != "ACTIVE"
-            and org_admin
-        ):
-            expected = 403
         assert resp.status_code == expected
         if expected == 404:
             # The same answer as for an id that does not exist.
@@ -6078,9 +6102,9 @@ class TestTeamListVisibility:
 
 
 class TestTeamMembersVisibility:
-    """The members roster is part of a workspace's contents: members and OPEN
-    workspaces list normally; org admins get 403 on private non-member teams
-    (join to view); regular non-members get the same 404 as everywhere else."""
+    """Members list their workspace's roster, anyone in the org an OPEN one's,
+    and org admins every private one's too; regular non-members get the same 404
+    as everywhere else."""
 
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
@@ -6151,14 +6175,13 @@ class TestTeamMembersVisibility:
         resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members")
         assert resp.status_code == 200
 
-    def test_org_admin_gets_403_for_private_non_member_roster(self, _app_and_client):
+    def test_org_admin_lists_a_private_teams_roster_from_outside(self, _app_and_client):
         _, client = _app_and_client
         self._mock_team("PRIVATE", caller_is_member=False)
         self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
 
         resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members")
-        assert resp.status_code == 403
-        assert "Join this workspace" in resp.json()["detail"]
+        assert resp.status_code == 200
 
     def test_regular_member_gets_404_for_private_non_member_roster(
         self, _app_and_client

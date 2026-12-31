@@ -23,7 +23,7 @@ from contextlib import asynccontextmanager, contextmanager, nullcontext, suppres
 from contextvars import Context, ContextVar, copy_context
 from datetime import timedelta
 from types import MappingProxyType
-from typing import AsyncIterator, Literal, LiteralString
+from typing import Any, AsyncIterator, Literal, LiteralString
 
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import (
@@ -672,9 +672,18 @@ async def _get_live_context(
     (`RequestContext.in_own_personal_scope`)."""
     db = client or prisma
     rows = await db.query_raw(_LIVE_MEMBERSHIP, user_id, organization_id, team_id)
-    if not rows:
-        return None
-    row = rows[0]
+    return (
+        _membership_context(rows[0], user_id, organization_id, team_id)
+        if rows
+        else None
+    )
+
+
+def _membership_context(
+    row: Mapping[str, Any], user_id: str, organization_id: str, team_id: str | None
+) -> RequestContext | None:
+    """The roles one row of `_LIVE_MEMBERSHIP` gives; None when a team is named and
+    they aren't in it."""
     if team_id is not None and not row["inTeam"]:
         return None
 
@@ -693,11 +702,40 @@ async def _get_live_context(
     )
 
 
+async def places_open_to(
+    user_id: str,
+    places: Collection[tuple[str | None, str | None]],
+    access: ResourceAccess,
+) -> set[tuple[str | None, str | None]]:
+    """Which of *places*, each an organization and a team in it or None, *user_id*
+    has *access* in: what `live_resource_access_barrier` answers for each, read for
+    all of them in one query and without their locks."""
+    rows = await prisma.query_raw(
+        _LIVE_MEMBERSHIPS,
+        user_id,
+        list({org for org, _ in places if org is not None}),
+        list({team for _, team in places if team is not None}),
+    )
+    contexts: dict[tuple[str, str | None], RequestContext | None] = {}
+    for row in rows:
+        for team_id in (None, row["teamId"]):
+            contexts[row["orgId"], team_id] = _membership_context(
+                row, user_id, row["orgId"], team_id
+            )
+    return {
+        (org, team)
+        for org, team in places
+        if org is None
+        or _allows_resource_access(contexts.get((org, team)), team, access)
+    }
+
+
 # The membership `_get_live_context` reads: $1 user, $2 org, $3 the team or
 # NULL. One statement, so the database answers it in one go while a barrier
 # holds the scope's locks.
 _LIVE_MEMBERSHIP: LiteralString = """
-    SELECT om."isOwner", om."isAdmin", om."isBillingManager",
+    SELECT om."orgId", t."id" AS "teamId",
+           om."isOwner", om."isAdmin", om."isBillingManager",
            o."isPersonal",
            tm."id" IS NOT NULL AS "inTeam",
            t."isDefault" AS "teamIsDefault",
@@ -713,6 +751,11 @@ _LIVE_MEMBERSHIP: LiteralString = """
      AND tm."status" = 'ACTIVE'
     WHERE om."userId" = $1 AND om."orgId" = $2 AND om."status" = 'ACTIVE'
 """
+# The same for several places at once: $2 orgs, $3 teams. A row for each of the
+# teams, or one without a team for an org that has none of them.
+_LIVE_MEMBERSHIPS: LiteralString = _LIVE_MEMBERSHIP.replace(
+    "= $2", "= ANY($2::text[])"
+).replace("= $3", "= ANY($3::text[])")
 
 
 def scope_lock_keys(

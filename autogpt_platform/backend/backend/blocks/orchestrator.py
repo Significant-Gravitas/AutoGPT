@@ -27,6 +27,7 @@ from backend.blocks._base import (
     BlockSchemaOutput,
     BlockType,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks.agent import AgentExecutorBlock
 from backend.copilot.sdk.anthropic_key_relay import ANTHROPIC_API_URL, AnthropicKeyRelay
 from backend.copilot.sdk.cli_io import send_user_text
@@ -489,6 +490,9 @@ class OrchestratorBlock(Block):
     exception handler that catches ``Exception`` includes an explicit IBE
     re-raise carve-out for this reason.
     """
+
+    # The steps it runs each answer for themselves.
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     # OrchestratorBlock bills via BlockCostType.TOKENS + compute_token_credits,
     # which aggregates input_token_count / output_token_count / cache_read /

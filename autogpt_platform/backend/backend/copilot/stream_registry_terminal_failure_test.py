@@ -76,7 +76,7 @@ async def test_completion_persists_error_with_ownership_transition(redis, mocker
     args = cas.call_args.kwargs
     assert args["guard"] == ("turn_id", "t")
     key, payload, ttl = args["record"]
-    assert key == registry._get_turn_terminal_key("s", "t")
+    assert key == registry.get_turn_terminal_key("s", "t")
     assert orjson.loads(payload)["error_message"] == "provider unavailable"
     assert ttl == registry.config.stream_ttl
     assert [type(call.args[1]) for call in publish.await_args_list] == [
@@ -283,8 +283,8 @@ async def test_stop_record_cannot_resurrect_cancellation(redis, mocker):
 
 
 def test_terminal_keys_are_per_turn_and_share_session_cluster_slot():
-    first = registry._get_turn_terminal_key("s", "one")
-    second = registry._get_turn_terminal_key("s", "two")
+    first = registry.get_turn_terminal_key("s", "one")
+    second = registry.get_turn_terminal_key("s", "two")
     assert first != second
     assert (
         key_slot(first.encode())
