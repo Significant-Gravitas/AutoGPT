@@ -10,7 +10,7 @@ export function useOrgSpendPage() {
   const orgName = useOrgTeamStore(
     (state) =>
       state.orgs.find((org) => org.id === state.activeOrgID)?.name ??
-      "Your organization",
+      "your organization",
   );
   // No plan has a say here.
   const spend = useSpendPart({ plan: undefined, isPlanLoading: false });

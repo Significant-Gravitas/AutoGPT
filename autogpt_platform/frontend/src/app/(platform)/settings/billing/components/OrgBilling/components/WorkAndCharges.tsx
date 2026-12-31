@@ -5,7 +5,8 @@ import { useWorkCard } from "./SpendCard/useWorkCard";
 interface Props {
   orgName: string;
   scrollsIntoView: boolean;
-  // Off where payments are: nobody has a plan or an allowance, and nobody pays.
+  // False where payments are off: nobody has a plan or an allowance, and nobody
+  // pays.
   hasPlans?: boolean;
 }
 

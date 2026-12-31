@@ -177,7 +177,7 @@ describe("Spend, on an installation without Billing", () => {
     );
     await userEvent
       .setup()
-      .click(await card.findByRole("button", { name: /Sales/ }));
+      .click(await card.findByRole("button", { name: /^S?Sales/ }));
 
     const panel = within(await screen.findByRole("dialog"));
     expect(panel.getByText("Lee Chen")).toBeDefined();

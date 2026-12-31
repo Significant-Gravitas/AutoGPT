@@ -19,6 +19,7 @@ export function WorkCard({ card, orgName, hasPlans }: Props) {
   const { spendDays, describeTeam, usage, rows } = card;
   const cents = usage.cents ?? 0;
   const { days } = spendDays;
+  const whoPays = hasPlans ? ` ${orgName} pays, not you.` : "";
 
   if (usage.isNeverUsed)
     return (
@@ -35,7 +36,7 @@ export function WorkCard({ card, orgName, hasPlans }: Props) {
       line={
         usage.isLoading || usage.cents === null
           ? null
-          : `${formatCents(cents)} ${days.when}.${hasPlans ? ` ${orgName} pays, not you.` : ""}`
+          : `${formatCents(cents)} ${days.when}.${whoPays}`
       }
       daysButton={<DaysButton orgName={orgName} spendDays={spendDays} />}
       isError={usage.isError}

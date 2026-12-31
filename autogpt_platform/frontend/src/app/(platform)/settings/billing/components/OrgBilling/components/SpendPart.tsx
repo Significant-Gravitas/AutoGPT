@@ -5,10 +5,15 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import type { useOrgBilling } from "../useOrgBilling";
 import { SpendFrame } from "./SpendCard/components/SpendFrame";
 
+const ERROR_CONTEXT = {
+  "Where the credits went": "where the credits went",
+  "What your work used": "what your work used",
+};
+
 interface Props {
   spend: ReturnType<typeof useOrgBilling>["spend"];
   // Of the card that would be first here.
-  title: "Where the credits went" | "What your work used";
+  title: keyof typeof ERROR_CONTEXT;
   children: ReactNode;
 }
 
@@ -20,7 +25,7 @@ export function SpendPart({ spend, title, children }: Props) {
     return (
       <SpendFrame
         title={title}
-        errorContext={title.charAt(0).toLowerCase() + title.slice(1)}
+        errorContext={ERROR_CONTEXT[title]}
         line={null}
         daysButton={null}
         isError
