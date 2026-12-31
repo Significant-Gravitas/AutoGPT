@@ -142,7 +142,7 @@ export function useOrgInvitePage() {
   return {
     view: resolveView({
       hasToken: Boolean(token),
-      isUserLoading: !isSessionChecked || isRetrying || address.isOpening,
+      isOpening: !isSessionChecked || isRetrying || address.isOpening,
       isSignedIn: Boolean(user),
       details,
       detailsError: detailsQuery.error,

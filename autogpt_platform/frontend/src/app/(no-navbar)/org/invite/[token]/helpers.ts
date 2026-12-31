@@ -25,7 +25,7 @@ export type InviteView =
 
 interface ViewArgs {
   hasToken: boolean;
-  isUserLoading: boolean;
+  isOpening: boolean;
   isSignedIn: boolean;
   details: InvitationDetailsResponse | undefined;
   detailsError: unknown;
@@ -36,7 +36,7 @@ interface ViewArgs {
 
 export function resolveView({
   hasToken,
-  isUserLoading,
+  isOpening,
   isSignedIn,
   details,
   detailsError,
@@ -45,7 +45,7 @@ export function resolveView({
   hasDeclined,
 }: ViewArgs): InviteView {
   if (!hasToken) return "invalid";
-  if (isUserLoading) return "loading";
+  if (isOpening) return "loading";
   if (!isSignedIn) return "signed-out";
   if (hasJoined) return "joined";
   if (hasDeclined) return "declined";
