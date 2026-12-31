@@ -10,7 +10,7 @@ interface Props {
   team: TeamResponse;
 }
 
-/** What the expert may spend. How much is used isn't known yet. */
+/** What the expert may spend. */
 export function LimitsTab({ expert, team }: Props) {
   if (!expert.budgets) return null;
   return (

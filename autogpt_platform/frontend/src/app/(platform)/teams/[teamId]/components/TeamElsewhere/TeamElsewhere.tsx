@@ -19,10 +19,12 @@ import { useFindTeam } from "./useFindTeam";
 
 interface Props {
   teamID: string;
+  /** What was opened in the team, after its own address. */
+  within?: string;
 }
 
 /** A team's address opened from the person's own place. */
-export function TeamElsewhere({ teamID }: Props) {
+export function TeamElsewhere({ teamID, within = "" }: Props) {
   const { found, isLooking, hasFailed, retry } = useFindTeam(teamID);
   if (isLooking) return <Looking />;
   if (hasFailed) {
@@ -38,7 +40,7 @@ export function TeamElsewhere({ teamID }: Props) {
     );
   }
   if (!found) return <OwnPlaceTeams />;
-  return <FoundTeam team={found.team} org={found.org} />;
+  return <FoundTeam team={found.team} org={found.org} within={within} />;
 }
 
 const MAIN_CLASS =
@@ -47,16 +49,17 @@ const MAIN_CLASS =
 interface FoundTeamProps {
   team: TeamResponse;
   org: Org;
+  within: string;
 }
 
-function FoundTeam({ team, org }: FoundTeamProps) {
+function FoundTeam({ team, org, within }: FoundTeamProps) {
   const { user } = useAuth();
   const { openOrganization } = useOrganizationNavigation();
   const [isOpening, setIsOpening] = useState(false);
 
   async function handleSwitch() {
     setIsOpening(true);
-    await openOrganization(org.id, `/teams/${team.id}`);
+    await openOrganization(org.id, `/teams/${team.id}${within}`);
     setIsOpening(false);
   }
 

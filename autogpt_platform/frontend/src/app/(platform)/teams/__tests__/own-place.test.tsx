@@ -27,6 +27,7 @@ import {
 import { expectTypingKept } from "@/tests/integrations/typing";
 import { toast as sonner } from "sonner";
 
+import TeamExpertPage from "../[teamId]/experts/[expertId]/page";
 import TeamPlacePage from "../[teamId]/page";
 import AllTeamsPage from "../page";
 import { DESIGN } from "./fixtures";
@@ -41,7 +42,7 @@ vi.mock("next/navigation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("next/navigation")>();
   return {
     ...actual,
-    useParams: () => ({ teamId: route.teamId }),
+    useParams: () => ({ teamId: route.teamId, expertId: "maria" }),
     useRouter: () => ({
       push: route.push,
       replace: route.replace,
@@ -432,6 +433,21 @@ describe("A team's address in your own place", () => {
     expect(
       await screen.findByRole("button", { name: "Switch and open it" }),
     ).toBeDefined();
+  });
+
+  it("leads on to the expert whose address it was", async () => {
+    inOwnPlace({ organizations: [ACME] });
+    teamIsIn(ACME.id);
+    render(<TeamExpertPage />);
+
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Switch to Acme and open Design",
+      }),
+    );
+    expect(route.replace).toHaveBeenCalledWith(
+      `/teams/${DESIGN.id}/experts/maria`,
+    );
   });
 
   it("offers to try again when an organization that may have it can't answer", async () => {
