@@ -16,6 +16,7 @@ from backend.api.features.experts.team_routine_runs import (
     team_routine_to_run,
 )
 from backend.api.request_path.conftest import Account
+from backend.api.request_path.team_expert_routines_test import _add
 from backend.api.request_path.team_expert_runs_test import clock_mid_window
 from backend.api.request_path.team_routine_turns_test import (
     Scene,
@@ -191,6 +192,89 @@ async def test_so_is_one_whose_persons_account_is_gone(
         assert await _needs(api, scene, scene.lead) == []
 
 
+async def test_the_teams_experts_say_which_waits_for_someone_as_home_does(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    routine = await _on(api, scene)
+    expert_id = str(routine.expertId)
+    raised = await api.post(
+        scene.experts("/raise"),
+        json={"name": "Ada", "role": "Analyst"},
+        headers=scene.headers(scene.lead),
+    )
+    assert raised.status_code in (200, 201), raised.text
+    other = raised.json()["expert"]["id"]
+    await _on(api, scene, expert_id=other)
+    second = await _second_manager(scene)
+    # Off, so nobody misses it.
+    await _add(api, scene, expert_id)
+
+    async def waits() -> bool:
+        seen = await _marks(api, scene, second)
+        assert seen[other] is False
+        # Home asks somebody to take one over exactly when its expert says so.
+        asked = {n["expert"]["id"] for n in await _needs(api, scene, second)}
+        assert (expert_id in asked) is seen[expert_id]
+        return bool(seen[expert_id])
+
+    await db.expertroutine.update_many(
+        where={"expertId": other}, data={"responsibleUserId": second.user_id}
+    )
+    assert not await waits()
+    await _manages(scene, scene.lead, False)
+    assert await waits()
+    await _manages(scene, scene.lead, True)
+    assert not await waits()
+
+    await db.expertroutine.update(
+        where={"id": routine.id}, data={"responsibleUserId": None}
+    )
+    assert await waits()
+    now = datetime.now(UTC)
+    for at, waiting in ((now + timedelta(hours=1), True), (now - timedelta(1), False)):
+        await db.expertroutine.update(where={"id": routine.id}, data={"runAt": at})
+        assert await waits() is waiting
+    await db.expertroutine.update(where={"id": routine.id}, data={"runAt": None})
+    for data in ({"enabledAt": None}, {"firedAt": routine.createdAt}):
+        await db.expertroutine.update(
+            where={"id": routine.id},
+            data={"enabledAt": routine.enabledAt, "firedAt": None, **data},
+        )
+        assert not await waits()
+
+    await db.expertroutine.update(where={"id": routine.id}, data={"firedAt": None})
+    assert await waits()
+    taken = await api.post(
+        scene.experts(f"/{expert_id}/routines/{routine.id}/enable"),
+        headers=scene.headers(second),
+    )
+    assert taken.status_code == 200, taken.text
+    assert not await waits()
+
+
+async def test_who_reads_that_an_expert_waits_for_someone(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """Whoever may read its routines, which say the same."""
+    routine = await _on(api, scene)
+    expert_id = str(routine.expertId)
+    await db.team.update(where={"id": scene.squad}, data={"joinPolicy": "OPEN"})
+    await db.expertroutine.update(
+        where={"id": routine.id}, data={"responsibleUserId": None}
+    )
+    seen: dict[str, bool | None] = {}
+    reads: dict[str, bool] = {}
+    for name in ("lead", "member", "owner", "outsider"):
+        person = scene.people()[name]
+        seen[name] = (await _marks(api, scene, person))[expert_id]
+        routines = await api.get(
+            scene.experts(f"/{expert_id}/routines"), headers=scene.headers(person)
+        )
+        reads[name] = routines.status_code == 200
+    assert seen == {"lead": True, "member": True, "owner": True, "outsider": None}
+    assert reads == {"lead": True, "member": True, "owner": True, "outsider": False}
+
+
 async def test_a_pause_is_told_with_its_reason_until_it_ends(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
@@ -214,8 +298,20 @@ async def test_a_pause_is_told_with_its_reason_until_it_ends(
         assert item["priority"] == "normal"
         assert item["team_expert"]["action"] == "resume"
         assert item["team_expert"]["paused_by_a_person"] is True
+        by_hand = {
+            "why": "by_hand",
+            "used": None,
+            "weekly_budget": None,
+            "paused_by_user_id": person.user_id,
+            "paused_by_name": name,
+            "from_outside_the_team": bool(where),
+        }
+        assert await _pauses(api, scene, expert_id) == dict.fromkeys(
+            ("lead", "member", "owner"), by_hand
+        ) | {"outsider": None}
         await _post(api, scene, expert_id, "/resume")
     assert await _needs(api, scene, second) == []
+    assert set((await _pauses(api, scene, expert_id)).values()) == {None}
 
     # Somebody without a name, and a pause that the log doesn't know, though it still
     # knows of those before.
@@ -232,6 +328,8 @@ async def test_a_pause_is_told_with_its_reason_until_it_ends(
     for _ in range(2):
         [item] = await _needs(api, scene, second)
         assert item["description"] == "Someone paused it."
+        unknown = (await _pauses(api, scene, expert_id))["member"]
+        assert (unknown["why"], unknown["paused_by_user_id"]) == ("by_hand", None)
         await db.expertpauseevent.create(
             data={"expertId": expert_id, "reason": "Paused by hand"}
         )
@@ -250,8 +348,37 @@ async def test_a_pause_is_told_with_its_reason_until_it_ends(
     assert item["description"] == "Weekly budget reached: 60 of 40 credits."
     assert item["priority"] == "high"
     assert item["team_expert"]["paused_by_a_person"] is False
+    by_its_budget = (await _pauses(api, scene, expert_id))["member"]
+    assert by_its_budget == {
+        "why": "weekly_budget",
+        "used": 60,
+        "weekly_budget": 40,
+        "paused_by_user_id": None,
+        "paused_by_name": None,
+        "from_outside_the_team": False,
+    }
     await _post(api, scene, expert_id, "/resume")
     assert await _needs(api, scene, second) == []
+
+
+async def _pauses(
+    api: httpx.AsyncClient, scene: Scene, expert_id: str
+) -> dict[str, Any]:
+    """Why it is paused as each reads it, the same in the list as on its own page. The
+    team is open meanwhile, so that the outsider reads it too, by looking at it."""
+    team = {"id": scene.squad}
+    await db.team.update(where=team, data={"joinPolicy": "OPEN"})
+    told = {}
+    for name in ("lead", "member", "owner", "outsider"):
+        headers = scene.headers(scene.people()[name])
+        page = await api.get(scene.experts(f"/{expert_id}"), headers=headers)
+        listed = await api.get(scene.experts(), headers=headers)
+        assert (page.status_code, listed.status_code) == (200, 200), page.text
+        told[name] = page.json()["expert"]["pause"]
+        [same] = [e for e in listed.json()["experts"] if e["id"] == expert_id]
+        assert same["pause"] == told[name]
+    await db.team.update(where=team, data={"joinPolicy": "PRIVATE"})
+    return told
 
 
 async def test_managers_set_when_it_waits_for_approval(
@@ -368,7 +495,8 @@ async def test_a_read_that_fails_costs_its_items_and_not_the_page(
         raise RuntimeError("no")
 
     monkeypatch.setattr(
-        "backend.api.features.experts.team_expert_attention.manages_team_experts", fails
+        "backend.api.features.experts.routine_responsibility.manages_team_experts",
+        fails,
     )
     assert await _needs(api, scene, scene.lead) == []
 
@@ -390,6 +518,20 @@ async def _manages(scene: Scene, person: Account, manages: bool) -> None:
         where={"teamId_userId": {"teamId": scene.squad, "userId": person.user_id}},
         data={"isAdmin": manages},
     )
+
+
+async def _marks(
+    api: httpx.AsyncClient, scene: Scene, person: Account
+) -> dict[str, bool | None]:
+    """Per expert of the team, whether it needs someone responsible, to *person*."""
+    headers = scene.headers(person)
+    listed = await api.get(scene.experts(), headers=headers)
+    assert listed.status_code == 200, listed.text
+    experts = listed.json()["experts"]
+    for expert in experts:
+        one = await api.get(scene.experts(f"/{expert['id']}"), headers=headers)
+        assert one.json()["expert"] == expert
+    return {expert["id"]: expert["needs_someone_responsible"] for expert in experts}
 
 
 async def _needs(

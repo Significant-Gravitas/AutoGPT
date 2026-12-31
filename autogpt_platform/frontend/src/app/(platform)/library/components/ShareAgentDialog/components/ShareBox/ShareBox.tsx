@@ -125,6 +125,7 @@ export function ShareBox({ agent, orgId }: Props) {
           teams={addableTeams}
           organizationName={organizationName}
           isSharing={addableTeams.some(({ id }) => id === busyTeamId)}
+          isDisabled={busyTeamId !== null}
           hasFailed={hasShareFailed}
           onPickAnother={actions.clearFailure}
           onShare={actions.share}

@@ -271,6 +271,7 @@ export async function openTerms(name: string) {
   });
   if (window.innerWidth < 1024) fireEvent.click(trigger);
   else fireEvent.keyDown(trigger, { key: "Enter" });
+  return trigger;
 }
 
 export function openBox(

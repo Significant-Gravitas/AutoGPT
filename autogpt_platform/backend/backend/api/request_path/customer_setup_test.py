@@ -1557,7 +1557,10 @@ async def test_an_admin_is_told_when_someone_else_created_their_organization(
     another = await shop.saved(buyer, organization_name="Acme")
 
     assert (unnamed.status_code, same_name.status_code) == (409, 409)
-    assert "someone else created" in unnamed.json()["detail"]
+    assert "someone else created. Open its record to set its plan" in (
+        unnamed.json()["detail"]
+    )
+    assert "Open its record to set its plan" in same_name.json()["detail"]
     assert another["organization_created"] is True
     plans = {org["org_id"]: _plan(org) for org in await shop.orgs(buyer)}
     assert plans.pop(handed_over)[:3] == (None, None, 0)
@@ -1660,7 +1663,10 @@ async def test_an_existing_plan_is_never_overwritten(shop: Shop) -> None:
     another = await shop.saved(buyer, organization_name="Acme Labs")
 
     assert (unnamed.status_code, same_name.status_code) == (409, 409)
-    assert "already has a plan" in unnamed.json()["detail"]
+    assert "already has a plan. Open its record to change that plan" in (
+        unnamed.json()["detail"]
+    )
+    assert "Open its record to change its plan" in same_name.json()["detail"]
     assert another["organization_created"] is True
     first, second = await shop.orgs(buyer)
     assert _plan(first) == ("PRO", 9, 0, True)
@@ -2042,6 +2048,8 @@ async def test_an_account_is_confirmed_first_whatever_it_signs_in_with(
 
     account = asked["choice"]["account"]
     assert (account["id"], account["sign_in_methods"]) == (buyer, methods)
+    # The address that was typed: nothing to say about it.
+    assert account["email_now"] is None
     assert datetime.fromisoformat(account["last_signed_in_at"]) == seen
     assert account["created_at"]
     assert wrong["choice"] == asked["choice"]
@@ -2150,8 +2158,12 @@ async def test_the_account_that_claimed_a_setup_is_asked_about_too(
 
     for wrong in (None, other):
         body = {**named, "confirmed_account_id": wrong}
-        asked = await shop.send(shop.staff, "PUT", url, json=body)
-        assert asked.json()["choice"]["account"]["id"] == buyer
+        asked = (await shop.send(shop.staff, "PUT", url, json=body)).json()
+        account = asked["choice"]["account"]
+        assert (account["id"], account["email_now"]) == (
+            buyer,
+            f"{buyer}-old@example.com",
+        )
     row = await prisma.orgcustomersetup.find_unique_or_raise(where={"id": setup["id"]})
     assert (row.seats, row.accessRevoked) == (3, stopped)
     grant = await prisma.orgaccessgrant.find_unique(where={"userId": buyer})
@@ -2464,14 +2476,14 @@ async def test_canceling_as_the_customer_signs_in_says_so(
 ) -> None:
     buyer = shop.buyer()
     setup = (await shop.saved(buyer))["pending"]
-    read = customer_setup_admin._waiting
+    read = customer_setup_admin.waiting_setup
 
     async def read_then_they_sign_in(setup_id: str) -> Any:
         found = await read(setup_id)
         await shop.sign_in(buyer)
         return found
 
-    monkeypatch.setattr(customer_setup_admin, "_waiting", read_then_they_sign_in)
+    monkeypatch.setattr(customer_setup_admin, "waiting_setup", read_then_they_sign_in)
     canceled = await shop.send(shop.staff, "DELETE", f"{SETUPS}/{setup['id']}")
 
     assert canceled.status_code == 409

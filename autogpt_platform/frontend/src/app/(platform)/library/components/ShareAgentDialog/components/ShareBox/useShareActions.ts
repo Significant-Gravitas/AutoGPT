@@ -9,14 +9,14 @@ import { type Terms, useShareRequests } from "./useShareRequests";
 interface Args {
   orgId: string;
   graphId: string;
-  refresh: () => void;
+  refresh: () => Promise<void>;
   refreshTeams: () => void;
 }
 
-/** What a team's row says was just done, with its Undo. */
-export type Note =
-  | { kind: "shared" }
-  | { kind: "changes-sent"; previousVersion: number };
+/** One send's own record of what the team had. */
+interface BeforeSend {
+  version: number;
+}
 
 export interface Failure {
   teamId: string;
@@ -33,26 +33,32 @@ export function useShareActions({
   refresh,
   refreshTeams,
 }: Args) {
-  const { put, remove } = useShareRequests(orgId, graphId);
-  const [notes, setNotes] = useState<Record<string, Note | undefined>>({});
+  const { put, remove, listed } = useShareRequests(orgId, graphId);
+  const [justSharedIds, setJustSharedIds] = useState<string[]>([]);
+  /** The version each team had before it was sent the changes. Kept from the
+   *  moment of asking, as the answer can get lost: `sentFrom` compares it with
+   *  what the list says the team has. */
+  const [beforeSend, setBeforeSend] = useState<Record<string, BeforeSend>>({});
   const [stopped, setStopped] = useState<GrantResponse[]>([]);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busyTeamId, setBusyTeamId] = useState<string | null>(null);
 
+  /** Whether it was seen to work. If not, the list was read again by then. */
   async function act(attempt: Failure, send: () => Promise<void>) {
+    let hasWorked = true;
     setFailure(null);
     setBusyTeamId(attempt.teamId);
     try {
       await send();
-      return true;
     } catch (error: unknown) {
+      hasWorked = false;
       setFailure(attempt);
       if (shareFailureNeedsTeams(error)) refreshTeams();
-      return false;
-    } finally {
-      setBusyTeamId(null);
-      refresh();
     }
+    setBusyTeamId(null);
+    const refreshed = refresh();
+    if (!hasWorked) await refreshed;
+    return hasWorked;
   }
 
   function change(grant: GrantResponse, send: () => Promise<void>) {
@@ -62,15 +68,27 @@ export function useShareActions({
     );
   }
 
-  function setNote(teamId: string, note?: Note) {
-    setNotes((all) => ({ ...all, [teamId]: note }));
+  function forgetChangesSent(teamId: string) {
+    setBeforeSend(({ [teamId]: _, ...others }) => others);
+  }
+
+  function forgetNotes(teamId: string) {
+    setJustSharedIds((ids) => ids.filter((id) => id !== teamId));
+    forgetChangesSent(teamId);
+  }
+
+  /** The version Undo gives back, once the team has another one. */
+  function sentFrom(grant: GrantResponse): number | null {
+    const before = beforeSend[grant.principal_id];
+    if (!before || grant.follow_latest) return null;
+    return before.version === grant.agent_graph_version ? null : before.version;
   }
 
   async function share(teamId: string, terms: Omit<Terms, "version">) {
     const hasWorked = await act({ teamId, action: "share" }, () =>
       put(teamId, { ...terms, version: null }),
     );
-    if (hasWorked) setNote(teamId, { kind: "shared" });
+    if (hasWorked) setJustSharedIds((ids) => [...ids, teamId]);
     return hasWorked;
   }
 
@@ -88,53 +106,57 @@ export function useShareActions({
         version: null,
       }),
     );
-    if (hasWorked) dropSentNote(grant.principal_id);
+    if (hasWorked) forgetChangesSent(grant.principal_id);
   }
 
   async function sendChanges(grant: GrantResponse) {
+    const teamId = grant.principal_id;
+    const before = { version: grant.agent_graph_version };
+    setBeforeSend((all) => ({ ...all, [teamId]: before }));
     const hasWorked = await change(grant, () =>
       put(grant.principal_id, { ...termsOf(grant), version: null }),
     );
-    if (hasWorked)
-      setNote(grant.principal_id, {
-        kind: "changes-sent",
-        previousVersion: grant.agent_graph_version,
-      });
+    if (
+      hasWorked ||
+      listed(grant)?.agent_graph_version !== grant.agent_graph_version
+    )
+      return;
+    // They weren't sent, so they aren't theirs to undo if somebody else does.
+    // Only this send's own: another may have started since.
+    setBeforeSend((all) => {
+      if (all[teamId] !== before) return all;
+      const { [teamId]: _, ...others } = all;
+      return others;
+    });
   }
 
   async function takeChangesBack(grant: GrantResponse, version: number) {
     const hasWorked = await change(grant, () =>
       put(grant.principal_id, { ...termsOf(grant), version }),
     );
-    if (hasWorked) dropSentNote(grant.principal_id);
-  }
-
-  function dropSentNote(teamId: string) {
-    setNotes((all) =>
-      all[teamId]?.kind === "changes-sent"
-        ? { ...all, [teamId]: undefined }
-        : all,
-    );
+    if (hasWorked) forgetChangesSent(grant.principal_id);
   }
 
   /** Its row stays, greyed, until the dialog closes. Remembered before the
    *  answer, which can get lost: the row greys once the list lacks it. */
   async function stop(grant: GrantResponse) {
     const teamId = grant.principal_id;
-    setStopped((all) => {
-      const before = all.find((old) => old.principal_id === teamId);
-      return [
-        ...all.filter((old) => old !== before),
-        // Its place in the list is the one it had when the box opened.
-        { ...grant, created_at: before?.created_at ?? grant.created_at },
-      ];
-    });
-    if (
-      await act({ teamId: grant.principal_id, action: "stop" }, () =>
-        remove(grant),
-      )
-    )
-      setNote(grant.principal_id);
+    const before = stopped.find((old) => old.principal_id === teamId);
+    // Its place in the list is the one it had when the box opened.
+    const row = {
+      ...grant,
+      created_at: before?.created_at ?? grant.created_at,
+    };
+    setStopped((all) => [...all.filter((old) => old !== before), row]);
+    const hasWorked = await act({ teamId, action: "stop" }, () =>
+      remove(grant),
+    );
+    if (hasWorked) forgetNotes(teamId);
+    // It wasn't stopped, so it isn't theirs to undo if somebody else does it.
+    else if (listed(grant))
+      setStopped((all) =>
+        all.flatMap((old) => (old !== row ? [old] : before ? [before] : [])),
+      );
   }
 
   async function undoShare(grant: GrantResponse) {
@@ -143,18 +165,20 @@ export function useShareActions({
         remove(grant),
       )
     )
-      setNote(grant.principal_id);
+      forgetNotes(grant.principal_id);
   }
 
   /** A new share like the one stopped: the server knows no other way back. */
   function shareAgain(grant: GrantResponse) {
+    forgetNotes(grant.principal_id);
     return act({ teamId: grant.principal_id, action: "share" }, () =>
       put(grant.principal_id, termsOf(grant)),
     );
   }
 
   return {
-    notes,
+    justSharedIds,
+    sentFrom,
     stopped,
     failure,
     busyTeamId,

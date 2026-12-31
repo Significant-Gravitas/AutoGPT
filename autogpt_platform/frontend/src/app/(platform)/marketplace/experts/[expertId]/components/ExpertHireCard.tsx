@@ -1,9 +1,10 @@
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { creditsToUsdLabel } from "@/lib/credits";
-import { useExpertWords } from "@/services/experts/experts-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { CheckmarkCircle02Icon, Coins01Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
+import { useHireFor } from "../../../hiring/useHireFor";
 
 interface Props {
   expert: Expert;
@@ -17,11 +18,20 @@ interface Props {
 export function ExpertHireCard({ expert, firstName, actions }: Props) {
   const weeklyBudget = expert.weekly_budget ?? null;
   const workflowCount = expert.workflows.length;
-  const words = useExpertWords();
+  const words = useExpertsLabels();
+  const { company, targets } = useHireFor({
+    templateID: expert.id,
+    isYours: false,
+  });
+  const cap = weeklyBudget ? creditsToUsdLabel(weeklyBudget) : null;
+  const drawsOn =
+    company && targets.teams.length > 0
+      ? `${firstName}'s work draws on ${company.name}'s balance${cap ? `, capped at ${cap} a week for each team` : ""}. A team that had ${firstName} before keeps its old limit. The limit can be changed after hiring.`
+      : `${words.drawsOn(firstName)}${cap ? `, capped at ${cap} a week${words.changeLimitLater}` : "."}`;
 
   return (
     <aside className="rounded-2xl bg-surface p-5 smooth-shadow-ring-sm">
-      <div className="[&_a]:w-full [&_button]:w-full">{actions}</div>
+      {actions}
 
       <ul className="mt-5 flex flex-col gap-2.5">
         <Perk icon={CheckmarkCircle02Icon}>No extra cost</Perk>
@@ -42,10 +52,7 @@ export function ExpertHireCard({ expert, firstName, actions }: Props) {
           Included with your plan
         </h2>
         <p className="mt-1.5 text-body leading-6 text-foreground-secondary">
-          {`Hiring ${firstName} costs nothing extra. Their work draws on your existing balance`}
-          {weeklyBudget
-            ? `, capped at ${creditsToUsdLabel(weeklyBudget)} a week${words.changeLimitLater}`
-            : "."}
+          {`Hiring ${firstName} costs nothing extra. ${drawsOn}`}
         </p>
       </div>
     </aside>

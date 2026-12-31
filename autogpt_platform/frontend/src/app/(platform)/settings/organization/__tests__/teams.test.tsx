@@ -562,14 +562,13 @@ describe("TeamsSection", () => {
     ).toBeDefined();
   });
 
-  it("shows an organization admin a private team's settings but not a member list they can't read", async () => {
+  it("shows an organization admin who is in a private team they aren't in, and lets them change it", async () => {
     mockOrg();
     server.use(
       http.get("*/api/orgs/:orgId/workspaces/team-private/members", () =>
-        HttpResponse.json(
-          { detail: "Join this workspace to view its members" },
-          { status: 403 },
-        ),
+        HttpResponse.json([
+          teamMember({ user_id: "user-carl", name: "Carl", is_admin: true }),
+        ]),
       ),
     );
     render(<OrganizationSettingsPage />);
@@ -577,17 +576,16 @@ describe("TeamsSection", () => {
     await showTeamsTab();
     const panel = await openManagePanel("Skunkworks");
 
+    const carlRow = (await within(panel).findByText("Carl")).closest(
+      "li",
+    ) as HTMLElement;
     expect(
-      await within(panel).findByText(
-        "Private — ask a team admin to add you to see its members.",
-      ),
+      within(carlRow).getByRole("button", { name: "Remove" }),
     ).toBeDefined();
     expect(
-      within(panel).getByRole("button", { name: "Save changes" }),
+      within(panel).getByRole("combobox", { name: "Add a member" }),
     ).toBeDefined();
-    expect(
-      within(panel).queryByRole("combobox", { name: "Add a member" }),
-    ).toBeNull();
+    expect(within(panel).queryByText(/ask a team admin to add you/)).toBeNull();
   });
 
   it("renames a team in the organization's scope, without a team header", async () => {

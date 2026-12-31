@@ -18,6 +18,8 @@ interface Props {
   teams: Team[];
   organizationName: string;
   isSharing: boolean;
+  /** While any team's access is being changed: one change at a time. */
+  isDisabled: boolean;
   hasFailed: boolean;
   onPickAnother: () => void;
   onShare: (teamId: string, terms: Omit<Terms, "version">) => Promise<boolean>;
@@ -27,6 +29,7 @@ export function AddTeam({
   teams,
   organizationName,
   isSharing,
+  isDisabled,
   hasFailed,
   onPickAnother,
   onShare,
@@ -58,6 +61,7 @@ export function AddTeam({
           team={picked}
           organizationName={organizationName}
           isSharing={isSharing}
+          isDisabled={isDisabled}
           hasFailed={hasFailed}
           onChangeTeam={() => handlePick(null)}
           onShare={(terms) => handleShare(picked.id, terms)}

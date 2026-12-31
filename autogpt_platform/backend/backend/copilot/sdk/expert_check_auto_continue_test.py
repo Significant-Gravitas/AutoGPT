@@ -10,7 +10,7 @@ from backend.copilot.expert_check import (
     remember_expert_check,
     sharing_expert_checks,
 )
-from backend.copilot.expert_check_test import CHECK
+from backend.copilot.expert_check_test_data import CHECK
 from backend.copilot.expert_context import ExpertSessionUnavailableError
 from backend.copilot.model import ChatSession
 from backend.copilot.pending_messages import PendingMessage

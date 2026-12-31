@@ -3,6 +3,7 @@ import {
   isPrivateTeam,
 } from "@/components/molecules/TeamRow/helpers";
 import type { Org, Team } from "@/services/org-team/store";
+import { sortTeams } from "@/services/org-team/team-order";
 import type { ChatPlace, ChatPlaces } from "../../chatPlace";
 
 /** More teams than this get a search field and a shorter first list. */
@@ -25,18 +26,6 @@ export function getChatPlaces(
     listedTeamIDs ?? [],
   ).map(toPlace);
   return { organization: home, teams: places };
-}
-
-// General, the sidebar's teams in its order, then the rest by name.
-function sortTeams(teams: Team[], listedTeamIDs: string[]) {
-  function rank(team: Team) {
-    if (team.isDefault) return -1;
-    const index = listedTeamIDs.indexOf(team.id);
-    return index === -1 ? listedTeamIDs.length : index;
-  }
-  return [...teams].sort(
-    (a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name),
-  );
 }
 
 function toPlace(team: Team): ChatPlace {

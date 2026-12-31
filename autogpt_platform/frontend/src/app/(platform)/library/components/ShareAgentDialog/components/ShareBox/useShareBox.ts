@@ -109,11 +109,12 @@ export function useShareBox(orgId: string, agent: LibraryAgent) {
     userId,
   });
 
+  /** Done once the list of who has it was read again. */
   function refresh() {
-    void queryClient.invalidateQueries({
+    void queryClient.invalidateQueries({ queryKey: versionsKey });
+    return queryClient.invalidateQueries({
       queryKey: getGetV2ListGrantsOnAGraphQueryKey(orgId, graphId),
     });
-    void queryClient.invalidateQueries({ queryKey: versionsKey });
   }
 
   function refreshTeams() {

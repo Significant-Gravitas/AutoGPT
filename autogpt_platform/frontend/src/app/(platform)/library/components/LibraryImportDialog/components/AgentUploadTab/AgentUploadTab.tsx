@@ -87,10 +87,8 @@ export default function AgentUploadTab({ upload }: AgentUploadTabProps) {
           )}
         />
         <TeamPicker
-          hasTeams={upload.hasTeams}
-          teamsFailed={upload.teamsFailed}
-          value={upload.teamId}
-          onChange={upload.setTeamId}
+          selection={upload.teamSelection}
+          organizationOption="company-wide"
           wrapperClassName="!mb-4"
         />
         <Button
@@ -98,7 +96,9 @@ export default function AgentUploadTab({ upload }: AgentUploadTabProps) {
           variant="primary"
           className="w-full"
           disabled={
-            !upload.agentObject || upload.isUploading || !upload.isReady
+            !upload.agentObject ||
+            upload.isUploading ||
+            !upload.teamSelection.isReady
           }
         >
           {upload.isUploading ? (

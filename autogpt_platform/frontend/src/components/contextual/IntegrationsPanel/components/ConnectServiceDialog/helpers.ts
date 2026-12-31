@@ -2,6 +2,11 @@ import type { ProviderMetadata } from "@/app/api/__generated__/models/providerMe
 import { ProviderMetadataSupportedAuthTypesItem as AuthType } from "@/app/api/__generated__/models/providerMetadataSupportedAuthTypesItem";
 
 import { serviceIcon, serviceKey, serviceName } from "../../helpers";
+import {
+  matchesSearchDescription,
+  matchesSearchTerms,
+  serviceSearchAliases,
+} from "../../service-search";
 import { POPULAR_SERVICE_IDS } from "./popularity";
 
 export type AuthMethod = (typeof AuthType)[keyof typeof AuthType];
@@ -94,6 +99,9 @@ export function toConnectableProviders(
         provider.searchTerms = Array.from(
           new Set([...(provider.searchTerms ?? []), item.name]),
         );
+        if (!provider.description?.trim() && item.description?.trim()) {
+          provider.description = item.description;
+        }
       }
     } else if (existing?.mcpServer && provider.id !== displayProvider) {
       provider.searchTerms = Array.from(
@@ -121,7 +129,11 @@ export function toConnectableProviders(
     }
     // A service's own provider names it, but one without a description
     // (Microsoft 365 Copilot's older provider) mustn't blank it.
-    if (item.name === displayProvider && !item.mcp_server && item.description) {
+    if (
+      item.name === displayProvider &&
+      !item.mcp_server &&
+      item.description?.trim()
+    ) {
       provider.description = item.description;
     }
     byService.set(key, provider);
@@ -159,9 +171,19 @@ export function sortByPopularity(
   );
 }
 
+export function hasPresetServerURL(
+  server: ProviderMetadata["mcp_server"],
+): boolean {
+  if (!server) return false;
+  return (
+    server.connection_mode === "hosted" ||
+    Boolean(server.server_url_options?.length)
+  );
+}
+
 function connectsInOneStep(provider: ConnectableProvider): boolean {
   if (provider.supportedAuthTypes.length > 0) return true;
-  return provider.mcpServer?.connection_mode === "hosted";
+  return hasPresetServerURL(provider.mcpServer);
 }
 
 export function popularProviders(
@@ -180,21 +202,22 @@ export function withoutProviders(
   return providers.filter((provider) => !excludedIds.has(provider.id));
 }
 
-function normalize(text: string): string {
-  return text.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
-}
-
 export function filterConnectableProviders(
   providers: ConnectableProvider[],
   query: string,
 ): ConnectableProvider[] {
-  const q = normalize(query.trim());
-  if (!q) return providers;
-  return providers.filter((p) => {
-    if (normalize(p.name).includes(q)) return true;
-    if (normalize(p.id).includes(q)) return true;
-    if (p.searchTerms?.some((term) => normalize(term).includes(q))) return true;
-    if (p.description && normalize(p.description).includes(q)) return true;
-    return false;
-  });
+  if (!query.trim()) return providers;
+  return providers.filter(
+    (p) =>
+      matchesSearchTerms(
+        [
+          p.name,
+          p.id,
+          p.serviceId,
+          ...(p.searchTerms ?? []),
+          ...serviceSearchAliases(p.serviceId),
+        ],
+        query,
+      ) || matchesSearchDescription(p.description, query),
+  );
 }

@@ -54,6 +54,7 @@ describe("robots", () => {
     expect(isCrawlable("/experts/expert-1")).toBe(false);
     expect(isCrawlable("/experts/transparent/otto.webp")).toBe(true);
     expect(isCrawlable("/experts/covers/otto-cover-3.png")).toBe(true);
+    expect(isCrawlable("/experts/otto.svg")).toBe(true);
   });
 
   test("leaves the marketplace crawlable", () => {

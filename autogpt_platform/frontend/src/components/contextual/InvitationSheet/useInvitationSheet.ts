@@ -16,7 +16,12 @@ import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations
 
 import { ANY_INVITATION, INVITATION_PARAM } from "./helpers";
 
-export function useInvitationSheet() {
+interface Args {
+  /** Leaves the page the sheet is on, which then keeps its address. */
+  onDone?: () => void;
+}
+
+export function useInvitationSheet({ onDone }: Args) {
   const [param, setParam] = useQueryState(INVITATION_PARAM, parseAsString);
   const { invitations, isLoading, refetch } = useWaitingInvitations();
   const accept = usePostV2AcceptInvitationById();
@@ -32,8 +37,10 @@ export function useInvitationSheet() {
     joined ??
     invitations.find(({ id }) => id === param) ??
     (isAnyWanted && invitations.length === 1 ? invitations[0] : null);
+  const [isLeaving, setIsLeaving] = useState(false);
   const isOpen =
     param !== null &&
+    (!isLeaving || joined !== null) &&
     (picked !== null || (isAnyWanted && invitations.length > 1));
   const isBusy = accept.isPending || decline.isPending || isEntering;
 
@@ -45,7 +52,7 @@ export function useInvitationSheet() {
   }
 
   // An address nothing answers to must not open a later invitation by itself.
-  const isStale = param !== null && !isLoading && !isOpen;
+  const isStale = param !== null && !isLoading && !isOpen && !isLeaving;
   useEffect(() => {
     if (isStale) void setParam(null);
   }, [isStale, setParam]);
@@ -64,8 +71,17 @@ export function useInvitationSheet() {
     setRefusal(null);
   }
 
+  // Changing the address now would cancel the way to the next page.
+  function finish() {
+    if (!onDone) return close();
+    setIsLeaving(true);
+    onDone();
+  }
+
   function handleClose() {
-    if (!isBusy) close();
+    if (isBusy) return;
+    if (joined) finish();
+    else close();
   }
 
   async function handleJoin() {
@@ -74,7 +90,7 @@ export function useInvitationSheet() {
     try {
       await accept.mutateAsync({ invitationId: picked.id });
     } catch (error) {
-      setRefusal(invitationRefusal(error));
+      setRefusal(invitationRefusal(error, picked));
       return;
     }
     setJoined(picked);
@@ -90,14 +106,15 @@ export function useInvitationSheet() {
       await decline.mutateAsync({ invitationId: picked.id });
     } catch (error) {
       setIsDeclining(false);
-      setRefusal(invitationRefusal(error));
+      setRefusal(invitationRefusal(error, picked));
       return;
     }
     toast({
       title: `Invitation to ${picked.org_name} declined`,
       variant: "success",
     });
-    close();
+    if (invitations.length === 1) finish();
+    else close();
     void refetch();
   }
 

@@ -50,4 +50,22 @@ describe("AgentTableCard", () => {
     expect(screen.queryByAltText("Daily digest")).toBeNull();
     expect(container.querySelector("svg")).not.toBeNull();
   });
+
+  test("renders singular and plural run counts", () => {
+    const { rerender } = render(
+      <AgentTableCard
+        storeAgentSubmission={{ ...SUBMISSION, run_count: 1 }}
+        onViewSubmission={() => {}}
+      />,
+    );
+    expect(screen.getByText("1 run")).toBeDefined();
+
+    rerender(
+      <AgentTableCard
+        storeAgentSubmission={{ ...SUBMISSION, run_count: 2 }}
+        onViewSubmission={() => {}}
+      />,
+    );
+    expect(screen.getByText("2 runs")).toBeDefined();
+  });
 });

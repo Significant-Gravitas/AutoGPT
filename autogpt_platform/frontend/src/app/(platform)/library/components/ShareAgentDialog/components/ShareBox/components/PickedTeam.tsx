@@ -26,6 +26,7 @@ interface Props {
   team: Team;
   organizationName: string;
   isSharing: boolean;
+  isDisabled: boolean;
   hasFailed: boolean;
   onChangeTeam: () => void;
   onShare: (terms: Omit<Terms, "version">) => void;
@@ -36,6 +37,7 @@ export function PickedTeam({
   team,
   organizationName,
   isSharing,
+  isDisabled,
   hasFailed,
   onChangeTeam,
   onShare,
@@ -122,6 +124,7 @@ export function PickedTeam({
         {hasFailed ? <ShareFailed /> : null}
         <Button
           loading={isSharing}
+          disabled={isDisabled}
           onClick={() => onShare({ capability, getsEveryChange })}
           className="max-md:w-full"
         >
