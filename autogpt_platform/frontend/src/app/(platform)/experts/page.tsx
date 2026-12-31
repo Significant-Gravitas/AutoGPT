@@ -42,6 +42,7 @@ export default function TeamPage() {
     closeWorkflowPicker,
     soulExpert,
     teamSoulExpert,
+    canEditTeamSoul,
     soulDrawerKey,
     openSoul,
     closeSoul,
@@ -205,7 +206,7 @@ export default function TeamPage() {
       <TeamSoulDrawer
         key={`team-${soulDrawerKey}`}
         expert={teamSoulExpert}
-        canEdit
+        canEdit={canEditTeamSoul}
         onClose={closeSoul}
       />
       <ExpertChatDrawer
