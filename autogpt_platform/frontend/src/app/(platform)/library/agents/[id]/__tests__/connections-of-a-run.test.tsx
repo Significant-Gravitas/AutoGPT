@@ -181,9 +181,7 @@ async function openRunForm({
   await userEvent.click(
     await screen.findByRole("button", { name: "Setup your task" }),
   );
-  await screen.findByText(
-    `${isTrigger ? "Each run" : "This run"} uses these connections.`,
-  );
+  await screen.findByText("It runs with these connections.");
   return started;
 }
 
@@ -219,7 +217,7 @@ describe("Whose connection a run uses", () => {
     expect(started[0].credentials_inputs?.google.id).toBe(MY_GOOGLE.id);
   });
 
-  it("says of a trigger that each of its runs uses them", async () => {
+  it("says the same of a trigger", async () => {
     await openRunForm({
       needs: { stripe: field("stripe", "api_key") },
       shared: [STRIPE],

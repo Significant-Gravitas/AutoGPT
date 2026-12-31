@@ -139,7 +139,7 @@ export function ModalRunSection() {
           title={place ? "Connections" : "Task Credentials"}
           subtitle={
             place
-              ? `${isTrigger ? "Each run" : "This run"} uses these connections.`
+              ? "It runs with these connections."
               : "These are the credentials the workflow will use to perform this task"
           }
         >
