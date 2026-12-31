@@ -51,10 +51,6 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
   const name = teamInSentence(teamName);
   useRunsAfterReconnect({ orgID, teamID });
 
-  // What was shared comes first on the page, so the rest waits a moment for its
-  // answer instead of being pushed down by it.
-  if (isWaiting) return <Skeleton className="h-40 w-full" />;
-
   return (
     <div className="flex flex-col gap-8">
       <SharedWithTeam
@@ -97,7 +93,9 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
             }}
             onRetry={() => refetch()}
           />
-        ) : isLoading ? (
+        ) : isLoading || (isWaiting && workflows.length > 0) ? (
+          // The cards wait a moment for what was shared, which would push them
+          // down when it comes.
           <Skeleton className="h-40 w-full" />
         ) : (
           <FavoriteAnimationProvider>

@@ -30,14 +30,14 @@ export function useReceivedGrants({ orgId, isShown }: Args) {
   if (hasFailed && failedOrgId !== orgId) setFailedOrgId(orgId);
   if (failedOrgId !== null && (query.data || isRefused)) setFailedOrgId(null);
   const isAskedAgain =
-    query.isPending && failedOrgId !== null && failedOrgId === orgId;
+    query.isPending && orgId !== null && failedOrgId === orgId;
   const opening = (query.data ?? []).filter(opensSomething);
 
   return {
     received: isShown && !isRefused ? opening : [],
     /** While the first request runs. Not while a failed one is repeated,
-     *  which can take a while. */
-    isFirstAsked: query.isLoading && query.failureCount === 0,
+     *  by itself or by "Try again", which can take a while. */
+    isFirstAsked: query.isLoading && query.failureCount === 0 && !isAskedAgain,
     couldNotLoad: isShown && (hasFailed || isAskedAgain),
     isRetrying: query.isFetching,
     retry: () => void query.refetch(),
