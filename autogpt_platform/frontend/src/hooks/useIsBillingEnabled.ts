@@ -1,21 +1,17 @@
+import { useBillingState } from "@/hooks/useBillingState";
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
-import { environment } from "@/services/environment";
 
-// Billing, credits and paywall UI. The hosted platform (a cloud build) always
-// shows it. A self-hosted install has no Stripe and no credit ledger by
-// default, so it shows it only once its operator turns payments on with the
-// backend's ENABLE_PLATFORM_PAYMENT.
+// Billing, credits and paywall UI, by the rule in `useBillingState`: always on
+// a cloud build, and on a self-hosted install once payments are turned on.
 export function useIsBillingEnabled() {
-  const { isPaymentEnabled } = usePlatformPayment();
-  return environment.isCloud() || isPaymentEnabled;
+  return useBillingState() === "on";
 }
 
 // For gating a whole route: ``isResolved`` stays false until the backend has
 // answered, so a self-hosted install that turns payments on is not sent to a
-// 404 before the answer arrives.
+// 404 before the answer arrives. A cloud build needs no answer.
 export function useBillingStatus() {
-  const { isPaymentEnabled, isResolved } = usePlatformPayment();
-  if (environment.isCloud())
-    return { isBillingEnabled: true, isResolved: true };
-  return { isBillingEnabled: isPaymentEnabled, isResolved };
+  const { isResolved } = usePlatformPayment();
+  const isBillingEnabled = useBillingState() === "on";
+  return { isBillingEnabled, isResolved: isBillingEnabled || isResolved };
 }

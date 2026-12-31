@@ -3,8 +3,8 @@
 import { useGetSubscriptionStatus } from "@/app/api/__generated__/endpoints/credits/credits";
 import { useCopilotUsage } from "@/app/(platform)/copilot/components/UsageLimits/useCopilotUsage";
 import { useTrialStatus } from "@/services/trials/useTrialStatus";
+import { useBillingState } from "@/hooks/useBillingState";
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
-import { environment } from "@/services/environment";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import {
   isLostOrganizationResponse,
@@ -15,10 +15,6 @@ import { usePlanScope } from "@/services/org-team/usePlanScope";
 import { getUsageBudget } from "./budget";
 import { getUsageExperience } from "./helpers";
 import { usePlanCheck } from "./usePlanCheck";
-
-/** Whether this install bills: "unknown" while its setting is still loading,
- *  or couldn't be read, so callers don't guess either way. */
-export type BillingStatus = "on" | "off" | "unknown";
 
 export type UsageSnapshot = Pick<
   ReturnType<typeof useUsageExperience>,
@@ -65,14 +61,7 @@ export function useUsageExperience(organizationId?: string | null) {
   });
   const payment = usePlatformPayment();
   const isBillingEnabled = payment.isPaymentEnabled;
-  // The hosted platform always bills (`useIsBillingEnabled`), so its billing
-  // page is there before, or without, the setting's answer.
-  const billingStatus: BillingStatus =
-    environment.isCloud() || isBillingEnabled
-      ? "on"
-      : payment.isResolved && !payment.isError
-        ? "off"
-        : "unknown";
+  const billingStatus = useBillingState();
   const experience = getUsageExperience(usage.data, trialData, plan.tier, {
     isTeamPlan: isTeamOrg,
     isPlanRequired: isBillingEnabled,
@@ -96,6 +85,8 @@ export function useUsageExperience(organizationId?: string | null) {
     usage: usage.data,
     trial: trialData,
     subscription: subscriptionData,
+    // Only the self-hosted payment setting (false on a cloud build);
+    // billingStatus says whether the billing page exists.
     isBillingEnabled,
     billingStatus,
     // Why the chat's organization won't say: the person isn't in it any more,
