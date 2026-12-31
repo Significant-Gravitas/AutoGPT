@@ -112,7 +112,12 @@ def _committed_catalog(root: Path, repo: Path | None = None) -> Path:
         ["add", "."],
         [*identity, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "catalog"],
     ):
-        subprocess.run(["git", *command], cwd=repo or root, check=True)
+        subprocess.run(
+            ["git", *command],
+            cwd=repo or root,
+            env=skill_catalog_release._git_env(),
+            check=True,
+        )
     return root
 
 
