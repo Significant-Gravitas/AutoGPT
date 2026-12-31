@@ -25,7 +25,8 @@ interface Giving {
 
 const STILL_YOURS = "Connected, but it is still only yours";
 
-/** For a form that can't say which connection it just made. */
+/** When a form can't say which connection it made, or the person has turned to
+ *  something else before it was made. */
 export function sayStillYours() {
   toast({
     title: STILL_YOURS,
@@ -63,7 +64,7 @@ export function sayGiven(
  *  person's own until it is given, for good. Only a connection made in this
  *  dialog is: one they had before stays theirs. */
 export function useGiveNewConnection({ orgID, isOpen }: Args) {
-  const give = useGiveConnection();
+  const { give, refresh } = useGiveConnection();
   const wasMadeHere = useMadeHere({ orgID, isOpen });
 
   async function giveIfNew(giving: Giving) {
@@ -89,7 +90,11 @@ export function useGiveNewConnection({ orgID, isOpen }: Args) {
     } catch {
       // The answer can get lost after it was given.
       const isStillTheirs = await isOnOwnList(credential.id, orgID);
-      if (isStillTheirs === false) return onGiven(credential, owner);
+      if (isStillTheirs === false) {
+        await refresh();
+        onGiven(credential, owner);
+        return;
+      }
       if (isStillTheirs === null) {
         toast({
           title: `We don't know whether ${ownerInSentence(owner, "the")} got ${accountOf(credential)}`,

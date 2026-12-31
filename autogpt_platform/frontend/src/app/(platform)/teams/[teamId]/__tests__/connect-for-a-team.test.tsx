@@ -298,7 +298,7 @@ describe("Connecting for a team", () => {
     await waitFor(() => expect(button).toHaveProperty("disabled", true));
     expect(screen.getByText(sentence)).toBeDefined();
     expect(
-      screen.getByRole("button", { name: "More for Stripe" }),
+      screen.getByRole("button", { name: "More for Stripe, Acme payments" }),
     ).toBeDefined();
   });
 });
@@ -338,7 +338,9 @@ describe("Removing a connection", () => {
     );
     await screen.findByText(/Maria uses it/);
     await userEvent.click(
-      screen.getByRole("button", { name: `More for ${service}` }),
+      screen.getByRole("button", {
+        name: new RegExp(`^More for ${service}, `),
+      }),
     );
     await userEvent.click(
       await screen.findByRole("menuitem", {
@@ -415,10 +417,12 @@ describe("Removing a connection", () => {
       title: "Newsletter",
     });
     const { dialog } = await askToRemove(mail, "Smtp", gone(null));
-    expect(dialog.getByText("The login is deleted here")).toBeDefined();
+    expect(
+      dialog.getByText("The username and password are deleted here"),
+    ).toBeDefined();
     expect(
       dialog.getByText(
-        "Its password stays the same at Smtp until someone changes it there.",
+        "The password stays the same at Smtp until someone changes it there.",
       ),
     ).toBeDefined();
   });

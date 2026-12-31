@@ -4,7 +4,7 @@ import { useReceiptSelection } from "../../../AutomationCreditsTab/TransactionHi
 import { useTransactionHistoryCard } from "../../../AutomationCreditsTab/TransactionHistoryCard/useTransactionHistoryCard";
 
 import type { SpendDays } from "../../../../spend-days";
-import { CHARGES_ID, type ManagedTeam } from "../../helpers";
+import type { ManagedTeam } from "../../helpers";
 import { historyPart, isListed, type ChargesScope } from "./charges-scope";
 
 const FIRST_SHOWN = 5;
@@ -15,20 +15,6 @@ interface Args {
   teams?: ManagedTeam[];
   scrollsIntoView: boolean;
   hasScrolledRef: RefObject<boolean>;
-}
-
-// The focus stays on the card when another list takes this one's place, and
-// takes the button that asked for it along.
-export function useFocusKept() {
-  const isKeptRef = useRef(false);
-  useEffect(function focusTheListShownNow() {
-    if (!isKeptRef.current) return;
-    isKeptRef.current = false;
-    document.getElementById(CHARGES_ID)?.focus({ preventScroll: true });
-  });
-  return function keepFocus() {
-    isKeptRef.current = true;
-  };
 }
 
 export function useChargesCard({

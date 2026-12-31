@@ -166,9 +166,9 @@ export function serveTeamExperts({
 }
 
 /** The team's page, open on its experts. */
-export function renderExpertsTab() {
+export function renderExpertsTab(search = "?tab=experts") {
   render(
-    <NuqsTestingAdapter searchParams="?tab=experts" hasMemory>
+    <NuqsTestingAdapter searchParams={search} hasMemory>
       <TeamPlacePage />
     </NuqsTestingAdapter>,
   );

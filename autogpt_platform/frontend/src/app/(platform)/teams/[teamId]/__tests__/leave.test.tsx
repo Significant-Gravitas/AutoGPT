@@ -11,14 +11,10 @@ import { server } from "@/mocks/mock-server";
 import { TEAM_HEADER_NAME } from "@/services/org-team/header-names";
 import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import {
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@/tests/integrations/test-utils";
+import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL, ORG_ID } from "../../__tests__/fixtures";
+import { renderPage } from "../../__tests__/render-page";
 import TeamPlacePage from "../page";
 import {
   DESIGN_MEMBERS,
@@ -81,7 +77,7 @@ function openPage(place: Place = {}) {
     }),
     getGetV2ListWorkspacesMockHandler(() => [GENERAL, team]),
   );
-  render(
+  renderPage(
     <>
       <TeamPlacePage />
       <Toaster />
@@ -215,18 +211,31 @@ describe("Leaving a team", () => {
     );
   });
 
-  it("promises no workflows to a team nobody else is in", async () => {
-    openPage({
-      team: { ...DESIGN, member_count: 1 },
-      members: [teamMember(GRACE)],
-    });
-    const dialog = await openLeave();
+  it.each([
+    [
+      "goes to the owner",
+      GRACE,
+      "Nobody else is in the team to keep them. Any that other people still use go to Nicholas, who owns Acme.",
+    ],
+    [
+      "isn't said to the owner",
+      NICHOLAS,
+      "Nobody else is in the team to keep them.",
+    ],
+  ])(
+    "keeps no workflows of a team nobody else is in: what others use %s",
+    async (_what, person, sentence) => {
+      signInAs(person);
+      openPage({
+        team: { ...DESIGN, member_count: 1 },
+        members: [teamMember(person)],
+      });
+      const dialog = await openLeave();
 
-    expect(
-      await dialog.findByText("Nobody else is in the team to keep them"),
-    ).toBeDefined();
-    expect(dialog.queryByText("Kept")).toBeNull();
-  });
+      expect(await dialog.findByText(sentence)).toBeDefined();
+      expect(dialog.queryByText("Kept")).toBeNull();
+    },
+  );
 
   it("doesn't name keys that go on working", async () => {
     openPage({
@@ -306,6 +315,7 @@ describe("Leaving a team", () => {
     );
 
     expect(await screen.findByText("Couldn't leave the team")).toBeDefined();
+    expect(screen.getByText("Try again in a minute")).toBeDefined();
     expect(route.push).not.toHaveBeenCalled();
     expect(
       dialog.getByRole("button", { name: "Stay in Design" }),

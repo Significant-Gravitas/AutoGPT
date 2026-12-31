@@ -22,7 +22,13 @@ export function useGiveConnection() {
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
 
-  return async function give(
+  // It isn't the person's any more, also where they pick one for a step.
+  async function refresh() {
+    credentialsActions?.reload();
+    await refreshConnections(queryClient);
+  }
+
+  async function give(
     credential: Pick<CredentialsMetaResponse, "id">,
     { orgID, teamID }: Receiver,
   ) {
@@ -33,9 +39,8 @@ export function useGiveConnection() {
     );
     if (response.status !== 200 || !response.data.given)
       throw new Error("It wasn't given");
-    // It isn't the person's any more, also where they pick one for a step.
-    credentialsActions?.reload();
-    await refreshConnections(queryClient);
-    return response.data.credential;
-  };
+    await refresh();
+  }
+
+  return { give, refresh };
 }

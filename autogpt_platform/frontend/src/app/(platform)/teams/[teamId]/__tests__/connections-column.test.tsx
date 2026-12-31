@@ -117,7 +117,7 @@ describe("What a team has connected", () => {
     ]);
 
     await userEvent.click(
-      design.getByRole("button", { name: "More for Google" }),
+      design.getByRole("button", { name: "More for Google, design@acme.test" }),
     );
     await userEvent.click(
       await screen.findByRole("menuitem", {
@@ -130,6 +130,26 @@ describe("What a team has connected", () => {
     expect(dialog.getByText("Quinn stops using it")).toBeDefined();
     expect(
       dialog.getByText("It isn't known whether Maria uses it"),
+    ).toBeDefined();
+  });
+
+  it("says before removing one that it can't tell who uses it, when the experts didn't load", async () => {
+    serveTeam({ team: RUN_BY_ME });
+    serveTeamExperts({ connections: [STRIPE] });
+    server.use(
+      http.get("*/api/orgs/:orgId/workspaces/:teamId/experts", () =>
+        HttpResponse.json({ detail: "Down" }, { status: 400 }),
+      ),
+    );
+    renderExpertsTab();
+    const design = await list("Design's connections");
+    await userEvent.click(
+      design.getByRole("button", { name: "More for Stripe, Acme payments" }),
+    );
+    await userEvent.click(await screen.findByRole("menuitem"));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(
+      dialog.getByText("It isn't known which experts use it"),
     ).toBeDefined();
   });
 
@@ -241,7 +261,9 @@ describe("What a team has connected", () => {
     expect(
       acme.getByRole("button", { name: "Connect for Acme" }),
     ).toBeDefined();
-    await userEvent.click(acme.getByRole("button", { name: "More for Slack" }));
+    await userEvent.click(
+      acme.getByRole("button", { name: "More for Slack, Acme workspace" }),
+    );
     expect(
       await screen.findByRole("menuitem", {
         name: "Remove for everyone at Acme…",
@@ -252,6 +274,19 @@ describe("What a team has connected", () => {
     ).toBeNull();
   });
 
+  it("lets the organization's admins connect the first one in General, though it has one of its own", async () => {
+    signInAs(NICHOLAS);
+    openTab(
+      { experts: [], connections: [STRIPE] },
+      { ...GENERAL, id: DESIGN.id },
+    );
+    const acme = await list("From Acme");
+    expect(acme.getByText("Acme has nothing connected yet")).toBeDefined();
+    expect(
+      acme.getByRole("button", { name: "Connect for Acme" }),
+    ).toBeDefined();
+  });
+
   it("shows General the organization's alone", async () => {
     openTab(
       { experts: [], connections: [SLACK] },
@@ -260,8 +295,20 @@ describe("What a team has connected", () => {
     const acme = within(await screen.findByRole("region", { name: /^From / }));
     expect(rows(acme)).toEqual(["SlackAcme workspace · a key"]);
     expect(
+      screen.getByText("Acme's owner and admins connect and remove these."),
+    ).toBeDefined();
+    expect(
       screen.queryByRole("region", { name: "General's connections" }),
     ).toBeNull();
+  });
+
+  it("tells a member in General who can connect the first one", async () => {
+    openTab({ experts: [], connections: [] }, { ...GENERAL, id: DESIGN.id });
+    const acme = await list("From Acme");
+    expect(
+      acme.getByText("Acme's owner and admins can connect one."),
+    ).toBeDefined();
+    expect(acme.queryByRole("button")).toBeNull();
   });
 
   it("can be asked again when they don't load, with the experts in view", async () => {

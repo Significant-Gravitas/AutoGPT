@@ -1,7 +1,7 @@
 import type { PersonSpend } from "@/app/api/__generated__/models/personSpend";
 import type { TeamSpend } from "@/app/api/__generated__/models/teamSpend";
+import { formatCents } from "@/lib/money";
 
-import { formatCents } from "../../../../helpers";
 import {
   COMPANY_WIDE,
   NOBODY,

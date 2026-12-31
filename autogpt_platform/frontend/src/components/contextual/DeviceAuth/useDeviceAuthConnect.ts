@@ -9,7 +9,10 @@ import {
   postV1PollDeviceCodeOauthFlowForCompletion,
 } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
-import { useConnectingFor } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
+import {
+  useConnectingFor,
+  useHoldWhile,
+} from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsProviderName } from "@/lib/autogpt-server-api/types";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
@@ -45,9 +48,8 @@ export function useDeviceAuthConnect({
   const credentialsActions = useContext(CredentialsActionsContext);
   const [phase, setPhase] = useState<Phase>("idle");
   // Whoever gives it on says what became of it.
-  const { isForOthers } = useConnectingFor({
-    isConnecting: phase === "awaiting_user" || phase === "polling",
-  });
+  const { isForOthers, hold } = useConnectingFor();
+  useHoldWhile(phase === "awaiting_user" || phase === "polling");
   const [userCode, setUserCode] = useState("");
   const [verificationUrl, setVerificationUrl] = useState("");
 
@@ -99,6 +101,7 @@ export function useDeviceAuthConnect({
         const { status, credentials } = response.data;
 
         if (status === "approved") {
+          const release = hold();
           setPhase("done");
           stopPolling();
           if (!isForOthers)
@@ -117,6 +120,7 @@ export function useDeviceAuthConnect({
             );
           }
           onSuccess(credentials ?? undefined);
+          release();
           return;
         }
 

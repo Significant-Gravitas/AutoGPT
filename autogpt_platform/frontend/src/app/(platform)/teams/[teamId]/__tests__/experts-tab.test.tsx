@@ -98,13 +98,13 @@ describe("A team's Experts tab", () => {
   it("leads from an expert to its own page", async () => {
     openTab();
     const page = await screen.findByRole("link", {
-      name: /Maria.*SEO Content Manager/,
+      name: /^Maria.*SEO Content Manager/,
     });
     expect(page.getAttribute("href")).toBe(
       `/teams/${MARIA.team_id}/experts/${MARIA.id}`,
     );
     expect(
-      screen.getByRole("link", { name: /Quinn.*Bookkeeper.*Paused/ }),
+      screen.getByRole("link", { name: /^Quinn.*Bookkeeper.*Paused/ }),
     ).toBeDefined();
     expect(getTeamExpertsHref(MARIA.team_id)).toBe(
       `/teams/${MARIA.team_id}?tab=experts`,
@@ -221,6 +221,25 @@ describe("A team's Experts tab", () => {
     expect(
       await screen.findByRole("listitem", { name: "Maria" }),
     ).toBeDefined();
+  });
+
+  it("never shows for a moment where it is closed", async () => {
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    serveTeam();
+    server.use(
+      http.get("*/api/orgs/:orgId/workspaces/:teamId/experts", async () => {
+        await answered;
+        return HttpResponse.json({ experts: [], permissions: READS });
+      }),
+    );
+    renderExpertsTab("");
+    await screen.findByRole("tab", { name: "Chats" });
+    expect(screen.queryByRole("tab", { name: "Experts" })).toBeNull();
+    answer();
+    expect(await screen.findByRole("tab", { name: "Experts" })).toBeDefined();
   });
 
   it("isn't there while teams' experts are closed for the account", async () => {

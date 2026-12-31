@@ -73,7 +73,7 @@ export function useOAuthConnect({
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
   // Whoever gives it on says what became of it.
-  const { isForOthers } = useConnectingFor({ isConnecting: isPending });
+  const { isForOthers, hold } = useConnectingFor();
   const isPendingRef = useRef(false);
   const abortRef = useRef<(() => void) | null>(null);
   const isUnmountedRef = useRef(false);
@@ -124,6 +124,7 @@ export function useOAuthConnect({
       return;
     }
     const flowRequest = snapshotRequest(request);
+    const release = hold();
     isPendingRef.current = true;
     setIsPending(true);
     // Open the sign-in window synchronously, before the first await — iOS
@@ -244,6 +245,7 @@ export function useOAuthConnect({
     } finally {
       isPendingRef.current = false;
       setIsPending(false);
+      release();
     }
   }
 

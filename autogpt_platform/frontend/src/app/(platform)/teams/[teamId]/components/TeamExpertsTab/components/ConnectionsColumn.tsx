@@ -120,7 +120,7 @@ export function ConnectionsColumn(props: Props) {
           )}
         </section>
       ) : null}
-      {ofOrg.length > 0 || !column.hasTeamList ? (
+      {ofOrg.length > 0 || team.is_default ? (
         <section aria-label={`From ${orgName}`} className="flex flex-col gap-3">
           <ColumnHeading
             title={`From ${orgName}`}
@@ -134,7 +134,11 @@ export function ConnectionsColumn(props: Props) {
           {ofOrg.length === 0 ? (
             <NothingConnected
               name={orgName}
-              sentence={`A connection made for ${orgName} can be used by everyone in it.`}
+              sentence={
+                canConnectOrg
+                  ? `A connection made for ${orgName} can be used by everyone in it.`
+                  : `${orgName}'s owner and admins can connect one.`
+              }
             >
               {canConnectOrg ? (
                 <ConnectButton
@@ -182,6 +186,12 @@ export function ConnectionsColumn(props: Props) {
       {ofTeam.length > 0 && !canConnect ? (
         <Text variant="small" tone="muted">
           {whoConnects(team.name, orgName)}, connect and remove these.
+        </Text>
+      ) : null}
+
+      {team.is_default && ofOrg.length > 0 && !canConnectOrg ? (
+        <Text variant="small" tone="muted">
+          {orgName}&apos;s owner and admins connect and remove these.
         </Text>
       ) : null}
 

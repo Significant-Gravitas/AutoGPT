@@ -1,10 +1,20 @@
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { teamInSentence } from "@/app/(platform)/teams/helpers";
-import { formatCredentialName } from "@/components/contextual/IntegrationsPanel/helpers";
+import {
+  formatCredentialName,
+  serviceName,
+} from "@/components/contextual/IntegrationsPanel/helpers";
 
 type Account = Pick<
   SharedCredentialMeta,
-  "provider" | "type" | "title" | "username" | "host" | "is_managed"
+  | "provider"
+  | "service"
+  | "service_name"
+  | "type"
+  | "title"
+  | "username"
+  | "host"
+  | "is_managed"
 >;
 
 /** Which account or key a connection is: "Signs in as design@acme.com",
@@ -26,6 +36,19 @@ export function accountLine(connection: Account) {
     default:
       return [title ?? connection.host, "a key"].filter(Boolean).join(" · ");
   }
+}
+
+/** "Google, design@acme.com": tells two connections to one service apart. */
+export function connectionName(connection: Account) {
+  const title = connection.title
+    ? formatCredentialName(connection.title, connection.provider)
+    : null;
+  return [
+    serviceName(connection),
+    connection.username || title || connection.host,
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
 /** "Quinn uses it", after the account in one line. */
