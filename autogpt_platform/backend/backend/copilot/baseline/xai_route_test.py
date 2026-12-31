@@ -27,6 +27,7 @@ from backend.copilot.baseline import service
 from backend.copilot.context import set_execution_context
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.model_router import ResolvedModel
+from backend.copilot.provider_failure import ProviderFailureKind, classify
 from backend.copilot.response_model import StreamError, StreamStatus
 from backend.data.model import APIKeyCredentials
 
@@ -210,3 +211,22 @@ async def test_the_refusal_is_still_said_when_it_cannot_be_saved(
 
     [error] = [e for e in events if isinstance(e, StreamError)]
     assert error.code == "xai_credential_required"
+
+
+@pytest.mark.parametrize(
+    "cls, status", [(PermissionDeniedError, 403), (RateLimitError, 429)]
+)
+def test_spent_xai_credits_are_said_to_be_spent(
+    cls: type[APIStatusError], status: int
+) -> None:
+    request = httpx.Request("POST", "https://api.grok.com/v1/chat/completions")
+    error = cls(
+        "boom",
+        response=httpx.Response(status, request=request),
+        body={"error": "Your team has used all available credits."},
+    )
+
+    assert "out of credits" in service._humanize_baseline_error(error, "xai")
+    failure = classify(error, auth_provider="xai")
+    assert failure is not None
+    assert failure.kind == ProviderFailureKind.USAGE_LIMIT

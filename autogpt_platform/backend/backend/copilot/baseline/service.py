@@ -2237,8 +2237,8 @@ async def stream_chat_completion_baseline(
     if session.metadata.llm_auth_provider == "xai":
         if not is_usable_xai_credential(xai_credentials):
             unavailable = (
-                "This chat runs on your xAI API key, which isn't available. "
-                "Connect it again, or switch this chat's connection."
+                "This chat runs on an xAI API key that isn't available any more. "
+                "Connect a key in Settings, then start a new chat."
             )
             # Saved, so a reloaded chat still says why the turn did not run.
             if append_error_marker(session, unavailable, retryable=False):

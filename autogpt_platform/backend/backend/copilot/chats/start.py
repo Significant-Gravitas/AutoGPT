@@ -31,6 +31,7 @@ from backend.copilot.model import (
 )
 from backend.copilot.transports import (
     ChatTransportResponse,
+    automatic_default,
     get_chat_transports,
     is_deployment_chat_available,
 )
@@ -108,7 +109,7 @@ async def prepare_new_chat(
         # Grok runs on the baseline engine, which can't reach the computer.
         if route is not None:
             raise HTTPException(status_code=422, detail="xai_local_pc_unsupported")
-        resolved = await resolve_chat_route(user_id, ChatRoute())
+        resolved = await _local_pc_route(user_id)
     # A private expert's chat runs in the organization the expert was hired
     # into, so that one's plan decides, as for every message after it,
     # whichever organization the request names.
@@ -121,6 +122,26 @@ async def prepare_new_chat(
         on_screen=caller.organization_id,
     )
     return resolved
+
+
+async def _local_pc_route(user_id: str) -> ChatRoute:
+    """What a Local PC chat runs on when the saved default is an xAI key: the
+    connection the user would have had without it."""
+    others = [
+        transport
+        for transport in await get_chat_transports(user_id)
+        if transport.auth_provider != "xai"
+    ]
+    fallback = automatic_default(others)
+    if fallback is None:
+        raise HTTPException(status_code=422, detail="xai_local_pc_unsupported")
+    return await resolve_chat_route(
+        user_id,
+        ChatRoute(
+            auth_provider=fallback.auth_provider,
+            credential_id=fallback.credential_id,
+        ),
+    )
 
 
 async def create_cloud_chat(

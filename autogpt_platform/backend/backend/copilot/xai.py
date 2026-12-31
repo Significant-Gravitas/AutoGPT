@@ -44,12 +44,26 @@ def xai_refused_key(exc: BaseException) -> bool:
     )
 
 
+def xai_out_of_credits(exc: BaseException) -> bool:
+    """xAI reports spent credits or a reached spending limit as a 403 or a 429."""
+    if not isinstance(exc, (PermissionDeniedError, RateLimitError)):
+        return False
+    said = str(exc.body).lower()
+    return "used all available credits" in said or "spending limit" in said
+
+
 def xai_error_message(exc: BaseException) -> str | None:
     """A sentence for the refusals a person can act on."""
     if xai_refused_key(exc) or isinstance(exc, AuthenticationError):
+        # A chat stays on the key it started with, so a new key needs a new chat.
         return (
-            "xAI rejected your API key. Connect a new one, or switch this "
-            "chat's connection."
+            "xAI rejected your API key. Connect a new one in Settings, then "
+            "start a new chat."
+        )
+    if xai_out_of_credits(exc):
+        return (
+            "Your xAI account is out of credits or at its spending limit. Add "
+            "credits or raise the limit in the xAI console."
         )
     if isinstance(exc, PermissionDeniedError):
         return (

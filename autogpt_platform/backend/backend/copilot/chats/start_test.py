@@ -357,3 +357,27 @@ async def test_a_local_pc_chat_refuses_a_picked_xai_key(world: _World) -> None:
         )
 
     assert refused.value.detail == "xai_local_pc_unsupported"
+
+
+@pytest.mark.parametrize(
+    "others, expected",
+    [
+        ([("microsoft_365_copilot", "cred-m365")], "microsoft_365_copilot"),
+        ([], None),
+    ],
+)
+async def test_a_local_pc_chat_without_the_platform_skips_the_default_xai_key(
+    world: _World, others: list[tuple[str, str]], expected: str | None
+) -> None:
+    world.transports.return_value = [
+        _transport("xai", "cred-xai", default=True),
+        *[_transport(provider, cred, default=False) for provider, cred in others],
+    ]
+
+    if expected is None:
+        with pytest.raises(HTTPException) as refused:
+            await start.prepare_new_chat(CALLER, None, None, local=True)
+        assert refused.value.detail == "xai_local_pc_unsupported"
+    else:
+        route = await start.prepare_new_chat(CALLER, None, None, local=True)
+        assert route.auth_provider == expected

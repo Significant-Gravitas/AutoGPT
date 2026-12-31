@@ -41,7 +41,7 @@ from backend.copilot.provider_failure_wording import (
     codex_message,
 )
 from backend.copilot.rate_limit import UserPaywalledError
-from backend.copilot.xai import xai_refused_key
+from backend.copilot.xai import xai_out_of_credits, xai_refused_key
 from backend.integrations.codex.http_client import quota_spent, usage_limit_resets_at
 from backend.integrations.codex.transport import (
     CodexCredentialBusyError,
@@ -230,6 +230,8 @@ def _kind_of(
         return ProviderFailureKind.TRANSIENT
     if isinstance(exc, AuthenticationError):
         return ProviderFailureKind.AUTH_EXPIRED
+    if auth_provider == "xai" and xai_out_of_credits(exc):
+        return ProviderFailureKind.USAGE_LIMIT
     if isinstance(exc, PermissionDeniedError):
         return ProviderFailureKind.POLICY_DENIED
     if isinstance(exc, RateLimitError):

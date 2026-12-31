@@ -243,7 +243,7 @@ def _mark_default(
 ) -> None:
     chosen = _saved_default(
         transports, saved_provider, saved_credential_id
-    ) or _automatic_default(transports)
+    ) or automatic_default(transports)
     for transport in transports:
         transport.default = transport is chosen
 
@@ -270,7 +270,7 @@ def _saved_default(
     return _find_transport(transports, saved_provider, saved_credential_id)
 
 
-def _automatic_default(
+def automatic_default(
     transports: list[ChatTransportResponse],
 ) -> ChatTransportResponse | None:
     """What the server picked before anyone could save a preference."""
