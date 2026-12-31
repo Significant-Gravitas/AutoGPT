@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from backend.data.llm_registry.catalog import get_catalog
 from backend.data.llm_registry.catalog_model import CatalogPayload
+from backend.integrations.providers import ProviderName
 
 if TYPE_CHECKING:
     from pydantic.fields import FieldInfo
@@ -140,7 +141,7 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
                 return None
             # A direct xAI model runs only on the user's own key, so a
             # prefixed spelling such as OpenRouter's must not reach it.
-            return None if model.metadata.provider == "xai" else model
+            return None if model.metadata.provider == ProviderName.XAI else model
         return None
 
     # OpenAI models

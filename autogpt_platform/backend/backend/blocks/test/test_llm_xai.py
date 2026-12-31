@@ -110,6 +110,21 @@ async def test_the_call_goes_to_xai_with_the_users_key(xai_client):
     assert xai_client.chat.completions.create.call_args.kwargs["model"] == "grok-4.7"
 
 
+async def test_v0_still_goes_to_its_own_url_from_the_shared_table(xai_client):
+    await llm.llm_call(
+        credentials=USER_CREDENTIALS.model_copy(update={"provider": "v0"}),
+        llm_model=llm.LLMModel("v0-1.5-md"),
+        prompt=[{"role": "user", "content": "hello"}],
+        max_tokens=16,
+        on_abandoned=None,
+    )
+
+    assert xai_client.opened_with.call_args.kwargs["base_url"] == (
+        "https://api.v0.dev/v1"
+    )
+    assert "extra_body" not in xai_client.chat.completions.create.call_args.kwargs
+
+
 @pytest.mark.parametrize("slug, effort", [("grok-4.7", "low"), ("grok-4.3", "none")])
 async def test_a_short_call_reasons_as_little_as_the_model_allows(
     xai_client, slug, effort

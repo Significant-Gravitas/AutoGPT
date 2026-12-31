@@ -2249,15 +2249,15 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             # Direct xAI models run only on the user's own key, so they cost no
-            # platform credits.
+            # platform credits. xAI charges double from 200k prompt tokens, so
+            # prompts stop at 180k in case its tokenizer counts more than our
+            # estimate.
             CatalogModel(
                 slug="grok-4.7",
                 display_name="Grok 4.7 (xAI key)",
                 provider="xai",
                 creator="xai",
                 context_window=500000,
-                # xAI charges double from 200k prompt tokens; the margin
-                # covers our estimate differing from its tokenizer.
                 max_input_tokens=180000,
                 price_tier=3,
                 supports_tools=True,
@@ -2271,8 +2271,6 @@ def _build_catalog() -> CatalogPayload:
                 provider="xai",
                 creator="xai",
                 context_window=1000000,
-                # xAI charges double from 200k prompt tokens; the margin
-                # covers our estimate differing from its tokenizer.
                 max_input_tokens=180000,
                 price_tier=2,
                 supports_tools=True,
