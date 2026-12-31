@@ -157,8 +157,7 @@ export function describeOutcome(expertName: string, outcomes: HireOutcome[]) {
     const details = [
       full.isYou && OWN_LIMIT_SENTENCE,
       first && limit && `A team can have ${limit} experts at work.`,
-      first &&
-        `Fire one of ${fullName}'s on the Experts page first.`,
+      first && `Fire one of ${fullName}'s on the Experts page first.`,
       isAnyone(unfinished) &&
         `Some workflows didn't install: ${listFailures(outcomes)}.`,
     ].filter(Boolean);

@@ -374,7 +374,10 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     ]);
     // One press, however many it is for.
     expect(trackFunnel.mock.calls).toEqual([
-      ["hire_started", expect.objectContaining({ team_count: 1, for_self: true })],
+      [
+        "hire_started",
+        expect.objectContaining({ team_count: 1, for_self: true }),
+      ],
     ]);
     expect(push).not.toHaveBeenCalled();
     expect(asked).toEqual(["Platform"]);

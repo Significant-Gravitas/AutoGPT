@@ -175,9 +175,8 @@ describe("describeOutcome", () => {
 
   it("leaves out how many a team can have when the server doesn't say", () => {
     expect(
-      describeOutcome("Remy", [
-        outcome(who(false, PLATFORM), "full", [], null),
-      ]).detail,
+      describeOutcome("Remy", [outcome(who(false, PLATFORM), "full", [], null)])
+        .detail,
     ).toBe("Fire one of Platform's on the Experts page first.");
   });
 
