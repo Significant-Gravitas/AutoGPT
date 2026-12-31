@@ -1,5 +1,6 @@
 import type { OrgAccessStatus } from "@/app/api/__generated__/models/orgAccessStatus";
 import type { OwnedOrganizationAccess } from "@/app/api/__generated__/models/ownedOrganizationAccess";
+import { joinNames } from "./components/CustomerSetups/names";
 
 /** Both hold an account's id: its address stays out of the page's own. */
 export const ACCOUNT_QUERY_PARAM = "account";
@@ -19,6 +20,27 @@ export function getSetUpHref(userID: string) {
 export function describeWaitingSetup(status: OrgAccessStatus | undefined) {
   if (!status?.setup_keeps_waiting) return undefined;
   return "A customer setup is still waiting for this address and starts once they verify it. To stop it too, cancel it under Waiting in Team customers.";
+}
+
+/** What came of turning an account off, which *status* is as it is now. */
+export function describeTurnedOff(
+  email: string,
+  status: OrgAccessStatus | undefined,
+) {
+  const through = (status?.inherited_from ?? []).map((org) => org.org_name);
+  const waiting = describeWaitingSetup(status);
+  if (through.length === 0) {
+    return {
+      title: `Organizations are off for ${email}`,
+      description: waiting,
+    };
+  }
+  return {
+    title: `${email} still has organizations through ${joinNames(through)}.`,
+    description: ["Their own access is off.", waiting]
+      .filter(Boolean)
+      .join(" "),
+  };
 }
 
 export function describeOwnedTurnedOn(owned: OwnedOrganizationAccess[]) {
