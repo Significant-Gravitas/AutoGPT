@@ -4,8 +4,8 @@ import type { TeamSpend } from "@/app/api/__generated__/models/teamSpend";
 import { formatCents } from "../../../../helpers";
 import {
   COMPANY_WIDE,
-  DELETED_TEAM,
   NOBODY,
+  teamName,
   withYou,
 } from "../../../../org-places";
 import type { SpendDays } from "../../../../spend-days";
@@ -37,7 +37,7 @@ export function peopleCount(count: number) {
 }
 
 export function placeName(team: TeamSpend, orgName: string) {
-  return team.team_id ? team.team_name || DELETED_TEAM : orgName;
+  return team.team_id ? teamName(team) : orgName;
 }
 
 export function placeNote(team: TeamSpend, isGeneral: boolean) {

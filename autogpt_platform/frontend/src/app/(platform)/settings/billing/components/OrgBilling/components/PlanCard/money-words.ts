@@ -4,7 +4,7 @@ import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 
 import { plural, roughSpan } from "../../../../org-dates";
 import type { CreditsPace } from "../../../../useCreditsPace";
-import { COMPANY_WIDE, DELETED_TEAM } from "../../../../org-places";
+import { COMPANY_WIDE, teamName } from "../../../../org-places";
 import { displayName } from "../../../PlanContact/owner-message";
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -52,7 +52,7 @@ export function mostUsedLine({ teams, total_spent: total }: OrgSpend) {
     return teams.length === 1
       ? `All ${COMPANY_WIDE.toLowerCase()}`
       : `${COMPANY_WIDE} used the most`;
-  const name = top.team_name ?? DELETED_TEAM;
+  const name = teamName(top);
   return teams.length === 1 ? `All in ${name}` : `${name} used the most`;
 }
 

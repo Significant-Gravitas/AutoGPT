@@ -13,7 +13,7 @@ export interface OpenedRow {
 
 export function useSpendCard(orgName: string) {
   const spendDays = useSpendDays(orgName);
-  const { teams: orgTeams, describeTeam, retryTeams } = useOrgTeams();
+  const { teams: orgTeams, describeTeam } = useOrgTeams();
   const usage = useSpendOfDays({ spendDays, rowsOf: wholeTeams });
   // Kept while the panel closes, so its words stay on the way out.
   const [opened, setOpened] = useState<OpenedRow | null>(null);
@@ -32,7 +32,6 @@ export function useSpendCard(orgName: string) {
     teams,
     cents,
     describeTeam,
-    retryTeams,
     managedNames: managedTeamNames(orgTeams, teams),
     seesEveryTeam: usage.spend ? usage.spend.view !== "teams" : null,
     line:

@@ -1,18 +1,15 @@
-import { startOfMonth } from "date-fns";
 import { parseAsString, useQueryState } from "nuqs";
-
-import { useNowMinute } from "@/hooks/useNowMinute";
 
 import { useOrgPeople } from "../../useOrgPeople";
 import { useOrgPlan } from "../../useOrgPlan";
-import { useOrgSpend } from "../../useOrgSpend";
+import { useSpendPart } from "../../useSpendPart";
 import { firstName } from "../PlanContact/message";
 import type { BillingSide } from "./helpers";
 
 export function useOrgBilling() {
   const { plan, orgName, updatedAt, isLoading, retry } = useOrgPlan();
   const people = useOrgPeople();
-  const month = useOrgSpend({ from: startOfMonth(useNowMinute()) });
+  const spend = useSpendPart({ plan, isPlanLoading: isLoading });
   const [tab, setTab] = useQueryState("tab", parseAsString);
 
   const { viewer } = people;
@@ -34,7 +31,8 @@ export function useOrgBilling() {
     isRoleKnown: plan !== undefined || !people.isLoading,
     looksAfterPlan,
     // The server's word: a team's own billing manager sees its spend too.
-    managesTeams: month.data?.view === "teams",
+    managesTeams: spend.month?.view === "teams",
+    spend,
     side: (tab === "you" ? "you" : "org") as BillingSide,
     setSide: (side: string) => void setTab(side === "you" ? "you" : null),
     // `?tab=automation-credits` links land on the charges.

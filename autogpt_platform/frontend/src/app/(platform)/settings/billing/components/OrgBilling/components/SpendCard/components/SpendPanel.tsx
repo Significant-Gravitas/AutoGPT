@@ -36,7 +36,7 @@ export function SpendPanel({ card, orgName, startsWithPerson }: Props) {
   }
 
   if (!openedTeam) return null;
-  const { isGeneral, isPrivate } = card.describeTeam(openedTeam.team_id);
+  const { isGeneral, isPrivate } = card.describeTeam(openedTeam);
   const whole = card.seesEveryTeam
     ? { cents: card.cents, of: `${orgName}'s total` }
     : null;
