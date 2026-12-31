@@ -121,6 +121,18 @@ async def test_peek_rejects_an_unknown_token(mocker):
 
 
 @pytest.mark.asyncio
+async def test_peek_and_consume_reject_a_non_ascii_token(mocker):
+    store, integrations = _store_with(mocker, [_state()])
+
+    # A forged callback state can carry any character; it is an invalid
+    # token, not a server error, and the pending sign-in survives it.
+    forged = "marigold-\U0001f9f5-forged"
+    assert await store.peek_state_token("user-a", forged, "stripe_link") is None
+    assert await store.consume_state_token("user-a", forged, "stripe_link") is None
+    assert len(integrations.oauth_states) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_native_sign_in_state_carries_the_prefix_and_still_verifies(mocker):
     store, integrations = _store_with(mocker, [])
 
