@@ -160,10 +160,10 @@ For an account that needs something else, such as access without a plan or a
 change to a running plan:
 
 1. Turn organizations on for the buyer's account on **Admin → Team customers**,
-   under **Turn organizations on**, with a note such as the invoice. Only an
-   account with its own grant (or the installation override forced on, or the
-   PostHog flag for that account) can create a team organization or convert its
-   personal one. Access inherited through someone else's organization lets an
+   under **No plan → Turn on without a plan**, with a reason such as the invoice.
+   Only an account with its own grant (or the installation override forced on, or
+   the PostHog flag for that account) can create a team organization or convert
+   its personal one. Access inherited through someone else's organization lets an
    invitee join, not start one;
    `GET /api/orgs/default` says which with `can_create_organization`.
 2. The buyer creates the team organization.
