@@ -40,9 +40,11 @@ export function NoPlanRows({
         <ListHeader columns={["Account", "State", "Why", "On since"]} />
       ) : null}
       <ul className="divide-y divide-separator">
-        {noPlan.isError ? (
+        {noPlan.isError || noPlan.isIncomplete ? (
           <FailedRow onRetry={noPlan.retry}>
-            {"Couldn't load the accounts."}
+            {noPlan.isError
+              ? "Couldn't load the accounts."
+              : "The list changed while it loaded, so an account may be missing."}
           </FailedRow>
         ) : null}
         {found.slice(0, limit).map((grant) => (
@@ -141,6 +143,9 @@ function NoPlanRow({ grant, onSetUp, onTurnOff }: NoPlanRowProps) {
                 {grant.note}
               </Text>
             ) : null}
+            <Text variant="small" as="span" tone="muted">
+              {`On since ${since}`}
+            </Text>
             {fix}
           </span>
         </div>

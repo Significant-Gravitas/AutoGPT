@@ -53,6 +53,8 @@ export function CustomerRecord({
   });
   // What is here may be from before a save, until a read works again.
   const isOld = !!org && (query.isError || query.failureCount > 0);
+  // It went on after all. Forgotten, not hidden: it may be turned off again.
+  if (toggle.error && org?.access_enabled && !isOld) toggle.forgetError();
   const notInEffect = org ? describeNotInEffect(org) : null;
 
   return (
@@ -134,7 +136,7 @@ export function CustomerRecord({
                 onSetUp={onSetUp}
               />
             )}
-            {toggle.error && (isOld || !org.access_enabled) ? (
+            {toggle.error ? (
               <Text variant="small" tone="error" className="break-words">
                 {toggle.error}
               </Text>
