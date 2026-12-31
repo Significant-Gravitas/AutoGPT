@@ -4,6 +4,7 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
+import { theOwner } from "@/components/contextual/PlanContact/message";
 
 import { useOpened } from "../useOpened";
 import { HandoverDialog } from "./HandoverDialog/HandoverDialog";
@@ -15,7 +16,7 @@ interface Props {
   org: OrgResponse;
   members: OrgMemberResponse[];
   currentMember: OrgMemberResponse;
-  ownerName: string;
+  ownerName: string | null;
   plan: OrgPlanResponse | undefined;
   waiting: InvitationResponse[] | null;
   // The person's user id: their role can change while the panel is open.
@@ -74,7 +75,7 @@ export function PersonDialogs({
           member={removal.item}
           plan={plan}
           waiting={waiting}
-          ownerForReader={currentMember.is_owner ? "you" : ownerName}
+          ownerForReader={currentMember.is_owner ? "you" : theOwner(ownerName)}
           isOpen={removal.isOpen}
           onClose={removal.close}
         />
