@@ -7,6 +7,8 @@ interface KeptSoul {
   /** What was saved when it was begun, and what the person saved since. Anything
    *  else that is saved by now is somebody else's. */
   basedOn: ExpertSoulUpdate[];
+  /** A save is on its way, also of a panel that was closed since. */
+  isSaving: boolean;
 }
 
 interface KeptSouls {

@@ -26,9 +26,14 @@ export function useKeptSoul(expertID: string | null) {
 
   return {
     kept,
-    /** `saved` is what the server had when the first letter was typed. */
+    /** `saved` is what the server has: what was there before is no change, but
+     *  it is one while something else is being saved. False if it is none. */
     keep: (text: ExpertSoulUpdate, saved: ExpertSoulUpdate) => {
-      if (key) keepSoul(key, { text, basedOn: read()?.basedOn ?? [saved] });
+      const { basedOn = [saved], isSaving = false } = read() ?? {};
+      const isChange = isSaving || !isSameSoul(text, saved);
+      if (key && isChange) keepSoul(key, { text, basedOn, isSaving });
+      else if (key) dropSoul(key);
+      return isChange;
     },
     drop: () => {
       if (key) dropSoul(key);
@@ -36,13 +41,20 @@ export function useKeptSoul(expertID: string | null) {
     /** What is being saved is no change of somebody else's. */
     startSave: (sent: ExpertSoulUpdate) => {
       const now = read();
-      if (key && now)
-        keepSoul(key, { ...now, basedOn: [...now.basedOn, sent] });
+      if (!key || !now) return;
+      keepSoul(key, {
+        ...now,
+        basedOn: [...now.basedOn, sent],
+        isSaving: true,
+      });
     },
-    /** Drops it unless something else was typed since. */
-    endSave: (sent: ExpertSoulUpdate) => {
+    /** `saved` is what the server has by now: the text is dropped unless
+     *  something else was typed since. */
+    endSave: (saved: ExpertSoulUpdate) => {
       const now = read();
-      if (key && now && isSameSoul(now.text, sent)) dropSoul(key);
+      if (!key || !now) return;
+      if (isSameSoul(now.text, saved)) dropSoul(key);
+      else keepSoul(key, { ...now, isSaving: false });
     },
   };
 }

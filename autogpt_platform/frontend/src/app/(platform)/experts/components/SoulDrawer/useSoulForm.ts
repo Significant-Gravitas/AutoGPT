@@ -22,7 +22,6 @@ export function useSoulForm({ expert, send, readAgain, onClose }: Args) {
   const soul = typed ?? saved;
   // What stands in the fields by the time a save is done.
   const latest = useRef(typed);
-  const isSaving = useRef(false);
   // Each opening is a panel of its own: one that was closed while it saved must
   // not close the next.
   const isCurrent = useRef(true);
@@ -39,19 +38,15 @@ export function useSoulForm({ expert, send, readAgain, onClose }: Args) {
   function show(text: ExpertSoulUpdate | null) {
     latest.current = text;
     setTyped(text);
-    if (text) keptSoul.keep(text, saved);
-    else keptSoul.drop();
   }
 
   function updateField(field: keyof ExpertSoulUpdate, value: string) {
     const text = { ...(latest.current ?? saved), [field]: value };
-    // During a save, what was there before is a change again.
-    show(isSameSoul(text, saved) && !isSaving.current ? null : text);
+    show(keptSoul.keep(text, saved) ? text : null);
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    isSaving.current = true;
     keptSoul.startSave(soul);
     try {
       await send(soul);
@@ -62,6 +57,8 @@ export function useSoulForm({ expert, send, readAgain, onClose }: Args) {
       const isDone = !latest.current || isSameSoul(latest.current, soul);
       if (isCurrent.current && isDone) onClose();
     } catch {
+      keptSoul.endSave(saved);
+      if (latest.current && isSameSoul(latest.current, saved)) show(null);
       toast({
         title: "Couldn't save Soul",
         description: isCurrent.current
@@ -69,8 +66,6 @@ export function useSoulForm({ expert, send, readAgain, onClose }: Args) {
           : `Your changes weren't saved. Open ${expert.name}'s Soul to try again.`,
         variant: "destructive",
       });
-    } finally {
-      isSaving.current = false;
     }
   }
 
@@ -79,7 +74,7 @@ export function useSoulForm({ expert, send, readAgain, onClose }: Args) {
     !keptSoul.kept.basedOn.some((known) => isSavedAs(known, saved));
 
   function cancel() {
-    show(null);
+    keptSoul.drop();
     onClose();
   }
 

@@ -177,6 +177,25 @@ describe("Text in a Soul that isn't saved, on the Experts page", () => {
     expect(maria.getByRole("button", { name: WAITING })).toBeDefined();
   });
 
+  it("leaves the keyboard on the pencil, which says once that text waits", async () => {
+    renderPage();
+    await type("Maria", "Crisp.");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Close Soul panel" }),
+    );
+    const card = await findCard("Maria");
+    const pencil = await card.findByRole("button", { name: WAITING });
+    await userEvent.unhover(pencil);
+    await userEvent.hover(pencil);
+    expect(await screen.findAllByRole("tooltip")).toHaveLength(1);
+
+    pencil.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(document.activeElement).toBe(
+      card.getByRole("button", { name: "Edit Soul" }),
+    );
+  });
+
   it("is named only in the chat of the expert it waits for", async () => {
     renderPage();
     await type("Maria", "Crisp.");

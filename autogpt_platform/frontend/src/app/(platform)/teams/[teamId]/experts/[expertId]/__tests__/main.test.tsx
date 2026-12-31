@@ -768,6 +768,100 @@ describe("A team's expert's page", () => {
     });
   });
 
+  it.each([
+    ["with the panel left open", false],
+    ["also in a panel opened during the save", true],
+  ])(
+    "keeps what was there before when it is typed during a save, %s",
+    async (_, isOpenedAnew) => {
+      expert = { ...MARIA, identity: "Old.", voice_preferences: "Old." };
+      let answer = () => {};
+      const isHeld = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      onTestFinished(() => answer());
+      server.use(
+        http.patch(`${EXPERT_URL}/profile`, async () => {
+          await isHeld;
+          expert = { ...expert, voice_preferences: "New." };
+          return HttpResponse.json({ expert, permissions });
+        }),
+      );
+      const voice = () => screen.getByLabelText<HTMLTextAreaElement>("Voice");
+      const press = async (name: string | RegExp) =>
+        userEvent.click(await screen.findByRole("button", { name }));
+      const write = (value: string) =>
+        fireEvent.change(voice(), { target: { value } });
+
+      renderPage();
+      await press("Edit Soul");
+      write("New.");
+      await press("Save Soul");
+      if (isOpenedAnew) {
+        await press("Close Soul panel");
+        await press(/^Edit Soul/);
+      }
+      write("Old.");
+      answer();
+      await screen.findByText("Soul saved");
+      await press("Close Soul panel");
+      await press("Edit Soul. Your changes aren't saved yet.");
+      expect(voice().value).toBe("Old.");
+    },
+  );
+
+  it("has nothing waiting when that save fails", async () => {
+    expert = { ...MARIA, identity: "Old.", voice_preferences: "Old." };
+    let answer = () => {};
+    const isHeld = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    onTestFinished(() => answer());
+    server.use(
+      http.patch(`${EXPERT_URL}/profile`, async () => {
+        await isHeld;
+        return HttpResponse.json({ detail: "Down" }, { status: 500 });
+      }),
+    );
+    renderPage();
+    const edit = await screen.findByRole("button", { name: "Edit Soul" });
+    await userEvent.click(edit);
+    const voice = await screen.findByLabelText("Voice");
+    fireEvent.change(voice, { target: { value: "New." } });
+    await userEvent.click(screen.getByRole("button", { name: "Save Soul" }));
+    fireEvent.change(voice, { target: { value: "Old." } });
+    answer();
+    await screen.findByText("Couldn't save Soul");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Close Soul panel" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Edit Soul" }),
+    ).toBeDefined();
+  });
+
+  it("leaves the keyboard on the button that opens the waiting text", async () => {
+    renderPage();
+    const edit = await screen.findByRole("button", { name: "Edit Soul" });
+    await userEvent.hover(edit);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    await userEvent.click(edit);
+    await userEvent.type(await screen.findByLabelText("Voice"), "Crisp.");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Close Soul panel" }),
+    );
+    const waiting = await screen.findByRole("button", {
+      name: "Edit Soul. Your changes aren't saved yet.",
+    });
+    waiting.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByLabelText("Voice")).toBeDefined();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Edit Soul" }),
+    );
+  });
+
   it("opens the Soul anew while the last one still slides away", async () => {
     expert = { ...MARIA, identity: "You find pages that should rank." };
     renderPage();
