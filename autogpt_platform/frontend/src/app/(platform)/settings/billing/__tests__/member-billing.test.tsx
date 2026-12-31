@@ -200,6 +200,20 @@ describe("A team admin's Billing", () => {
     ).toBeDefined();
   });
 
+  it("lists your own charges in every team, also those you don't manage", async () => {
+    await team(planForMember(), "?tab=you");
+    const yours = await findCharges("Your charges");
+
+    expect(
+      yours
+        .getAllByTestId("charged-to")
+        .map((line) => line.closest("button")?.textContent),
+    ).toEqual([
+      "Lead listGrowth · Today, 4:42 PMToday, 4:42 PM$0.71",
+      "Release notesPlatform · Today, 4:42 PMToday, 4:42 PM$0.71",
+    ]);
+  });
+
   it("lists the team's charges by person, without your work elsewhere", async () => {
     await team();
     await findCharges("Platform's charges");
@@ -504,6 +518,7 @@ describe("A team admin's Billing", () => {
   });
 
   it("keeps its tabs while the month is read again, and when that fails", async () => {
+    onTestFinished(() => focusManager.setFocused(undefined));
     let answer: OrgSpend | null = spendOf(PLATFORM, ELSEWHERE);
     const refused = vi.fn();
     openOrgBilling({

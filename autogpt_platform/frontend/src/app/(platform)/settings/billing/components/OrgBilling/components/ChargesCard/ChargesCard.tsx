@@ -12,7 +12,8 @@ import { CHARGES_ID, type ManagedTeam } from "../../helpers";
 import { noCharges } from "./charge-words";
 import { ChargeRow } from "./ChargeRow";
 import { chargesKey, shownInRows, type ChargesScope } from "./charges-scope";
-import { useChargesCard, useFocusKept } from "./useChargesCard";
+import { useChargesCard } from "./useChargesCard";
+import { useFocusKept } from "./useFocusKept";
 
 interface Props {
   heading: string;
