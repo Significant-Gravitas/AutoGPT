@@ -347,6 +347,9 @@ class GiveTeamExpertConnectionRequest(BaseModel):
     credential_id: str = Field(min_length=1, max_length=128)
 
 
+TIME_HAS_PASSED = "That time has already passed. Give a future one."
+
+
 class TeamExpertRoutine(BaseModel):
     """Work a team's expert does on its own, each run in a new chat."""
 
@@ -365,6 +368,11 @@ class TeamExpertRoutine(BaseModel):
         "for one that runs once, and for one from the roster until it is switched on."
     )
     run_at: datetime | None = Field(description="When it runs, if only once.")
+    ran_at: datetime | None = Field(
+        default=None,
+        description="When the run for `run_at` started. Null while it hasn't, also when "
+        "that time has passed without one, and for a routine that repeats.",
+    )
     asks: list[str] = Field(
         description="What it needs to know before it can be switched on. New "
         "instructions or a new time answer it."
@@ -414,6 +422,7 @@ class TeamExpertRoutine(BaseModel):
             crons=row.crons,
             timezone=row.timezone,
             run_at=row.runAt,
+            ran_at=_ran_at(row),
             asks=row.asks,
             from_roster=row.source == ExpertRoutineSource.TEMPLATE,
             enabled=enabled,
@@ -421,6 +430,13 @@ class TeamExpertRoutine(BaseModel):
             connection_ids=row.connectionIds,
             version=_version(row),
         )
+
+
+def _ran_at(row: prisma.models.ExpertRoutine) -> datetime | None:
+    """A new time that isn't switched on yet leaves the run of the old one on the row."""
+    if row.runAt is None or row.firedAt is None or row.firedAt < row.runAt:
+        return None
+    return row.firedAt
 
 
 def _version(row: prisma.models.ExpertRoutine) -> str:

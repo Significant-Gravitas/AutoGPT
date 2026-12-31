@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from backend.api.features.experts.team_expert_models import (
+    TIME_HAS_PASSED,
     AddTeamExpertRoutineRequest,
     ChangeTeamExpertRoutineRequest,
     TeamExpertRoutine,
@@ -39,6 +40,7 @@ ALWAYS_A_NEW_CHAT = (
     "A routine of a team's expert starts a new chat for each run. Leave out "
     "'session_mode' and 'session_id'."
 )
+NEW_TIME = " Ask the user for a new time and pass it as 'delay_seconds'."
 WHICH_CONNECTIONS = (
     "Name each connection the routine may use in 'integrations': by its service, or by "
     "its id where the expert has several to one service. It has: {has}."
@@ -116,7 +118,8 @@ async def schedule_for_team(
         problems = "; ".join(str(problem["msg"]) for problem in e.errors())
         return refused(f"That routine is not valid: {problems}", "invalid_routine")
     except ValueError as e:
-        return refused(f"That schedule is not valid: {e}", "invalid_schedule")
+        how = NEW_TIME if str(e) == TIME_HAS_PASSED else ""
+        return refused(f"That schedule is not valid: {e}{how}", "invalid_schedule")
     return RoutineResponse(
         message=message,
         expert_id=team.expert_id,

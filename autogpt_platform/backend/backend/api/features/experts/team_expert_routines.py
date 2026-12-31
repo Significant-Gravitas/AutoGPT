@@ -30,6 +30,7 @@ from prisma.types import ExpertRoutineCreateInput, ExpertRoutineUpdateInput
 
 from backend.api.features.experts.routine_jobs import spread_crons
 from backend.api.features.experts.team_expert_models import (
+    TIME_HAS_PASSED,
     AddTeamExpertRoutineRequest,
     ChangeTeamExpertRoutineRequest,
     TeamExpertRoutine,
@@ -666,5 +667,5 @@ def _too_often(times: list[CronTrigger]) -> bool:
 
 def _future(at: datetime) -> datetime:
     if at <= datetime.now(UTC):
-        raise ValueError("That time has already passed. Give a future one.")
+        raise ValueError(TIME_HAS_PASSED)
     return at

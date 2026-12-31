@@ -180,7 +180,8 @@ async def _claimed(row: prisma.models.ExpertRoutine, now: datetime) -> bool:
         # Its only run hasn't started until `start_team_routine_once` says so.
         data["nextRunAt"] = now + TRY_AGAIN
     else:
-        data["nextRunAt"], data["firedAt"] = None, now
+        # Off, rather than done: it never ran.
+        data["nextRunAt"], data["enabledAt"] = None, None
     moved = await prisma.models.ExpertRoutine.prisma().update_many(
         where={
             "id": row.id,

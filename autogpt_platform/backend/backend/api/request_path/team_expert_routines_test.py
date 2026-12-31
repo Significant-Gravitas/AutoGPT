@@ -709,6 +709,34 @@ async def test_one_that_runs_once_is_set_up_in_a_chat(
     assert f"once at {row.runAt:%Y-%m-%d %H:%M} UTC" in made["message"], made
 
 
+async def test_one_whose_only_time_has_passed_gets_a_new_one_in_a_chat(
+    api: httpx.AsyncClient, scene: Scene, chats_on: None
+) -> None:
+    """Also by somebody else than whoever was responsible for it."""
+    await _every_member_manages(scene)
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    routine_id = (await _add(api, scene, expert_id)).json()["id"]
+    await _switch(api, scene, expert_id, routine_id, "enable")
+    passed = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+    await db.expertroutine.update(
+        where={"id": routine_id},
+        data={"crons": [], "timezone": None, "runAt": passed, "nextRunAt": passed},
+    )
+    chat = await _chat(scene.member, expert_id)
+    asked = {"routine_id": routine_id, "enabled": True}
+
+    refused = await _tool(chat, "schedule_routine", **asked)
+    assert "'delay_seconds'" in refused["message"], refused
+    [row] = await _rows(expert_id)
+    assert (row.runAt, row.responsibleUserId) == (passed, scene.lead.user_id)
+
+    taken = await _tool(chat, "schedule_routine", **asked, delay_seconds=3600)
+    assert taken["type"] == "routine", taken
+    [row] = await _rows(expert_id)
+    assert row.runAt is not None and row.runAt > datetime.now(UTC)
+    assert (row.nextRunAt, row.responsibleUserId) == (row.runAt, scene.member.user_id)
+
+
 async def test_a_routine_that_cant_be_switched_on_in_a_chat_isnt_added(
     api: httpx.AsyncClient, scene: Scene, chats_on: None, mocker: MockerFixture
 ) -> None:

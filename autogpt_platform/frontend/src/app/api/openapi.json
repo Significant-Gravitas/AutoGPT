@@ -49598,6 +49598,14 @@
             "title": "Run At",
             "description": "When it runs, if only once."
           },
+          "ran_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ran At",
+            "description": "When the run for `run_at` started. Null while it hasn't, also when that time has passed without one, and for a routine that repeats."
+          },
           "asks": {
             "items": { "type": "string" },
             "type": "array",
