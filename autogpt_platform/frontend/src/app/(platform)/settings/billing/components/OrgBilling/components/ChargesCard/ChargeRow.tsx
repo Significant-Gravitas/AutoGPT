@@ -20,6 +20,7 @@ import {
 interface Props {
   charge: Transaction;
   view: TransactionHistoryView;
+  isOneTeam: boolean;
   isOpen: boolean;
   onToggle: () => void;
   loadedCharges: Transaction[];
@@ -30,6 +31,7 @@ interface Props {
 export function ChargeRow({
   charge,
   view,
+  isOneTeam,
   isOpen,
   onToggle,
   loadedCharges,
@@ -38,7 +40,7 @@ export function ChargeRow({
   const receiptID = useId();
   const now = new Date(useNowMinute());
   const time = chargeTime(charge.transaction_time, now);
-  const whose = chargedTo(charge, view);
+  const whose = chargedTo(charge, view, isOneTeam);
   const fullTime = formatActivityDate(charge.transaction_time).full;
 
   return (

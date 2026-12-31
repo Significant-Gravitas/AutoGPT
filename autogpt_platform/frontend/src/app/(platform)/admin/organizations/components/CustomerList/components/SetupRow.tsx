@@ -21,7 +21,8 @@ interface Props {
   onFix: (fix: SetupFix) => void;
 }
 
-export function CustomerRow({ setup, isNew, onOpen, onFix }: Props) {
+/** A customer who still waits for their plan. */
+export function SetupRow({ setup, isNew, onOpen, onFix }: Props) {
   const { fix } = describeState(setup);
   const name = getSetupName(setup);
   const plan = describePlan(setup.tier, setup.seats);

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { getGetWorkspaceStorageUsageMockHandler } from "@/app/api/__generated__/endpoints/workspace/workspace.msw";
-import { useTeamFileCount } from "@/app/(platform)/teams/[teamId]/components/TeamChatsTab/useTeamFileCount";
+import { useTeamFileCount } from "@/app/(platform)/teams/useTeamFileCount";
 import { server } from "@/mocks/mock-server";
 import { environment } from "@/services/environment";
 import { useOrgTeamStore } from "@/services/org-team/store";

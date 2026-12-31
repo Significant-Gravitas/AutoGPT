@@ -8,6 +8,12 @@ export const TABS = [
   { id: "needs-you", label: "Needs you", nothing: "Nothing needs you." },
   { id: "waiting", label: "Waiting", nothing: "Nobody is waiting." },
   {
+    id: "ending-soon",
+    label: "Ending soon",
+    nothing: "No plan ends in the next 30 days.",
+  },
+  { id: "ended", label: "Ended", nothing: "No plan has ended." },
+  {
     id: "no-plan",
     label: "No plan",
     nothing: "No account is on without a plan.",
@@ -15,23 +21,22 @@ export const TABS = [
 ] as const;
 
 export type TabID = (typeof TABS)[number]["id"];
-/** The tabs that hold setups. */
-export type SetupTabID = Exclude<TabID, "no-plan">;
-
 export function isTabID(value: string): value is TabID {
   return TABS.some((tab) => tab.id === value);
 }
 
-/** The rows of each tab, each in the order it is worked through. */
-export function sortIntoTabs(
-  setups: PendingCustomerSetup[],
-): Record<SetupTabID, PendingCustomerSetup[]> {
-  const stuck = setups.filter(needsStaff).sort(byNewest);
+export function holdsSetups(tab: TabID) {
+  return tab === "all" || tab === "needs-you" || tab === "waiting";
+}
+
+/** The setups that are stuck, and those that wait, each in the order it is
+ * worked through; those that wait also by their last day. */
+export function sortSetups(setups: PendingCustomerSetup[]) {
   const waiting = setups.filter((setup) => !needsStaff(setup));
   return {
-    all: [...stuck, ...[...waiting].sort(byLastDay)],
-    "needs-you": stuck,
+    stuck: setups.filter(needsStaff).sort(byNewest),
     waiting: [...waiting].sort((one, other) => byNewest(other, one)),
+    waitingByLastDay: [...waiting].sort(byLastDay),
   };
 }
 

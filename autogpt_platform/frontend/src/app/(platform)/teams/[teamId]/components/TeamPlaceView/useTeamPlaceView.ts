@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { parseAsStringLiteral, useQueryState } from "nuqs";
 import { useState } from "react";
 
@@ -32,7 +33,10 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
   const isUnavailable = isTeamUnavailable(teamQuery.error);
 
   const { canChange } = useTeamRights(orgID);
-  const [dialog, setDialog] = useState<"settings" | "add-people" | null>(null);
+  const router = useRouter();
+  const [dialog, setDialog] = useState<
+    "settings" | "add-people" | "leave" | null
+  >(null);
 
   useRecordTeamUse({ orgID, teamID, isMember });
 
@@ -50,5 +54,6 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
     canChange: team !== null && canChange(team),
     dialog,
     setDialog,
+    handleLeft: () => router.push("/teams"),
   };
 }

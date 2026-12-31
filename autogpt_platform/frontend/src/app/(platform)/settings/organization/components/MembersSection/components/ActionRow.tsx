@@ -9,16 +9,17 @@ interface Props {
   icon: IconSvgElement;
   title: string;
   detail?: string;
-  href: string;
+  /** Where it leads, or what it does. */
+  action: string | (() => void);
 }
 
+const ROW =
+  "flex w-full items-center gap-3 rounded-sm border-t border-separator pt-4 text-left focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none";
+
 // A row of a panel that leads somewhere.
-export function ActionRow({ icon, title, detail, href }: Props) {
-  return (
-    <Link
-      href={href}
-      className="flex items-center gap-3 rounded-sm border-t border-separator pt-4 text-left focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
-    >
+export function ActionRow({ icon, title, detail, action }: Props) {
+  const content = (
+    <>
       <Icon icon={icon} size={20} tone="secondary" className="shrink-0" />
       <span className="flex min-w-0 flex-1 flex-col">
         <Text as="span" variant="body" weight="medium">
@@ -36,6 +37,15 @@ export function ActionRow({ icon, title, detail, href }: Props) {
         tone="secondary"
         className="shrink-0"
       />
+    </>
+  );
+  return typeof action === "string" ? (
+    <Link href={action} className={ROW}>
+      {content}
     </Link>
+  ) : (
+    <button type="button" onClick={action} className={ROW}>
+      {content}
+    </button>
   );
 }
