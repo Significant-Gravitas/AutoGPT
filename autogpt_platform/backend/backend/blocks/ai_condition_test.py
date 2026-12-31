@@ -210,8 +210,13 @@ async def _run_to_the_provider(model: LLMModel) -> dict[str, Any]:
         patch("backend.util.llm.providers.extract_openai_reasoning", return_value=None),
         patch("backend.util.llm.providers.extract_openrouter_cost", return_value=None),
     ):
+        provider = model.metadata.provider
+        credentials = TEST_CREDENTIALS.model_copy(update={"provider": provider})
+        credentials_input = {**TEST_CREDENTIALS_INPUT, "provider": provider}
         outputs = await _collect_outputs(
-            AIConditionBlock(), _make_input(model=model), credentials=TEST_CREDENTIALS
+            AIConditionBlock(),
+            _make_input(model=model, credentials=credentials_input),
+            credentials=credentials,
         )
     assert outputs["result"] is True and "error" not in outputs
     (create,) = [
