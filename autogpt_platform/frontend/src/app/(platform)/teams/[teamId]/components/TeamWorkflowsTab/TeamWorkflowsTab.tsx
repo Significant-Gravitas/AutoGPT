@@ -35,8 +35,8 @@ interface Props {
 export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
   const router = useRouter();
   const headingId = useId();
-  const { isFirstAsked } = useReceivedGrants({ orgId: orgID, isShown: true });
-  const isWaiting = useBriefWait(isFirstAsked);
+  const receivedGrants = useReceivedGrants({ orgId: orgID, isShown: true });
+  const isWaiting = useBriefWait(receivedGrants.isFirstAsked);
   const {
     workflows,
     total,
@@ -57,7 +57,12 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
 
   return (
     <div className="flex flex-col gap-8">
-      <SharedWithTeam orgID={orgID} teamID={teamID} teamName={teamName} />
+      <SharedWithTeam
+        orgID={orgID}
+        teamID={teamID}
+        teamName={teamName}
+        receivedGrants={receivedGrants}
+      />
       <section className="flex flex-col gap-3" aria-labelledby={headingId}>
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">

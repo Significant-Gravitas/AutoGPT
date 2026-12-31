@@ -7,7 +7,7 @@ import { ReceivedWorkflows } from "@/components/contextual/ReceivedWorkflows/Rec
 import { TeamPageLine } from "@/components/contextual/ReceivedWorkflows/ShareLines";
 import { sharerNameIn } from "@/services/org-team/grants";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { useReceivedGrants } from "@/services/org-team/useReceivedGrants";
+import type { useReceivedGrants } from "@/services/org-team/useReceivedGrants";
 
 import { teamInSentence } from "../../../../helpers";
 import { CountedHeading } from "./CountedHeading";
@@ -16,16 +16,20 @@ interface Props {
   orgID: string;
   teamID: string;
   teamName: string;
+  /** Asked for by the tab, which waits a moment for it. */
+  receivedGrants: ReturnType<typeof useReceivedGrants>;
 }
 
 /** Other teams' workflows this team may use. Nothing while there are none. */
-export function SharedWithTeam({ orgID, teamID, teamName }: Props) {
+export function SharedWithTeam({
+  orgID,
+  teamID,
+  teamName,
+  receivedGrants,
+}: Props) {
   const headingId = useId();
   const teams = useOrgTeamStore((s) => s.teams);
-  const { received, couldNotLoad, isRetrying, retry } = useReceivedGrants({
-    orgId: orgID,
-    isShown: true,
-  });
+  const { received, couldNotLoad, isRetrying, retry } = receivedGrants;
   const grants = received.filter((grant) => grant.principal_id === teamID);
 
   if (!couldNotLoad && grants.length === 0) return null;

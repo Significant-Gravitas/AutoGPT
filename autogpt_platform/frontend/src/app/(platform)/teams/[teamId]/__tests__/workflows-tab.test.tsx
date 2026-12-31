@@ -295,18 +295,25 @@ describe("a team's Workflows tab", () => {
     );
     expect(await screen.findByText("Launch page checker")).toBeDefined();
 
-    answerReceived(shared("Release notes draft"));
+    holdReceived(shared("Release notes draft"));
     await userEvent.click(
       within(section).getByRole("button", { name: "Try again" }),
     );
+    // Asking again takes nothing off the page.
+    expect(screen.getByText("Launch page checker")).toBeDefined();
+    letGo();
     expect(
       await within(section).findByText("Release notes draft"),
     ).toBeDefined();
   });
 
   it("shows no shared list to somebody the server refuses", async () => {
+    let asked = 0;
     server.use(
-      http.get(RECEIVED_URL, () => HttpResponse.json({}, { status: 403 })),
+      http.get(RECEIVED_URL, () => {
+        asked++;
+        return HttpResponse.json({}, { status: 403 });
+      }),
     );
     const queryClient = noRetries();
     const made = await openWorkflows("Made in Design", queryClient);
@@ -315,5 +322,6 @@ describe("a team's Workflows tab", () => {
     expect(await within(made).findByText("Launch page checker")).toBeDefined();
     expect(screen.queryByText(/^Shared with/)).toBeNull();
     expect(screen.queryByText(/couldn't load/)).toBeNull();
+    expect(asked).toBe(1);
   });
 });
