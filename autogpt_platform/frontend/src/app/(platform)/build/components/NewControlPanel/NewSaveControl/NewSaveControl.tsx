@@ -21,17 +21,8 @@ import { FloppyDiskIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
 export const NewSaveControl = () => {
-  const {
-    form,
-    isSaving,
-    graphVersion,
-    handleSave,
-    teamId,
-    setTeamId,
-    showTeamPicker,
-    teamsFailed,
-    isReady,
-  } = useNewSaveControl();
+  const { form, isSaving, graphVersion, handleSave, teamSelection, isReady } =
+    useNewSaveControl();
   const { saveControlOpen, setSaveControlOpen, forceOpenSave } =
     useControlPanelStore();
 
@@ -108,13 +99,13 @@ export const NewSaveControl = () => {
                     )}
                   />
 
-                  <TeamPicker
-                    hasTeams={showTeamPicker}
-                    teamsFailed={teamsFailed}
-                    value={teamId}
-                    onChange={setTeamId}
-                    wrapperClassName="!mb-0"
-                  />
+                  {teamSelection && (
+                    <TeamPicker
+                      selection={teamSelection}
+                      organizationOption="company-wide"
+                      wrapperClassName="!mb-0"
+                    />
+                  )}
 
                   {graphVersion && (
                     <Input

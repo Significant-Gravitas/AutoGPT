@@ -7,6 +7,10 @@ from prisma.enums import TeamJoinPolicy
 from prisma.models import Team
 
 from backend.data import org_people
+from backend.data.org_people import NamedTeam
+from backend.data.spend_view import SpendView
+
+READER = SpendView(user_id="reader", organization_id="org", kind="own")
 
 
 @pytest.mark.asyncio
@@ -22,9 +26,9 @@ async def test_a_team_is_named_only_within_its_organization(mocker):
     )
     mocker.patch.object(org_people.Team, "prisma", return_value=teams)
 
-    names = await org_people.team_names({"alpha", "elsewhere", None}, "org")
+    names = await org_people.named_teams({"alpha", "elsewhere", None}, READER)
 
-    assert names == {"alpha": "Alpha"}
+    assert names == {"alpha": NamedTeam(name="Alpha", is_private=False)}
     teams.find_many.assert_awaited_once_with(
         where={"id": {"in": ["alpha", "elsewhere"]}, "orgId": "org"}
     )
@@ -36,5 +40,5 @@ async def test_no_teams_need_no_lookup(mocker):
     teams.find_many = AsyncMock()
     mocker.patch.object(org_people.Team, "prisma", return_value=teams)
 
-    assert await org_people.team_names({None}, "org") == {}
+    assert await org_people.named_teams({None}, READER) == {}
     teams.find_many.assert_not_awaited()
