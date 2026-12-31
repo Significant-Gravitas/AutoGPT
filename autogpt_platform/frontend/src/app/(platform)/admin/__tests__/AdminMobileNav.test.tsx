@@ -59,7 +59,7 @@ describe("AdminMobileNav", () => {
   });
 
   it("names the section, and no page, on one its list leaves out", () => {
-    usePathnameMock.mockReturnValue("/admin/settings");
+    usePathnameMock.mockReturnValue("/admin");
     render(<AdminMobileNav />);
 
     expect(
