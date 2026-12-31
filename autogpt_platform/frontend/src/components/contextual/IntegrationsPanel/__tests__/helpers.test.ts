@@ -7,6 +7,8 @@ import {
   filterProviders,
   formatMaskedValue,
   formatProviderName,
+  getAccessLeftNotice,
+  getWebhooksLeftNotice,
   groupCredentialsByProvider,
   type CredentialView,
   type ProviderGroupView,
@@ -52,6 +54,8 @@ describe("formatProviderName", () => {
     expect(formatProviderName("anysearch")).toBe("AnySearch");
     expect(formatProviderName("quickbooks")).toBe("QuickBooks");
     expect(formatProviderName("sam_gov")).toBe("SAM.gov");
+    expect(formatProviderName("callrail")).toBe("CallRail");
+    expect(formatProviderName("shipstation")).toBe("ShipStation");
   });
 
   test("title-cases unknown snake_case slugs", () => {
@@ -292,5 +296,83 @@ describe("filterProviders", () => {
 
   test("returns empty list when nothing matches", () => {
     expect(filterProviders(providers, "no-such-thing")).toEqual([]);
+  });
+
+  test("matches common search aliases and punctuation-free service names", () => {
+    const live: ProviderGroupView[] = [
+      {
+        id: "microsoft",
+        name: "Microsoft",
+        credentials: [
+          makeView({ id: "m1", provider: "microsoft", title: "Work" }),
+        ],
+      },
+      {
+        id: "highlevel",
+        name: "HighLevel",
+        credentials: [makeView({ id: "h1", provider: "mcp", title: "Agency" })],
+      },
+      {
+        id: "quickbooks",
+        name: "QuickBooks",
+        credentials: [
+          makeView({ id: "q1", provider: "quickbooks", title: "Acme" }),
+        ],
+      },
+      {
+        id: "sam_gov",
+        name: "SAM.gov",
+        credentials: [
+          makeView({ id: "s1", provider: "sam_gov", title: "Gov" }),
+        ],
+      },
+    ];
+
+    expect(filterProviders(live, "outlook").map((p) => p.id)).toEqual([
+      "microsoft",
+    ]);
+    expect(filterProviders(live, "gohighlevel").map((p) => p.id)).toEqual([
+      "highlevel",
+    ]);
+    expect(filterProviders(live, "go high level").map((p) => p.id)).toEqual([
+      "highlevel",
+    ]);
+    expect(filterProviders(live, "leadconnector").map((p) => p.id)).toEqual([
+      "highlevel",
+    ]);
+    expect(filterProviders(live, "qbo").map((p) => p.id)).toEqual([
+      "quickbooks",
+    ]);
+    expect(filterProviders(live, "intuit").map((p) => p.id)).toEqual([
+      "quickbooks",
+    ]);
+    expect(filterProviders(live, "quickbooks online").map((p) => p.id)).toEqual(
+      ["quickbooks"],
+    );
+    expect(filterProviders(live, "samgov").map((p) => p.id)).toEqual([
+      "sam_gov",
+    ]);
+  });
+});
+
+describe("getAccessLeftNotice", () => {
+  test("is only for logins that a business ends at Meta", () => {
+    expect(getAccessLeftNotice(["github", "facebook"])).toContain(
+      "remove it in Meta Business settings",
+    );
+    expect(getAccessLeftNotice(["instagram"])).toBeDefined();
+    expect(getAccessLeftNotice(["github"])).toBeUndefined();
+    expect(getAccessLeftNotice([])).toBeUndefined();
+  });
+});
+
+describe("getWebhooksLeftNotice", () => {
+  test("names one provider, or each of several once", () => {
+    expect(getWebhooksLeftNotice(["github", "github"])).toBe(
+      "We couldn't remove the webhook at GitHub, so it may still be listed there; it no longer starts anything.",
+    );
+    expect(getWebhooksLeftNotice(["github", "airtable"])).toBe(
+      "We couldn't remove the webhooks at GitHub and Airtable, so they may still be listed there; they no longer start anything.",
+    );
   });
 });

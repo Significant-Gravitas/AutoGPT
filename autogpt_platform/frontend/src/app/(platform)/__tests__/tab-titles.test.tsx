@@ -3,13 +3,15 @@ import { render, screen } from "@/tests/integrations/test-utils";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { describe, expect, test } from "vitest";
-import ArtifactsLayout, {
-  metadata as artifactsMetadata,
-} from "../artifacts/layout";
+import ExpertLayout, {
+  metadata as expertMetadata,
+} from "../experts/[expertId]/layout";
+import AutopilotLayout, {
+  metadata as autopilotMetadata,
+} from "../experts/autopilot/layout";
 import FollowupsLayout, {
   metadata as followupsMetadata,
 } from "../library/followups/layout";
-import LibraryLayout, { metadata as libraryMetadata } from "../library/layout";
 import SkillsLayout, {
   metadata as skillsMetadata,
 } from "../library/skills/layout";
@@ -31,6 +33,9 @@ import SettingsCreatorDashboardLayout, {
 import SettingsMemoryLayout, {
   metadata as memoryMetadata,
 } from "../settings/memory/layout";
+import TeamPlaceLayout, {
+  metadata as teamPlaceMetadata,
+} from "../teams/[teamId]/layout";
 
 // These client pages name their tab in Next's metadata, from a layout beside
 // each: a title they set in an effect lasted under a second on a full load
@@ -43,8 +48,6 @@ interface RouteLayout {
 }
 
 const LAYOUTS: RouteLayout[] = [
-  { route: "/artifacts", Layout: ArtifactsLayout, metadata: artifactsMetadata },
-  { route: "/library", Layout: LibraryLayout, metadata: libraryMetadata },
   {
     route: "/library/followups",
     Layout: FollowupsLayout,
@@ -94,6 +97,37 @@ describe.each(LAYOUTS)("$route", ({ route, Layout, metadata }) => {
   });
 
   test("renders its page", () => {
+    render(
+      <Layout>
+        <p>The page itself</p>
+      </Layout>,
+    );
+
+    expect(screen.getByText("The page itself")).toBeDefined();
+  });
+});
+
+// The layout above each of these gives no title, for the list page to name its
+// own tab: without one here, the tab would have none.
+describe.each([
+  {
+    route: "/experts/[expertId]",
+    Layout: ExpertLayout,
+    metadata: expertMetadata,
+  },
+  {
+    route: "/experts/autopilot",
+    Layout: AutopilotLayout,
+    metadata: autopilotMetadata,
+  },
+  {
+    route: "/teams/[teamId]",
+    Layout: TeamPlaceLayout,
+    metadata: teamPlaceMetadata,
+  },
+])("$route", ({ Layout, metadata }) => {
+  test("keeps the site's name in the tab, and renders its page", () => {
+    expect(metadata.title).toBe("AutoGPT Platform");
     render(
       <Layout>
         <p>The page itself</p>

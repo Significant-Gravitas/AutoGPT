@@ -150,6 +150,7 @@ def test_build_gmail_queries_includes_dedicated_buckets_and_wide():
     ids = [q.query_id for q in queries]
     assert "d_github" in ids
     assert "d_linear" in ids
+    assert "d_zendesk" in ids
     assert any(qid.startswith("b_") for qid in ids)
     assert ids[-1] == "wide_discovery"
     assert all("-in:spam -in:trash" in q.q for q in queries)

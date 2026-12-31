@@ -24,6 +24,14 @@ import type { ProviderMetadata } from "@/app/api/__generated__/models/providerMe
 
 import SettingsIntegrationsPage from "../page";
 
+const toastMock = vi.hoisted(() => vi.fn());
+vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/molecules/Toast/use-toast")
+  >()),
+  toast: toastMock,
+}));
+
 function makeCred(
   overrides: Partial<CredentialsMetaResponse> = {},
 ): CredentialsMetaResponse {
@@ -558,10 +566,11 @@ describe("SettingsIntegrationsPage — connect dialog", () => {
     fireEvent.click(await within(dialog).findByText(/gpt models/i));
 
     // Two text inputs in the API-key form: title (placeholder "My … key") and
-    // the secret (placeholder "sk-...").
+    // the secret (placeholder "Paste your API key").
     const titleInput =
       await within(dialog).findByPlaceholderText(/my openai key/i);
-    const apiKeyInput = within(dialog).getByPlaceholderText(/^sk-\.\.\./);
+    const apiKeyInput =
+      within(dialog).getByPlaceholderText("Paste your API key");
     fireEvent.change(titleInput, { target: { value: "My OpenAI key" } });
     fireEvent.change(apiKeyInput, { target: { value: "sk-test-key-123" } });
 
@@ -660,6 +669,110 @@ describe("SettingsIntegrationsPage — force delete", () => {
       expect(screen.queryByText("Personal")).toBeNull();
     });
     expect(deleteCalls).toBe(2);
+  });
+});
+
+describe("SettingsIntegrationsPage — webhook the provider keeps", () => {
+  test("says once it is removed that the provider may still list the webhook", async () => {
+    server.use(
+      getGetV1ListCredentialsMockHandler([
+        makeCred({ id: "g1", provider: "github", title: "Personal" }),
+      ]),
+      getDeleteV1DeleteCredentialsMockHandler({
+        deleted: true,
+        revoked: true,
+        webhooks_left: true,
+      }),
+    );
+
+    render(<SettingsIntegrationsPage />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Delete Personal" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith({
+        title: "Removed Personal",
+        description:
+          "We couldn't remove the webhook at GitHub, so it may still be listed there; it no longer starts anything.",
+        variant: "success",
+      }),
+    );
+  });
+
+  test("names the ones removed together, and the provider that kept a webhook", async () => {
+    server.use(
+      getGetV1ListCredentialsMockHandler([
+        makeCred({ id: "g1", provider: "github", title: "Personal" }),
+        makeCred({ id: "l1", provider: "linear", title: "Work" }),
+      ]),
+      http.delete(
+        "*/api/integrations/:provider/credentials/:id",
+        ({ params }) =>
+          HttpResponse.json({
+            deleted: true,
+            revoked: true,
+            webhooks_left: params.provider === "github",
+          }),
+      ),
+    );
+
+    render(<SettingsIntegrationsPage />);
+
+    fireEvent.click(
+      await screen.findByRole("checkbox", { name: "Select Personal" }),
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Work" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Delete selected" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith({
+        title: "2 integrations removed",
+        description:
+          "Personal, Work. We couldn't remove the webhook at GitHub, so it may still be listed there; it no longer starts anything.",
+        variant: "success",
+      }),
+    );
+  });
+});
+
+describe("SettingsIntegrationsPage — access only the business can end", () => {
+  test("says where to remove the app once a Facebook connection is removed", async () => {
+    server.use(
+      getGetV1ListCredentialsMockHandler([
+        makeCred({ id: "f1", provider: "facebook", title: "Maple Florist" }),
+      ]),
+      getDeleteV1DeleteCredentialsMockHandler({
+        deleted: true,
+        revoked: false,
+      }),
+    );
+
+    render(<SettingsIntegrationsPage />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Delete Maple Florist" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith({
+        title: "Removed Maple Florist",
+        description: expect.stringContaining(
+          "remove it in Meta Business settings, under Connected apps",
+        ),
+        variant: "success",
+        duration: Infinity,
+      }),
+    );
   });
 });
 

@@ -49,6 +49,7 @@ from backend.copilot.builder_context import (
     build_builder_system_prompt_suffix,
 )
 from backend.copilot.capabilities.dispatch import resolve_tool_dispatch
+from backend.copilot.company_context import company_context_now
 from backend.copilot.config import CopilotLlmAuthProvider, CopilotLLMModel
 from backend.copilot.constants import BUDGET_EXHAUSTED_NOTICE, EMPTY_COMPLETION_NOTICE
 from backend.copilot.context import (
@@ -59,11 +60,15 @@ from backend.copilot.context import (
     turn_sandbox,
 )
 from backend.copilot.continuation import send_trailing_note_as_user
-from backend.copilot.expert_context import build_expert_identity_suffix
+from backend.copilot.expert_context import (
+    build_expert_identity_suffix,
+    build_team_workflows_update,
+)
 from backend.copilot.expert_kickoff import (
     is_expert_kickoff_turn,
     is_hidden_chat_message,
 )
+from backend.copilot.expert_reach import own_team_only
 from backend.copilot.gate import active_mode
 from backend.copilot.gate.held import resolve_answered
 from backend.copilot.graphiti.context import fetch_warm_context
@@ -130,6 +135,7 @@ from backend.copilot.pending_messages import (
 )
 from backend.copilot.permissions import allowed_providers, denied_tool_names
 from backend.copilot.prompting import (
+    ISOLATED_SHELL_NOTES,
     SHARED_TOOL_NOTES,
     approval_mode_supplement,
     get_chat_platform_supplement,
@@ -167,6 +173,7 @@ from backend.copilot.service import (
     _get_main_client,
     _set_expert_kickoff_title,
     _update_title_async,
+    company_context_after_kickoff,
     config,
     inject_user_context,
     strip_user_context_tags,
@@ -189,11 +196,11 @@ from backend.copilot.tool_display import tool_calls_for_provider, tool_display_c
 from backend.copilot.tools import (
     ToolGroup,
     execute_tool,
-    expert_tool_disabled_groups,
     get_available_tools,
     interview_disabled_tools,
     kickoff_turn_disabled_tools,
     origin_disabled_tools,
+    session_expert_groups_disabled,
     tool_names_in_groups,
 )
 from backend.copilot.tools.e2b_sandbox import (
@@ -231,6 +238,7 @@ from backend.copilot.transcript import (
     validate_transcript,
 )
 from backend.copilot.transcript_builder import TranscriptBuilder
+from backend.copilot.turn_ending import note_broke_off
 from backend.data.db_accessors import detached_context
 from backend.data.entitlement_limits import build_budget_ctx
 from backend.util import json as util_json
@@ -978,6 +986,13 @@ def _prepend_skills_notice_to_current_message(
         if msg["role"] == "user":
             _add_message_text(msg, notice, prepend=True)
             break
+
+
+def _message_text(msg: dict[str, Any]) -> str:
+    content = msg.get("content") or ""
+    if isinstance(content, str):
+        return content
+    return "".join(part.get("text", "") for part in content)
 
 
 def _add_message_text(msg: dict[str, Any], text: str, *, prepend: bool) -> None:
@@ -2299,8 +2314,13 @@ async def stream_chat_completion_baseline(
                     template=config.e2b_sandbox_template,
                     timeout=config.e2b_sandbox_timeout,
                     on_timeout=config.e2b_sandbox_on_timeout,
-                    volume_mounts=workspace_volume_mounts(user_id, session.expert_id),
-                    expert_id=session.expert_id,
+                    volume_mounts=workspace_volume_mounts(
+                        user_id,
+                        session.expert_id,
+                        team_expert=session.metadata.team_expert,
+                    ),
+                    expert_id=session.box_expert_id,
+                    teams_expert=session.box_teams_expert_id,
                     user_id=user_id,
                     providers=allowed_providers(permissions),
                     # Counted just before the try/finally that releases it, below:
@@ -2317,7 +2337,7 @@ async def stream_chat_completion_baseline(
             if refusal is not None:
                 # E2B is configured but the box did not start: the turn ends
                 # here rather than running its commands on the local fallback.
-                await forget_turn_ceiling(session_id, session.expert_id)
+                await forget_turn_ceiling(session_id, session.box_expert_id)
                 await _requeue_pending(session_id, drained_at_start_pending)
                 # Saved before the yield, as on the outer error path, so a
                 # reloaded chat still shows why the turn did not run.
@@ -2348,7 +2368,8 @@ async def stream_chat_completion_baseline(
             is_first_turn and is_user_message and persisted_invocation is None
         )
 
-        if should_inject_user_context:
+        # What the person told Otto about themselves isn't for a team's expert.
+        if should_inject_user_context and not session.metadata.team_expert:
             prompt_task = _build_system_prompt(user_id)
         else:
             prompt_task = _build_system_prompt(None)
@@ -2422,7 +2443,7 @@ async def stream_chat_completion_baseline(
         message_id = str(uuid.uuid4())
 
         graphiti_enabled = (
-            bool(user_id) and not session.is_multiplayer and not interview
+            bool(user_id) and session.has_private_memory and not interview
         )
 
         shared_memory = graphiti_enabled and await shared_memory_enabled(user_id)
@@ -2435,7 +2456,8 @@ async def stream_chat_completion_baseline(
             await active_mode(user_id, session),
             interactive=not is_unattended_turn(),
         )
-        experts_enabled = bool(user_id)
+        # A team's expert works alone: it neither has nor builds a team.
+        experts_enabled = bool(user_id) and not session.metadata.team_expert
         delegation_supplement = get_delegation_supplement() if experts_enabled else ""
         oversight_supplement = get_expert_oversight_supplement(
             experts_enabled=experts_enabled, expert_id=session.expert_id
@@ -2455,6 +2477,8 @@ async def stream_chat_completion_baseline(
         system_prompt = (
             base_system_prompt
             + SHARED_TOOL_NOTES
+            # An interview has no shell to explain.
+            + ("" if interview or e2b_sandbox is not None else ISOLATED_SHELL_NOTES)
             # Empty unless the run's permissions restrict connected accounts.
             + get_provider_ceiling_supplement(permissions)
             + delegation_supplement
@@ -2553,9 +2577,9 @@ async def stream_chat_completion_baseline(
                 )
             )
             # Per-session follow-up awareness — gives the baseline model the
-            # current session_id + pending follow-up summary on its first turn
-            # so "cancel that" / "what did I schedule" works without a
-            # round-trip to ``list_schedules``.  Lands in the per-turn user
+            # current session_id + a snapshot of the pending follow-ups on its
+            # first turn; ``list_schedules`` has the current list for "cancel
+            # that" / "what did I schedule".  Lands in the per-turn user
             # message (after the last cache breakpoint) so injection does NOT
             # bust the prefix cache.
             session_ctx_content = ""
@@ -2591,7 +2615,9 @@ async def stream_chat_completion_baseline(
                 user_id=user_id,
                 expert_id=session.expert_id,
                 organization_id=session.organization_id,
+                company_organization_id=session.company_organization_id,
                 team_id=session.team_id,
+                others_read=own_team_only(session, envelope),
             )
             if prefixed is not None:
                 # Reverse scan so we update the current turn's user message, not
@@ -2605,6 +2631,23 @@ async def stream_chat_completion_baseline(
                 )
             else:
                 logger.warning("[Baseline] No user message found for context injection")
+        elif is_user_message and persisted_invocation is None:
+            transcript_context_prefix = await company_context_after_kickoff(
+                session_id,
+                session.messages,
+                user_id=user_id,
+                company_organization_id=session.company_organization_id,
+            )
+            if transcript_context_prefix:
+                user_message_for_transcript = strip_user_context_tags(turn_text)
+                for msg in reversed(openai_messages):
+                    if msg["role"] == "user":
+                        # A turn that runs again reads it on the row already.
+                        if not _message_text(msg).startswith(transcript_context_prefix):
+                            _add_message_text(
+                                msg, transcript_context_prefix, prepend=True
+                            )
+                        break
         # A ``/skill-name arguments`` send carries the skill's instructions into
         # this turn and every later one; same row, and same ordering reason, as
         # the injection above.
@@ -2693,6 +2736,20 @@ async def stream_chat_completion_baseline(
                     _add_message_text(msg, matched_skills_notice, prepend=False)
                 break
 
+    # What the company says about itself now, when that changed since the chat began
+    # or a compaction dropped the message that has it. For this turn's model input
+    # only.
+    company_now = await company_context_now(
+        user_id,
+        session,
+        [_message_text(msg) for msg in openai_messages if msg["role"] == "user"],
+    )
+    if company_now:
+        for msg in reversed(openai_messages):
+            if msg["role"] == "user":
+                _add_message_text(msg, company_now, prepend=True)
+                break
+
     # Live budget, every turn — the first-turn ``<budget_context>`` above is
     # stale from turn two onward and says nothing about the tree. After the
     # pending fold so it lands on the message the model reads last, and never
@@ -2779,8 +2836,9 @@ async def stream_chat_completion_baseline(
     # ``user_message_for_transcript``, so the persisted history keeps the
     # session-start baseline the next turn diffs against. On the first
     # turn ``inject_user_context`` just wrote a fresh index into history,
-    # so the diff is empty by construction and this is a no-op.
-    if is_user_message and user_id:
+    # so the diff is empty by construction and this is a no-op. Not on an
+    # onboarding interview, which has no skill to use and no index to diff.
+    if is_user_message and user_id and not interview:
         try:
             skills_notice = await build_skills_update_notice(
                 user_id,
@@ -2797,6 +2855,16 @@ async def stream_chat_completion_baseline(
         _prepend_skills_notice_to_current_message(openai_messages, skills_notice)
         # NOTE: keep the helper above in sync with _maybe_prepend_skills_update
         # in sdk/service.py — both engines share the query-only contract.
+        # What a team's expert may run, when that changed — same contract, see
+        # _maybe_prepend_workflows_update in sdk/service.py.
+        _prepend_skills_notice_to_current_message(
+            openai_messages,
+            await build_team_workflows_update(
+                user_id,
+                session.expert_id,
+                next((m.content for m in session.messages if m.role == "user"), None),
+            ),
+        )
         # Already-seen capability record (SECRT-2791) — same contract, see
         # _maybe_prepend_seen_capabilities in sdk/service.py.
         _prepend_skills_notice_to_current_message(
@@ -2902,13 +2970,7 @@ async def stream_chat_completion_baseline(
     disabled_tool_groups: list[ToolGroup] = []
     if not graphiti_enabled:
         disabled_tool_groups.append("graphiti")
-    # ``experts_enabled`` was resolved with the system-prompt supplements
-    # above; the role split lives in the shared helper.
-    disabled_tool_groups.extend(
-        expert_tool_disabled_groups(
-            experts_enabled=experts_enabled, expert_id=session.expert_id
-        )
-    )
+    disabled_tool_groups.extend(session_expert_groups_disabled(user_id, session))
     # A hire's kickoff turn is a server-sent control message, so nothing on
     # it was asked for: narrow it to the onboarding card and nothing else.
     # Otherwise hide what the origin gate would refuse anyway. The onboarding
@@ -2964,12 +3026,12 @@ async def stream_chat_completion_baseline(
         # Closed or cancelled while suspended on the first yield: the finally
         # that pauses the box sits further down and would never run.
         if e2b_sandbox is not None:
-            _pause_uncounted_box(e2b_sandbox, session_id, session.expert_id)
+            _pause_uncounted_box(e2b_sandbox, session_id, session.box_expert_id)
         raise
 
     if e2b_sandbox is not None:
         # From here the finally below always runs, so the turn can be counted.
-        await count_expert_turn(session_id, session.expert_id)
+        await count_expert_turn(session_id, session.box_expert_id)
 
     # After the execution context: an approved held call runs here, in this
     # turn's sandbox and tool bounds, and its result opens the turn.
@@ -2992,7 +3054,7 @@ async def stream_chat_completion_baseline(
         if held_results:
             await persist_session_safe(session, "[Baseline]")
         if e2b_sandbox is not None:
-            _pause_counted_box(e2b_sandbox, session_id, session.expert_id)
+            _pause_counted_box(e2b_sandbox, session_id, session.box_expert_id)
         raise
     if folded:
         opening_entries.append(drained_rows_entry(held_results))
@@ -3001,6 +3063,8 @@ async def stream_chat_completion_baseline(
         )
 
     _stream_error = False  # Track whether an error occurred during streaming
+    # Until the reply is through: a failed, stopped or closed turn never gets there.
+    _broke_off = True
     state = _BaselineStreamState(
         model=active_model,
         routing_source=routing_source,
@@ -3435,6 +3499,7 @@ async def stream_chat_completion_baseline(
             for evt in fallback_events:
                 yield evt
             state.assistant_text += fallback_text
+        _broke_off = False
     except Exception as e:
         _stream_error = True
         out_of_credits = _is_platform_out_of_credits(
@@ -3537,7 +3602,7 @@ async def stream_chat_completion_baseline(
         # cleanup below. An expert's box is left running while another of
         # its turns is still active.
         if e2b_sandbox is not None:
-            _pause_counted_box(e2b_sandbox, session_id, session.expert_id)
+            _pause_counted_box(e2b_sandbox, session_id, session.box_expert_id)
 
         # Pending messages are drained atomically at turn start and
         # between tool rounds, so there's nothing to clear in finally.
@@ -3636,6 +3701,8 @@ async def stream_chat_completion_baseline(
                 )
             )
         stamp_turn_trace_id(session.messages, turn_start)
+        if _broke_off:
+            note_broke_off(session.messages[turn_start:])
         try:
             await upsert_chat_session(session)
             final_checkpoint = turn_checkpoint(session.messages, turn_start)

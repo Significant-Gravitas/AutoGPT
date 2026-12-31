@@ -44,7 +44,8 @@ export function recordTitlesSet() {
 
 /** Runs in the page: the title in its tab, and whether React put it there. */
 export function readTabTitle(): TabTitle {
-  // document.title reads the first <title> in the HTML namespace.
+  // The tab shows the first <title> in the HTML namespace. document.title can
+  // leave a name out of it (services/analytics/page-title.ts).
   const element = Array.from(document.getElementsByTagName("title")).find(
     (candidate) => candidate instanceof HTMLTitleElement,
   );
@@ -60,7 +61,8 @@ export function readTabTitle(): TabTitle {
         __routeCrawlTitlesSet?: Partial<Record<string, string>>;
       }
     ).__routeCrawlTitlesSet ?? {};
-  return { title: document.title, placed, setByPage: { ...setByPage } };
+  const title = element?.text.trim().replace(/\s+/g, " ") ?? "";
+  return { title, placed, setByPage: { ...setByPage } };
 }
 
 /** Whether React has put the title in place, and it is `expected`. */

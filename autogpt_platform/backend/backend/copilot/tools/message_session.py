@@ -25,6 +25,7 @@ from typing import Any
 from backend.copilot.active_turns import get_inflight_turn_limit
 from backend.copilot.context import get_current_envelope, take_session_message_slot
 from backend.copilot.expert_context import escape_prompt_xml_tags
+from backend.copilot.expert_reach import may_answer, reaches_chat
 from backend.copilot.limit_tracking import track_turn_cap
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatSession, ChatSessionInfo
 from backend.copilot.onboarding_interview import is_onboarding_interview
@@ -118,12 +119,20 @@ class MessageSessionTool(BaseTool):
         # Ownership before anything else, and not-found rather than forbidden:
         # a distinct refusal would let this tool probe for session ids.
         target = await chat_db().get_chat_session_metadata(target_id)
+        mine = target is not None and target.user_id == user_id
+        if target is not None and mine and target.metadata.team_expert:
+            return self._error(
+                "That chat is with an expert a team owns, which takes only the "
+                "user's own messages. Tell them what you would have sent.",
+                session,
+            )
         if (
             target is None
-            or target.user_id != user_id
-            # A chat in another organization or team is another workspace's.
-            or (target.organization_id, target.team_id)
-            != (session.organization_id, session.team_id)
+            or not mine
+            or not (
+                await reaches_chat(user_id, target, session)
+                or await may_answer(user_id, target, session)
+            )
         ):
             return self._error(
                 f"No session {target_id} of yours. Use tool:find_session.", session

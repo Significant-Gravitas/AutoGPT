@@ -25,6 +25,7 @@ const MAX: RecommendedExpert = {
   template_id: "tpl-max",
   name: "Max",
   role: "Sales",
+  job_title: "Account Executive",
   avatar_url: null,
 };
 const MINA: RecommendedExpert = {
@@ -164,7 +165,7 @@ describe("PlanPanel heard card", () => {
     expect(screen.getByText("Based on your role")).toBeDefined();
     expect(
       screen.getByText(
-        "Engineering. You skipped the brain dump, so this is a first plan for an engineer. Tell me about your business once you're in and I'll sharpen it.",
+        "Engineering. You skipped the questions about your work, so this is a first plan for an engineer. Tell me about your business once you're in and I'll sharpen it.",
       ),
     ).toBeDefined();
     expect(screen.queryByText("What I heard")).toBeNull();
@@ -182,7 +183,7 @@ describe("PlanPanel heard card", () => {
 
     expect(
       screen.getByText(
-        "Founder / CEO. You skipped the brain dump, so this is a first plan for a founder. Tell me about your business once you're in and I'll sharpen it.",
+        "Founder / CEO. You skipped the questions about your work, so this is a first plan for a founder. Tell me about your business once you're in and I'll sharpen it.",
       ),
     ).toBeDefined();
   });
@@ -199,7 +200,7 @@ describe("PlanPanel heard card", () => {
 
     expect(
       screen.getByText(
-        "You skipped the brain dump, so this is a first plan to get going. Tell me about your work once you're in and I'll sharpen it.",
+        "You skipped the questions about your work, so this is a first plan to get going. Tell me about your work once you're in and I'll sharpen it.",
       ),
     ).toBeDefined();
   });
@@ -220,7 +221,9 @@ describe("PlanPanel heard card", () => {
         "Operations. This is a first plan for an operations lead. Tell me about your business once you're in and I'll sharpen it.",
       ),
     ).toBeDefined();
-    expect(screen.queryByText(/You skipped the brain dump/)).toBeNull();
+    expect(
+      screen.queryByText(/You skipped the questions about your work/),
+    ).toBeNull();
   });
 
   test("never shows heard text on a role plan", () => {
@@ -298,7 +301,7 @@ describe("PlanPanel task cards", () => {
     const leads = getTaskCards()[1];
     // Title and owner line only: no third line of text in between.
     expect(leads.textContent).toBe(
-      `${LEADS.title}Max, Sales Development Rep · joins your team`,
+      `${LEADS.title}Max, Account Executive · joins your team`,
     );
   });
 
@@ -494,7 +497,7 @@ describe("PlanPanel task cards", () => {
     expect(screen.getByText("Based on your role & tools")).toBeDefined();
     expect(
       screen.getByText(
-        "Founder / CEO. You skipped the brain dump, so this plan is built from your role and the tools you already use. Tell me about your business once you're in and I'll sharpen it.",
+        "Founder / CEO. You skipped the questions about your work, so this plan is built from your role and the tools you already use. Tell me about your business once you're in and I'll sharpen it.",
       ),
     ).toBeDefined();
   });
@@ -746,7 +749,7 @@ describe("PlanPanel while the plan is being written", () => {
     );
 
     expect(progressSteps()).toEqual([
-      ["Turning your brain dump into tasks", "In progress"],
+      ["Turning what you told us into tasks", "In progress"],
       ["Finding experts who fit your work", "In progress"],
       ["Choosing who takes each task", "Pending"],
     ]);
@@ -761,7 +764,7 @@ describe("PlanPanel while the plan is being written", () => {
       />,
     );
     expect(progressSteps()).toEqual([
-      ["Turning your brain dump into tasks", "In progress"],
+      ["Turning what you told us into tasks", "In progress"],
       ["Finding experts who fit your work", "Completed"],
       ["Choosing who takes each task", "Pending"],
     ]);
@@ -774,7 +777,7 @@ describe("PlanPanel while the plan is being written", () => {
       />,
     );
     expect(progressSteps()).toEqual([
-      ["Turning your brain dump into tasks", "Completed"],
+      ["Turning what you told us into tasks", "Completed"],
       ["Finding experts who fit your work", "Completed"],
       ["Choosing who takes each task", "In progress"],
     ]);

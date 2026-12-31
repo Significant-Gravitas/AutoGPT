@@ -91,11 +91,13 @@ export const COPILOT_ERROR_PREFIX = "[__COPILOT_ERROR_f7a1__]";
 export const COPILOT_RETRYABLE_ERROR_PREFIX =
   "[__COPILOT_RETRYABLE_ERROR_a9c2__]";
 const COPILOT_SYSTEM_PREFIX = "[__COPILOT_SYSTEM_e3b0__]";
-// SDK `_RETRYABLE_STREAM_ERROR_CODES`, plus the baseline's default-retryable code.
+// SDK `_RETRYABLE_STREAM_ERROR_CODES`, plus the baseline's default-retryable
+// code and the Local PC refusal the SDK saves retryable at setup.
 const RETRYABLE_ERROR_CODES = new Set([
   "transient_api_error",
   "empty_completion",
   "baseline_error",
+  "local_pc_executor_unavailable",
 ]);
 const CODE_PREFIX_RE = /^\s*\[code:([^\]]*)\] ?/;
 
@@ -190,6 +192,45 @@ export function addToolResult(
     }),
     hasToolResults: true,
   };
+}
+
+/** Remove a tool call that never persisted (e.g. a retired compaction),
+ *  dropping its assistant row if nothing else remains in it. */
+export function retireToolCall(log: TurnLog, toolCallId: string): TurnLog {
+  const index = log.rows.findIndex((r) =>
+    r.toolCalls.some((c) => c.id === toolCallId),
+  );
+  if (index === -1) return log;
+  const row = log.rows[index];
+  const toolCalls = row.toolCalls.filter((c) => c.id !== toolCallId);
+  if (
+    row.role === "assistant" &&
+    row.content === "" &&
+    toolCalls.length === 0 &&
+    row.metadata === null
+  ) {
+    const rows = log.rows.filter((_, i) => i !== index);
+    const blocks: Record<string, BlockState> = {};
+    for (const [id, block] of Object.entries(log.blocks)) {
+      blocks[id] =
+        block.row !== null && block.row > index
+          ? { ...block, row: block.row - 1 }
+          : block;
+    }
+    const overlay = log.overlay.map((part) =>
+      part.anchor > index ? { ...part, anchor: part.anchor - 1 } : part,
+    );
+    const assistantRow =
+      log.assistantRow === null
+        ? null
+        : log.assistantRow === index
+          ? null
+          : log.assistantRow > index
+            ? log.assistantRow - 1
+            : log.assistantRow;
+    return { ...log, rows, blocks, overlay, assistantRow };
+  }
+  return patchRow(log, index, { toolCalls });
 }
 
 /** Row rule 6: an error becomes a marker row, unless one already ends the turn. */

@@ -18,7 +18,7 @@ from backend.blocks.replicate.flux_advanced import ReplicateFluxAdvancedModelBlo
 from backend.blocks.replicate.replicate_block import ReplicateModelBlock
 from backend.data.execution import ExecutionContext
 from backend.util.exceptions import BlockExecutionError
-from backend.util.request import HTTPClientError
+from backend.util.request import HTTPServerError
 from backend.util.virus_scanner import LIMITS_EXCEEDED
 
 A = "https://replicate.delivery/xezq/a/out-0.webp"
@@ -45,19 +45,28 @@ def store(monkeypatch):
 
 
 class FakeReplicate:
-    """Answers the requests for a model's output schema."""
+    """Answers the requests for a model's output schema: the latest version
+    its listing names, and what ``/versions/<id>`` answers, which is a pinned
+    version or the version an official model serves."""
 
     def __init__(self):
         self.schemas: dict = {"Output": TEXT}
+        self.version_schemas: dict | None = None
+        self.official = False
         self.status = 200
         self.paths: list[str] = []
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.paths.append(request.url.raw_path.decode())
-        published = {"openapi_schema": {"components": {"schemas": self.schemas}}}
-        if "/versions/" not in self.paths[-1]:
-            published = {"latest_version": published}
-        return httpx.Response(self.status, json=published)
+        if "/versions/" in self.paths[-1]:
+            schemas = self.version_schemas or self.schemas
+            return httpx.Response(self.status, json=_version(schemas))
+        model = {"is_official": self.official, "latest_version": _version(self.schemas)}
+        return httpx.Response(self.status, json=model)
+
+
+def _version(schemas: dict) -> dict:
+    return {"id": "listed-1", "openapi_schema": {"components": {"schemas": schemas}}}
 
 
 @pytest.fixture(autouse=True)
@@ -75,8 +84,7 @@ def run_generic(monkeypatch):
             ReplicateModelBlock(),
             ReplicateModelBlock.Input(
                 credentials=TEST_CREDENTIALS_INPUT,  # type: ignore[arg-type]
-                model_name="owner/model",
-                **inputs,
+                **{"model_name": "owner/model", **inputs},
             ),
             context,
         )
@@ -193,13 +201,35 @@ async def test_each_schema_is_read_once(run_generic, store, replicate):
 
 
 @pytest.mark.asyncio
-async def test_the_schema_of_the_version_that_ran_is_read(run_generic, replicate):
+async def test_the_schema_of_the_version_that_ran_is_read(
+    run_generic, store, replicate
+):
     await run_generic(C)
     await run_generic(C, version="abc/1")
+    await run_generic(C, model_name="owner/model:abc")
 
     assert replicate.paths == [
         "/v1/models/owner/model",
         "/v1/models/owner/model/versions/abc%2F1",
+        "/v1/models/owner/model/versions/abc",
+    ]
+    # Each schema read says text, so the link is not taken for a file.
+    store.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_official_model_is_read_for_the_version_it_serves(
+    run_generic, store, replicate
+):
+    """Its listing can name an older version: here one whose output is text,
+    while the version it serves makes files."""
+    replicate.official = True
+    replicate.version_schemas = {"Output": FILE}
+
+    assert await run_generic(C) == _generic_outputs(C, [SAVED[C]])
+    assert replicate.paths == [
+        "/v1/models/owner/model",
+        "/v1/models/owner/model/versions/listed-1",
     ]
 
 
@@ -290,9 +320,9 @@ async def test_a_signed_link_that_cannot_be_saved_is_logged_by_its_host(
     run_flux, store, caplog
 ):
     try:
-        raise RuntimeError(f"403, url={C}")
+        raise RuntimeError(f"503, url={C}")
     except RuntimeError as cause:
-        error = HTTPClientError(f"HTTP 403 Error: Forbidden, url={C}", 403)
+        error = HTTPServerError(f"HTTP 503 Error: Unavailable, url={C}", 503)
         error.__cause__ = cause
     store.side_effect = error
 
@@ -301,7 +331,7 @@ async def test_a_signed_link_that_cannot_be_saved_is_logged_by_its_host(
     [record] = [r for r in caplog.records if r.name == _helper.__name__]
     assert record.getMessage() == (
         "Could not save a Replicate file from outputs.acct.r2.example.com: "
-        "HTTPClientError 403"
+        "HTTPServerError 503"
     )
     assert record.exc_info is None
 

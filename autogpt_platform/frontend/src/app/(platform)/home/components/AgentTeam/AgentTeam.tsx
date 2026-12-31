@@ -3,6 +3,7 @@ import Link from "next/link";
 import type { HomeDashboardResponse } from "@/app/api/__generated__/models/homeDashboardResponse";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { formatWeeklySpend } from "../../helpers";
 import { HomeTileEmpty } from "../HomeTileEmpty/HomeTileEmpty";
 import { HomeTile } from "../HomeTile/HomeTile";
@@ -18,6 +19,7 @@ interface Props {
 
 export function AgentTeam({ dashboard, className }: Props) {
   const { team, agents } = dashboard;
+  const labels = useExpertsLabels();
   const teamSpend = formatWeeklySpend(team.spend_cents);
   const statusLine =
     team.working > 0
@@ -28,7 +30,7 @@ export function AgentTeam({ dashboard, className }: Props) {
     <HomeTile
       className={className}
       icon={AiEraserIcon}
-      title="Your team"
+      title={labels.yourExperts}
       meta={
         team.total > 0 ? (
           <span className="tabular-nums">
@@ -39,7 +41,7 @@ export function AgentTeam({ dashboard, className }: Props) {
     >
       {agents.length === 0 ? (
         <HomeTileEmpty
-          title="Build your team"
+          title={labels.noneYet}
           description="Hire an expert to start delegating work."
           action={{ href: "/marketplace", label: "Browse experts" }}
         />
@@ -53,7 +55,7 @@ export function AgentTeam({ dashboard, className }: Props) {
 
       {team.total > 0 ? (
         <Link
-          href="/team"
+          href="/experts"
           className="group flex items-center justify-between border-t border-separator px-4 py-2 transition-colors outline-none hover:bg-surface-muted focus-visible:bg-surface-muted"
         >
           <Text
@@ -66,7 +68,7 @@ export function AgentTeam({ dashboard, className }: Props) {
           >
             {team.total > LISTED_EXPERTS
               ? `View all ${team.total} experts`
-              : "Open team"}
+              : labels.openAll}
           </Text>
           <Icon icon={ArrowRight01Icon} size={14} aria-hidden="true" />
         </Link>

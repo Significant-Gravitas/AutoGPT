@@ -46,6 +46,7 @@ from backend.copilot.trial_cost_context import trial_cost_context
 from backend.data.db import prisma
 from backend.data.subscription_trial_integration_fixtures import pin_usage_clock
 from backend.util.clients import get_scheduler_client
+from backend.util.settings import BehaveAs
 from backend.util.test import SpinTestServer
 
 TURN_COST_USD = 0.25
@@ -77,6 +78,8 @@ def organizations_on(monkeypatch: pytest.MonkeyPatch, set_platform_payment):
     monkeypatch.setattr(transports.config, "test_mode", True)
     set_platform_payment(True)
     pin_usage_clock(monkeypatch)
+    # Off the cloud, a chat opens only with a provider key, and fork CI has none.
+    monkeypatch.setattr(transports.settings.config, "behave_as", BehaveAs.CLOUD)
 
 
 @pytest_asyncio.fixture

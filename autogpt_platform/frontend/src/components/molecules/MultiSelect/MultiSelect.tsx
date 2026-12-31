@@ -8,46 +8,38 @@ import {
   CommandEmpty,
   CommandList,
 } from "./components/Command";
+import { FieldItem } from "./components/FieldItem";
+import { FieldTrigger } from "./components/FieldTrigger";
+import {
+  MultiSelectContext,
+  useMultiSelect,
+  type ChosenValue,
+} from "./components/multi-select-context";
+import { useFieldBehaviour } from "./components/useFieldBehaviour";
+import { callBoth, matchesText } from "./helpers";
 import { cn } from "@/lib/utils";
 import { Command as CommandPrimitive } from "cmdk";
 import { Cancel01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import React, {
-  KeyboardEvent,
-  createContext,
-  forwardRef,
-  useCallback,
-  useContext,
-  useState,
-} from "react";
+import React, { KeyboardEvent, forwardRef, useCallback, useState } from "react";
 import { isKey } from "@/lib/keyboard";
 
 type MultiSelectorProps = {
   values: string[];
   onValuesChange: (value: string[]) => void;
   loop?: boolean;
+  /** `field`: chips with a large ✕ and rows with tick boxes, and a list that
+   *  is part of the page and pushes what is under it down. */
+  variant?: "form" | "field";
+  /** With ids as values: what a chosen one is called (`field` only). */
+  describeValue?: (value: string) => ChosenValue;
+  /** The list stays, as in a panel or a drawer of its own (`field` only). */
+  alwaysOpen?: boolean;
 } & React.ComponentPropsWithoutRef<typeof CommandPrimitive>;
 
-interface MultiSelectContextProps {
-  value: string[];
-  onValueChange: (value: any) => void;
-  open: boolean;
-  setOpen: (value: boolean) => void;
-  inputValue: string;
-  setInputValue: React.Dispatch<React.SetStateAction<string>>;
-  activeIndex: number;
-  setActiveIndex: React.Dispatch<React.SetStateAction<number>>;
+function describeAsIs(value: string): ChosenValue {
+  return { label: value };
 }
-
-const MultiSelectContext = createContext<MultiSelectContextProps | null>(null);
-
-const useMultiSelect = () => {
-  const context = useContext(MultiSelectContext);
-  if (!context) {
-    throw new Error("useMultiSelect must be used within MultiSelectProvider");
-  }
-  return context;
-};
 
 const MultiSelector = forwardRef<HTMLDivElement, MultiSelectorProps>(
   (
@@ -55,6 +47,9 @@ const MultiSelector = forwardRef<HTMLDivElement, MultiSelectorProps>(
       values: value,
       onValuesChange: onValueChange,
       loop = false,
+      variant = "form",
+      describeValue = describeAsIs,
+      alwaysOpen = false,
       className,
       children,
       dir,
@@ -63,18 +58,22 @@ const MultiSelector = forwardRef<HTMLDivElement, MultiSelectorProps>(
     ref,
   ) => {
     const [inputValue, setInputValue] = useState("");
-    const [open, setOpen] = useState<boolean>(false);
+    const [isOpened, setOpen] = useState<boolean>(false);
+    const isField = variant === "field";
+    const open = isOpened || (isField && alwaysOpen);
     const [activeIndex, setActiveIndex] = useState<number>(-1);
 
     const onValueChangeHandler = useCallback(
       (val: string) => {
+        // The mark is on a place in the row, which another chip may take now.
+        if (isField) setActiveIndex(-1);
         if (value.includes(val)) {
           onValueChange(value.filter((item) => item !== val));
         } else {
           onValueChange([...value, val]);
         }
       },
-      [value, onValueChange],
+      [value, onValueChange, isField],
     );
 
     const handleKeyDown = useCallback(
@@ -130,6 +129,26 @@ const MultiSelector = forwardRef<HTMLDivElement, MultiSelectorProps>(
       [value, inputValue, activeIndex, loop, onValueChange, dir],
     );
 
+    const fieldBehaviour = useFieldBehaviour({
+      isField,
+      value,
+      onValuesChange: onValueChange,
+      inputValue,
+      activeIndex,
+      setActiveIndex,
+      open,
+      setOpen,
+      isRightToLeft: dir === "rtl",
+    });
+    const fieldProps = isField && {
+      onKeyDown: callBoth(props.onKeyDown, fieldBehaviour.onKeyDown),
+      onFocus: callBoth(props.onFocus, fieldBehaviour.onFocus),
+      onBlur: callBoth(props.onBlur, fieldBehaviour.onBlur),
+      // Each row decides for itself: cmdk's own filter also sorts, and puts
+      // the rows that can't be picked first.
+      shouldFilter: false,
+    };
+
     return (
       <MultiSelectContext.Provider
         value={{
@@ -141,6 +160,8 @@ const MultiSelector = forwardRef<HTMLDivElement, MultiSelectorProps>(
           setInputValue,
           activeIndex,
           setActiveIndex,
+          isField,
+          describeValue,
         }}
       >
         <Command
@@ -153,6 +174,7 @@ const MultiSelector = forwardRef<HTMLDivElement, MultiSelectorProps>(
           )}
           dir={dir}
           {...props}
+          {...fieldProps}
         >
           {children}
         </Command>
@@ -167,12 +189,20 @@ const MultiSelectorTrigger = forwardRef<
   HTMLDivElement,
   React.HTMLAttributes<HTMLDivElement>
 >(({ className, children, ...props }, ref) => {
-  const { value, onValueChange, activeIndex } = useMultiSelect();
+  const { value, onValueChange, activeIndex, isField } = useMultiSelect();
 
   const mousePreventDefault = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
   }, []);
+
+  if (isField) {
+    return (
+      <FieldTrigger ref={ref} className={className} {...props}>
+        {children}
+      </FieldTrigger>
+    );
+  }
 
   return (
     <div
@@ -234,8 +264,42 @@ const MultiSelectorInput = forwardRef<
   React.ElementRef<typeof CommandPrimitive.Input>,
   React.ComponentPropsWithoutRef<typeof CommandPrimitive.Input>
 >(({ className, ...props }, ref) => {
-  const { setOpen, inputValue, setInputValue, activeIndex, setActiveIndex } =
-    useMultiSelect();
+  const {
+    setOpen,
+    inputValue,
+    setInputValue,
+    activeIndex,
+    setActiveIndex,
+    isField,
+  } = useMultiSelect();
+
+  if (isField) {
+    return (
+      <CommandPrimitive.Input
+        data-slot="multi-select-input"
+        {...props}
+        ref={ref}
+        value={inputValue}
+        // Typing always lands, also while a chip is marked.
+        onValueChange={callBoth(props.onValueChange, (text: string) => {
+          setActiveIndex(-1);
+          setInputValue(text);
+          setOpen(true);
+        })}
+        onFocus={callBoth(props.onFocus, () => setOpen(true))}
+        onClick={callBoth(props.onClick, () => {
+          setActiveIndex(-1);
+          setOpen(true);
+        })}
+        className={cn(
+          "h-8 min-w-32 flex-1 bg-transparent px-2 outline-none placeholder:text-placeholder max-md:h-9",
+          className,
+          activeIndex !== -1 && "caret-transparent",
+        )}
+      />
+    );
+  }
+
   return (
     <CommandPrimitive.Input
       data-slot="multi-select-input"
@@ -261,7 +325,8 @@ const MultiSelectorContent = forwardRef<
   HTMLDivElement,
   React.HTMLAttributes<HTMLDivElement>
 >(({ children, className }, ref) => {
-  const { open } = useMultiSelect();
+  const { open, isField } = useMultiSelect();
+  if (isField && !open) return null;
   return (
     <div
       ref={ref}
@@ -275,18 +340,30 @@ const MultiSelectorContent = forwardRef<
 
 MultiSelectorContent.displayName = "MultiSelectorContent";
 
+const FORM_LIST =
+  "absolute top-0 z-raised scrollbar-thin flex w-full scrollbar-thumb-foreground-tertiary scrollbar-track-transparent flex-col gap-2 rounded-md border border-surface-hover bg-canvas p-2 shadow-md transition-colors scrollbar-thumb-rounded-lg";
+const FIELD_LIST =
+  "scrollbar-thin overscroll-contain rounded-xl border border-border-base bg-surface p-1 scrollbar-thumb-foreground-tertiary scrollbar-track-transparent scrollbar-thumb-rounded-lg";
+
 const MultiSelectorList = forwardRef<
   React.ElementRef<typeof CommandPrimitive.List>,
-  React.ComponentPropsWithoutRef<typeof CommandPrimitive.List>
->(({ className, children }, ref) => {
+  React.ComponentPropsWithoutRef<typeof CommandPrimitive.List> & {
+    /** Said in the list's place when nothing matches what is typed. */
+    emptyText?: string | ((typed: string) => string);
+  }
+>(({ className, children, emptyText = "No results found" }, ref) => {
+  const { inputValue, isField } = useMultiSelect();
+  // A press on a field's list, its scrollbar included, leaves the typing where
+  // it is.
+  const field = isField && {
+    onMouseDown: (e: React.MouseEvent) => e.preventDefault(),
+  };
   return (
     <CommandList
       ref={ref}
       data-slot="multi-select-list"
-      className={cn(
-        "absolute top-0 z-raised scrollbar-thin flex w-full scrollbar-thumb-foreground-tertiary scrollbar-track-transparent flex-col gap-2 rounded-md border border-surface-hover bg-canvas p-2 shadow-md transition-colors scrollbar-thumb-rounded-lg",
-        className,
-      )}
+      {...field}
+      className={cn(isField ? FIELD_LIST : FORM_LIST, className)}
     >
       {children}
       <CommandEmpty data-slot="multi-select-empty">
@@ -298,7 +375,7 @@ const MultiSelectorList = forwardRef<
           tone="muted"
           className="block"
         >
-          No results found
+          {typeof emptyText === "string" ? emptyText : emptyText(inputValue)}
         </Text>
       </CommandEmpty>
     </CommandList>
@@ -309,11 +386,19 @@ MultiSelectorList.displayName = "MultiSelectorList";
 
 const MultiSelectorItem = forwardRef<
   React.ElementRef<typeof CommandPrimitive.Item>,
-  { value: string } & React.ComponentPropsWithoutRef<
-    typeof CommandPrimitive.Item
-  >
->(({ className, value, children, ...props }, ref) => {
-  const { value: Options, onValueChange, setInputValue } = useMultiSelect();
+  {
+    value: string;
+    /** What typing matches, where the value is an id (`field` only). */
+    searchText?: string;
+  } & React.ComponentPropsWithoutRef<typeof CommandPrimitive.Item>
+>(({ className, value, searchText, children, ...props }, ref) => {
+  const {
+    value: Options,
+    onValueChange,
+    inputValue,
+    setInputValue,
+    isField,
+  } = useMultiSelect();
 
   const mousePreventDefault = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -321,6 +406,26 @@ const MultiSelectorItem = forwardRef<
   }, []);
 
   const isIncluded = Options.includes(value);
+
+  if (isField) {
+    if (!matchesText(searchText ?? value, inputValue)) return null;
+    return (
+      <FieldItem
+        ref={ref}
+        {...props}
+        value={value}
+        isPicked={isIncluded}
+        onSelect={() => {
+          onValueChange(value);
+          setInputValue("");
+        }}
+        className={className}
+      >
+        {children}
+      </FieldItem>
+    );
+  }
+
   return (
     <CommandItem
       ref={ref}

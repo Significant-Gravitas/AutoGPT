@@ -18,7 +18,12 @@ from typing import (
 
 from autogpt_libs.auth.permissions import TeamAccess
 from prisma import Prisma
-from prisma.enums import GrantCapability, OwnerType, SubmissionStatus
+from prisma.enums import (
+    GrantCapability,
+    OrgMemberStatus,
+    OwnerType,
+    SubmissionStatus,
+)
 from prisma.errors import ForeignKeyViolationError
 from prisma.models import (
     AgentGraph,
@@ -27,6 +32,7 @@ from prisma.models import (
     AgentNodeExecutionInputOutput,
     AgentNodeLink,
     AgentPreset,
+    ExpertWorkflow,
     LibraryAgent,
     Organization,
     OrgMember,
@@ -39,6 +45,7 @@ from prisma.types import (
     AgentGraphWhereInput,
     AgentNodeCreateInput,
     AgentNodeLinkCreateInput,
+    LibraryAgentOrderByInput,
     LibraryAgentWhereInput,
 )
 from pydantic import (
@@ -49,6 +56,8 @@ from pydantic import (
     PrivateAttr,
     TypeAdapter,
     ValidationError,
+    ValidationInfo,
+    field_validator,
 )
 from pydantic.fields import computed_field
 
@@ -58,7 +67,11 @@ from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 from backend.blocks.own_model_lists import own_model_replacements
 from backend.data import ownership
-from backend.data.grants import grant_covers_version, resolve_graph_grants
+from backend.data.grants import (
+    grant_covers_version,
+    resolve_graph_grants,
+    version_it_opens,
+)
 from backend.data.llm_registry.llm_models import (
     LEGACY_MODEL_MAPPINGS,
     LLMModel,
@@ -85,13 +98,14 @@ from backend.util.exceptions import (
     SubGraphsTooLargeError,
 )
 from backend.util.json import SafeJson, dumps
-from backend.util.models import Pagination
+from backend.util.models import GraphVersion, Pagination
 from backend.util.request import parse_url
 from backend.util.text import split_camelcase
 from backend.util.text_limits import (
     MAX_GRAPH_NAME_LENGTH,
     MAX_INSTRUCTIONS_LENGTH,
     MAX_LIST_ENTRIES,
+    UNSAVEABLE_CHARACTER,
 )
 
 from .block import BlockInput
@@ -352,14 +366,26 @@ class GraphBaseMeta(BaseDbModel):
     Shared base for `GraphMeta` and `BaseGraph`, with core graph metadata fields.
     """
 
-    version: int = 1
+    version: GraphVersion = 1
     is_active: bool = True
     name: str
     description: str
     instructions: str | None = None
     recommended_schedule_cron: str | None = None
     forked_from_id: str | None = None
-    forked_from_version: int | None = None
+    forked_from_version: GraphVersion | None = None
+
+    # Unlike the length bound above, this can live on the model: Postgres
+    # text columns cannot store NUL, so no stored row read through
+    # `GraphMeta`/`GraphModel` can carry one. Rejecting it here turns a
+    # create/update into a 422 instead of a 500 from the database.
+    # `instructions` is left out: a save doesn't write it.
+    @field_validator("name", "description")
+    @classmethod
+    def _text_must_not_contain_nul(cls, value: str, info: ValidationInfo) -> str:
+        if "\x00" in value:
+            raise ValueError(f"Workflow {info.field_name} {UNSAVEABLE_CHARACTER}")
+        return value
 
 
 class _SharedSubGraphMemo(BaseModel):
@@ -2012,18 +2038,8 @@ async def get_graph(
         if version is not None:
             grants = [grant for grant in grants if grant_covers_version(grant, version)]
         for grant in grants:
-            # Constrain to the grant's org: a followLatest grant must not
-            # follow a graph that has since moved to a different organization.
-            grant_where: AgentGraphWhereInput = {
-                "id": graph_id,
-                "organizationId": grant.organizationId,
-            }
-            if grant.followLatest:
-                grant_where["isActive"] = True
-            else:
-                grant_where["version"] = grant.agentGraphVersion
             candidate = await AgentGraph.prisma().find_first(
-                where=grant_where,
+                where=version_it_opens(grant),
                 include=AGENT_GRAPH_INCLUDE,
                 order={"version": "desc"},
             )
@@ -2083,6 +2099,10 @@ def graph_in_library_filter(
 ) -> LibraryAgentWhereInput:
     """Non-owner read access: version in the user's library AND submitted.
 
+    Theirs is also any entry a team of theirs owns, such as the one it keeps for a
+    marketplace workflow its experts have. Their membership is part of the query: a
+    caller that names a team hasn't always checked it.
+
     With no ``organization_id``, the entry must be in one of
     ``personal_organization_ids``: every entry carries an organization, and a
     caller naming none reaches the person's personal one, where their entries
@@ -2093,7 +2113,7 @@ def graph_in_library_filter(
     on different versions when `version is None`.
     """
     where: LibraryAgentWhereInput = {
-        "userId": user_id,
+        "OR": [{"userId": user_id}, _entry_of_a_team_of_theirs(user_id)],
         "agentGraphId": graph_id,
         # Archiving hides an agent, it does not revoke it; isDeleted is the
         # membership signal.
@@ -2129,6 +2149,32 @@ def graph_in_library_filter(
     else:
         where["organizationId"] = {"in": personal_organization_ids or []}
     return where
+
+
+def _entry_of_a_team_of_theirs(user_id: str) -> LibraryAgentWhereInput:
+    return {
+        "userId": None,
+        "ownerType": OwnerType.TEAM,
+        "Team": {
+            "is": {
+                "archivedAt": None,
+                "Members": {
+                    "some": {"userId": user_id, "status": OrgMemberStatus.ACTIVE}
+                },
+                "Org": {
+                    "is": {
+                        "deletedAt": None,
+                        "Members": {
+                            "some": {
+                                "userId": user_id,
+                                "status": OrgMemberStatus.ACTIVE,
+                            }
+                        },
+                    }
+                },
+            }
+        },
+    }
 
 
 async def get_store_listed_graphs(graph_ids: list[str]) -> dict[str, GraphModel]:
@@ -3060,8 +3106,8 @@ async def owned_graph_scopes(
 
 
 # Whether anything outside the owner's own rows still points at the graph:
-# another user's library entry, preset or run, or any store listing version
-# (the StoreListingVersion → AgentGraph FK is RESTRICT whoever owns the
+# another user's or a team's library entry, another user's preset or run, or
+# any store listing version (the StoreListingVersion → AgentGraph FK is RESTRICT whoever owns the
 # listing, and expert workflows hang off listing versions). Mirrors the
 # shared-agent predicate used for account deletion (#15487), minus its
 # sub-agent recursion: deleting this graph doesn't touch its sub-agents. A
@@ -3070,7 +3116,9 @@ async def owned_graph_scopes(
 _GRAPH_SHARED_QUERY = """
     SELECT
       EXISTS (SELECT 1 FROM {schema_prefix}"LibraryAgent" la
-               WHERE la."agentGraphId" = $1 AND la."userId" <> $2)
+               WHERE la."agentGraphId" = $1
+                 AND (la."userId" <> $2
+                      OR (la."userId" IS NULL AND la."ownerType" = 'TEAM')))
       OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentPreset" p
                   WHERE p."agentGraphId" = $1 AND p."userId" <> $2)
       OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphExecution" e
@@ -3216,10 +3264,15 @@ async def delete_shared_graph_permanently(
                 "agentGraphVersion": {"in": versions},
                 "organizationId": organization_id,
             }
+            await lock_library_entries(tx, version_filter)
             await AgentNodeExecutionInputOutput.prisma(tx).delete_many(
                 where={"AgentPreset": {"is": version_filter}}
             )
             await AgentPreset.prisma(tx).delete_many(where=version_filter)
+            # An expert's workflow would only lose its link (ON DELETE SET NULL).
+            await ExpertWorkflow.prisma(tx).delete_many(
+                where={"LibraryAgent": {"is": version_filter}}
+            )
             await LibraryAgent.prisma(tx).delete_many(where=version_filter)
             return await AgentGraph.prisma(tx).delete_many(where=where)
     except ForeignKeyViolationError as e:
@@ -3271,12 +3324,17 @@ async def delete_graph_permanently(
                 "agentGraphVersion": {"in": versions},
                 "userId": user_id,
             }
+            await lock_library_entries(tx, version_filter)
             # A preset's saved inputs only lose their link (ON DELETE SET
             # NULL), so they go explicitly, as in update_preset.
             await AgentNodeExecutionInputOutput.prisma(tx).delete_many(
                 where={"AgentPreset": {"is": version_filter}}
             )
             await AgentPreset.prisma(tx).delete_many(where=version_filter)
+            # An expert's workflow would only lose its link (ON DELETE SET NULL).
+            await ExpertWorkflow.prisma(tx).delete_many(
+                where={"LibraryAgent": {"is": version_filter}}
+            )
             await LibraryAgent.prisma(tx).delete_many(where=version_filter)
             return await delete_graph(
                 graph_id, user_id, organization_id, team_id_restriction, tx=tx
@@ -3290,6 +3348,66 @@ async def delete_graph_permanently(
         ) from e
 
 
+# So that a tie between entries never depends on the database.
+OLDEST_ENTRY_FIRST: list[LibraryAgentOrderByInput] = [
+    {"createdAt": "asc"},
+    {"id": "asc"},
+]
+
+
+async def lock_library_entries(
+    tx: Prisma, where: LibraryAgentWhereInput
+) -> list[LibraryAgent]:
+    """The library entries *where* finds, held until *tx* ends and read once nobody
+    else is changing them. Whatever writes or deletes several entries takes them here
+    first: always in one order, so that no two of them wait for each other."""
+    ids = [entry.id for entry in await LibraryAgent.prisma(tx).find_many(where=where)]
+    if not ids:
+        return []
+    await query_raw_with_schema(
+        'SELECT 1 FROM {schema_prefix}"LibraryAgent" WHERE "id" = ANY($1::text[]) '
+        'ORDER BY "id" FOR UPDATE',
+        ids,
+        client=tx,
+    )
+    # While this waited, one may have stopped matching, and one not held started to.
+    return await LibraryAgent.prisma(tx).find_many(
+        where={"AND": [where, {"id": {"in": ids}}]}
+    )
+
+
+def nearest_entry(
+    entries: list[LibraryAgent],
+    user_id: str | None,
+    graph_version: int | None = None,
+) -> LibraryAgent | None:
+    """Which of several library entries for one workflow in one place is meant
+    (`nearest_entry_first`), of *entries* read `OLDEST_ENTRY_FIRST`. Whatever shows,
+    changes or runs by an entry asks here, without a user where all are the team's."""
+    return min(
+        entries,
+        key=lambda entry: nearest_entry_first(entry, user_id, graph_version),
+        default=None,
+    )
+
+
+def nearest_entry_first(
+    entry: LibraryAgent, user_id: str | None, graph_version: int | None = None
+) -> tuple[bool, bool, bool, bool, int]:
+    """Sorts them: a teammate's last, which the user may only see and copy. Of the
+    others a live one before an archived one, whoever has it, as pages leave archived
+    ones out; then the user's own before the one its team or organization keeps, the
+    one for *graph_version*, and the newest."""
+    own = entry.userId == user_id
+    return (
+        not own and not ownership.is_shared(entry.ownerType),
+        entry.isArchived,
+        not own,
+        entry.agentGraphVersion != graph_version,
+        -entry.agentGraphVersion,
+    )
+
+
 async def get_graph_settings(
     user_id: str,
     graph_id: str,
@@ -3297,52 +3415,60 @@ async def get_graph_settings(
     organization_id: str | None = None,
     team_id: str | None = None,
 ) -> GraphSettings:
-    """Settings of the library entry for the version being run.
+    """Settings of the library entry for the version being run: the user's own, or
+    without one the entry their team or organization keeps, as they are saved
+    (`library.db.save_graph_settings`). A teammate's never counts.
 
-    Falls back to the user's other live entries when that version has none,
+    Falls back to the same owner's other entries when that version has none,
     which is how an owner running a version they never added to their library
-    still gets their own safe-mode settings instead of the defaults.
+    still gets their own safe-mode settings instead of the defaults. An archived
+    one counts only without a live one: an archived agent still runs, but its
+    settings can't be seen or changed.
     """
-    # Archived entries stay eligible -- an archived agent still runs -- but the
-    # running version's own entry wins, so a hidden version can never turn the
-    # user's human_in_the_loop_safe_mode back off.
     if organization_id is None:
         # Every entry carries an organization: a caller naming none reads the
         # personal one's.
         organization_id, team_id = await tenancy_for_new_row(user_id, None)
-    lib = None
-    if graph_version is not None:
-        lib = await LibraryAgent.prisma().find_first(
-            where={
-                "userId": user_id,
-                "agentGraphId": graph_id,
-                "agentGraphVersion": graph_version,
-                "isDeleted": False,
-                "organizationId": organization_id,
-                "teamId": team_id,
-            },
-        )
-    if lib is None:
-        lib = await LibraryAgent.prisma().find_first(
-            where={
-                "userId": user_id,
-                "agentGraphId": graph_id,
-                "isDeleted": False,
-                "organizationId": organization_id,
-                "teamId": team_id,
-            },
-            order=[{"isArchived": "asc"}, {"agentGraphVersion": "desc"}],
-        )
-    if not lib or not lib.settings:
-        return GraphSettings()
+    entries = await LibraryAgent.prisma().find_many(
+        where={
+            "OR": [{"userId": user_id}, {"userId": None}],
+            "agentGraphId": graph_id,
+            "isDeleted": False,
+            "organizationId": organization_id,
+            "teamId": team_id,
+        },
+        order=OLDEST_ENTRY_FIRST,
+    )
+    return _entry_settings(nearest_entry(entries, user_id, graph_version))
 
+
+async def get_team_expert_graph_settings(
+    expert_id: str, graph_id: str, graph_version: int
+) -> GraphSettings:
+    """Settings of the entry the team gave its expert for the version being run, or
+    for the newest one it gave when that version has none, a live one first; the
+    defaults without any. Another entry of the team's never counts: whoever may
+    change that one needn't be who manages the team's experts."""
+    entries = await LibraryAgent.prisma().find_many(
+        where={
+            "userId": None,
+            "ownerType": OwnerType.TEAM,
+            "agentGraphId": graph_id,
+            "isDeleted": False,
+            "ExpertWorkflows": {"some": {"expertId": expert_id}},
+        },
+        order=OLDEST_ENTRY_FIRST,
+    )
+    return _entry_settings(nearest_entry(entries, None, graph_version))
+
+
+def _entry_settings(entry: LibraryAgent | None) -> GraphSettings:
+    if entry is None or not entry.settings:
+        return GraphSettings()
     try:
-        return GraphSettings.model_validate(lib.settings)
+        return GraphSettings.model_validate(entry.settings)
     except Exception:
-        logger.warning(
-            f"Malformed settings for LibraryAgent user={user_id} graph={graph_id} "
-            f"version={graph_version} organization={organization_id} team={team_id}"
-        )
+        logger.warning(f"Malformed settings for LibraryAgent #{entry.id}")
         return GraphSettings()
 
 
@@ -4217,14 +4343,18 @@ _GIVE_GRAPHS_TO_TEAM = """
 # leave theirs.
 # A team's entry points at no one's builder chat: each member's is found among
 # their own chats (`copilot.model.get_or_create_builder_session`).
+# The entries are taken in the order of `lock_library_entries`.
 _GIVE_LIBRARY_ENTRIES_TO_TEAM = """
     UPDATE {schema_prefix}"LibraryAgent"
        SET "userId" = NULL,
            "ownerType" = $3::{schema_prefix}"OwnerType",
            "folderId" = NULL,
            "settings" = "settings" - 'builder_chat_session_id'
-     WHERE "agentGraphId" = ANY($1::text[]) AND "userId" = $2
-       AND "organizationId" = $4 AND "teamId" IS NOT DISTINCT FROM $5::text
+     WHERE "id" = ANY(ARRAY(
+           SELECT "id" FROM {schema_prefix}"LibraryAgent"
+            WHERE "agentGraphId" = ANY($1::text[]) AND "userId" = $2
+              AND "organizationId" = $4 AND "teamId" IS NOT DISTINCT FROM $5::text
+            ORDER BY "id" FOR UPDATE))
 """
 
 _LOCK_GRAPHS_QUERY = """

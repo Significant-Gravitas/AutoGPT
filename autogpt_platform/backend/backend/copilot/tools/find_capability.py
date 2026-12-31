@@ -5,6 +5,7 @@ import asyncio
 import logging
 from typing import Any
 
+from backend.copilot.capabilities.gateways import gateway_covers, gateway_how
 from backend.copilot.capabilities.index import SearchHit
 from backend.copilot.capabilities.mcp_connections import connected_mcp_entries
 from backend.copilot.capabilities.models import CapabilityKindName
@@ -15,8 +16,10 @@ from backend.copilot.capabilities.ranking import (
 from backend.copilot.capabilities.resolve import load_connection_state
 from backend.copilot.context import get_current_permissions
 from backend.copilot.model import ChatSession
+from backend.copilot.permissions import MCP_GATE
 
 from .base import BaseTool
+from .capability_gates import gate_denied
 from .chat_platform_hint import POST_TOOL, ChatPlatformLinks, chat_platform_links
 from .interview_lookups import (
     INTERVIEW_CAPABILITY_MATCHES,
@@ -157,7 +160,12 @@ class FindCapabilityTool(BaseTool):
         )
         if interview:
             return _interview_answer(query, result.service, result.hits, session_id)
-        if not result.hits and not result.fallback and not result.other_kinds:
+        gateways = (
+            []
+            if gate_denied(MCP_GATE)
+            else [_gateway_listing(hit, connections) for hit in result.gateways]
+        )
+        if not (result.hits or result.fallback or result.other_kinds or gateways):
             return NoResultsResponse(
                 message=f"No capability found for '{query}'",
                 suggestions=_no_result_suggestions(kind),
@@ -165,7 +173,8 @@ class FindCapabilityTool(BaseTool):
             )
         linked = (
             await chat_platform_links(user_id)
-            if any(
+            if not session.metadata.team_expert
+            and any(
                 hit.entry.name == POST_TOOL
                 for hit in result.hits + result.fallback + result.other_kinds
             )
@@ -182,8 +191,9 @@ class FindCapabilityTool(BaseTool):
             experts=any(hit.entry.kind == "expert" for hit in result.hits),
             needs_grant=any(
                 c.get("connected") == NEEDS_EXPERT_GRANT
-                for c in capabilities + fallback + other_kinds
+                for c in capabilities + fallback + other_kinds + gateways
             ),
+            gateways=len(gateways),
         )
         if result.other_kinds:
             message += (
@@ -199,6 +209,7 @@ class FindCapabilityTool(BaseTool):
             count=len(result.hits),
             fallback=fallback,
             other_kinds=other_kinds,
+            gateways=gateways,
             service=result.service,
             session_id=session_id,
         )
@@ -261,6 +272,10 @@ def _listing(
     hit: SearchHit, connections: ConnectionState, linked: ChatPlatformLinks
 ) -> dict[str, Any]:
     listing = hit.entry.listing()
+    # Its purpose names the service, not the jobs behind it, so without this
+    # Otto doubts a gateway the user asked for by name.
+    if hit.entry.gateway and (covers := gateway_covers(_server_url(hit))):
+        listing["covers"] = covers
     # The bot posts only where the user linked a platform to it, which no
     # credential records: without this the model cannot tell a tool that
     # will post from one that answers "nothing is linked".  Channels need a
@@ -277,6 +292,15 @@ def _listing(
     return listing
 
 
+def _gateway_listing(hit: SearchHit, connections: ConnectionState) -> dict[str, Any]:
+    listing = _listing(hit, connections, ChatPlatformLinks())
+    return {**listing, "how": gateway_how(_server_url(hit), hit.entry.id)}
+
+
+def _server_url(hit: SearchHit) -> str:
+    return hit.entry.implementations[0].ref
+
+
 def _message(
     service: str | None,
     hits: int,
@@ -285,6 +309,7 @@ def _message(
     skills: bool = False,
     experts: bool = False,
     needs_grant: bool = False,
+    gateways: int = 0,
 ) -> str:
     parts = [f"Found {hits} capabilit{'y' if hits == 1 else 'ies'}"]
     if service:
@@ -317,5 +342,12 @@ def _message(
             " A kind=expert result is an AI expert: hired=false is on the "
             "roster and running it proposes the hire on an approval card; "
             "hired=true is on the user's team and running it delegates a task."
+        )
+    if gateways:
+        text += (
+            f" {gateways} connected tool gateway(s) listed under gateways: each "
+            "reaches many third-party tools on the user's own account there. "
+            "Use one only when nothing in capabilities does the job, and follow "
+            "its `how` now."
         )
     return text

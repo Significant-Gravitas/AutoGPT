@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+import backend.copilot.sdk.computer_use_asking as asking
 import backend.copilot.sdk.computer_use_tools as tools
+from backend.copilot.model import ChatSession
 from backend.copilot.tools.local_pc_shim import (
     ComputerUseDriver,
     LocalPCShim,
@@ -71,12 +72,15 @@ def _shim(*, capabilities: tuple[str, ...] = ("computer_use",)) -> LocalPCShim:
 
 def _install(monkeypatch: pytest.MonkeyPatch, shim: LocalPCShim | None) -> None:
     monkeypatch.setattr(tools, "get_current_sandbox", lambda: shim)
-    monkeypatch.setattr(
-        tools,
-        "get_execution_context",
-        lambda: ("user-1", SimpleNamespace(session_id="session-1")),
-    )
-    monkeypatch.setattr(tools, "is_computer_use_approved", AsyncMock(return_value=True))
+    chat = ChatSession.new(user_id="user-1", dry_run=False, session_id="session-1")
+    monkeypatch.setattr(tools, "get_execution_context", lambda: ("user-1", chat))
+    _popup_answers(monkeypatch, AsyncMock(return_value="approved"))
+
+
+def _popup_answers(monkeypatch: pytest.MonkeyPatch, answer: AsyncMock) -> None:
+    """The chat asks in the pop-up (approvals are off), and this is its answer."""
+    monkeypatch.setattr(asking.gate, "gate_active", AsyncMock(return_value=False))
+    monkeypatch.setattr(asking, "get_computer_use_consent", answer)
 
 
 def _payload(result: dict) -> dict:
@@ -142,8 +146,8 @@ class TestGating:
     ):
         shim = _shim()
         _install(monkeypatch, shim)
-        consent = AsyncMock(return_value=False)
-        monkeypatch.setattr(tools, "is_computer_use_approved", consent)
+        consent = AsyncMock(return_value="pending")
+        _popup_answers(monkeypatch, consent)
 
         result = await tools._h_computer({"tool": "click", "arguments": {}})
 
@@ -170,9 +174,9 @@ class TestGating:
         async def delayed_approval(*_args, **_kwargs):
             consent_started.set()
             await release_consent.wait()
-            return True
+            return "approved"
 
-        monkeypatch.setattr(tools, "is_computer_use_approved", delayed_approval)
+        _popup_answers(monkeypatch, AsyncMock(side_effect=delayed_approval))
         task = asyncio.create_task(tools._h_computer({"tool": "click"}))
         await consent_started.wait()
         shim._connection_generation += 1

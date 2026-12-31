@@ -1,4 +1,6 @@
 import { getPostV1CreateExecutionScheduleResponseMock } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
 import {
   ORG_HEADER_NAME,
@@ -11,6 +13,7 @@ import {
   screen,
   waitFor,
 } from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ReactNode } from "react";
@@ -129,5 +132,83 @@ describe("CronSchedulerDialog team picker", () => {
     renderDialog("");
 
     expect(screen.getByRole("combobox", { name: "Team" })).toBeDefined();
+  });
+
+  it("forgets a company-wide choice once it is closed", async () => {
+    useAuthStore.setState({ user: { id: "me" } as User });
+    server.use(
+      http.get("*/api/orgs/org-1/members", () =>
+        HttpResponse.json([
+          { id: "m-1", user_id: "me", is_owner: true, is_admin: false },
+        ]),
+      ),
+    );
+    const user = userEvent.setup();
+    renderDialog("");
+
+    await waitFor(async () => {
+      await user.click(screen.getByRole("combobox", { name: "Team" }));
+      await user.click(screen.getByRole("option", { name: "Company-wide" }));
+    });
+    expect(screen.getByRole("combobox", { name: "Team" }).textContent).toBe(
+      "Company-wide",
+    );
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(screen.getByRole("combobox", { name: "Team" }).textContent).toBe(
+      "Acme",
+    );
+  });
+});
+
+describe("CronSchedulerDialog interval", () => {
+  function captureSentCrons() {
+    const sent: string[] = [];
+    server.use(
+      http.post(
+        "/api/proxy/api/graphs/:graphId/schedules",
+        async ({ request }) => {
+          const body = (await request.json()) as { cron: string };
+          sent.push(body.cron);
+          return HttpResponse.json(
+            getPostV1CreateExecutionScheduleResponseMock({ cron: body.cron }),
+          );
+        },
+      ),
+    );
+    return sent;
+  }
+
+  it("keeps Done disabled while the interval is uneven", async () => {
+    const user = userEvent.setup();
+    const sent = captureSentCrons();
+    renderDialog("?flowID=graph-xyz&flowVersion=2");
+    const done = () => screen.getByRole("button", { name: "Done" });
+
+    await waitFor(() => expect(done()).toHaveProperty("disabled", false));
+    await user.click(screen.getByRole("combobox", { name: "Repeats" }));
+    await user.click(await screen.findByRole("option", { name: "Custom" }));
+    const field = screen.getByRole<HTMLInputElement>("spinbutton", {
+      name: "Every",
+    });
+    await user.clear(field);
+    await user.type(field, "45");
+
+    expect(
+      screen.getByText(
+        "Use a number that divides 60, such as 10, 15, 20 or 30",
+      ),
+    ).toBeDefined();
+    expect(done()).toHaveProperty("disabled", true);
+
+    await user.clear(field);
+    await user.type(field, "30");
+    expect(done()).toHaveProperty("disabled", false);
+
+    fireEvent.change(screen.getByLabelText("Schedule Name"), {
+      target: { value: "Half-hourly run" },
+    });
+    await user.click(done());
+    await waitFor(() => expect(sent).toEqual(["*/30 * * * *"]));
   });
 });
