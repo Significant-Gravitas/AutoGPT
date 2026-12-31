@@ -603,8 +603,8 @@ describe("Who sees what", () => {
     ).toBeDefined();
     await section.findByText("Invited today, to join General and Marketing");
     expect(rowsOf(section, "Invited")).toEqual([
-      "leo@acme.testInvited Thu, Dec 17MemberEnds tomorrow",
-      "mei@acme.testInvited today, to join General and MarketingMember5 days left",
+      "leo@acme.testInvited Thu, Dec 17MemberEnds today",
+      "mei@acme.testInvited today, to join General and MarketingMember4 days left",
     ]);
     expect(rowsOf(section, "Expired")).toHaveLength(1);
     const more = section.getByRole("link", { name: "Ask for more seats" });
