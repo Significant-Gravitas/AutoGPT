@@ -7,11 +7,13 @@ import {
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { server } from "@/mocks/mock-server";
 import {
+  act,
   render,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -282,6 +284,31 @@ describe("The owner opens a person", () => {
     expect(panel.getByRole("link", { name: "Email them" })).toBeDefined();
   });
 
+  it("follows a role that is changed elsewhere while nothing is chosen", async () => {
+    let bob = PLAIN_MEMBER;
+    mockOrg();
+    server.use(
+      getGetV2ListOrganizationMembersMockHandler(() => [OWNER_MEMBER, bob]),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(<OrganizationSettingsPage />, { queryClient });
+    const panel = await open("Bob");
+    bob = { ...PLAIN_MEMBER, is_admin: true };
+    await act(() => queryClient.invalidateQueries());
+
+    await waitFor(() =>
+      expect(
+        panel.getByRole<HTMLInputElement>("radio", { name: "Admin" }).checked,
+      ).toBe(true),
+    );
+    expect(panel.queryByRole("button", { name: /^Make Bob a/ })).toBeNull();
+    expect(
+      panel.getByRole("button", { name: "Remove Bob from Acme Inc" }),
+    ).toBeDefined();
+  });
+
   it("keeps the old role when told to", async () => {
     mockOrg();
     render(<OrganizationSettingsPage />);
@@ -462,6 +489,10 @@ describe("Removing someone", () => {
       expect(screen.queryByRole("button", { name: /^Bob/ })).toBeNull(),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
+    // Bob's row is gone, so whoever uses the keyboard goes on from the top.
+    await waitFor(() =>
+      expect(document.activeElement?.id).toBe("org-members-heading"),
+    );
   });
 
   it("says that an admin's open invitations are taken back, uncounted", async () => {
@@ -522,11 +553,11 @@ describe("Removing someone", () => {
         ),
       ),
     );
-    render(<OrganizationSettingsPage />);
-    const dialog = await askToRemove("Bob");
-    await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
-
+    let dialog;
     try {
+      render(<OrganizationSettingsPage />);
+      dialog = await askToRemove("Bob");
+      await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
       expect((await dialog.findByRole("alert")).textContent).toBe(
         "They are the last admin of a workspace.",
       );

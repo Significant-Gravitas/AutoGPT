@@ -21,7 +21,7 @@ import { MembersLine } from "./components/MembersLine";
 import { PlanAction } from "./components/PlanAction";
 import { PersonPanel } from "./components/PersonPanel/PersonPanel";
 import { RemoveMemberDialog } from "./components/RemoveMemberDialog/RemoveMemberDialog";
-import { membersHeading } from "./helpers";
+import { MEMBERS_HEADING_ID, membersHeading } from "./helpers";
 import { canTakeInvitations, isPlanStopped } from "./plan";
 import { useMembersSection } from "./useMembersSection";
 import { useOpened } from "./useOpened";
@@ -64,7 +64,13 @@ export function MembersSection({
       <div className="flex flex-col gap-4">
         <div className="flex items-start justify-between gap-4">
           <div className="flex min-w-0 flex-col gap-1">
-            <Text variant="h4" as="h2">
+            <Text
+              id={MEMBERS_HEADING_ID}
+              tabIndex={-1}
+              variant="h4"
+              as="h2"
+              className="focus:outline-none"
+            >
               {membersHeading(members.length, list.invitedCount)}
             </Text>
             {list.isPlanLoading ? (

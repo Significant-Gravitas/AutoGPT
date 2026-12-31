@@ -7,15 +7,18 @@ import {
   useDeleteV2RevokeInvitation,
   usePostV2CreateInvitation,
 } from "@/app/api/__generated__/endpoints/invitations/invitations";
+import {
+  getGetV2GetOrganizationPlanQueryKey,
+  type getV2GetOrganizationPlanResponse,
+} from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
-
-import { refreshPeople } from "../../../../refreshPeople";
 import { hourlyLimitReached } from "@/services/org-team/invitation-words";
 
+import { refreshPeople } from "../../../../refreshPeople";
 import { roleToFlags, type OrgRole } from "../../../../roleAccess";
 import { sentInvitation } from "../../invitationLink";
 import { seatCount } from "../../plan";
@@ -153,9 +156,27 @@ export function useInviteDialog({
       done.push({ email: address.email, outcome });
       if (outcome.kind === "refused" && outcome.isForAll) refusal = outcome;
     }
-    setResults(done);
+    setResults(await withSeatsLeft(done));
     setSending(null);
-    void refreshPeople(queryClient, org.id);
+  }
+
+  // One that failed may have left its seat to somebody who got none.
+  async function withSeatsLeft(done: Result[]) {
+    const refreshed = refreshPeople(queryClient, org.id);
+    const kinds = done.map(({ outcome }) => outcome.kind);
+    if (!kinds.includes("no-seat") || !kinds.includes("failed")) return done;
+    await refreshed;
+    const now = queryClient.getQueryState<getV2GetOrganizationPlanResponse>(
+      getGetV2GetOrganizationPlanQueryKey(org.id),
+    );
+    // Still marked as old when it couldn't be read again.
+    if (now?.isInvalidated || now?.data?.status !== 200) return done;
+    let free = seatCount(now.data.data)?.free ?? 0;
+    return done.map((result) => {
+      if (result.outcome.kind !== "no-seat" || free === 0) return result;
+      free -= 1;
+      return { ...result, outcome: failed("A seat is free again.") };
+    });
   }
 
   async function handleRetry(email: string) {

@@ -657,14 +657,17 @@ describe("When something doesn't load", () => {
         return [LEO];
       }),
     );
-    const section = await openMembers({ waitForInvitations: false });
-
-    expect(
-      section.getByRole("status", { name: "Loading invitations" }),
-    ).toBeDefined();
-    expect(rowsOf(section, "Members")).toHaveLength(2);
-    expect(section.getByRole("heading", { name: "2 members" })).toBeDefined();
-    arrive();
+    let section;
+    try {
+      section = await openMembers({ waitForInvitations: false });
+      expect(
+        section.getByRole("status", { name: "Loading invitations" }),
+      ).toBeDefined();
+      expect(rowsOf(section, "Members")).toHaveLength(2);
+      expect(section.getByRole("heading", { name: "2 members" })).toBeDefined();
+    } finally {
+      arrive();
+    }
     expect(
       await section.findByRole("heading", { name: "2 members, 1 invited" }),
     ).toBeDefined();
@@ -682,11 +685,14 @@ describe("When something doesn't load", () => {
         return [OWNER_MEMBER];
       }),
     );
-    render(<OrganizationSettingsPage />);
-    expect(
-      await screen.findByRole("status", { name: "Loading members" }),
-    ).toBeDefined();
-    arrive();
+    try {
+      render(<OrganizationSettingsPage />);
+      expect(
+        await screen.findByRole("status", { name: "Loading members" }),
+      ).toBeDefined();
+    } finally {
+      arrive();
+    }
     expect(await screen.findByTestId("org-members-section")).toBeDefined();
   });
 });

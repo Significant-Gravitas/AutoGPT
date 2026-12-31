@@ -1,7 +1,7 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   useDeleteV2RevokeInvitation,
@@ -38,6 +38,13 @@ export function useInvitationPanel({
   const queryClient = useQueryClient();
   const [sent, setSent] = useState<SentInvitation | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const isShown = useRef(false);
+  useEffect(() => {
+    isShown.current = true;
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
   // The answer holds the link, so nothing keeps it after the panel.
   const { mutateAsync: resend, isPending: isSending } =
     usePostV2ResendInvitation({ mutation: { gcTime: 0 } });
@@ -75,7 +82,8 @@ export function useInvitationPanel({
         !isOver && seatCount(plan) ? "A seat is free again." : undefined,
       variant: "success",
     });
-    onTakenBack();
+    // Another invitation's panel may be open by now.
+    if (isShown.current) onTakenBack();
     void refreshPeople(queryClient, org.id);
   }
 
