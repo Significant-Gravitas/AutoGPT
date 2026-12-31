@@ -47,6 +47,7 @@ const PROVIDER_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
   aiml_api: "AI/ML API",
   anysearch: "AnySearch",
   callrail: "CallRail",
+  contextdev: "Context.dev",
   github: "GitHub",
   google: "Google",
   google_maps: "Google Maps",

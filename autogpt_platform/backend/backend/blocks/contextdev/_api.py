@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from backend.sdk import APIKeyCredentials, Requests
 
-from ._http import raise_for_status
+from ._http import read_answer, reason
 
 CONTEXTDEV_API_URL = "https://api.context.dev"
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -16,9 +16,15 @@ class ContextDevAuth(str, Enum):
     ANONYMOUS = "anonymous"
     API_KEY = "api_key"
 
+    @classmethod
+    def __get_pydantic_json_schema__(cls, schema, handler):
+        json_schema = handler(schema)
+        json_schema["enumNames"] = ["Anonymous (rate-limited)", "API key"]
+        return json_schema
 
-def sanitize_upstream_text(text: str | None) -> str:
-    if not text:
+
+def sanitize_upstream_text(text: object) -> str:
+    if not isinstance(text, str):
         return ""
     return _CONTROL_CHARS_RE.sub("", text).strip()
 
@@ -109,10 +115,10 @@ class ContextDevClient:
         response = await self._http.post(
             f"{CONTEXTDEV_API_URL}/v1/search", json=payload
         )
-        raise_for_status(response, "search")
-
-        body = response.json()
-        raw_results = body.get("results") or []
+        body = read_answer(response, "search")
+        raw_results = body.get("results")
+        if not isinstance(raw_results, list):
+            raise ValueError("Context.dev search sent an answer without results.")
         results: list[ContextDevResult] = []
         for item in raw_results:
             if not isinstance(item, dict):
@@ -143,8 +149,10 @@ class ContextDevClient:
                 )
             )
 
-        request_id = body.get("request_id") if isinstance(body, dict) else None
-        return ContextDevSearchResponse(results=results, request_id=request_id)
+        return ContextDevSearchResponse(
+            results=results,
+            request_id=sanitize_upstream_text(body.get("request_id")) or None,
+        )
 
     async def scrape(self, url: str) -> ContextDevScrapeResponse:
         cleaned_url = url.strip()
@@ -158,23 +166,19 @@ class ContextDevClient:
         response = await self._http.post(
             f"{CONTEXTDEV_API_URL}/v1/web/scrape", json=payload
         )
-        raise_for_status(response, "scrape")
-
-        body = response.json()
-        markdown_block = body.get("markdown") if isinstance(body, dict) else None
-        if not isinstance(markdown_block, dict) or not markdown_block.get("success"):
-            error_msg = (
-                markdown_block.get("error")
-                if isinstance(markdown_block, dict) and markdown_block.get("error")
-                else "No markdown returned by Context.dev scrape endpoint."
-            )
-            raise ValueError(str(error_msg))
+        body = read_answer(response, "scrape")
+        # A page it can't read is an HTTP 200 with the failure in here.
+        markdown_block = body.get("markdown")
+        if not isinstance(markdown_block, dict):
+            raise ValueError("Context.dev scrape sent an answer without the page.")
+        if not markdown_block.get("success"):
+            why = reason(markdown_block.get("error_code"))
+            raise ValueError(f"Context.dev couldn't read the page: {why}.")
 
         markdown_text = sanitize_upstream_text(markdown_block.get("data"))
         resolved_url = sanitize_upstream_text(body.get("url")) or cleaned_url
-        request_id = body.get("request_id") if isinstance(body, dict) else None
         return ContextDevScrapeResponse(
             url=resolved_url,
             markdown=markdown_text,
-            request_id=request_id,
+            request_id=sanitize_upstream_text(body.get("request_id")) or None,
         )
