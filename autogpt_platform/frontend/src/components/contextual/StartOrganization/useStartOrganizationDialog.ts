@@ -46,10 +46,13 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     if (refusal?.kind === "no-plan") return "ask";
     if (!payment.isResolved) return null;
     // Not known counts as on: nothing is then created without its plan.
-    if (!payment.isPaymentEnabled && !payment.isError) return "plain";
-    // A waiting invitation comes first, so it has to be known. One that can't
-    // be read holds nobody up.
-    if (plan) return areInvitationsLoading ? null : "ready";
+    const needsPlan = payment.isPaymentEnabled || payment.isError;
+    if (plan || !needsPlan) {
+      // A waiting invitation comes before any form, so it has to be known. One
+      // that can't be read holds nobody up.
+      if (areInvitationsLoading) return null;
+      return needsPlan ? "ready" : "plain";
+    }
     if (!isAsked) return null;
     return isUnknown ? "unknown" : "ask";
   }

@@ -170,6 +170,19 @@ function retriesAtOnce() {
   return new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
 }
 
+/** Holds the answer about invitations back, until the test gives it. */
+function holdInvitations() {
+  let answer = (_: UserInvitationResponse[]) => {};
+  const late = new Promise<UserInvitationResponse[]>((resolve) => {
+    answer = resolve;
+  });
+  onTestFinished(() => answer([]));
+  server.use(
+    getGetV2ListPendingInvitationsForCurrentUserMockHandler(() => late),
+  );
+  return answer;
+}
+
 async function openDialog(name: string) {
   openHome(START_ORGANIZATION_HREF);
   return screen.findByRole("dialog", { name });
@@ -539,14 +552,7 @@ describe("starting an organization with the plan that waits", () => {
 
   it("waits to know of a waiting invitation, however late the answer", async () => {
     context = { ...READY, team_plan_organization_name: "Acme" };
-    let answer = (_: UserInvitationResponse[]) => {};
-    const late = new Promise<UserInvitationResponse[]>((resolve) => {
-      answer = resolve;
-    });
-    onTestFinished(() => answer([]));
-    server.use(
-      getGetV2ListPendingInvitationsForCurrentUserMockHandler(() => late),
-    );
+    const answer = holdInvitations();
     const queryClient = new QueryClient();
     openHome(START_ORGANIZATION_HREF, queryClient);
     // Everything but the invitations has answered.
@@ -825,5 +831,24 @@ describe("on a server without payments", () => {
     await press(dialog, "Create Acme");
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ for_team_plan: false, description: null });
+  });
+
+  it("shows a waiting invitation first, however late the answer", async () => {
+    server.use(getGetPlatformConfigMockHandler({ payment_enabled: false }));
+    context = NOTHING;
+    const answer = holdInvitations();
+    const queryClient = new QueryClient();
+    openHome(START_ORGANIZATION_HREF, queryClient);
+    // Everything but the invitations has answered.
+    await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    answer([NORTHWIND]);
+    const dialog = await screen.findByRole("dialog", {
+      name: "One invitation is waiting for you",
+    });
+    expect(normalizeWhitespace(dialog)).not.toMatch(/plan|seat/i);
+    await press(dialog, "View the invitation to Northwind");
+    expect(router.push).toHaveBeenCalledWith("/home?invitation=inv-northwind");
   });
 });

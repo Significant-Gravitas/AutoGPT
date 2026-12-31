@@ -21,7 +21,8 @@ interface Props {
 export function StartOrganizationDialog({ open, onOpenChange }: Props) {
   const dialog = useStartOrganizationDialog({ open, onOpenChange });
   const { view, plan } = dialog;
-  const invitations = view === "ready" ? dialog.invitations : [];
+  const isForm = view === "ready" || view === "plain";
+  const invitations = isForm ? dialog.invitations : [];
 
   return (
     <Dialog
@@ -35,7 +36,7 @@ export function StartOrganizationDialog({ open, onOpenChange }: Props) {
       }}
     >
       <Dialog.Content>
-        {view === "ready" || view === "plain" ? (
+        {isForm ? (
           <NewOrganizationForm
             // A plan with another name or text is another form; what was typed
             // for the last one isn't kept.
