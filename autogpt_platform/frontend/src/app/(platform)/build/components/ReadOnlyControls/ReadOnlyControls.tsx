@@ -2,6 +2,7 @@ import {
   GrantCapability,
   organizationInSentence,
 } from "@/app/(platform)/library/components/ShareAgentDialog/helpers";
+import { sharerFirstName } from "@/app/(platform)/library/components/SharedWithTeamsSection/helpers";
 import { Button } from "@/components/atoms/Button/Button";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
@@ -59,10 +60,15 @@ export function ReadOnlyControls({ startsFromTrigger }: Props) {
     );
   }
   if (share.capability !== GrantCapability.Execute) {
+    const sharer = sharerFirstName(share);
     return (
       <BannerShell
         title="This workflow is shared with your team to view."
-        hint="To run it, ask whoever shared it for run access."
+        hint={
+          sharer
+            ? `To run it, ask ${sharer}.`
+            : "To run it, ask whoever shared it for run access."
+        }
       />
     );
   }
