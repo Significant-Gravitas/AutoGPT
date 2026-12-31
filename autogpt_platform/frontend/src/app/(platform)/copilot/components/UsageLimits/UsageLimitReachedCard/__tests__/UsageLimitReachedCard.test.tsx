@@ -132,6 +132,51 @@ describe("Usage notice", () => {
     expect(screen.queryByText(/active plan|organization's plan/i)).toBeNull();
   });
 
+  it("with billing off, links nowhere and points at whoever runs the server", async () => {
+    payments.enabled = false;
+    setup("PRO");
+    render(<UsageLimitReachedCard />);
+
+    expect(await screen.findByText("You’ve hit today’s limit")).toBeDefined();
+    expect(
+      screen.getByText(
+        "Ask whoever runs this server if you need a higher limit.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("link", { name: "View usage" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /upgrade/i })).toBeNull();
+  });
+
+  it("says nothing about the server while billing can't be read, and still links nowhere", async () => {
+    Object.assign(payments, { enabled: false, isError: true });
+    setup("PRO");
+    render(<UsageLimitReachedCard />);
+
+    expect(await screen.findByText("You’ve hit today’s limit")).toBeDefined();
+    expect(screen.queryByText(/whoever runs this server/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "View usage" })).toBeNull();
+  });
+
+  it("says nothing about the server before billing has answered", async () => {
+    Object.assign(payments, { enabled: false, isResolved: false });
+    setup("PRO");
+    render(<UsageLimitReachedCard />);
+
+    expect(await screen.findByText("You’ve hit today’s limit")).toBeDefined();
+    expect(screen.queryByText(/whoever runs this server/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "View usage" })).toBeNull();
+  });
+
+  it("keeps the usage link and no server note with billing on", async () => {
+    setup("PRO");
+    render(<UsageLimitReachedCard />);
+
+    expect(
+      await screen.findByRole("link", { name: "View usage" }),
+    ).toBeDefined();
+    expect(screen.queryByText(/whoever runs this server/)).toBeNull();
+  });
+
   it("shows the accepted trial price and its automatic Pro start date", async () => {
     setTrialUser();
     setup("TRIAL");

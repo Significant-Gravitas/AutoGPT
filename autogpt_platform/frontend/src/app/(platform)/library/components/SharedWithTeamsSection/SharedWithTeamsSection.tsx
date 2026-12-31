@@ -3,12 +3,14 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
+import { organizationPossessive } from "../ShareAgentDialog/helpers";
 import { SharedWorkflowRow } from "./components/SharedWorkflowRow";
 import { useSharedWithTeamsSection } from "./useSharedWithTeamsSection";
 
 export function SharedWithTeamsSection() {
   const {
     orgId,
+    organizationName,
     grants,
     shownGrants,
     teamOf,
@@ -40,7 +42,8 @@ export function SharedWithTeamsSection() {
         </div>
         <Text variant="small" tone="muted">
           Workflows shared with a team you&apos;re in. They run with your own
-          connections, or your team&apos;s.
+          connections, your team&apos;s or{" "}
+          {organizationPossessive(organizationName)}.
         </Text>
       </div>
       {couldNotLoad ? (

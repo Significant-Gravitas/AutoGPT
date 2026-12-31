@@ -4,11 +4,7 @@ import { Select } from "@/components/atoms/Select/Select";
 import { InformationTooltip } from "@/components/molecules/InformationTooltip/InformationTooltip";
 import { cn } from "@/lib/utils";
 
-import {
-  ORG_ROLE_OPTIONS,
-  roleCapabilitiesMarkdown,
-  type OrgRole,
-} from "./roleAccess";
+import { ORG_ROLE_OPTIONS, getRole, type OrgRole } from "./roleAccess";
 
 interface Props {
   id: string;
@@ -46,7 +42,7 @@ export function OrgRoleSelect({
         disabled={disabled}
       />
       <InformationTooltip
-        description={roleCapabilitiesMarkdown(value)}
+        description={getRole(value).description}
         iconSize={20}
       />
     </div>
