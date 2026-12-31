@@ -35,7 +35,11 @@ from backend.data.db import get_database_schema, transaction
 from backend.data.db_accessors import credit_db
 from backend.data.execution import get_graph_execution
 from backend.data.expert_attribution import resolve_attributable_expert
-from backend.data.grants import grant_covers_version, resolve_graph_grants
+from backend.data.grants import (
+    grant_covers_version,
+    resolve_graph_grants,
+    version_it_opens,
+)
 from backend.data.graph import GraphSettings
 from backend.data.includes import (
     AGENT_PRESET_INCLUDE,
@@ -1057,16 +1061,8 @@ async def get_library_agent_by_graph_id(
             ]
 
         for grant in grants:
-            graph_filter: prisma.types.AgentGraphWhereInput = {
-                "id": graph_id,
-                "organizationId": grant.organizationId,
-            }
-            if grant.followLatest:
-                graph_filter["isActive"] = True
-            else:
-                graph_filter["version"] = grant.agentGraphVersion
             candidate = await prisma.models.AgentGraph.prisma().find_first(
-                where=graph_filter,
+                where=version_it_opens(grant),
                 order={"version": "desc"},
             )
             if candidate is not None and graph_version in (None, candidate.version):
