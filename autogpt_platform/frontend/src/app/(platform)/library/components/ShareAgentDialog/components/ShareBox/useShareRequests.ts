@@ -70,5 +70,16 @@ export function useShareRequests(orgId: string, graphId: string) {
     await updateGrants((grants) => grants.filter(({ id }) => id !== grant.id));
   }
 
-  return { put, remove };
+  /** Whether the list, as last read, still has this share. */
+  function isListed(grant: GrantResponse) {
+    const query =
+      queryClient.getQueryState<getV2ListGrantsOnAGraphResponse>(queryKey);
+    return (
+      query?.status === "success" &&
+      query.data?.status === 200 &&
+      query.data.data.grants.some(({ id }) => id === grant.id)
+    );
+  }
+
+  return { put, remove, isListed };
 }

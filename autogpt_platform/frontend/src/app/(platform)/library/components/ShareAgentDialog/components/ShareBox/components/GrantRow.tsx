@@ -1,5 +1,3 @@
-import { ArrowTurnBackwardIcon } from "@hugeicons/core-free-icons";
-
 import type { GrantResponse } from "@/app/api/__generated__/models/grantResponse";
 import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
 import { Button } from "@/components/atoms/Button/Button";
@@ -15,6 +13,7 @@ import { ChangesSent } from "./ChangesSent";
 import { JustShared } from "./JustShared";
 import { SharedTeamRow, SharedTeamWords } from "./SharedTeamRow";
 import { TeamTerms } from "./TeamTerms/TeamTerms";
+import { UndoStop } from "./UndoStop";
 
 interface Props {
   grant: GrantResponse;
@@ -61,17 +60,12 @@ export function GrantRow({
         failure={failure}
         action={
           mayShare ? (
-            <Button
-              variant="ghost"
-              size="row"
-              leadingIcon={ArrowTurnBackwardIcon}
-              loading={isBusy}
-              disabled={isDisabled}
-              aria-label={`Undo. Share with ${names.inside} again`}
-              onClick={() => actions.shareAgain(grant)}
-            >
-              Undo
-            </Button>
+            <UndoStop
+              teamName={names.inside}
+              isBusy={isBusy}
+              isDisabled={isDisabled}
+              onUndo={() => actions.shareAgain(grant)}
+            />
           ) : null
         }
       />
@@ -102,7 +96,8 @@ export function GrantRow({
   }
 
   const kept = describeKept({ ...grant, created_at: since }, versions, now);
-  const note = actions.notes[teamId];
+  const sentFrom = actions.sentFrom(grant);
+  const isJustShared = actions.justSharedIds.includes(teamId);
   const day = formatDayInSentence(since, now);
   const shared = /^\w+$/.test(day) ? `shared ${day}` : `shared on ${day}`;
 
@@ -126,7 +121,7 @@ export function GrantRow({
         />
       }
     >
-      {note?.kind === "shared" ? (
+      {isJustShared && sentFrom === null ? (
         <JustShared
           teamName={names.atStart}
           canRun={grant.capability === GrantCapability.Execute}
@@ -142,11 +137,11 @@ export function GrantRow({
           onUndo={() => actions.undoShare(grant)}
         />
       ) : null}
-      {note?.kind === "changes-sent" ? (
+      {sentFrom !== null ? (
         <ChangesSent
           teamName={names.atStart}
           isDisabled={isDisabled}
-          onUndo={() => actions.takeChangesBack(grant, note.previousVersion)}
+          onUndo={() => actions.takeChangesBack(grant, sentFrom)}
         />
       ) : null}
     </SharedTeamRow>

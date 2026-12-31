@@ -1,5 +1,5 @@
 import { ArrowUp02Icon } from "@hugeicons/core-free-icons";
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -35,6 +35,7 @@ export function TermsDrawer({
   onStop,
 }: Props) {
   const getsEveryChange = kept.kind === "every-change";
+  const labelId = useId();
 
   // Closes first: what happens shows on the team's row.
   function choose(isChange: boolean, action: () => void) {
@@ -82,11 +83,11 @@ export function TermsDrawer({
                 variant="small"
                 weight="medium"
                 tone="secondary"
-                id="terms-when-it-changes"
+                id={labelId}
               >
                 When this workflow changes
               </Text>
-              <ChoiceGroup aria-labelledby="terms-when-it-changes" actsAtOnce>
+              <ChoiceGroup aria-labelledby={labelId} actsAtOnce>
                 <TeamChoice
                   isSelected={!getsEveryChange}
                   tabIndex={!getsEveryChange ? 0 : -1}

@@ -1,4 +1,6 @@
+import { QueryClient } from "@tanstack/react-query";
 import {
+  act,
   fireEvent,
   screen,
   waitFor,
@@ -17,6 +19,7 @@ import {
   sharedWith,
   ShareServer,
   version,
+  WORKFLOW,
 } from "./share-place";
 
 vi.mock("@/components/molecules/Dialog/Dialog", async () => ({
@@ -87,6 +90,22 @@ describe.each([
     await salesSays("as it was on Dec 11");
   });
 
+  it("changes the level of a team that gets every change, and nothing else", async () => {
+    acme.grants = [grant("sales", { follow_latest: true })];
+    openBox();
+    await choose(/^Can run/);
+
+    await salesSays("Can run");
+    expect(acme.shares).toEqual([
+      {
+        ...SALES_AS_SHARED,
+        capability: "EXECUTE",
+        follow_latest: true,
+        graph_version: null,
+      },
+    ]);
+  });
+
   it("gives every change, and says the next choice keeps it as it is today", async () => {
     openBox();
     await choose(/^Sales gets every change/);
@@ -126,6 +145,11 @@ describe.each([
 
     await salesSays("No longer has this workflow");
     expect(acme.stops).toEqual(["grant-sales"]);
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe(
+        "Undo. Share with Sales again",
+      ),
+    );
     expect((await addATeam()).textContent).not.toContain("Sales");
 
     fireEvent.click(
@@ -176,7 +200,9 @@ describe("what the menu offers", () => {
     expect(
       await screen.findByRole("menuitem", { name: "Stop sharing with Sales" }),
     ).toBeDefined();
-    expect(screen.queryByRole("menuitemradio", { name: /Sales/ })).toBeNull();
+    expect(
+      screen.queryByRole("menuitemradio", { name: /^Sales (keeps|gets)/ }),
+    ).toBeNull();
     fireEvent.click(screen.getByRole("menuitemradio", { name: "Can run" }));
     await waitFor(() => expect(acme.shares).toHaveLength(1));
     expect(acme.shares[0]).toMatchObject({ graph_version: 2 });
@@ -271,6 +297,64 @@ describe("when it doesn't work", () => {
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
+  it("offers Undo for changes that were sent while the answer got lost", async () => {
+    acme.share = "lost";
+    openBox();
+    await choose(/^Send them the changes/);
+
+    expect(
+      await screen.findByText("Sales now has it as it is today."),
+    ).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    acme.share = null;
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await salesSays("as it was on Dec 11");
+    expect(acme.shares[1]).toEqual(SALES_AS_SHARED);
+  });
+
+  it.each([
+    ["is gone when they were, and only the answer got lost", "lost" as const],
+    ["stays when they weren't", { failsWith: 500 }],
+  ])("the notice of sent changes, taken back, %s", async (_what, answer) => {
+    openBox();
+    await choose(/^Send them the changes/);
+    await screen.findByText("Sales now has it as it is today.");
+
+    acme.share = answer;
+    const undo = screen.getByRole("button", { name: "Undo" });
+    await waitFor(() => expect(undo).toHaveProperty("disabled", false));
+    fireEvent.click(undo);
+
+    if (answer === "lost") {
+      await salesSays("as it was on Dec 11");
+      expect(screen.queryByText(/^Sales now has it/)).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      return;
+    }
+    await salesSays("We couldn't change it. Try again.");
+    expect(screen.getByText("Sales now has it as it is today.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeDefined();
+  });
+
+  it("offers no Undo when somebody else stops what this person couldn't", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    acme.grants = [grant("sales"), grant("design")];
+    acme.stop = { failsWith: 500 };
+    openBox(WORKFLOW, queryClient);
+    await choose(/^Stop sharing with Sales/);
+    await salesSays("We couldn't stop sharing. Try again.");
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    acme.grants = [grant("design")];
+    await act(() => queryClient.invalidateQueries());
+
+    await waitFor(async () => expect(await rowOf("Sales")).toBeUndefined());
+    expect(await rowOf("Design")).toBeDefined();
+  });
+
   it("says it couldn't stop, and the team keeps its row", async () => {
     acme.stop = { failsWith: 500 };
     openBox();
@@ -303,6 +387,41 @@ describe("when it doesn't work", () => {
   });
 });
 
+describe("while a team's access is being changed", () => {
+  it("shares with no other team, so nothing can overtake the change", async () => {
+    let letGo = () => {};
+    acme.hold = new Promise((resolve) => (letGo = resolve));
+    openBox();
+    fireEvent.click(
+      within(await addATeam()).getByRole("button", { name: /^Add Design/ }),
+    );
+    const share = await screen.findByRole("button", {
+      name: "Share with Design",
+    });
+    await choose(/^Can run/);
+    await waitFor(() => expect(acme.shares).toHaveLength(1));
+
+    fireEvent.click(share);
+    expect(share).toHaveProperty("disabled", true);
+    expect(
+      within(await rowOf("Sales"))
+        .getAllByRole("button")
+        .every((button) => (button as HTMLButtonElement).disabled),
+    ).toBe(true);
+
+    letGo();
+    await salesSays("Can run");
+    await waitFor(() => expect(share).toHaveProperty("disabled", false));
+    expect(acme.shares).toEqual([
+      { ...SALES_AS_SHARED, capability: "EXECUTE" },
+    ]);
+
+    fireEvent.click(share);
+    await waitFor(async () => expect(await rowOf("Design")).toBeDefined());
+    expect(acme.shares).toHaveLength(2);
+  });
+});
+
 describe("someone who may stop a share but not make one", () => {
   beforeEach(() => {
     acme.versions = { failsWith: 404 };
@@ -317,7 +436,9 @@ describe("someone who may stop a share but not make one", () => {
     openBox();
     await salesSays("4 members · can view");
     expect(
-      screen.queryByRole("button", { name: /What Sales gets/ }),
+      screen.queryByRole("button", {
+        name: /^Can (run|view)\. What Sales gets$/,
+      }),
     ).toBeNull();
 
     fireEvent.click(
