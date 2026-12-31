@@ -229,12 +229,14 @@ def test_what_is_cut_off_a_text_may_not_be_made_light_of(filler, unread):
 @pytest.mark.parametrize(
     "given, unread",
     [
+        ("x" * 1_000, False),
+        ("x" * 1_001, True),
         ([{"note": "x" * 900}], False),
         ([{"note": "x" * 1_100}], True),
         ({"note": "x" * 1_100}, True),
     ],
 )
-def test_nor_what_is_cut_off_a_list_or_an_object(given, unread):
+def test_nor_what_is_cut_off_any_other_input(given, unread):
     asks = _ASK_AI | {"body": given}
     told = _told(_saved([_node("ask", SendWebRequestBlock(), asks)]))
 
