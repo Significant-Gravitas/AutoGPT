@@ -1,4 +1,10 @@
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { Text } from "@/components/atoms/Text/Text";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/molecules/Popover/Popover";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import type { Meta, StoryObj } from "@storybook/nextjs";
 import { SplitButton } from "./SplitButton";
@@ -96,5 +102,33 @@ export const Disabled: Story = {
   },
   render: function DisabledStory(args) {
     return <SplitButton {...args} onPrimaryClick={() => {}} />;
+  },
+};
+
+/** Only the action is off: the arrow still opens its own menu. */
+export const PrimaryDisabledWithOwnMenu: Story = {
+  args: {
+    primaryLabel: "Hire",
+    variant: "secondary",
+    size: "small",
+    primaryDisabled: true,
+  },
+  render: function PrimaryDisabledStory(args) {
+    return (
+      <SplitButton
+        {...args}
+        onPrimaryClick={() => {}}
+        renderMenu={(arrow) => (
+          <Popover>
+            <PopoverTrigger asChild>{arrow}</PopoverTrigger>
+            <PopoverContent align="end" variant="menu">
+              <Text variant="body" className="p-3">
+                Any content, such as a field.
+              </Text>
+            </PopoverContent>
+          </Popover>
+        )}
+      />
+    );
   },
 };
