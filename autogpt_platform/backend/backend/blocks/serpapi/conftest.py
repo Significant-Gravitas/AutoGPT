@@ -16,6 +16,7 @@ class FakeSerpApi:
         self.status = 200
         self.body: str = json.dumps(_api.load_example_payload("google_answer"))
         self.redirect_to = ""
+        self.headers: dict[str, str] = {}
         self.received: list[dict[str, str]] = []
 
     def reply(self, status: int, body: Any) -> None:
@@ -31,7 +32,7 @@ async def serpapi_server(monkeypatch):
         fake.received.append(dict(request.query))
         if fake.redirect_to:
             raise web.HTTPFound(fake.redirect_to)
-        return web.Response(status=fake.status, text=fake.body)
+        return web.Response(status=fake.status, text=fake.body, headers=fake.headers)
 
     app = web.Application()
     app.router.add_get("/search.json", respond)

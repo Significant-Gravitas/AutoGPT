@@ -1,5 +1,7 @@
 import logging
+from unittest.mock import AsyncMock
 
+import aiohttp
 import pytest
 
 from backend.blocks.serpapi import _api
@@ -87,6 +89,7 @@ async def test_key_stays_out_of_errors_and_logs(
         await SerpApiClient(CREDENTIALS).search({"q": "x"})
 
     assert "Invalid API key ***" in str(error.value)
+    assert_no_key_in_chain(error.value)
     # aiohttp.access is the stand-in serpapi.com logging the URL it received.
     client_logs = [r for r in caplog.records if r.name != "aiohttp.access"]
     assert all(API_KEY not in r.getMessage() for r in client_logs)
@@ -102,11 +105,40 @@ async def test_unreachable_host_error_has_no_key(monkeypatch):
 
     monkeypatch.setattr(_api, "Requests", ClosedPortRequests)
 
-    with pytest.raises(Exception) as error:
+    with pytest.raises(aiohttp.ClientConnectorError) as error:
         await SerpApiClient(CREDENTIALS).search({"q": "x"})
 
-    chain = [error.value, error.value.__cause__, error.value.__context__]
-    assert all(API_KEY not in repr(e) for e in chain)
+    assert_no_key_in_chain(error.value)
+
+
+async def test_malformed_response_error_has_no_key(serpapi_server: FakeSerpApi):
+    serpapi_server.headers = {"X-Too-Long": "x" * 20_000}
+
+    with pytest.raises(ValueError, match="ClientResponseError") as error:
+        await SerpApiClient(CREDENTIALS).search({"q": "x"})
+
+    assert_no_key_in_chain(error.value)
+
+
+async def test_connect_timeout_error_has_no_key(
+    serpapi_server: FakeSerpApi, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(
+        aiohttp.TCPConnector, "connect", AsyncMock(side_effect=TimeoutError)
+    )
+
+    with pytest.raises(ValueError, match="ConnectionTimeoutError") as error:
+        await SerpApiClient(CREDENTIALS).search({"q": "x"})
+
+    assert_no_key_in_chain(error.value)
+
+
+def assert_no_key_in_chain(error: BaseException | None):
+    if error is None:
+        return
+    assert API_KEY not in f"{error} {error!r}"
+    assert_no_key_in_chain(error.__cause__)
+    assert_no_key_in_chain(error.__context__)
 
 
 def test_badly_typed_rows_are_skipped_or_left_empty():
@@ -133,7 +165,7 @@ def test_organic_results_that_are_not_a_list_raise():
 
 def test_recorded_payloads_hold_no_key():
     for path in _PAYLOAD_DIR.glob("*.json"):
-        assert API_KEY not in path.read_text()
+        assert "api_key" not in path.read_text()
 
 
 def test_answer_box_without_text_is_no_answer():

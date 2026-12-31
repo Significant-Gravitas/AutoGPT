@@ -2,6 +2,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import aiohttp
+
 from backend.sdk import APIKeyCredentials, BaseModel, Requests, SchemaField
 
 SERPAPI_URL = "https://serpapi.com"
@@ -49,11 +51,22 @@ class SerpApiClient:
         search with no results is finished; an error, a search still running
         or an unreadable body is not.
         """
-        response = await self.requests.get(
-            f"{SERPAPI_URL}/search.json",
-            params={**params, "api_key": self.api_key, "output": "json"},
-            allow_redirects=False,
-        )
+        response = None
+        failure = ""
+        try:
+            response = await self.requests.get(
+                f"{SERPAPI_URL}/search.json",
+                params={**params, "api_key": self.api_key, "output": "json"},
+                allow_redirects=False,
+            )
+        except aiohttp.ClientConnectorError:
+            raise  # It names the host only, not the URL.
+        except (aiohttp.ClientError, TimeoutError) as error:
+            failure = type(error).__name__
+        # Raised out here so the original, whose message can hold the URL and
+        # so the key, isn't kept as this error's context.
+        if response is None:
+            raise ValueError(f"SerpApi request failed: {failure}")
         try:
             body = response.json()
         except ValueError:
