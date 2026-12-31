@@ -8,6 +8,7 @@ import {
   TabsLineTrigger,
 } from "@/components/molecules/TabsLine/TabsLine";
 
+import { TeamSettingsDialog } from "../../../components/TeamSettingsDialog/TeamSettingsDialog";
 import { isTeamTab } from "../../helpers";
 import { NotInTeam } from "../NotInTeam/NotInTeam";
 import { TeamChatsTab } from "../TeamChatsTab/TeamChatsTab";
@@ -38,6 +39,8 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
     isError,
     refetch,
     canChange,
+    isEditing,
+    setIsEditing,
   } = useTeamPlaceView({ orgID, teamID });
 
   if (isUnavailable) {
@@ -68,7 +71,11 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
 
   return (
     <main className={MAIN_CLASS}>
-      <TeamPlaceHeader team={team} orgName={orgName} canChange={canChange} />
+      <TeamPlaceHeader
+        team={team}
+        orgName={orgName}
+        onEdit={canChange ? () => setIsEditing(true) : null}
+      />
       {isMember ? (
         <TabsLine
           variant="compact"
@@ -104,6 +111,14 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
       ) : (
         <NotInTeam orgID={orgID} team={team} />
       )}
+      {isEditing ? (
+        <TeamSettingsDialog
+          orgID={orgID}
+          orgName={orgName}
+          team={team}
+          onClose={() => setIsEditing(false)}
+        />
+      ) : null}
     </main>
   );
 }
