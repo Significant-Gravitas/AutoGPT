@@ -19,6 +19,7 @@ import {
   opensOnNativeMethods,
   type AuthMethod,
 } from "../../helpers";
+import { ConnectOwnerField } from "../../owner/ConnectOwnerField";
 import { McpConnectPanel } from "./McpConnectPanel";
 import { McpFirstPanel } from "./McpFirstPanel";
 import { getAuthMethodLabel, MethodPanel } from "./MethodPanel";
@@ -103,12 +104,15 @@ export function DetailView({
       </div>
 
       {provider.id === MICROSOFT_PROVIDER ? (
-        <MicrosoftConnectionPanel
-          browserAvailable={provider.supportedAuthTypes.includes(
-            AuthType.oauth2,
-          )}
-          onDone={onSuccess}
-        />
+        <>
+          <ConnectOwnerField isSignIn />
+          <MicrosoftConnectionPanel
+            browserAvailable={provider.supportedAuthTypes.includes(
+              AuthType.oauth2,
+            )}
+            onDone={onSuccess}
+          />
+        </>
       ) : provider.mcpServer && !showNative ? (
         <McpFirstPanel
           server={provider.mcpServer}

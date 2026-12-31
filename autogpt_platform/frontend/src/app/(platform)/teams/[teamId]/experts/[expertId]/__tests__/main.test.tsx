@@ -190,7 +190,7 @@ describe("A team's expert's page", () => {
       await screen.findByRole("heading", { level: 1, name: "Maria" }),
     ).toBeDefined();
     const team = screen.getByRole("link", { name: "Design's expert" });
-    expect(team.getAttribute("href")).toBe("/teams/design");
+    expect(team.getAttribute("href")).toBe("/teams/design?tab=experts");
     expect(screen.getByText("· 5 members")).toBeDefined();
     expect(screen.getByLabelText("Private team")).toBeDefined();
     expect(
@@ -357,7 +357,7 @@ describe("A team's expert's page", () => {
     search.value = "?from=team";
     renderPage();
     const back = await screen.findByRole("link", { name: "Back to Design" });
-    expect(back.getAttribute("href")).toBe("/teams/design");
+    expect(back.getAttribute("href")).toBe("/teams/design?tab=experts");
   });
 
   it("marks a paused expert", async () => {

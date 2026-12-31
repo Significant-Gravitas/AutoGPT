@@ -1,0 +1,42 @@
+import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
+import { formatCredentialName } from "@/components/contextual/IntegrationsPanel/helpers";
+
+type Account = Pick<
+  SharedCredentialMeta,
+  "provider" | "type" | "title" | "username" | "host" | "is_managed"
+>;
+
+/** Which account or key a connection is: "Signs in as design@acme.com",
+ *  "Acme payments · a key". */
+export function accountLine(connection: Account) {
+  if (connection.is_managed) return "Looked after by AutoGPT";
+  const title = connection.title
+    ? formatCredentialName(connection.title, connection.provider)
+    : null;
+  const account = connection.username || title;
+  switch (connection.type) {
+    case "oauth2":
+    case "device_code":
+      return account ? `Signs in as ${account}` : "A sign-in";
+    case "user_password":
+      return [title ?? connection.username, "a username and password"]
+        .filter(Boolean)
+        .join(" · ");
+    default:
+      return [title ?? connection.host, "a key"].filter(Boolean).join(" · ");
+  }
+}
+
+/** "Quinn uses it", after the account in one line. */
+export function whoUsesIt(expertNames: string[], nobody: string) {
+  switch (expertNames.length) {
+    case 0:
+      return nobody;
+    case 1:
+      return `${expertNames[0]} uses it`;
+    case 2:
+      return `${expertNames[0]} and ${expertNames[1]} use it`;
+    default:
+      return `${expertNames.length} experts use it`;
+  }
+}
