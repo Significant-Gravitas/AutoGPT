@@ -10,6 +10,8 @@ export function personName(member: OrgMemberResponse) {
   return member.name?.trim() || member.email;
 }
 
+export const MEMBERS_SECTION_ID = "org-members";
+
 export function memberRowId(member: OrgMemberResponse) {
   return `org-member-${member.user_id}`;
 }
@@ -22,8 +24,7 @@ const LONGEST_NAME_SAID = 24;
 
 // How a button, and what stands under a title with the full name, speaks of
 // somebody: by their first name, or as "they" where that is a long address.
-export function wordsFor(member: OrgMemberResponse) {
-  const name = firstName(member);
+export function wordsFor(member: OrgMemberResponse, name = firstName(member)) {
   if (name.length > LONGEST_NAME_SAID)
     return {
       They: "They",

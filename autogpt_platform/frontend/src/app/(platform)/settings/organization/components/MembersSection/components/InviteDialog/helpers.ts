@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import { INVITATION_DAYS } from "@/services/org-team/invitation-words";
 
 import { flagsToRole, getRole, type OrgRole } from "../../../../roleAccess";
 import { isExpired, personName, timeLeft } from "../../helpers";
@@ -234,8 +235,8 @@ function seatSentence({ seats, going, missingSeats }: SeatSentenceArgs) {
   if (going === 0)
     return `${free} of ${total} seats ${isOne ? "is" : "are"} free. An invitation takes one as soon as it's sent.`;
   return isOne
-    ? "Holds your last free seat until they join, or for 7 days."
-    : `Holds ${going} of your ${free} free seats until they join, or for 7 days.`;
+    ? `Holds your last free seat until they join, or for ${INVITATION_DAYS} days.`
+    : `Holds ${going} of your ${free} free seats until they join, or for ${INVITATION_DAYS} days.`;
 }
 
 export function sendLabel(addresses: Address[]) {

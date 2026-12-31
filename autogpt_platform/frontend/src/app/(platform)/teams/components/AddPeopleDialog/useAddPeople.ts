@@ -48,9 +48,13 @@ export function useAddPeople({ orgID, team, onClose }: Args) {
   async function handleAdd() {
     const picked = people.filter((person) => ticked.includes(person.user_id));
     setIsAdding(true);
-    const left = await addPeople({ orgID, teamID: team.id, people: picked });
-    await refreshTeams(team.id);
-    setIsAdding(false);
+    let left: typeof picked;
+    try {
+      left = await addPeople({ orgID, teamID: team.id, people: picked });
+      await refreshTeams(team.id);
+    } finally {
+      setIsAdding(false);
+    }
     if (!left.length) {
       toast({
         title:
