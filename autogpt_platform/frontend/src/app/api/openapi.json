@@ -37853,6 +37853,11 @@
             "title": "Invited By",
             "description": "Who sent it, as the member list names them. Null once their account is gone."
           },
+          "invited_by_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Invited By User Id",
+            "description": "Who sent it. Removing them from the organization revokes it."
+          },
           "teams": {
             "items": { "$ref": "#/components/schemas/InvitedTeam" },
             "type": "array",
