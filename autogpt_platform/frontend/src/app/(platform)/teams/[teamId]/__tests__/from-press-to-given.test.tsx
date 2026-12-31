@@ -41,7 +41,14 @@ const RUN_BY_ME = { ...DESIGN, is_team_admin: true };
 
 /** A connection that is only made once `answer()` is called. */
 function serveSlowly(id: string) {
-  const made = { id, provider: id, service: id, type: "api_key", title: "New" };
+  const made = {
+    id,
+    provider: id,
+    service: id,
+    type: "api_key",
+    title: "New",
+    made_new: true,
+  };
   let isMade = false;
   const given: unknown[] = [];
   let answer = () => {};

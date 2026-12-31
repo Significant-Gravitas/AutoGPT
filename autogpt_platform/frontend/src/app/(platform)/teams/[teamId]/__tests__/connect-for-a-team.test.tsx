@@ -87,7 +87,7 @@ function serveConnecting(canGive: () => boolean = () => true) {
     ),
     http.post("*/api/integrations/:provider/credentials", async () => {
       sent.push("connected");
-      return HttpResponse.json(MINE, { status: 201 });
+      return HttpResponse.json({ ...MINE, made_new: true }, { status: 201 });
     }),
     http.post(
       "*/api/integrations/credentials/:id/give",

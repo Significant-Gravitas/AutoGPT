@@ -11,18 +11,18 @@ interface Args {
 }
 
 /** Tells a connection made while the dialog is open from one the person had
- *  before. The server doesn't: signing in with an account they had connected
- *  gives that connection back, and one to an MCP server they had connected
- *  takes the old one's place. */
+ *  before: signing in with an account they had connected gives that connection
+ *  back, and one to an MCP server they had connected takes the old one's place.
+ *  The server has to say that it is new, and their own list has to agree. */
 export function useMadeHere({ orgID, isOpen }: Args) {
   const before = useRef<Promise<Own[] | null>>(Promise.resolve(null));
   useEffect(() => {
     before.current = isOpen && orgID ? readOwn(orgID) : Promise.resolve(null);
   }, [isOpen, orgID]);
 
-  /** Null when it can't be told: a list can't be read, or something else the
-   *  person had is gone meanwhile. */
-  async function wasMadeHere(credential: Own) {
+  /** Null when it can't be told: a list can't be read, something else the
+   *  person had is gone meanwhile, or the server doesn't say that it is new. */
+  async function wasMadeHere(credential: Connected) {
     if (!orgID) return null;
     const [had, has] = await Promise.all([before.current, readOwn(orgID)]);
     if (!had || !has) return null;
@@ -30,7 +30,7 @@ export function useMadeHere({ orgID, isOpen }: Args) {
     const gone = had.filter(({ id }) => !has.some((own) => own.id === id));
     if (gone.some(({ provider }) => provider === credential.provider))
       return false;
-    return gone.length === 0 ? true : null;
+    return gone.length === 0 && credential.made_new === true ? true : null;
   }
 
   return {
@@ -44,6 +44,11 @@ export function useMadeHere({ orgID, isOpen }: Args) {
 }
 
 type Own = Pick<CredentialsMetaResponse, "id" | "provider">;
+
+interface Connected extends Own {
+  // Left out, it means false.
+  made_new?: boolean;
+}
 
 /** Whether it is on the person's own list. Null when that can't be read. */
 export async function isOnOwnList(credentialID: string, orgID: string) {

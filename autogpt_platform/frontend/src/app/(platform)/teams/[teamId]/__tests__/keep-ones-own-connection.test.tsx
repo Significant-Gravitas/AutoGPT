@@ -65,9 +65,13 @@ const OUTLOOK = account("mine", "microsoft", "nadia@acme.test");
 const GOOGLE = account("mine", "google", "nadia@acme.test");
 
 /** The person's own list, and a sign-in that leaves `after` in it and gives
- *  `made` back. */
+ *  `made` back. The server says that it is new when its id is. */
 function serveSignIn(before: Account[], made: Account, after: Account[]) {
   let own = before;
+  const answer = {
+    ...made,
+    made_new: before.every(({ id }) => id !== made.id),
+  };
   const given: unknown[] = [];
   server.use(
     http.get("*/api/integrations/credentials", () => HttpResponse.json(own)),
@@ -84,7 +88,7 @@ function serveSignIn(before: Account[], made: Account, after: Account[]) {
     ),
     http.post("*/api/integrations/:provider/callback", () => {
       own = after;
-      return HttpResponse.json(made);
+      return HttpResponse.json(answer);
     }),
     http.post("*/api/mcp/oauth/login", () =>
       HttpResponse.json({
@@ -94,7 +98,7 @@ function serveSignIn(before: Account[], made: Account, after: Account[]) {
     ),
     http.post("*/api/mcp/oauth/callback", () => {
       own = after;
-      return HttpResponse.json(made);
+      return HttpResponse.json(answer);
     }),
     http.post("*/api/integrations/credentials/:id/give", ({ params }) => {
       given.push(params.id);
@@ -349,6 +353,42 @@ describe("Connecting for a team with a sign-in", () => {
     list();
     await waitFor(() => expect(given).toEqual(["made-here"]));
   });
+
+  it.each([
+    ["says that it isn't new", { made_new: false }],
+    ["doesn't say whether it is new", {}],
+  ])(
+    "gives nothing that isn't on their list from before when the server %s",
+    async (_, says) => {
+      // As after connecting the same account in another tab meanwhile.
+      const other = account("made-elsewhere", "google", "design@acme.test");
+      const { given } = serveSignIn([], other, [other]);
+      let isSignedIn = false;
+      server.use(
+        http.get("*/api/integrations/credentials", () =>
+          HttpResponse.json(isSignedIn ? [other] : []),
+        ),
+        http.post("*/api/integrations/:provider/callback", () => {
+          isSignedIn = true;
+          return HttpResponse.json({ ...other, ...says });
+        }),
+      );
+      const dialog = await openService("google", /^Google/);
+      await userEvent.click(
+        await dialog.findByRole("button", { name: "Sign in for Design" }),
+      );
+      await waitFor(() =>
+        expect(toastSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            title: "Connected, but it is still only yours",
+            description:
+              "We couldn't check whether you already had design@acme.test connected, so Design didn't get it. It is on your own list.",
+          }),
+        ),
+      );
+      expect(given).toEqual([]);
+    },
+  );
 
   it("can't tell when something else the person had is gone", async () => {
     const other = account("made-here", "google", "design@acme.test");

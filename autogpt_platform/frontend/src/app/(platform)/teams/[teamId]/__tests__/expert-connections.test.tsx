@@ -324,7 +324,7 @@ describe("What a team's expert can use", () => {
       getGetV2ListWorkspacesMockHandler([GENERAL, RUN_BY_ME]),
       http.post("*/api/integrations/:provider/credentials", () => {
         isMade = true;
-        return HttpResponse.json(given, { status: 201 });
+        return HttpResponse.json({ ...given, made_new: true }, { status: 201 });
       }),
       http.post("*/api/integrations/credentials/:id/give", () => {
         connections.push(given);
