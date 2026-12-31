@@ -14,7 +14,10 @@ interface Props {
   organizationId: string | null;
   grants: ReceivedGrantResponse[];
   /** What a row says about its share, with the square of the team it names. */
-  describe: (grant: ReceivedGrantResponse) => { mark: ReactNode; line: string };
+  describe: (grant: ReceivedGrantResponse) => {
+    mark: ReactNode;
+    line: ReactNode;
+  };
   /** Said in place of the rows when they couldn't be loaded. */
   failure: string | null;
   isRetrying: boolean;

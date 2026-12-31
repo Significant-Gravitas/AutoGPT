@@ -3,6 +3,7 @@
 import { useGetV2ListGrantsSharedWithMyTeams } from "@/app/api/__generated__/endpoints/grants/grants";
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
 
+import { opensSomething } from "../components/SharedWithTeamsSection/helpers";
 import { useForgetWhenRefused } from "./useForgetWhenRefused";
 
 interface Args {
@@ -20,10 +21,7 @@ export function useReceivedGrants({ orgId, isShown }: Args) {
     },
   });
   const isRefused = useForgetWhenRefused(query);
-  // The server names each that opens, so one without a name opens nothing.
-  const opening = (query.data ?? []).filter(
-    (grant) => grant.graph_name !== null,
-  );
+  const opening = (query.data ?? []).filter(opensSomething);
 
   return {
     received: isShown && !isRefused ? opening : [],

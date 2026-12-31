@@ -1,10 +1,8 @@
 "use client";
 
 import { ReceivedWorkflows } from "@/app/(platform)/library/components/SharedWithTeamsSection/components/ReceivedWorkflows";
-import {
-  describeOnTeamPage,
-  sharerNameIn,
-} from "@/app/(platform)/library/components/SharedWithTeamsSection/helpers";
+import { TeamPageLine } from "@/app/(platform)/library/components/SharedWithTeamsSection/components/ShareLines";
+import { sharerNameIn } from "@/app/(platform)/library/components/SharedWithTeamsSection/helpers";
 import { useReceivedGrants } from "@/app/(platform)/library/hooks/useReceivedGrants";
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -57,11 +55,13 @@ export function SharedWithTeam({ orgID, teamID, teamName }: Props) {
                 size="row"
               />
             ) : null,
-          line: describeOnTeamPage({
-            grant,
-            sharer: sharerNameIn(grants, grant),
-            now,
-          }),
+          line: (
+            <TeamPageLine
+              grant={grant}
+              sharer={sharerNameIn(grants, grant)}
+              now={now}
+            />
+          ),
         })}
         failure={
           couldNotLoad ? `We couldn't load what was shared with ${name}.` : null

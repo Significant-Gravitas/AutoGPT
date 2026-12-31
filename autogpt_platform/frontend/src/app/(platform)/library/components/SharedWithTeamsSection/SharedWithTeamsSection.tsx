@@ -4,8 +4,9 @@ import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
 
 import { organizationPossessive } from "../ShareAgentDialog/helpers";
-import { describeForReceiver, sharerNameIn } from "./helpers";
 import { ReceivedWorkflows } from "./components/ReceivedWorkflows";
+import { ReceiverLine } from "./components/ShareLines";
+import { sharerNameIn } from "./helpers";
 import { useSharedWithTeamsSection } from "./useSharedWithTeamsSection";
 
 export function SharedWithTeamsSection() {
@@ -61,12 +62,14 @@ export function SharedWithTeamsSection() {
                 size="row"
               />
             ),
-            line: describeForReceiver({
-              grant,
-              teamName,
-              sharer: sharerNameIn(grants, grant),
-              now,
-            }),
+            line: (
+              <ReceiverLine
+                grant={grant}
+                teamName={teamName}
+                sharer={sharerNameIn(grants, grant)}
+                now={now}
+              />
+            ),
           };
         }}
         failure={
