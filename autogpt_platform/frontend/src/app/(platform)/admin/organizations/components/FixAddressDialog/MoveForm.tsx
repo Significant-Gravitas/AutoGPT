@@ -1,9 +1,9 @@
-import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import { AccountCard, getServerFacts } from "../AddressCheck/AccountCard";
 import { AccountQuestion } from "../AddressCheck/AccountQuestion";
 import { AddressCheck } from "../AddressCheck/AddressCheck";
+import { normalizeAddress } from "../AddressCheck/checkAddress";
 import { ORGANIZATION_NAME_MAX_LENGTH } from "../CustomerSetups/helpers";
 import { DestinationPicker } from "../SetupFixes/components/DestinationPicker";
 import { describeNewOne } from "../SetupFixes/newOne";
@@ -15,17 +15,21 @@ import {
 import type { useFixAddress } from "./useFixAddress";
 
 interface Props {
-  setup: PendingCustomerSetup;
   fix: ReturnType<typeof useFixAddress>;
   onShowSetup: (setupID: string) => void;
 }
 
 /** The new address, and what the server asks before it moves the setup. */
-export function MoveForm({ setup, fix, onShowSetup }: Props) {
-  const { check, askedAbout, choice, name, isSending } = fix;
+export function MoveForm({ fix, onShowSetup }: Props) {
+  const { setup, check, askedAbout, choice, name, isSending } = fix;
+  // After a move without an answer it can be at the new address already.
+  const turnsOff =
+    setup.gave_access && normalizeAddress(setup.email) !== check.checked;
   const soFar = describeSoFar(fix.unanswered);
   const isSettled = check.isSettled && !fix.isThereAlready;
-  const atOnce = isSettled ? describeGivenAtOnce(setup, check.account) : null;
+  const atOnce = isSettled
+    ? describeGivenAtOnce(setup, check.account, fix.hasPlace)
+    : null;
 
   return (
     <>
@@ -45,7 +49,7 @@ export function MoveForm({ setup, fix, onShowSetup }: Props) {
       {isSettled ? (
         <Text variant="body" tone="secondary" className="break-words">
           {`The setup moves to ${check.checked}, with the same plan, seats, last day and credits.`}
-          {setup.gave_access
+          {turnsOff
             ? ` Organizations turn off for ${setup.email}, except one that has a plan. An account that only changed its address keeps them.`
             : null}
         </Text>
@@ -62,7 +66,7 @@ export function MoveForm({ setup, fix, onShowSetup }: Props) {
             facts={getServerFacts(askedAbout)}
           />
           <Text variant="body" className="break-words">
-            {describeMaybeAtOnce(setup)}
+            {describeMaybeAtOnce(setup, fix.hasPlace)}
           </Text>
           <AccountQuestion
             disabled={isSending}
