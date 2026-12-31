@@ -1,10 +1,6 @@
 import { useRef, type ReactNode } from "react";
 
-import {
-  Sheet,
-  SheetContent,
-  SheetTitle,
-} from "@/components/molecules/Sheet/Sheet";
+import { Sheet, SheetContent } from "@/components/molecules/Sheet/Sheet";
 import { useIsMobile } from "@/hooks/use-mobile";
 
 interface Props {
@@ -14,6 +10,7 @@ interface Props {
   // default is prevented.
   onClosed: (event: Event) => void;
   above: ReactNode;
+  // With the sheet's title in it.
   heading: ReactNode;
   children: ReactNode;
 }
@@ -54,9 +51,7 @@ export function SidePanel({
         className={isMobile ? undefined : "w-full overflow-y-auto sm:max-w-md"}
       >
         {above}
-        <SheetTitle asChild>
-          <div className="pr-8">{heading}</div>
-        </SheetTitle>
+        <div className="pr-8">{heading}</div>
         {children}
       </SheetContent>
     </Sheet>
