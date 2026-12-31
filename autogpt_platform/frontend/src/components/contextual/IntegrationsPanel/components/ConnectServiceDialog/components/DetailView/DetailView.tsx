@@ -19,9 +19,11 @@ import {
   opensOnNativeMethods,
   type AuthMethod,
 } from "../../helpers";
+import { useIsForOthers } from "../../owner/ConnectOwner";
 import { ConnectOwnerField } from "../../owner/ConnectOwnerField";
 import { McpConnectPanel } from "./McpConnectPanel";
 import { McpFirstPanel } from "./McpFirstPanel";
+import { MicrosoftForOthers } from "./MicrosoftForOthers";
 import { getAuthMethodLabel, MethodPanel } from "./MethodPanel";
 import { ProviderAvatar } from "./ProviderAvatar";
 import { UnsupportedNotice } from "./UnsupportedNotice";
@@ -63,6 +65,10 @@ export function DetailView({
 }: Props) {
   const description = provider.description;
   const reduceMotion = useReducedMotion();
+  const isForOthers = useIsForOthers();
+  const hasBrowserSignIn = provider.supportedAuthTypes.includes(
+    AuthType.oauth2,
+  );
   const tabs = TAB_PRIORITY.filter((method) =>
     provider.supportedAuthTypes.includes(method),
   );
@@ -106,12 +112,17 @@ export function DetailView({
       {provider.id === MICROSOFT_PROVIDER ? (
         <>
           <ConnectOwnerField isSignIn />
-          <MicrosoftConnectionPanel
-            browserAvailable={provider.supportedAuthTypes.includes(
-              AuthType.oauth2,
-            )}
-            onDone={onSuccess}
-          />
+          {isForOthers ? (
+            <MicrosoftForOthers
+              browserAvailable={hasBrowserSignIn}
+              onSuccess={onSuccess}
+            />
+          ) : (
+            <MicrosoftConnectionPanel
+              browserAvailable={hasBrowserSignIn}
+              onDone={onSuccess}
+            />
+          )}
         </>
       ) : provider.mcpServer && !showNative ? (
         <McpFirstPanel

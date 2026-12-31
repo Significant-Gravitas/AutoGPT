@@ -47,7 +47,7 @@ export function useConnectionsColumn({
   const { canChange, isOrgAdmin } = useTeamRights(orgID);
   const { stopped } = useStoppedConnecting(orgID);
   const orgSize = useOrgTeamStore(
-    (state) => state.orgs.find((org) => org.id === orgID)?.memberCount ?? 0,
+    (state) => state.orgs.find((org) => org.id === orgID)?.memberCount ?? null,
   );
   // General is everybody, so what is connected there is the organization's.
   const hasTeamList = !team.is_default || ofTeam.length > 0;

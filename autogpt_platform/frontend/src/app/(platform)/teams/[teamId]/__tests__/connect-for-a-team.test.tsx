@@ -79,6 +79,9 @@ function openTab(
 function serveConnecting(canGive: () => boolean = () => true) {
   const sent: unknown[] = [];
   server.use(
+    http.get("*/api/integrations/credentials", () =>
+      HttpResponse.json(sent.includes("connected") ? [MINE] : []),
+    ),
     http.post("*/api/integrations/:provider/credentials", async () => {
       sent.push("connected");
       return HttpResponse.json(MINE, { status: 201 });
@@ -130,7 +133,7 @@ describe("Connecting for a team", () => {
       expect(toastSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           title: "Design has HubSpot",
-          description: "All 9 members can use it.",
+          description: "All 9 members of Design can use it.",
         }),
       ),
     );
@@ -139,6 +142,23 @@ describe("Connecting for a team", () => {
       "connected",
       ["mine-1", { team_id: DESIGN.id, confirm_sign_in: true }],
     ]);
+  });
+
+  it("says who can use it in a team of one", async () => {
+    openTab({ connections: [STRIPE] }, { ...RUN_BY_ME, member_count: 1 });
+    serveConnecting();
+    const dialog = await openForm("Connect for Design");
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Connect for Design" }),
+    );
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description:
+            "You're the only one in Design so far. Everyone who joins can use it.",
+        }),
+      ),
+    );
   });
 
   it("can be kept for oneself after all", async () => {
@@ -155,12 +175,14 @@ describe("Connecting for a team", () => {
       expect.stringMatching(/Just you/),
       expect.stringMatching(/Design9 members\. Everyone in it can use it/),
     ]);
-    await userEvent.click(teams.getByRole("radio", { name: /Just you/ }));
+    await userEvent.click(teams.getByRole("radio", { name: /^Just you/ }));
     await userEvent.click(dialog.getByRole("button", { name: "Save API key" }));
-    await waitFor(() => expect(sent).toEqual(["connected"]));
-    expect(toastSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "API key saved" }),
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "API key saved" }),
+      ),
     );
+    expect(sent).toEqual(["connected"]);
   });
 
   it("says when it is still only theirs, and tries again", async () => {
@@ -267,13 +289,14 @@ describe("Removing a connection", () => {
     connection: SharedCredentialMeta,
     service: string,
     answer: () => Response,
+    team = RUN_BY_ME,
   ) {
     let connections = [STRIPE, GOOGLE, SLACK];
     const removed: string[] = [];
-    openTab({
-      connections,
-      uses: { [MARIA.id]: [connection.id], [QUINN.id]: [] },
-    });
+    openTab(
+      { connections, uses: { [MARIA.id]: [connection.id], [QUINN.id]: [] } },
+      team,
+    );
     server.use(
       http.get("*/api/integrations/shared-credentials", () =>
         HttpResponse.json(connections),
@@ -334,6 +357,19 @@ describe("Removing a connection", () => {
     expect(removed).toEqual([GOOGLE.id]);
     await waitFor(() =>
       expect(screen.queryByRole("listitem", { name: "Google" })).toBeNull(),
+    );
+  });
+
+  it("speaks to somebody who is alone in the team", async () => {
+    const { dialog } = await askToRemove(
+      STRIPE,
+      "Stripe",
+      () => HttpResponse.json({ deleted: true, revoked: null }),
+      { ...RUN_BY_ME, member_count: 1 },
+    );
+    expect(dialog.getByText("It stops for everyone in Design.")).toBeDefined();
+    expect(dialog.getAllByRole("listitem")[0].textContent).toBe(
+      "You stop using itIn Design's workflows and in your own runsStops",
     );
   });
 

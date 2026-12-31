@@ -47,7 +47,10 @@ export function useConnectServiceDialog({
   // Until somebody else is chosen, whoever the page it opens from is about.
   const [chosenOwner, setOwner] = useState<ConnectOwner | null>(null);
   const owner = chosenOwner ?? askWhose?.preset ?? JUST_YOU;
-  const giveNewConnection = useGiveNewConnection();
+  const giveNewConnection = useGiveNewConnection({
+    orgID: askWhose?.orgID ?? null,
+    isOpen: open,
+  });
 
   const providersQuery = useGetV1ListProviders({
     query: {

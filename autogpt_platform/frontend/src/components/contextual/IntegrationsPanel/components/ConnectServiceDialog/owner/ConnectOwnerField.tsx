@@ -5,6 +5,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
+import { whoCanUseIt } from "@/components/contextual/SharedConnections/helpers";
 import { formatTeamSize } from "@/components/molecules/TeamRow/helpers";
 import { TeamChoice } from "@/components/molecules/TeamRow/TeamChoice";
 import { NamedRow, TeamRow } from "@/components/molecules/TeamRow/TeamRow";
@@ -101,7 +102,11 @@ export function ConnectOwnerField({ isSignIn }: Props) {
                 <NamedRow
                   mark={<OrgTile name={org.name} avatarUrl={org.avatarUrl} />}
                   name={org.name}
-                  detail={`All ${org.memberCount} members of ${org.name} can use it.`}
+                  detail={whoCanUseIt({
+                    kind: "organization",
+                    name: org.name,
+                    memberCount: org.memberCount,
+                  })}
                 />
               </TeamChoice>
             ) : null}

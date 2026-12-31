@@ -1,0 +1,196 @@
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { getGetV1ListProvidersMockHandler } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
+import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { server } from "@/mocks/mock-server";
+import { screen, waitFor, within } from "@/tests/integrations/test-utils";
+
+import { DESIGN, GENERAL } from "../../__tests__/fixtures";
+import { STRIPE, renderExpertsTab, serveTeamExperts } from "./experts";
+import { NADIA, serveTeam, signInAs, signOut } from "./place";
+
+const toastSpy = vi.hoisted(() => vi.fn(() => ({ dismiss: vi.fn() })));
+
+vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/molecules/Toast/use-toast")
+  >()),
+  toast: toastSpy,
+}));
+
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useParams: () => ({ teamId: "team-design" }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/teams/team-design",
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+// The service's own window, answered as if the person went through it.
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
+  preOpenOAuthPopup: vi.fn(() => null),
+  openOAuthPopup: vi.fn(() => ({
+    promise: Promise.resolve({ code: "a-code", state: "a-state" }),
+    cleanup: { abort: vi.fn() },
+    popupBlocked: false,
+    fallbackBlocked: false,
+  })),
+}));
+
+const account = (id: string, provider: string, username: string) => ({
+  id,
+  provider,
+  service: provider,
+  type: "oauth2",
+  title: username,
+  username,
+  scopes: [],
+});
+
+type Account = ReturnType<typeof account>;
+
+const OUTLOOK = account("mine", "microsoft", "nadia@acme.test");
+const GOOGLE = account("mine", "google", "nadia@acme.test");
+
+/** The person's own list, and a sign-in that leaves `after` in it and gives
+ *  `made` back. */
+function serveSignIn(before: Account[], made: Account, after: Account[]) {
+  let own = before;
+  const given: unknown[] = [];
+  server.use(
+    http.get("*/api/integrations/credentials", () => HttpResponse.json(own)),
+    http.get("*/api/integrations/:provider/credentials", ({ params }) =>
+      HttpResponse.json(
+        own.filter(({ provider }) => provider === params.provider),
+      ),
+    ),
+    http.get("*/api/integrations/:provider/login", () =>
+      HttpResponse.json({
+        login_url: "https://service.test/login",
+        state_token: "a-state",
+      }),
+    ),
+    http.post("*/api/integrations/:provider/callback", () => {
+      own = after;
+      return HttpResponse.json(made);
+    }),
+    http.post("*/api/integrations/credentials/:id/give", ({ params }) => {
+      given.push(params.id);
+      own = own.filter(({ id }) => id !== params.id);
+      return HttpResponse.json({ given: true, credential: STRIPE });
+    }),
+  );
+  return { given, ownIDs: () => own.map(({ id }) => id) };
+}
+
+async function openService(name: string, label: RegExp) {
+  serveTeam({ team: { ...DESIGN, is_team_admin: true } });
+  serveTeamExperts({ connections: [STRIPE] });
+  server.use(
+    getGetV1ListProvidersMockHandler([
+      {
+        name,
+        service: name,
+        description: "",
+        supported_auth_types: ["oauth2" as const],
+      },
+    ]),
+    getGetV2ListWorkspacesMockHandler([GENERAL, DESIGN]),
+  );
+  renderExpertsTab();
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Connect for Design" }),
+  );
+  const dialog = within(await screen.findByRole("dialog"));
+  await userEvent.click(await dialog.findByRole("button", { name: label }));
+  return dialog;
+}
+
+const said = () =>
+  (toastSpy.mock.calls as unknown as [{ title: string }][]).map(
+    ([{ title }]) => title,
+  );
+
+describe("Connecting for a team with a sign-in", () => {
+  beforeEach(() => {
+    toastSpy.mockClear();
+    signInAs(NADIA);
+  });
+  afterEach(signOut);
+
+  it("gives the team an account that wasn't connected before, and says so once", async () => {
+    const other = account("made-here", "google", "design@acme.test");
+    const { given, ownIDs } = serveSignIn([GOOGLE], other, [GOOGLE, other]);
+    const dialog = await openService("google", /^Google/);
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Sign in for Design" }),
+    );
+    await waitFor(() => expect(said()).toEqual(["Design has Google"]));
+    expect(given).toEqual(["made-here"]);
+    expect(ownIDs()).toEqual(["mine"]);
+  });
+
+  it("offers no Microsoft account the person has, and keeps it theirs when they sign in with it", async () => {
+    const { given, ownIDs } = serveSignIn([OUTLOOK], OUTLOOK, [OUTLOOK]);
+    const dialog = await openService("microsoft", /^Microsoft/);
+    const signIn = await dialog.findByRole("button", {
+      name: "Sign in with Microsoft",
+    });
+    expect(dialog.queryByText("nadia@acme.test")).toBeNull();
+    expect(dialog.queryByRole("button", { name: "Done" })).toBeNull();
+    await userEvent.click(signIn);
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "nadia@acme.test stays yours",
+          description:
+            "You had it connected already, so Design didn't get it. Use another account for Design.",
+        }),
+      ),
+    );
+    expect(said()).toHaveLength(1);
+    expect(given).toEqual([]);
+    expect(ownIDs()).toEqual(["mine"]);
+  });
+
+  it("keeps a new connection that took the place of one the person had", async () => {
+    const instead = account("made-here", "google", "nadia@acme.test");
+    const { given, ownIDs } = serveSignIn([GOOGLE], instead, [instead]);
+    const dialog = await openService("google", /^Google/);
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Sign in for Design" }),
+    );
+    await waitFor(() =>
+      expect(said()).toEqual(["nadia@acme.test stays yours"]),
+    );
+    expect(given).toEqual([]);
+    expect(ownIDs()).toEqual(["made-here"]);
+  });
+
+  it("gives nothing when it can't be told what the person had", async () => {
+    const other = account("made-here", "google", "design@acme.test");
+    const { given } = serveSignIn([GOOGLE], other, [GOOGLE, other]);
+    server.use(
+      http.get("*/api/integrations/credentials", () =>
+        HttpResponse.json({ detail: "Down" }, { status: 400 }),
+      ),
+    );
+    const dialog = await openService("google", /^Google/);
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Sign in for Design" }),
+    );
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Connected, but it is still only yours",
+          description:
+            "We couldn't check whether you had design@acme.test connected before, so Design didn't get it.",
+        }),
+      ),
+    );
+    expect(given).toEqual([]);
+  });
+});

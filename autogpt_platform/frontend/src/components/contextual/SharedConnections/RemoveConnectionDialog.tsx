@@ -26,7 +26,8 @@ import { useRemoveConnectionDialog } from "./useRemoveConnectionDialog";
 export interface ConnectionOwner {
   kind: "team" | "organization";
   name: string;
-  memberCount: number;
+  // Null while it isn't known.
+  memberCount: number | null;
 }
 
 interface Props {
@@ -103,7 +104,7 @@ export function RemoveConnectionDialog({
           <div className="flex flex-col gap-3">
             <Text variant="body" tone="secondary">
               {isTeam
-                ? `It stops for everyone in ${name}, not only for you.`
+                ? `It stops for everyone in ${name}${owner.memberCount === 1 ? "" : ", not only for you"}.`
                 : `It stops for everyone at ${name}.`}
             </Text>
             <FateList
@@ -148,9 +149,9 @@ function fatesOf({ connection, service, owner, name, users, kept }: FatesArgs) {
   const fates: Fate[] = [
     {
       icon: UserMultiple02Icon,
-      text: `All ${owner.memberCount} members of ${name} stop using it`,
+      text: whoStops(owner, name),
       detail: isTeam
-        ? `In ${name}'s workflows and in their own runs`
+        ? `In ${name}'s workflows and in ${owner.memberCount === 1 ? "your" : "their"} own runs`
         : undefined,
       mark: "Stops",
     },
@@ -189,4 +190,11 @@ function fatesOf({ connection, service, owner, name, users, kept }: FatesArgs) {
   );
   if (kept) fates.push({ icon: PlugSocketIcon, text: kept, mark: "Kept" });
   return fates;
+}
+
+function whoStops({ kind, memberCount }: ConnectionOwner, name: string) {
+  if (memberCount === 1) return "You stop using it";
+  return memberCount === null
+    ? `Everyone ${kind === "team" ? "in" : "at"} ${name} stops using it`
+    : `All ${memberCount} members of ${name} stop using it`;
 }

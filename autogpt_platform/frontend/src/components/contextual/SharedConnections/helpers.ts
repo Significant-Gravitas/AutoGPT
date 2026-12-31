@@ -40,3 +40,19 @@ export function whoUsesIt(expertNames: string[], nobody: string) {
       return `${expertNames.length} experts use it`;
   }
 }
+
+interface Users {
+  kind: "you" | "team" | "organization";
+  name: string;
+  // Null while it isn't known.
+  memberCount: number | null;
+}
+
+/** Who may use a connection made for a team or the organization. */
+export function whoCanUseIt({ kind, name, memberCount }: Users) {
+  const place = `${kind === "team" ? "in" : "at"} ${name}`;
+  if (memberCount === null) return `Everyone ${place} can use it.`;
+  return memberCount === 1
+    ? `You're the only one ${place} so far. Everyone who joins can use it.`
+    : `All ${memberCount} members of ${name} can use it.`;
+}
