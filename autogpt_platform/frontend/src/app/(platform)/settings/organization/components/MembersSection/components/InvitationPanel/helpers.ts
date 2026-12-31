@@ -10,9 +10,9 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 
 import {
-  daysStillOpen,
   formatOpenUntil,
   INVITATION_DAYS,
+  openDaysLeft,
 } from "@/services/org-team/invitation-words";
 
 import { flagsToRole, getRole } from "../../../../roleAccess";
@@ -38,11 +38,9 @@ function endText(invitation: InvitationResponse) {
   if (isExpired(invitation))
     return `Expired ${formatDay(invitation.expires_at)}, after ${INVITATION_DAYS} days with no answer`;
   const day = formatOpenUntil(invitation.expires_at);
-  const days = daysStillOpen(invitation.expires_at);
-  if (days <= 0) return `Ends today, ${day}`;
-  return days === 1
-    ? `Ends tomorrow, ${day}`
-    : `${days} days left, until ${day}`;
+  const days = openDaysLeft(invitation.expires_at);
+  if (days === 1) return `Ends today, ${day}`;
+  return days === 2 ? `Ends tomorrow, ${day}` : `Open until ${day}`;
 }
 
 export function isPlanGone(plan: OrgPlanResponse | undefined) {

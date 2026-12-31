@@ -224,7 +224,7 @@ describe("Typing addresses", () => {
       "books@acme.testInvited before. Sends a new one",
       "ravi@acme.testNo seat left",
       "bob@acme.testAlready a member",
-      "MEI@acme.testInvited, 4 days left",
+      "MEI@acme.testInvited, 5 days left",
       "ravi.patel@acmeNot a valid address",
     ]);
     const more = dialog.getByRole("link", { name: "Ask for 1 more seat" });
@@ -1066,7 +1066,7 @@ describe("An invitation, opened", () => {
       }),
     ).toBeDefined();
     expect(results(panel)).toEqual([
-      "4 days left, until Sun, Dec 27",
+      "Open until Sun, Dec 27",
       "Holds 1 of your 15 seats until then",
       "Joins General and Marketing",
     ]);
