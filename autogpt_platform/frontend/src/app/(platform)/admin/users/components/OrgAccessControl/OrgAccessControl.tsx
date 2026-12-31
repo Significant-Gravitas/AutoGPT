@@ -8,7 +8,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { TurnAccountOffDialog } from "../../../organizations/components/TurnAccountOffDialog/TurnAccountOffDialog";
 import { TurnOnDialog } from "../../../organizations/components/TurnOnDialog/TurnOnDialog";
-import { getTeamPlansHref } from "../../../organizations/helpers";
+import { getTeamCustomersHref } from "../../../organizations/helpers";
 import { formatDate } from "../../helpers";
 import { useOrgAccessControl } from "./useOrgAccessControl";
 
@@ -52,7 +52,7 @@ export function OrgAccessControl({ userId }: Props) {
           {describeAccess(status)}
         </Text>
         <Link
-          href={getTeamPlansHref(status.email)}
+          href={getTeamCustomersHref(status.email)}
           variant="secondary"
           className="w-fit"
         >

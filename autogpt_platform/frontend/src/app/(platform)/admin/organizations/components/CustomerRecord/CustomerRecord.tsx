@@ -46,6 +46,8 @@ export function CustomerRecord({
     query: { select: okData, staleTime: 0 },
   });
   const org = query.data;
+  // What is here may be from before a save, until a read works again.
+  const isOld = !!org && (query.isError || query.failureCount > 0);
   const notInEffect = org ? describeNotInEffect(org) : null;
 
   return (
@@ -54,7 +56,7 @@ export function CustomerRecord({
         title={org?.name ?? name}
         mark={<CustomerMark name={org?.name ?? name} />}
         badge={
-          org ? (
+          org && !isOld ? (
             <Badge variant={notInEffect ? "warning" : "success"} size="small">
               {notInEffect ? "Not in effect" : "In effect"}
             </Badge>
@@ -71,12 +73,21 @@ export function CustomerRecord({
       >
         {org ? (
           <>
-            {notInEffect ? (
+            {isOld ? (
+              <NotLoaded
+                retryLabel="Try again"
+                onRetry={() => void query.refetch()}
+                isLoading={query.isFetching}
+              >
+                {"We couldn't refresh this customer."}
+              </NotLoaded>
+            ) : null}
+            {notInEffect && !isOld ? (
               <Text variant="body" tone="secondary" className="break-words">
                 {notInEffect}
               </Text>
             ) : null}
-            {org.access_enabled ? null : (
+            {org.access_enabled || isOld ? null : (
               <Text variant="body" tone="secondary" className="break-words">
                 {`Organizations are off for ${org.name}.`}
               </Text>
@@ -109,22 +120,14 @@ export function CustomerRecord({
                 </div>
               ) : null}
             </dl>
-            <CustomerActions org={org} onJob={setJob} onSetUp={onSetUp} />
+            {isOld ? null : (
+              <CustomerActions org={org} onJob={setJob} onSetUp={onSetUp} />
+            )}
           </>
         ) : query.isError ? (
-          <div className="flex items-center justify-between gap-3">
-            <Text variant="body" tone="secondary">
-              {"Couldn't load this customer."}
-            </Text>
-            <Button
-              variant="secondary"
-              size="small"
-              onClick={() => void query.refetch()}
-              className="shrink-0"
-            >
-              Retry
-            </Button>
-          </div>
+          <NotLoaded retryLabel="Retry" onRetry={() => void query.refetch()}>
+            {"Couldn't load this customer."}
+          </NotLoaded>
         ) : (
           <div aria-busy="true" className="grid grid-cols-2 gap-x-6 gap-y-3">
             {[0, 1, 2, 3].map((fact) => (
@@ -144,5 +147,36 @@ export function CustomerRecord({
         />
       ) : null}
     </>
+  );
+}
+
+interface NotLoadedProps {
+  children: string;
+  retryLabel: string;
+  isLoading?: boolean;
+  onRetry: () => void;
+}
+
+function NotLoaded({
+  children,
+  retryLabel,
+  isLoading,
+  onRetry,
+}: NotLoadedProps) {
+  return (
+    <div role="status" className="flex items-center justify-between gap-3">
+      <Text variant="body" tone="secondary">
+        {children}
+      </Text>
+      <Button
+        variant="secondary"
+        size="small"
+        loading={isLoading}
+        onClick={onRetry}
+        className="shrink-0"
+      >
+        {retryLabel}
+      </Button>
+    </div>
   );
 }

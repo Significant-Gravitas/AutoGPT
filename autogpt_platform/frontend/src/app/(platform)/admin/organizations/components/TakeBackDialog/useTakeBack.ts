@@ -57,16 +57,22 @@ export function useTakeBack({ org, plan, setups, onClose }: Args) {
     });
   }
 
+  // Why it was left on after all, if it was.
   async function turnOwnerOff(userId: string) {
     // Asked again: the owner may have made another organization meanwhile, or
     // somebody else on the staff may have saved another setup for them.
-    const [answer, setupsNow] = await Promise.all([
+    const [answer, waiting] = await Promise.all([
       getAdminGetOrganizationAccess(userId),
       loadWaitingSetups(),
     ]);
     const status = okData(answer);
     if (!status) throw new Error("The owner's access didn't load");
-    if (!getOwnerAccess(status, org.org_id, setupsNow).goesToo) return;
+    const { goesToo, why } = getOwnerAccess(
+      status,
+      org.org_id,
+      waiting.isWhole ? waiting.setups : undefined,
+    );
+    if (!goesToo) return why;
     await accountMutation.mutateAsync({ userId });
   }
 
@@ -74,7 +80,7 @@ export function useTakeBack({ org, plan, setups, onClose }: Args) {
     void send(async () => {
       setError(null);
       try {
-        const failed = await runSteps();
+        const { failed, kept } = await runSteps();
         if (failed) {
           setError(failed);
           return;
@@ -85,7 +91,7 @@ export function useTakeBack({ org, plan, setups, onClose }: Args) {
             : "";
         toast({
           title: `Took back ${possessive(org.name)} setup.`,
-          description: `Its plan is canceled and organizations are off.${left}`,
+          description: `Its plan is canceled and organizations are off.${kept ? ` ${kept}` : ""}${left}`,
           variant: "success",
         });
         onClose();
@@ -95,15 +101,18 @@ export function useTakeBack({ org, plan, setups, onClose }: Args) {
     });
   }
 
-  // What was done and what wasn't, or null once all of it is.
-  async function runSteps() {
+  // What was done and what wasn't, if a step failed, and why the owner keeps
+  // what was to go.
+  async function runSteps(): Promise<{ failed?: string; kept?: string }> {
     try {
       await cancelPlan();
     } catch (planError) {
-      return describeFailure(
-        planError,
-        "No answer came, so it isn't known whether the plan was canceled. Organizations are still on.",
-      );
+      return {
+        failed: describeFailure(
+          planError,
+          "No answer came, so it isn't known whether the plan was canceled. Organizations are still on.",
+        ),
+      };
     }
     try {
       await orgMutation.mutateAsync({ orgId: org.org_id });
@@ -111,15 +120,18 @@ export function useTakeBack({ org, plan, setups, onClose }: Args) {
       const forWhom = ownerAccess.goesToo
         ? `${org.name} and for ${org.owner_email}`
         : org.name;
-      return `The plan is canceled, but organizations ${isRefusal(orgError) ? "are still on" : "may still be on"} for ${forWhom}.`;
+      return {
+        failed: `The plan is canceled, but organizations ${isRefusal(orgError) ? "are still on" : "may still be on"} for ${forWhom}.`,
+      };
     }
-    if (!ownerID || !ownerAccess.goesToo) return null;
+    if (!ownerID || !ownerAccess.goesToo) return {};
     try {
-      await turnOwnerOff(ownerID);
+      return { kept: await turnOwnerOff(ownerID) };
     } catch (ownerError) {
-      return `The plan is canceled and organizations are off for ${org.name}, but they ${isRefusal(ownerError) ? "are still on" : "may still be on"} for ${org.owner_email}.`;
+      return {
+        failed: `The plan is canceled and organizations are off for ${org.name}, but they ${isRefusal(ownerError) ? "are still on" : "may still be on"} for ${org.owner_email}.`,
+      };
     }
-    return null;
   }
 
   return {

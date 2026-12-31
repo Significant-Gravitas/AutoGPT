@@ -105,7 +105,7 @@ export function TakeBackDialog({ org, plan, setups, invoice, onClose }: Props) {
         </Effects>
       ) : null}
       <Text variant="body" tone="secondary" className="break-words">
-        {`${org.name}, its ${pluralize(org.members, "member")} and their work are kept. Setting it up again brings everything back.`}
+        {`${org.name}, its ${pluralize(org.members, "member")} and their work are kept. To bring it back, start its plan again and turn organizations on for it, both in its record.`}
       </Text>
     </StaffDialog>
   );
