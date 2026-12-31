@@ -140,11 +140,13 @@ describe("The list of team customers", () => {
     const search = screen.getByRole("searchbox", { name: "Find a company" });
 
     fireEvent.change(search, { target: { value: "SALT" } });
-    expect(rowNames()).toEqual(["Saltmarsh"]);
+    await waitFor(() => expect(rowNames()).toEqual(["Saltmarsh"]));
     fireEvent.change(search, { target: { value: "greylag" } });
-    expect(rowNames()).toEqual(["No name yet, omar@greylag.test"]);
+    await waitFor(() =>
+      expect(rowNames()).toEqual(["No name yet, omar@greylag.test"]),
+    );
     fireEvent.change(search, { target: { value: "Acne" } });
-    expect(screen.getByText("No company matches that.")).toBeDefined();
+    expect(await screen.findByText("No company matches that.")).toBeDefined();
     // The tabs keep their counts.
     expect(tab("All 5")).toBeDefined();
   });
@@ -184,7 +186,7 @@ describe("The list of team customers", () => {
         target: { value: "Company 50" },
       },
     );
-    expect(rowNames()).toEqual(["Company 50"]);
+    await waitFor(() => expect(rowNames()).toEqual(["Company 50"]));
   });
 
   it("says what an empty tab has nothing of, and opens the first setup", async () => {

@@ -1,4 +1,5 @@
 import {
+  getPostAdminListTeamOrganizationsWithAPlanUrl,
   getGetAdminListAnAccountSTeamOrganizationsQueryKey,
   getGetAdminListOrganizationAccessQueryKey,
   getGetAdminListWaitingCustomerSetupsQueryKey,
@@ -12,6 +13,7 @@ export function refreshOrganizations(queryClient: QueryClient) {
     queryClient,
     getGetAdminListAnAccountSTeamOrganizationsQueryKey()[0],
   );
+  refreshUnder(queryClient, getPostAdminListTeamOrganizationsWithAPlanUrl());
 }
 
 /** Loads again who has organizations, and what that switches. */

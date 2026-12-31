@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 interface Props {
   elementId: string;
@@ -10,15 +10,21 @@ interface Props {
 // it is gone, so its focus goes to the row the panel was opened from. Rendered
 // in the dialog's content, which goes when the dialog has closed.
 export function ReturnFocusTo({ elementId }: Props) {
+  const target = useRef(elementId);
+  useEffect(() => {
+    target.current = elementId;
+  }, [elementId]);
   useEffect(() => {
     return () => {
       // After the dialog's own try, which finds no button left.
       setTimeout(() => {
         const focused = document.activeElement;
         if (!focused || focused === document.body)
-          document.getElementById(elementId)?.focus({ preventScroll: true });
+          document
+            .getElementById(target.current)
+            ?.focus({ preventScroll: true });
       }, 0);
     };
-  }, [elementId]);
+  }, []);
   return null;
 }

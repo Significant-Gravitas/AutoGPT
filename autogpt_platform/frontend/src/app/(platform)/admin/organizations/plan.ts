@@ -61,6 +61,6 @@ export function keepPlan(
   };
 }
 
-export function isCanceled(plan: OrgPlanView | null) {
+export function isCanceled(plan: Pick<OrgPlanView, "status"> | null) {
   return plan?.status === "canceled";
 }
