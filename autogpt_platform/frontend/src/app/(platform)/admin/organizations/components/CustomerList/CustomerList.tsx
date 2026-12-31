@@ -19,6 +19,7 @@ import { CustomerRow } from "./components/CustomerRow";
 import {
   isTabID,
   matchesSearch,
+  putFirst,
   ROWS_AT_A_TIME,
   sortIntoTabs,
   type TabID,
@@ -35,6 +36,8 @@ interface Props {
   onOpen: (setup: PendingCustomerSetup) => void;
   onFix: (setup: PendingCustomerSetup, fix: SetupFix) => void;
   onSetUp: () => void;
+  /** The one just saved: first and marked while its receipt is open. */
+  newSetupID?: string;
 }
 
 export function CustomerList({
@@ -46,11 +49,12 @@ export function CustomerList({
   onOpen,
   onFix,
   onSetUp,
+  newSetupID,
 }: Props) {
   const [search, setSearch] = useState("");
   const [limit, setLimit] = useState(ROWS_AT_A_TIME);
   const tabs = setups ? sortIntoTabs(setups) : null;
-  const rows = tabs?.[tab] ?? [];
+  const rows = putFirst(tabs?.[tab] ?? [], newSetupID);
   const isSearching = search.trim() !== "";
   const found = isSearching
     ? rows.filter((setup) => matchesSearch(setup, search))
@@ -118,6 +122,7 @@ export function CustomerList({
                 <CustomerRow
                   key={setup.id}
                   setup={setup}
+                  isNew={setup.id === newSetupID}
                   onOpen={() => onOpen(setup)}
                   onFix={(fix) => onFix(setup, fix)}
                 />

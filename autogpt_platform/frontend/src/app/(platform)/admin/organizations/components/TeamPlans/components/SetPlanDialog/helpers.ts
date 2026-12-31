@@ -72,7 +72,7 @@ export function parseLastDay(value: string) {
   return new Date(lastDay.getTime() + DAY_MS);
 }
 
-export function getSeatsError(form: PlanForm) {
+export function getSeatsError(form: Pick<PlanForm, "seats">) {
   if (!form.seats.trim() || parseSeats(form.seats) !== null) return undefined;
   return `Enter a whole number from 1 to ${MAX_SEATS.toLocaleString("en-GB")}.`;
 }
