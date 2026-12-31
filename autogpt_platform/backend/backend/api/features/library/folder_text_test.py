@@ -1,7 +1,7 @@
 """A folder write is held to the rules of the request model that describes it,
 whichever caller makes it, so a field that model declares is checked here too."""
 
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import prisma.models
@@ -93,6 +93,34 @@ async def test_a_write_supplying_a_subset_of_its_fields_is_written(
         await _write(writer, **supplied)
 
 
+@pytest.mark.parametrize(
+    "move",
+    [
+        lambda: library_db.move_folder(
+            folder_id="f-1", user_id="user-1", target_parent_id=""
+        ),
+        lambda: library_db.bulk_move_agents_to_folder(
+            agent_ids=["agent-1"], folder_id="", user_id="user-1"
+        ),
+    ],
+    ids=["move folder", "bulk move workflows"],
+)
+async def test_an_empty_target_folder_is_refused_before_any_query(move):
+    """Only None moves to the root: "" names no folder, and written as the
+    parent it fails the foreign key, a 500 instead of a refusal."""
+    queried = AssertionError("queried")
+    agents = MagicMock(
+        find_many=AsyncMock(side_effect=queried),
+        update_many=AsyncMock(side_effect=queried),
+    )
+    with (
+        _queries(write=queried, ownership=queried),
+        patch.object(prisma.models.LibraryAgent, "prisma", return_value=agents),
+        pytest.raises(FolderValidationError),
+    ):
+        await move()
+
+
 async def _write(writer: str, **supplied: str):
     """Call *writer* with *supplied*, plus whatever else it requires."""
     if writer == "create":
@@ -126,11 +154,22 @@ def _queries(write: Exception, ownership: Exception | None = None):
         count=AsyncMock(return_value=0),
     )
     folder = MagicMock(organization_id="org-1", team_id="team-1")
+
+    @asynccontextmanager
+    async def transaction():
+        yield MagicMock(execute_raw=AsyncMock())
+
     with (
         patch.object(prisma.models.LibraryFolder, "prisma", return_value=client),
+        patch.object(library_db, "transaction", transaction),
         patch.object(
             library_db,
             "get_folder",
+            AsyncMock(side_effect=ownership, return_value=folder),
+        ),
+        patch.object(
+            library_db,
+            "_get_folder",
             AsyncMock(side_effect=ownership, return_value=folder),
         ),
         patch.object(library_db, "is_active_member", AsyncMock(return_value=True)),

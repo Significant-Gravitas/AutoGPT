@@ -3500,19 +3500,30 @@ async def get_folder(
     Raises:
         NotFoundError: If the folder doesn't exist or doesn't belong to the user.
     """
-    where: prisma.types.LibraryFolderWhereInput = {
-        "id": folder_id,
-        "userId": user_id,
-        "isDeleted": False,
-    }
     if organization_id is None:
         # Every folder carries an organization: a caller naming none reaches
         # the personal one's, where folders from before organizations are.
         organization_id, team_id_restriction = await tenancy_for_new_row(user_id, None)
-    where["organizationId"] = organization_id
-    where["teamId"] = team_id_restriction
-    folder = await prisma.models.LibraryFolder.prisma().find_first(
-        where=where,
+    return await _get_folder(folder_id, user_id, organization_id, team_id_restriction)
+
+
+async def _get_folder(
+    folder_id: str,
+    user_id: str,
+    organization_id: str | None,
+    team_id_restriction: str | None,
+    tx: prisma.Prisma | None = None,
+) -> library_model.LibraryFolder:
+    """`get_folder` for an organization already resolved, read through *tx*
+    when given so a caller holding a transaction reads on its connection."""
+    folder = await prisma.models.LibraryFolder.prisma(tx).find_first(
+        where={
+            "id": folder_id,
+            "userId": user_id,
+            "isDeleted": False,
+            "organizationId": organization_id,
+            "teamId": team_id_restriction,
+        },
         include=LIBRARY_FOLDER_INCLUDE,
     )
 
@@ -3870,79 +3881,100 @@ async def move_folder(
     )
     logger.debug(f"Moving folder #{folder_id} to parent #{target_parent_id}")
 
-    # Authorization: update uses where={"id": ...} without userId,
-    # so we must verify ownership first.
-    folder_to_move = await get_folder(
-        folder_id, user_id, organization_id, team_id_restriction
+    lookup_org, lookup_team = (
+        (organization_id, team_id_restriction)
+        if organization_id is not None
+        else await tenancy_for_new_row(user_id, None)
     )
+    # The checks and the write run under one per-user lock: two opposite moves
+    # checked side by side would each pass the cycle check and store a loop.
+    async with transaction() as tx:
+        await _lock_folder_moves(tx, user_id)
 
-    # Authorization: FK only checks existence, not ownership.
-    # Verify the target parent belongs to this user to prevent cross-user nesting.
-    if target_parent_id:
-        target = await get_folder(
-            target_parent_id,
-            user_id,
-            organization_id,
-            team_id_restriction,
+        # Authorization: update uses where={"id": ...} without userId,
+        # so we must verify ownership first.
+        folder_to_move = await _get_folder(
+            folder_id, user_id, lookup_org, lookup_team, tx
         )
-        if (target.organization_id, target.team_id) != (
-            folder_to_move.organization_id,
-            folder_to_move.team_id,
-        ):
-            raise FolderValidationError(
-                "Folders must have the same organization and team"
+
+        if target_parent_id is not None:
+            # Authorization: FK only checks existence, not ownership. Verify the
+            # target parent belongs to this user to prevent cross-user nesting.
+            target = await _get_folder(
+                target_parent_id, user_id, lookup_org, lookup_team, tx
             )
+            if (target.organization_id, target.team_id) != (
+                folder_to_move.organization_id,
+                folder_to_move.team_id,
+            ):
+                raise FolderValidationError(
+                    "Folders must have the same organization and team"
+                )
 
-    # Validate no circular reference
-    if target_parent_id:
-        if await _is_descendant_of(
-            target_parent_id,
-            folder_id,
-            user_id,
-            organization_id,
-            team_id_restriction,
-        ):
-            raise FolderValidationError("Cannot move folder into its own descendant")
-
-        # The deepest folder of the moved subtree must stay within the limit
-        depths = await _get_folder_depths(user_id)
-        subtree_height = await _subtree_height(folder_id, user_id)
-        if depths.get(target_parent_id, 0) + subtree_height > MAX_FOLDER_DEPTH:
-            _log_limit_hit(
+            if await _is_descendant_of(
+                target_parent_id,
+                folder_id,
                 user_id,
-                "folder_depth",
-                depths.get(target_parent_id, 0) + subtree_height,
-                MAX_FOLDER_DEPTH,
+                organization_id,
+                team_id_restriction,
+                tx=tx,
+            ):
+                raise FolderValidationError(
+                    "Cannot move folder into its own descendant"
+                )
+
+            # The deepest folder of the moved subtree must stay within the limit
+            depths = await _get_folder_depths(user_id, tx)
+            subtree_height = await _subtree_height(folder_id, user_id, tx)
+            if depths.get(target_parent_id, 0) + subtree_height > MAX_FOLDER_DEPTH:
+                _log_limit_hit(
+                    user_id,
+                    "folder_depth",
+                    depths.get(target_parent_id, 0) + subtree_height,
+                    MAX_FOLDER_DEPTH,
+                )
+                raise FolderValidationError(
+                    f"Folders cannot be nested more than {MAX_FOLDER_DEPTH} "
+                    "levels deep"
+                )
+
+        try:
+            updated = await prisma.models.LibraryFolder.prisma(tx).update_many(
+                where={
+                    "id": folder_id,
+                    "userId": user_id,
+                    "organizationId": organization_id,
+                    "teamId": team_id_restriction,
+                    "isDeleted": False,
+                },
+                data={
+                    "parentId": target_parent_id,
+                },
             )
-            raise FolderValidationError(
-                f"Folders cannot be nested more than {MAX_FOLDER_DEPTH} levels deep"
+        except prisma.errors.UniqueViolationError:
+            raise FolderAlreadyExistsError(
+                "A folder with this name already exists in this location"
             )
 
-    try:
-        updated = await prisma.models.LibraryFolder.prisma().update_many(
-            where={
-                "id": folder_id,
-                "userId": user_id,
-                "organizationId": organization_id,
-                "teamId": team_id_restriction,
-                "isDeleted": False,
-            },
-            data={
-                "parentId": target_parent_id,
-            },
-        )
-    except prisma.errors.UniqueViolationError:
-        raise FolderAlreadyExistsError(
-            "A folder with this name already exists in this location"
-        )
-
-    if updated != 1:
-        raise NotFoundError(f"Folder #{folder_id} not found")
+        if updated != 1:
+            raise NotFoundError(f"Folder #{folder_id} not found")
     return await get_folder(
         folder_id,
         user_id,
         organization_id,
         team_id_restriction,
+    )
+
+
+async def _lock_folder_moves(tx: prisma.Prisma, user_id: str) -> None:
+    """Serialize a user's folder moves for the rest of *tx*.
+
+    execute_raw, not query_raw: pg_advisory_xact_lock returns void, which
+    Prisma cannot deserialize as a result column.
+    """
+    await tx.execute_raw(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        f"library-folder-move:{user_id}",
     )
 
 
@@ -3971,9 +4003,11 @@ def _log_limit_hit(user_id: str, limit: str, measured: int, cap: int) -> None:
     )
 
 
-async def _get_folder_depths(user_id: str) -> dict[str, int]:
+async def _get_folder_depths(
+    user_id: str, tx: prisma.Prisma | None = None
+) -> dict[str, int]:
     """Map each of the user's folders to its nesting depth (1 for a root folder)."""
-    all_folders = await prisma.models.LibraryFolder.prisma().find_many(
+    all_folders = await prisma.models.LibraryFolder.prisma(tx).find_many(
         where={"userId": user_id, "isDeleted": False},
     )
     return _folder_depths({f.id: f.parentId for f in all_folders})
@@ -4014,6 +4048,7 @@ async def _is_descendant_of(
     user_id: str,
     organization_id: str | None = None,
     team_id_restriction: str | None = None,
+    tx: prisma.Prisma | None = None,
 ) -> bool:
     """
     Check if folder_id is a descendant of (or equal to) potential_ancestor_id.
@@ -4037,7 +4072,7 @@ async def _is_descendant_of(
         where["organizationId"] = organization_id
     if team_id_restriction is not None:
         where["teamId"] = team_id_restriction
-    all_folders = await prisma.models.LibraryFolder.prisma().find_many(where=where)
+    all_folders = await prisma.models.LibraryFolder.prisma(tx).find_many(where=where)
     parent_map = {f.id: f.parentId for f in all_folders}
 
     visited: set[str] = set()
@@ -4140,14 +4175,16 @@ async def delete_folder(
                 )
 
 
-async def _subtree_height(folder_id: str, user_id: str) -> int:
+async def _subtree_height(
+    folder_id: str, user_id: str, tx: prisma.Prisma | None = None
+) -> int:
     """How many levels the subtree rooted at ``folder_id`` occupies, itself included.
 
     Walked level by level rather than read off ``_folder_depths``, which numbers a
     loop's folders in walk order: inside one, a folder's own number can exceed its
     descendants' and the difference then understates the subtree by any amount.
     """
-    all_folders = await prisma.models.LibraryFolder.prisma().find_many(
+    all_folders = await prisma.models.LibraryFolder.prisma(tx).find_many(
         where={"userId": user_id, "isDeleted": False},
     )
 
@@ -4245,11 +4282,17 @@ async def bulk_move_agents_to_folder(
     """
     logger.debug(f"Bulk moving {len(agent_ids)} agents to folder #{folder_id}")
 
+    if folder_id == "":
+        # Only None means root: "" names no folder, and writing it as the
+        # folderId fails its foreign key.
+        raise FolderValidationError(
+            "folder_id must name a folder; use null to move to root"
+        )
     # Authorization: folderId is set directly, FK only checks existence
     # not ownership, so verify the folder belongs to the user.
     target_folder = (
         await get_folder(folder_id, user_id, organization_id, team_id_restriction)
-        if folder_id
+        if folder_id is not None
         else None
     )
 

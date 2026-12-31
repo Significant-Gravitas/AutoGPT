@@ -9,6 +9,8 @@ back deeper than that, whatever the table holds. A user has at most
 ``MAX_FOLDERS_PER_USER`` live folders.
 """
 
+import asyncio
+import contextlib
 import logging
 import uuid
 
@@ -218,6 +220,75 @@ async def test_folders_cannot_be_moved_deeper_than_the_cap(
         child.id, user_id, target_parent_id=chain[-1], **await _mine(user_id)
     )
     assert moved.parent_id == chain[-1]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_two_opposite_moves_checked_together_cannot_store_a_loop(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    """Each move's cycle check reads the tree before either writes, so two
+    opposite moves run side by side would both pass and store A -> B -> A.
+    Each move waits after its check for the other to check too; a move that
+    takes the lock first leaves the other waiting for it, and that one then
+    sees the first move and is refused."""
+    user_id = await _user()
+    mine = await _mine(user_id)
+    a = await db.create_folder(user_id, "A")
+    b = await db.create_folder(user_id, "B")
+
+    check = db._is_descendant_of
+    checked = 0
+    both_checked = asyncio.Event()
+
+    async def check_then_wait_for_the_other(*args, **kwargs) -> bool:
+        nonlocal checked
+        result = await check(*args, **kwargs)
+        checked += 1
+        if checked == 2:
+            both_checked.set()
+        else:
+            # Under the lock the other move can't check until this one is
+            # done, so this one stops waiting and writes.
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(2):
+                    await both_checked.wait()
+        return result
+
+    monkeypatch.setattr(db, "_is_descendant_of", check_then_wait_for_the_other)
+
+    outcomes = await asyncio.gather(
+        db.move_folder(a.id, user_id, target_parent_id=b.id, **mine),
+        db.move_folder(b.id, user_id, target_parent_id=a.id, **mine),
+        return_exceptions=True,
+    )
+
+    moved = [o for o in outcomes if isinstance(o, library_model.LibraryFolder)]
+    refused = [o for o in outcomes if isinstance(o, FolderValidationError)]
+    assert (len(moved), len(refused)) == (1, 1), outcomes
+    stored = {
+        f.id: f.parentId
+        for f in await prisma.models.LibraryFolder.prisma().find_many(
+            where={"id": {"in": [a.id, b.id]}}
+        )
+    }
+    assert None in stored.values(), stored
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_empty_target_is_refused_and_null_still_moves_to_root(
+    server: SpinTestServer,
+):
+    user_id = await _user()
+    mine = await _mine(user_id)
+    parent = await db.create_folder(user_id, "Parent")
+    child = await db.create_folder(user_id, "Child", parent_id=parent.id)
+
+    with pytest.raises(FolderValidationError):
+        await db.move_folder(child.id, user_id, target_parent_id="", **mine)
+    assert (await db.get_folder(child.id, user_id, **mine)).parent_id == parent.id
+
+    moved = await db.move_folder(child.id, user_id, target_parent_id=None, **mine)
+    assert moved.parent_id is None
 
 
 @pytest.mark.asyncio(loop_scope="session")

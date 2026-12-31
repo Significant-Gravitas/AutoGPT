@@ -786,6 +786,30 @@ def test_bulk_move_agents_unknown_id_returns_404(
     library_agents.update_many.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "path, body, db_call",
+    [
+        ("/folders/folder-1/move", {"target_parent_id": ""}, "move_folder"),
+        (
+            "/folders/agents/bulk-move",
+            {"agent_ids": ["agent-1"], "folder_id": ""},
+            "bulk_move_agents_to_folder",
+        ),
+    ],
+    ids=["move folder", "bulk move workflows"],
+)
+def test_an_empty_target_folder_is_a_422(
+    mocker: pytest_mock.MockFixture, path: str, body: dict, db_call: str
+) -> None:
+    """Only null moves to the root; "" names no folder."""
+    move = mocker.patch(f"backend.api.features.library.db.{db_call}", new=AsyncMock())
+
+    response = client.post(path, json=body)
+
+    assert response.status_code == 422
+    move.assert_not_called()
+
+
 def _team_preset(**overrides) -> library_model.LibraryAgentPreset:
     now = datetime.datetime.now(tz=datetime.UTC)
     return library_model.LibraryAgentPreset.model_validate(
