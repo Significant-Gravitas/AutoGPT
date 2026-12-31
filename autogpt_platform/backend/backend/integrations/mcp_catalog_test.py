@@ -827,6 +827,57 @@ def test_read_only_sign_ins_request_no_write_scope():
     assert marginedge.mcp_server.oauth_scopes == ["openid", "offline_access"]
 
 
+def test_servicem8_sign_in_leaves_out_the_scope_it_refuses():
+    # Its resource lists mcp and mcp_client, but its authorization server
+    # refuses a sign-in that asks for mcp_client.
+    entry = get_mcp_catalog_entry_for_url("https://api.servicem8.com/mcp")
+    assert entry is not None and entry.name == "mcp_servicem8"
+    assert entry.mcp_server.oauth_scopes == ["mcp"]
+
+
+def test_buddy_punch_sign_in_requests_every_published_scope():
+    # From https://api2.buddypunch.com/.well-known/oauth-protected-resource.
+    published = """
+    employees:read employees:write punches:read punches:write locations:read
+    locations:write departmentcodes:read departmentcodes:write positions:read
+    positions:write payperiods:read payperiods:write timecards:read timecards:write
+    groups:read groups:write geofences:read geofences:write pto:read pto:write
+    webhooks:read webhooks:write timeentries:read timeentries:write shifts:read
+    shifts:write compliancerules:read compliancerules:write
+    """.split()
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_buddy_punch")
+    assert set(entry.mcp_server.oauth_scopes or []) == {*published, "offline_access"}
+
+
+@pytest.mark.parametrize(
+    "name, scopes",
+    [
+        ("mcp_maintainx", ["mcp:read", "offline_access"]),
+        ("mcp_tire_library", ["mcp:tools", "offline_access"]),
+    ],
+)
+def test_sign_in_asks_to_stay_connected_when_only_the_sign_in_server_lists_it(
+    name, scopes
+):
+    # Their resources list one scope and leave out offline_access, which only
+    # the authorization server advertises.
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert entry.mcp_server.oauth_scopes == scopes
+
+
+def test_tire_library_is_reached_at_its_streamable_http_address():
+    # The vendor's guide gives /sse, which answers only GET, the older SSE
+    # transport. Our client POSTs, which the address without /sse accepts.
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_tire_library")
+    assert entry.mcp_server.server_url == "https://mcp.tireweblibrary.com"
+
+
+@pytest.mark.parametrize("name", ["mcp_projul", "mcp_trainual"])
+def test_services_that_document_a_token_offer_sign_in_first(name):
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert entry.mcp_server.auth_methods == ["oauth", "bearer"]
+
+
 def test_planning_center_requests_every_read_scope_and_no_write_scope():
     # From https://mcp.planningcenteronline.com/.well-known/oauth-protected-resource.
     published = """
