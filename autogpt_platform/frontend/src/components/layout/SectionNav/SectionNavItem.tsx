@@ -6,7 +6,6 @@ import { cn } from "@/lib/utils";
 import { Text } from "@/components/atoms/Text/Text";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Icon as UIIcon } from "@/components/atoms/Icon/Icon";
-import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import type { ReactNode } from "react";
 import { duration, ease } from "@/components/styles/motion";
@@ -15,12 +14,8 @@ export interface SectionNavLink {
   label: string;
   href: string;
   Icon: IconSvgElement;
-  /** How many there are of what it leads to. */
-  count?: number;
-  /** What a phone shows beside the label instead: its list has the room. */
+  /** What a phone shows beside the label: its list has the room. */
   answer?: string;
-  /** It leaves the section. */
-  isOutside?: boolean;
 }
 
 export interface SectionNavGroup {
@@ -53,8 +48,6 @@ export function SectionNavOwner({
 function NavItemContent({
   label,
   Icon,
-  count,
-  isOutside,
   isActive,
 }: SectionNavLink & { isActive: boolean }) {
   const { pending } = useLinkStatus();
@@ -71,14 +64,6 @@ function NavItemContent({
       >
         {label}
       </Text>
-      {count === undefined ? null : (
-        <Text variant="small" as="span" tone="muted">
-          {count}
-        </Text>
-      )}
-      {isOutside ? (
-        <UIIcon icon={ArrowUpRight01Icon} size={14} tone="muted" />
-      ) : null}
       {pending ? <LoadingSpinner size="small" /> : null}
     </>
   );

@@ -32,8 +32,9 @@ type MockLinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
   href: string;
 };
 
-const { usePathnameMock } = vi.hoisted(() => ({
+const { usePathnameMock, useSearchParamsMock } = vi.hoisted(() => ({
   usePathnameMock: vi.fn(() => "/settings/profile"),
+  useSearchParamsMock: vi.fn(() => new URLSearchParams()),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -46,7 +47,7 @@ vi.mock("next/navigation", () => ({
     refresh: vi.fn(),
   }),
   usePathname: usePathnameMock,
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: useSearchParamsMock,
   useParams: () => ({}),
 }));
 
@@ -81,6 +82,7 @@ const expectedItems = [
 describe("SettingsSidebar", () => {
   beforeEach(() => {
     usePathnameMock.mockReturnValue("/settings/profile");
+    useSearchParamsMock.mockReturnValue(new URLSearchParams());
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
     mockIsBillingEnabled = true;
     mockIsBillingResolved = true;
@@ -176,6 +178,25 @@ describe("SettingsSidebar", () => {
       ["Members", "/settings/organization"],
       ["Spend", "/settings/organization?tab=billing"],
     ]);
+  });
+
+  it.each([
+    ["tab=billing", "Spend"],
+    ["tab=teams", "Members"],
+    ["", "Members"],
+  ])("marks one of the organization's pages as open at ?%s", (tab, open) => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+    mockIsBillingEnabled = false;
+    usePathnameMock.mockReturnValue("/settings/organization");
+    useSearchParamsMock.mockReturnValue(new URLSearchParams(tab));
+    seedActiveOrg(TEAM_ORG);
+    render(<SettingsSidebar />);
+    expect(
+      screen
+        .getAllByRole("link")
+        .filter((link) => link.getAttribute("aria-current") === "page")
+        .map((link) => link.textContent),
+    ).toEqual([open]);
   });
 
   it("names neither Billing nor Spend until it knows whether payments are on", () => {
