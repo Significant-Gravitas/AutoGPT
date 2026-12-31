@@ -24,9 +24,9 @@ from backend.data.redis_cluster import (
     _AsyncClusterNode,
     _AsyncNodesManager,
     _AsyncRedisCluster,
+    _get_node,
     _NodesManager,
     _RedisCluster,
-    _get_node,
     _remap_reply,
 )
 

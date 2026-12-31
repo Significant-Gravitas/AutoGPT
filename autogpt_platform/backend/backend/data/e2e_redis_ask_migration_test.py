@@ -76,25 +76,56 @@ def _wait_port(port: int, *, deadline_s: float = 60.0) -> None:
     raise TimeoutError(f"port {port} never opened within {deadline_s:.0f}s")
 
 
-def _wait_cluster_ok(timeout_s: float = 30.0) -> None:
+def _wait_cluster_ok(timeout_s: float = 60.0) -> None:
+    """Wait for every master to converge, not just the seed's slot view."""
     deadline = time.monotonic() + timeout_s
+    expected = {
+        "cluster_state": "ok",
+        "cluster_slots_assigned": "16384",
+        "cluster_slots_ok": "16384",
+        "cluster_slots_pfail": "0",
+        "cluster_slots_fail": "0",
+        "cluster_known_nodes": str(len(ISOLATED_PORTS)),
+        "cluster_size": str(len(ISOLATED_PORTS)),
+    }
+    last_info: dict[int, str] = {}
     while time.monotonic() < deadline:
-        info = _run(
-            [
-                "docker",
-                "exec",
-                f"{ISOLATED_PROJECT}-redis-0",
-                "redis-cli",
-                "-p",
-                str(ISOLATED_PORTS[0]),
-                "cluster",
-                "info",
-            ]
-        )
-        if "cluster_state:ok" in info.stdout:
+        ready = True
+        for i, port in enumerate(ISOLATED_PORTS):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                ready = False
+                break
+            try:
+                info = _run(
+                    [
+                        "docker",
+                        "exec",
+                        f"{ISOLATED_PROJECT}-redis-{i}",
+                        "redis-cli",
+                        "-p",
+                        str(port),
+                        "cluster",
+                        "info",
+                    ],
+                    timeout=min(5.0, remaining),
+                )
+            except subprocess.TimeoutExpired:
+                last_info[port] = "cluster info timed out"
+                ready = False
+                continue
+            last_info[port] = info.stdout if info.returncode == 0 else info.stderr
+            fields = dict(
+                line.split(":", 1) for line in info.stdout.splitlines() if ":" in line
+            )
+            if info.returncode != 0 or any(
+                fields.get(key) != value for key, value in expected.items()
+            ):
+                ready = False
+        if ready:
             return
-        time.sleep(0.5)
-    raise TimeoutError("isolated cluster never reached cluster_state:ok")
+        time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+    raise TimeoutError(f"isolated cluster never converged: {last_info}")
 
 
 def _start_isolated_cluster() -> None:
@@ -173,8 +204,8 @@ def _teardown_isolated_cluster() -> None:
 
 @pytest.fixture(scope="module")
 def isolated_ask_cluster():
-    _start_isolated_cluster()
     try:
+        _start_isolated_cluster()
         yield
     finally:
         _teardown_isolated_cluster()
@@ -197,11 +228,11 @@ def _node_id(client: Redis) -> str:
     return raw
 
 
-def _find_owner_and_target(key: str) -> tuple[int, int]:
-    cluster = rc.get_redis()
+def _find_owner_and_target(cluster: rc.RedisClient, key: str) -> tuple[int, int]:
     owner = cluster.get_node_from_key(key)
     assert owner is not None
     src_port = owner.port
+    assert src_port in ISOLATED_PORTS, f"unexpected shard port: {src_port}"
     dst_port = next(port for port in ISOLATED_PORTS if port != src_port)
     return src_port, dst_port
 
@@ -234,9 +265,9 @@ def _prepare_migrating_slot(
         0,
         5000,
     )
-    assert migrated == "OK", (
-        f"unexpected MIGRATE response from {src_port}: {migrated!r}"
-    )
+    assert (
+        migrated == "OK"
+    ), f"unexpected MIGRATE response from {src_port}: {migrated!r}"
     return src_id, dst_id
 
 
@@ -267,14 +298,6 @@ async def test_async_get_and_set_nx_succeed_during_slot_migration(
 ) -> None:
     """GET and SET NX through get_redis_async() must succeed without TTL exhausted
     while a slot is actively migrating and the target holds 8 idle connections."""
-    monkeypatch.setenv("REDIS_HOST", "127.0.0.1")
-    monkeypatch.setenv("REDIS_PORT", str(ISOLATED_PORTS[0]))
-    monkeypatch.setenv("REDIS_CLUSTER_HOST", "127.0.0.1")
-    monkeypatch.setenv("REDIS_CLUSTER_PORT", str(ISOLATED_PORTS[0]))
-    monkeypatch.setenv("REDIS_USE_ANNOUNCED_ADDRESS", "false")
-    monkeypatch.delenv("REDIS_PASSWORD", raising=False)
-    importlib.reload(rc)
-
     tag = f"ask-mig-{uuid4().hex[:8]}"
     existing_key = "{" + tag + "}:existing"
     new_key = "{" + tag + "}:new"
@@ -282,10 +305,25 @@ async def test_async_get_and_set_nx_succeed_during_slot_migration(
     slot = key_slot(existing_key.encode())
     assert key_slot(new_key.encode()) == slot
 
-    src_port, dst_port = _find_owner_and_target(existing_key)
-    src = _plain_redis(src_port)
-    dst = _plain_redis(dst_port)
+    cluster: rc.RedisClient | None = None
+    src: Redis | None = None
+    dst: Redis | None = None
+    client: rc.AsyncRedisClient | None = None
     try:
+        monkeypatch.setenv("REDIS_HOST", "127.0.0.1")
+        monkeypatch.setenv("REDIS_PORT", str(ISOLATED_PORTS[0]))
+        monkeypatch.setenv("REDIS_CLUSTER_HOST", "127.0.0.1")
+        monkeypatch.setenv("REDIS_CLUSTER_PORT", str(ISOLATED_PORTS[0]))
+        monkeypatch.setenv("REDIS_USE_ANNOUNCED_ADDRESS", "false")
+        monkeypatch.delenv("REDIS_PASSWORD", raising=False)
+        importlib.reload(rc)
+
+        cluster = rc.get_redis()
+        src_port, dst_port = _find_owner_and_target(cluster, existing_key)
+        src = _plain_redis(src_port)
+        dst = _plain_redis(dst_port)
+        # Confirm all masters are healthy immediately before changing any slot.
+        _wait_cluster_ok()
         _prepare_migrating_slot(
             src,
             dst,
@@ -338,19 +376,28 @@ async def test_async_get_and_set_nx_succeed_during_slot_migration(
         assert recorded_cmds.count("ASKING") >= 4
         _assert_source_replies_ask(src, existing_key, slot, dst_port)
     finally:
-        for node in (src, dst):
-            try:
-                node.execute_command("CLUSTER", "SETSLOT", slot, "STABLE")
-            except Exception:
-                pass
-            node.close()
         try:
-            await rc.disconnect_async()
-        finally:
+            for node in (src, dst):
+                if node is not None:
+                    try:
+                        node.execute_command("CLUSTER", "SETSLOT", slot, "STABLE")
+                    except Exception:
+                        pass
+                    try:
+                        node.close()
+                    except Exception:
+                        pass
             try:
-                rc.get_redis().close()
-            except Exception:
-                pass
-            rc.get_redis.cache_clear()
+                if client is not None:
+                    await rc.disconnect_async()
+            finally:
+                if cluster is not None:
+                    try:
+                        cluster.close()
+                    except Exception:
+                        pass
+                    finally:
+                        rc.get_redis.cache_clear()
+        finally:
             monkeypatch.undo()
             importlib.reload(rc)
