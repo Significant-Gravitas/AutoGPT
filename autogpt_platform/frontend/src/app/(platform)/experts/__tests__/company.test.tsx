@@ -269,7 +269,7 @@ describe("The Experts page in a company", () => {
     ).toBeNull();
   });
 
-  it("doesn't say that nobody matches before a team's experts have loaded", async () => {
+  it("says nothing about a team's experts under a search before they have loaded", async () => {
     let isDown = true;
     let answer = () => {};
     server.use(
@@ -292,7 +292,7 @@ describe("The Experts page in a company", () => {
     );
     onTestFinished(() => answer());
     const ofYourOwn = "None of your own experts match that search or filter.";
-    const ofAll = "No experts match that search or filter.";
+    const nobodyThere = "General has no experts yet.";
     render(<ExpertsPage />);
     await screen.findByRole("button", { name: "Alex actions" });
     await userEvent.type(
@@ -302,7 +302,7 @@ describe("The Experts page in a company", () => {
 
     // On their way.
     expect(await screen.findByText(ofYourOwn)).toBeDefined();
-    expect(screen.queryByText(ofAll)).toBeNull();
+    expect(screen.queryByText(nobodyThere)).toBeNull();
 
     // Not loaded, which a search doesn't hide.
     answer();
@@ -332,7 +332,22 @@ describe("The Experts page in a company", () => {
 
     // There is nobody.
     answer();
-    expect(await screen.findByText(ofAll)).toBeDefined();
+    expect(await screen.findByText(nobodyThere)).toBeDefined();
+    expect(screen.getByText(ofYourOwn)).toBeDefined();
+    // One line, without the box that leads to hiring.
+    expect(screen.queryByText(/^Hire one|not possible yet/)).toBeNull();
+  });
+
+  it("speaks of all experts when a search finds nobody and no team is shown", async () => {
+    render(<ExpertsPage />);
+    await screen.findByRole("button", { name: "Alex actions" });
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Search experts" }),
+      "nobody",
+    );
+    expect(
+      await screen.findByText("No experts match that search or filter."),
+    ).toBeDefined();
   });
 
   it("starts nothing once the plan has ended, and still lets you fire", async () => {

@@ -27,7 +27,9 @@ interface Props {
   visibleExperts: TeamExpert[];
   isReadOnly: boolean;
   isRows: boolean;
-  /** The filter that is on, when it only finds the reader's own experts. */
+  /** A search or a filter is on. */
+  isNarrowed: boolean;
+  /** That filter, when it only finds the reader's own experts. */
   ownOnlyFilter: string | null;
 }
 
@@ -39,6 +41,7 @@ export function TeamSection({
   visibleExperts,
   isReadOnly,
   isRows,
+  isNarrowed,
   ownOnlyFilter,
 }: Props) {
   const { permissions, isLoading, isError } = section;
@@ -77,16 +80,14 @@ export function TeamSection({
       </div>
     ) : null;
 
-  if (ownOnlyFilter) {
+  const narrowedLine = isNarrowed ? describeNarrowed() : null;
+  if (narrowedLine) {
     return (
       <section
         aria-label={`${team.name} experts`}
         className="flex flex-col gap-4"
       >
-        <SectionHeading
-          title={heading}
-          sentence={`“${ownOnlyFilter}” looks at your own experts only.`}
-        />
+        <SectionHeading title={heading} sentence={narrowedLine} />
         {failure}
       </section>
     );
@@ -169,6 +170,19 @@ export function TeamSection({
       ) : null}
     </section>
   );
+
+  // Why nobody stands here. The heading stays: it leads to the other teams.
+  function describeNarrowed() {
+    if (permissions && section.experts.length === 0) {
+      return `${startSentence(teamName)} has no experts yet.`;
+    }
+    if (ownOnlyFilter) {
+      return `“${ownOnlyFilter}” looks at your own experts only.`;
+    }
+    if (!permissions || visibleExperts.length > 0) return null;
+    const whose = teamName === team.name ? teamName : "this team";
+    return `None of ${whose}'s experts match that search or filter.`;
+  }
 
   function whoSees() {
     const sees = `Everyone in ${teamName} sees these.`;

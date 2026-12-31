@@ -70,12 +70,6 @@ export default function TeamPage() {
   const ownOnlyFilter = isOwnOnlyFilter(roster.filter)
     ? getFilterLabel(roster.filter)
     : null;
-  const isTeamShown =
-    teamSection.team !== null &&
-    (!roster.isNarrowed ||
-      teamSection.isUnknown ||
-      ownOnlyFilter !== null ||
-      visibleTeamExperts.length > 0);
   const isEmpty = !isLoading && !isError && hiredExperts.length === 0;
   const empty = isEmpty ? (
     <EmptyTeamState companyName={companyName} isReadOnly={isReadOnly} />
@@ -157,7 +151,7 @@ export default function TeamPage() {
             experts={hiredExperts}
             visibleExperts={roster.visibleExperts}
             isNarrowed={roster.isNarrowed}
-            isTeamShown={isTeamShown || teamSection.isUnknown}
+            isTeamShown={teamSection.team !== null || teamSection.isUnknown}
             heading={
               company && !isError ? (
                 <SectionHeading
@@ -180,12 +174,13 @@ export default function TeamPage() {
             onAutopilotChat={() => openChat(null)}
           />
 
-          {company && teamSection.team && isTeamShown ? (
+          {company && teamSection.team ? (
             <TeamSection
               company={company}
               team={teamSection.team}
               section={teamSection}
               visibleExperts={visibleTeamExperts}
+              isNarrowed={roster.isNarrowed}
               ownOnlyFilter={ownOnlyFilter}
               isReadOnly={isReadOnly}
               isRows={isRows}

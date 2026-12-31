@@ -652,9 +652,65 @@ describe("One team's experts on the Experts page", () => {
     ).toBeDefined();
 
     await userEvent.type(search, "xyz");
+    const section = await findSection("Design");
     expect(
-      await screen.findByText("No experts match that search or filter."),
+      await within(section).findByText(
+        "None of Design's experts match that search or filter.",
+      ),
     ).toBeDefined();
+    // The heading stays, without a count.
+    expect(within(section).getByRole("heading").textContent).toBe(
+      "DDesignexperts",
+    );
+    expect(section.textContent).not.toMatch(/\d|sees these/);
+    expect(
+      screen.queryByText("No experts match that search or filter."),
+    ).toBeNull();
+  });
+
+  it("leads to another team while a search finds nobody in this one", async () => {
+    experts.sales = [teamExpert("Zara", { team_id: "sales" })];
+    renderPage();
+    const section = await findSection("Design");
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Search experts" }),
+      "zara",
+    );
+    await within(section).findByText(/^None of Design's experts match/);
+
+    await userEvent.click(
+      within(section).getByRole("button", {
+        name: "Design. Show another team's experts",
+      }),
+    );
+    const list = await screen.findByRole("radiogroup", {
+      name: "Show experts for",
+    });
+    await userEvent.click(within(list).getAllByRole("radio")[1]);
+    const sales = await findSection("Sales");
+    expect(
+      await within(sales).findByRole("article", { name: "Zara" }),
+    ).toBeDefined();
+  });
+
+  it.each([
+    ["Design", "None of Design's experts match that search or filter."],
+    [
+      "Customer onboarding and renewals",
+      "None of this team's experts match that search or filter.",
+    ],
+  ])("says that nobody of %s is paused", async (name, line) => {
+    useOrgTeamStore.setState({ teams: [team("design", name)] });
+    renderPage();
+    const section = await findSection(name);
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Filter experts/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitemradio", { name: "Paused" }),
+    );
+    expect(await within(section).findByText(line)).toBeDefined();
+    expect(within(section).queryByRole("article")).toBeNull();
   });
 
   it("is a row on a phone, and the list of teams a drawer", async () => {
