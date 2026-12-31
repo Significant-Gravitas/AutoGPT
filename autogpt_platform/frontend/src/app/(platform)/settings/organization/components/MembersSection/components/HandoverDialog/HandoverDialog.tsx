@@ -65,7 +65,7 @@ export function HandoverDialog({
   return (
     <Dialog
       title={
-        <span className="block lg:pr-10">
+        <span className="block pr-10 [overflow-wrap:anywhere]">
           Make {name} the owner of {org.name}?
         </span>
       }
