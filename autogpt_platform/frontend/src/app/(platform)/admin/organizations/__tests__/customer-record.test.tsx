@@ -779,9 +779,11 @@ describe("Taking a setup back", () => {
     ).toBeDefined();
     expect(
       dialog.getByText(
-        "Take back the credits it gave. Acme's balance stays as it is, $2,174.40.",
+        "Take back credits. Acme's balance stays as it is, $2,174.40.",
       ),
     ).toBeDefined();
+    // No setup may have made this plan, so none is said to have paid for it.
+    expect(dialog.queryByText(/invoice|it gave/)).toBeNull();
     await takeBack(dialog);
 
     await waitFor(() =>
@@ -843,6 +845,21 @@ describe("Taking a setup back", () => {
 
     await waitFor(() => expect(mockToast).toHaveBeenCalled());
     expect(steps).toEqual(["plan", "organization"]);
+  });
+
+  it("leaves a plan that is canceled already as it is", async () => {
+    const { steps } = serveSteps(() => status(FROM_SETUP));
+    const record = await openAcme(
+      acme({ status: "canceled", in_effect: false }),
+    );
+    await choose(record, "Take back this setup…");
+    const dialog = await findDialog("Take back Acme's setup?");
+    await dialog.findByText(/^Turns organizations off for/);
+    expect(dialog.queryByText(/^Cancels the/)).toBeNull();
+    await takeBack(dialog);
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    expect(steps).toEqual(["organization", "account"]);
   });
 
   it("finishes what is left when it is tried again after a failed step", async () => {
@@ -1083,6 +1100,40 @@ describe("Taking a setup back", () => {
 });
 
 describe("Turning an organization off and on", () => {
+  it.each([
+    ["the record loads again", false],
+    ["the record doesn't load again either", true],
+  ])(
+    "says that it isn't known when no answer came and %s",
+    async (_, isDown) => {
+      const record = await openAcme(acme({}, { access_enabled: false }));
+      server.use(
+        http.put(`${ACCESS}/orgs/org-acme`, () => {
+          if (isDown) {
+            server.use(
+              http.get(ACME, () => HttpResponse.json({}, { status: 500 })),
+            );
+          }
+          return HttpResponse.json({}, { status: 500 });
+        }),
+      );
+      await choose(record, "Turn organizations on");
+
+      const why =
+        "No answer came, so it isn't known whether organizations are on for Acme. Its record shows it once it loads again.";
+      expect(await record.findByText(why)).toBeDefined();
+      expect(mockToast).not.toHaveBeenCalled();
+      if (!isDown) return;
+      await record.findByText("We couldn't refresh this customer.");
+      expect(record.getByText(why)).toBeDefined();
+
+      server.use(http.get(ACME, () => HttpResponse.json(acme())));
+      press(record, "Try again");
+      await waitFor(() => expect(record.queryByText(why)).toBeNull());
+      expect(record.getByText("In effect")).toBeDefined();
+    },
+  );
+
   it("asks before it turns one off, and turns one on at once", async () => {
     let isOn = true;
     serve(() => acme({}, { access_enabled: isOn }));
