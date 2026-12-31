@@ -50,7 +50,7 @@ export function TeamActionButton({
   const words = ACTION_WORDS[action];
   const type = onClick ? "button" : "submit";
 
-  if (!place) {
+  if (!place || teamsFailed) {
     return (
       <div className={cn("flex min-w-0 flex-col gap-2", className)}>
         <Button

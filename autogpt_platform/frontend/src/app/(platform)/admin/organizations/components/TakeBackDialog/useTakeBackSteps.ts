@@ -118,9 +118,12 @@ export function useTakeBackSteps({ org, plan }: Args) {
     } catch (error) {
       const now = await read(getAdminGetOrganizationAccess(org.owner_user_id));
       if (now && !now.grant) return { done: describeOwnerOff(now, org) };
-      const isOn = changedNothing("account", error, now !== null);
+      const soFar = `The plan is canceled and organizations are off for ${org.name}`;
+      // Still on after a lost answer can be what the server decided, too.
       return {
-        failed: `The plan is canceled and organizations are off for ${org.name}, but they ${isOn ? "are still on" : "may still be on"} for ${org.owner_email}.`,
+        failed: changedNothing("account", error, now !== null)
+          ? `${soFar}, but they are still on for ${org.owner_email}.`
+          : `${soFar}. No answer came, so it isn't known whether ${org.owner_email} keeps them. Try again finds out.`,
       };
     }
   }

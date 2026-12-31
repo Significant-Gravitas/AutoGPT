@@ -848,6 +848,34 @@ describe("Taking a setup back", () => {
       `${OFF} ${EMAIL} keeps organizations: they own Cleaning, Birch too, and another setup is waiting for them.`,
     ],
     [
+      "has every reason",
+      decided(
+        "kept",
+        ["other_organization", "setup_waiting", "turned_on_by_admin"],
+        status(["Acme", "Cleaning"], { hasGrant: true }),
+      ),
+      `${OFF} ${EMAIL} keeps organizations: they own Cleaning too, another setup is waiting for them and staff turned them on, not this setup.`,
+    ],
+    [
+      "owns another one that isn't named",
+      decided("kept", ["other_organization"]),
+      `${OFF} ${EMAIL} keeps organizations: they own another organization too.`,
+    ],
+    [
+      "is kept without a reason",
+      decided("kept"),
+      `${OFF} ${EMAIL} keeps organizations: something else needs them.`,
+    ],
+    [
+      "has one of their own that is on by its own switch",
+      decided(
+        "was_off",
+        [],
+        status(["Acme", "Cleaning"], { through: ["Cleaning"] }),
+      ),
+      `${OFF} ${EMAIL} still has them through Cleaning.`,
+    ],
+    [
       "is kept for a reason that this page doesn't know",
       decided("kept", ["something_newer"]),
       `${OFF} ${EMAIL} keeps organizations: something else needs them.`,
@@ -939,7 +967,7 @@ describe("Taking a setup back", () => {
     [
       "account",
       0,
-      `The plan is canceled and organizations are off for Acme, but they may still be on for ${EMAIL}.`,
+      `The plan is canceled and organizations are off for Acme. No answer came, so it isn't known whether ${EMAIL} keeps them. Try again finds out.`,
     ],
   ])(
     "says how far it came when the step %s fails with %i",
@@ -1051,7 +1079,7 @@ describe("Taking a setup back", () => {
   });
 
   it("doesn't say that the account is still on when a try after a lost answer is refused", async () => {
-    const lost = `The plan is canceled and organizations are off for Acme, but they may still be on for ${EMAIL}.`;
+    const lost = `The plan is canceled and organizations are off for Acme. No answer came, so it isn't known whether ${EMAIL} keeps them. Try again finds out.`;
     const failing: { step: string; status?: number } = { step: "account" };
     const { steps } = serveSteps(failing);
     function countTries() {
