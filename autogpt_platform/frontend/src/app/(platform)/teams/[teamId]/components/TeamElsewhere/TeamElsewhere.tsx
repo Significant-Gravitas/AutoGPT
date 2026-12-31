@@ -8,10 +8,10 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Link } from "@/components/atoms/Link/Link";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
+import { useSwitchPlace } from "@/components/layout/Navbar/components/OrganizationSwitcher/useSwitchPlace";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import type { Org } from "@/services/org-team/store";
-import { useOrganizationNavigation } from "@/services/org-team/useOrganizationNavigation";
 
 import { OwnPlaceTeams } from "../../../components/OwnPlaceTeams/OwnPlaceTeams";
 import { switchAndOpenLabel } from "../../helpers";
@@ -54,12 +54,12 @@ interface FoundTeamProps {
 
 function FoundTeam({ team, org, within }: FoundTeamProps) {
   const { user } = useAuth();
-  const { openOrganization } = useOrganizationNavigation();
+  const { switchToOrganization } = useSwitchPlace();
   const [isOpening, setIsOpening] = useState(false);
 
   async function handleSwitch() {
     setIsOpening(true);
-    await openOrganization(org.id, `/teams/${team.id}${within}`);
+    await switchToOrganization(org, `/teams/${team.id}${within}`);
     setIsOpening(false);
   }
 

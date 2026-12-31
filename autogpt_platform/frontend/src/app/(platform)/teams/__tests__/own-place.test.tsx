@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -135,6 +136,12 @@ function teamIsIn(organizationID: string | null, name = DESIGN.name) {
   return asked;
 }
 
+function asksAgainAtOnce() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false, retryDelay: 0 } },
+  });
+}
+
 // What the provider does once the page that was asked for is there.
 function arrive() {
   act(() => useOrgTeamStore.setState({ isLoaded: true, leavingPath: null }));
@@ -224,9 +231,10 @@ describe("All teams in your own place", () => {
     expect(join.getAttribute("href")).toBe("/home?invitation=inv-acme");
     const [first, second] = screen.getAllByRole("listitem");
     expect(within(first).getByText("Acme invited you")).toBeDefined();
+    // The day stays on one line with its "until".
     expect(
-      within(first).getByText("As a member · until Mon, Dec 28"),
-    ).toBeDefined();
+      within(first).getByText("As a member · until Mon, Dec 28").textContent,
+    ).toBe("As a member · until\u00a0Mon,\u00a0Dec\u00a028");
     expect(within(second).getByText("Northwind")).toBeDefined();
   });
 
@@ -407,7 +415,13 @@ describe("A team's address in your own place", () => {
   it("finds the team's organization, and switches there to open it", async () => {
     inOwnPlace({ organizations: [NORTHWIND, ACME] });
     const asked = teamIsIn(ACME.id);
-    render(<TeamPlacePage />);
+    window.history.replaceState(null, "", `/teams/${DESIGN.id}`);
+    render(
+      <>
+        <TeamPlacePage />
+        <Toaster />
+      </>,
+    );
 
     expect(
       await screen.findByRole("heading", { name: "Design is a team in Acme" }),
@@ -423,6 +437,9 @@ describe("A team's address in your own place", () => {
     expect(route.replace).toHaveBeenCalledWith(`/teams/${DESIGN.id}`);
     expect(route.replace).not.toHaveBeenCalledWith("/home");
     expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.id);
+    arrive();
+    expect(await screen.findByText("You're in Acme now")).toBeDefined();
+    expect(screen.queryByText(/New work belongs/)).toBeNull();
   });
 
   it("keeps long names off the button", async () => {
@@ -463,14 +480,9 @@ describe("A team's address in your own place", () => {
           : HttpResponse.json({ ...DESIGN, org_id: ACME.id });
       }),
     );
-    render(<TeamPlacePage />);
+    render(<TeamPlacePage />, { queryClient: asksAgainAtOnce() });
 
-    const again = await screen.findByRole(
-      "button",
-      { name: "Try Again" },
-      // It is asked twice, a second apart.
-      { timeout: 4_000 },
-    );
+    const again = await screen.findByRole("button", { name: "Try Again" });
     expect(screen.queryByText(IN_YOUR_ACCOUNT)).toBeNull();
     isDown = false;
     await userEvent.click(again);
