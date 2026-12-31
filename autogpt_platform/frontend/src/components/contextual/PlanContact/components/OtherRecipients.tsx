@@ -34,7 +34,7 @@ export function OtherRecipients({ people, onChoose, onCloseAutoFocus }: Props) {
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        className="max-h-72 max-w-[calc(100vw-2rem)] overflow-y-auto"
+        className="max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))] max-w-[calc(100vw-2rem)] overflow-y-auto"
         onCloseAutoFocus={onCloseAutoFocus}
       >
         {people.map((member) => (
