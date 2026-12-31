@@ -35,9 +35,15 @@ export interface SpendDays {
   when: string;
 }
 
+// Chosen days, or all days up to one.
+export interface PickedDays {
+  from?: Date;
+  to: Date;
+}
+
 interface Args {
   choice: DaysChoice;
-  chosen: ChosenDays | null;
+  chosen: PickedDays | null;
   now: Date;
   orgName: string;
   madeAt: Date | null;
@@ -45,7 +51,19 @@ interface Args {
 
 export function describeDays(args: Args): SpendDays {
   const { choice, chosen, now, orgName, madeAt } = args;
-  if (choice === "chosen" && chosen) {
+  if (choice === "chosen" && chosen && !chosen.from) {
+    const { to } = chosen;
+    const until = `until ${dayName(to, now)}`;
+    const hasStart = madeAt !== null && madeAt <= to;
+    return {
+      to: endOfDay(to),
+      label: hasStart
+        ? spanLabel(madeAt, to, now)
+        : `Until ${dayName(to, now)}`,
+      when: hasStart ? `from ${spanLabel(madeAt, to, now)}` : until,
+    };
+  }
+  if (choice === "chosen" && chosen?.from) {
     const label = spanLabel(chosen.from, chosen.to, now);
     return {
       from: startOfDay(chosen.from),

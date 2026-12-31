@@ -71,6 +71,9 @@ export function SpendPanel({
     };
   }
   const scope = chargesShown();
+  // The viewer's own newest charges can all be in teams they don't manage, so
+  // theirs are asked for in the opened team alone.
+  const isInOpenedTeam = teams !== undefined && scope?.person?.isYou === true;
 
   return (
     <SidePanel
@@ -125,9 +128,13 @@ export function SpendPanel({
         <>
           <PanelCharges
             key={chargesKey(scope, spendDays.days)}
-            scope={scope}
+            scope={isInOpenedTeam ? { ...scope, team } : scope}
             days={spendDays.days}
-            teams={teams}
+            heading={
+              isInOpenedTeam
+                ? `Latest charges in ${team.name}`
+                : "Latest charges"
+            }
           />
           <Button
             variant="secondary"
