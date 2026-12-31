@@ -31,7 +31,15 @@ export function SetupQuestion({ email, choice, isSending, onAnswer }: Props) {
   if (account) {
     return (
       <div className="flex flex-col gap-3">
-        <AccountCard email={email} facts={getServerFacts(account)} />
+        <AccountCard
+          email={account.email_now ?? email}
+          facts={getServerFacts(account)}
+        />
+        {account.email_now ? (
+          <Text variant="body" tone="secondary" className="break-words">
+            {`They signed in with ${email} before, and changed their address since.`}
+          </Text>
+        ) : null}
         <AccountQuestion
           disabled={isSending}
           onConfirm={() => onAnswer({ confirmed_account_id: account.id })}

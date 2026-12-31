@@ -3,6 +3,8 @@ import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
   disabled?: boolean;
+  /** Where something else than a save waits for the answer. */
+  nothingYet?: string;
   onConfirm: () => void;
   /** Left out where the address is settled already. */
   onChangeAddress?: () => void;
@@ -10,6 +12,7 @@ interface Props {
 
 export function AccountQuestion({
   disabled,
+  nothingYet = "Nothing is saved yet.",
   onConfirm,
   onChangeAddress,
 }: Props) {
@@ -20,9 +23,7 @@ export function AccountQuestion({
           {"Is this the buyer's account?"}
         </Text>
         <Text variant="body" tone="secondary">
-          {
-            "If it isn't, their plan and credits go to someone else. Nothing is saved yet."
-          }
+          {`If it isn't, their plan and credits go to someone else. ${nothingYet}`}
         </Text>
       </div>
       <div className="flex flex-wrap gap-2">

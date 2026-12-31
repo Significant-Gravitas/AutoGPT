@@ -8,6 +8,7 @@ import { useState } from "react";
 import { formatDollars } from "../../dollars";
 import { refreshSetups } from "../../refresh";
 import { useSending } from "../../useSending";
+import { AccountStandsNow, LINK_MESSAGE_MS } from "../AccountStandsNow";
 import { possessive } from "../CustomerSetups/names";
 import { useTakeBackSteps } from "./useTakeBackSteps";
 
@@ -39,9 +40,19 @@ export function useTakeBack({ org, plan, onClose }: Args) {
           org.balance > 0
             ? ` ${formatDollars(org.balance)} of credits are still in its balance.`
             : "";
+        const { text, accountID } = result.done;
         toast({
-          title: `Took back ${possessive(org.name)} setup.`,
-          description: `Its plan is canceled. ${result.done}${left}`,
+          title: `Took back ${possessive(org.name)} ${org.from_setup ? "setup" : "plan"}.`,
+          description: accountID ? (
+            <>
+              {`Its plan is canceled. ${text} `}
+              <AccountStandsNow userID={accountID} />
+              {left}
+            </>
+          ) : (
+            `Its plan is canceled. ${text}${left}`
+          ),
+          duration: accountID ? LINK_MESSAGE_MS : undefined,
           variant: "success",
         });
         onClose();
