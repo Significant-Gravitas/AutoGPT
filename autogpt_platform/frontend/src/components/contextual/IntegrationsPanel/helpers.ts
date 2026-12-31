@@ -91,6 +91,8 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_godaddy", "GoDaddy"],
   ["mcp_gojiberry_ai", "Gojiberry AI"],
   ["mcp_highlevel", "HighLevel"],
+  ["mcp_honeybook", "HoneyBook"],
+  ["mcp_imanage", "iManage"],
   ["mcp_intercom", "Intercom (US)"],
   ["mcp_intercom_eu", "Intercom (EU)"],
   ["mcp_launchdarkly", "LaunchDarkly"],

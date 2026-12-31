@@ -667,6 +667,13 @@ def test_stripe_key_connections_name_the_kind_of_key_to_create():
             ],
         ),
         (
+            "mcp_lawcus",
+            [
+                "https://mcp.us.lawcus.com/mcp",
+                "https://mcp.eu.lawcus.com/mcp",
+            ],
+        ),
+        (
             "mcp_pandadoc",
             [
                 "https://mcp.pandadoc.com/v1/mcp",
@@ -825,6 +832,28 @@ def test_read_only_sign_ins_request_no_write_scope():
     # offline_access is requested.
     marginedge = next(e for e in get_mcp_catalog() if e.name == "mcp_marginedge")
     assert marginedge.mcp_server.oauth_scopes == ["openid", "offline_access"]
+
+
+def test_basecamp_sign_in_requests_full_access_and_asks_to_stay_connected():
+    # Its resource lists mcp, read and full, and only its authorization server
+    # lists offline_access. The consent page lets the person pick read-only.
+    entry = get_mcp_catalog_entry_for_url("https://mcp.basecamp.com/mcp")
+    assert entry is not None and entry.name == "mcp_basecamp"
+    assert entry.mcp_server.oauth_scopes == ["mcp", "read", "full", "offline_access"]
+
+
+def test_lawcus_asks_which_region_hosts_the_firm():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_lawcus")
+    assert entry.mcp_server.connection_mode == "custom"
+    assert [option.label for option in entry.mcp_server.server_url_options] == [
+        "US",
+        "EU",
+    ]
+
+
+def test_moz_local_offers_sign_in_before_its_api_key():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_moz_local")
+    assert entry.mcp_server.auth_methods == ["oauth", "bearer"]
 
 
 def test_planning_center_requests_every_read_scope_and_no_write_scope():
@@ -1267,6 +1296,7 @@ def test_high_stakes_effect_maps_name_exactly_the_published_tools(name, publishe
 SMALL_BUSINESS_SERVERS = [
     "mcp_activecampaign",
     "mcp_albi",
+    "mcp_basecamp",
     "mcp_billy",
     "mcp_buffer",
     "mcp_cal_com",
@@ -1274,15 +1304,20 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_deel",
     "mcp_dial",
     "mcp_drata",
+    "mcp_dubsado",
     "mcp_evernote",
     "mcp_fieldcamp",
+    "mcp_follow_up_boss",
     "mcp_found",
     "mcp_givebutter",
     "mcp_godaddy",
+    "mcp_gorgias",
     "mcp_harvest",
     "mcp_highlevel",
+    "mcp_honeybook",
     "mcp_hospitable",
     "mcp_ignition",
+    "mcp_imanage",
     "mcp_jibble",
     "mcp_jotform",
     "mcp_katana",
@@ -1295,11 +1330,14 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_marginedge",
     "mcp_meta_ads",
     "mcp_minut",
+    "mcp_moz_local",
     "mcp_pandadoc",
     "mcp_pipedrive",
     "mcp_planning_center",
+    "mcp_productive",
     "mcp_proposify",
     "mcp_quo",
+    "mcp_qwilr",
     "mcp_recruit_crm",
     "mcp_samsara",
     "mcp_scalepad",
@@ -1320,7 +1358,7 @@ SMALL_BUSINESS_SERVERS = [
 ]
 # These publish no tool names, but their vendors document that nothing on the
 # server can create, change or delete data.
-DOCUMENTED_READ_ONLY_SERVERS = {"mcp_minut", "mcp_wisk"}
+DOCUMENTED_READ_ONLY_SERVERS = {"mcp_dubsado", "mcp_minut", "mcp_wisk"}
 SMALL_BUSINESS_EFFECT_MAPS = [
     name for name in SMALL_BUSINESS_SERVERS if name not in DOCUMENTED_READ_ONLY_SERVERS
 ]
@@ -1362,7 +1400,8 @@ READ_WORDS = {
 # Tools whose names sound risky but that, by the vendor's description, only
 # compute or check, edit templates, settings or drafts, bring back an archived
 # record or an earlier version, change records in bulk without notifying anyone,
-# or report feedback to the vendor.
+# report feedback to the vendor, start, stop or test the vendor's own assistant
+# on a draft or preview, or only prepare a change that another tool applies.
 RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_activecampaign", "add_form_blocked_email_domains"),
     ("mcp_activecampaign", "bulk_import_status_list"),
@@ -1373,6 +1412,15 @@ RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_cal_com", "create_cal_event_phone_invite_link"),
     ("mcp_deel", "hiring_insights_take_home_pay_calculate"),
     ("mcp_evernote", "restore_note"),
+    ("mcp_follow_up_boss", "bulk_update_people"),
+    ("mcp_follow_up_boss", "review_delete_record"),
+    ("mcp_follow_up_boss", "submit_fub_feedback"),
+    ("mcp_gorgias", "cancel_simulation_run"),
+    ("mcp_gorgias", "create_support_email_integration"),
+    ("mcp_gorgias", "restore_gaia_skill_version"),
+    ("mcp_gorgias", "restore_macros"),
+    ("mcp_gorgias", "sign_in_ai_agent_preview_shopper"),
+    ("mcp_gorgias", "submit_feature_request"),
     ("mcp_ignition", "bulk_attach_project_template"),
     ("mcp_ignition", "bulk_create_projects_from_template"),
     ("mcp_ignition", "bulk_update_billing_group_schedule"),
@@ -1425,7 +1473,16 @@ def test_every_small_business_server_has_an_effect_map_or_is_read_only(name):
 
 
 @pytest.mark.parametrize(
-    "name", ["mcp_fieldcamp", "mcp_jibble", "mcp_recruit_crm", "mcp_stack"]
+    "name",
+    [
+        "mcp_basecamp",
+        "mcp_fieldcamp",
+        "mcp_jibble",
+        "mcp_moz_local",
+        "mcp_qwilr",
+        "mcp_recruit_crm",
+        "mcp_stack",
+    ],
 )
 def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name):
     # These names come from copies of the vendors' listings, so any may be out
