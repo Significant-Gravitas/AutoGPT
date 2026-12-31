@@ -148,8 +148,8 @@ describe("Only you", () => {
     });
     await waitFor(() => expect(box.queryByText("Working")).toBeNull());
 
-    act(() => {
-      vi.advanceTimersByTime(3 * SESSION_LIST_REFETCH_INTERVAL_MS);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * SESSION_LIST_REFETCH_INTERVAL_MS);
     });
     expect(asked).toHaveLength(2);
   });

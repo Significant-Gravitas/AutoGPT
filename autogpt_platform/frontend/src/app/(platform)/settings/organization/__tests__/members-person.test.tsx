@@ -1,0 +1,731 @@
+import {
+  getDeleteV2RemoveMemberFromOrganizationMockHandler,
+  getGetV2ListOrganizationMembersMockHandler,
+  getGetV2ListWorkspacesMockHandler,
+  getPatchV2UpdateMemberRoleMockHandler,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import { server } from "@/mocks/mock-server";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import OrganizationSettingsPage from "../page";
+import {
+  ADMIN_BILLING_MEMBER,
+  ADMIN_MEMBER,
+  BILLING_MEMBER,
+  DEFAULT_TEAM,
+  ENGINEERING_TEAM,
+  MARKETING_TEAM,
+  OWNER_MEMBER,
+  PLAIN_MEMBER,
+  TEAM_ORG,
+  TEAM_PLAN,
+  membersViewedAs,
+  mockOrg,
+  seedActiveOrg,
+} from "./fixtures";
+
+const toastSpy = vi.hoisted(() => vi.fn());
+
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useSearchParams: () => new URLSearchParams({ tab: "members" }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/settings/organization",
+  useParams: () => ({}),
+}));
+
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => ({
+    user: { id: "user-owner" },
+    isLoggedIn: true,
+    isUserLoading: false,
+  }),
+}));
+
+vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/components/molecules/Toast/use-toast")
+    >();
+  return {
+    ...actual,
+    toast: (...args: Parameters<typeof actual.toast>) => toastSpy(...args),
+  };
+});
+
+const EVERYONE = [
+  OWNER_MEMBER,
+  ADMIN_BILLING_MEMBER,
+  ADMIN_MEMBER,
+  BILLING_MEMBER,
+  PLAIN_MEMBER,
+];
+
+async function open(name: string) {
+  const row = await screen.findByRole("button", {
+    name: new RegExp(`^${name}`),
+  });
+  await userEvent.click(row);
+  return within(await screen.findByRole("dialog"));
+}
+
+async function askToRemove(name: string) {
+  const panel = await open(name);
+  await userEvent.click(
+    panel.getByRole("button", { name: `Remove ${name} from Acme Inc` }),
+  );
+  return within(
+    await screen.findByRole("dialog", {
+      name: new RegExp(`^Remove ${name}\\?`),
+    }),
+  );
+}
+
+beforeEach(() => {
+  toastSpy.mockClear();
+  window.localStorage.clear();
+  process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+  seedActiveOrg(TEAM_ORG);
+});
+
+afterEach(() => {
+  delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
+});
+
+describe("The owner opens a person", () => {
+  it("reads what each role can do, with the person's own chosen", async () => {
+    mockOrg({ members: EVERYONE });
+    render(<OrganizationSettingsPage />);
+    const panel = await open("Billy");
+
+    expect(
+      screen.getByRole("dialog", {
+        name: "Billy",
+        description: "billy@acme.test · Joined Jan 1, 2026",
+      }),
+    ).toBeDefined();
+    const roles = panel.getAllByRole<HTMLInputElement>("radio");
+    expect(
+      roles.map((role) => [role.labels?.[0].textContent, role.checked]),
+    ).toEqual([
+      [
+        "MemberChats, workflows and files in their teams. Can't manage people, teams or billing.",
+        false,
+      ],
+      [
+        "Billing managerA member who also sees the plan, seats, credits and all spend. Can't manage people or teams.",
+        true,
+      ],
+      [
+        "AdminA member who also invites people, removes members and manages every team. Can't change roles or see credits.",
+        false,
+      ],
+      [
+        "Admin & billingAn admin who also sees credits. Can't change roles.",
+        false,
+      ],
+    ]);
+  });
+
+  it.each([
+    ["Member", "a member", { is_admin: false, is_billing_manager: false }],
+    [
+      "Billing manager",
+      "a billing manager",
+      { is_admin: false, is_billing_manager: true },
+    ],
+    [
+      "Admin & billing",
+      "an admin and billing manager",
+      { is_admin: true, is_billing_manager: true },
+    ],
+  ])(
+    "makes an admin %s only once the button is pressed",
+    async (label, named, flags) => {
+      const sent: unknown[] = [];
+      let members: OrgMemberResponse[] = [OWNER_MEMBER, ADMIN_MEMBER];
+      mockOrg();
+      server.use(
+        getGetV2ListOrganizationMembersMockHandler(() => members),
+        getPatchV2UpdateMemberRoleMockHandler(async ({ request }) => {
+          sent.push(await request.json());
+          members = [OWNER_MEMBER, { ...ADMIN_MEMBER, ...flags }];
+          return members[1];
+        }),
+      );
+      render(<OrganizationSettingsPage />);
+      const panel = await open("Adam");
+
+      await userEvent.click(panel.getByRole("radio", { name: label }));
+      expect(sent).toEqual([]);
+      expect(panel.queryByRole("button", { name: /^Remove/ })).toBeNull();
+      expect(
+        panel.getByRole("button", { name: "Keep as admin" }),
+      ).toBeDefined();
+
+      await userEvent.click(
+        panel.getByRole("button", { name: `Make Adam ${named}` }),
+      );
+      await waitFor(() => expect(sent).toEqual([flags]));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: `Adam is now ${named}` }),
+      );
+      const row = await screen.findByRole("button", { name: /^Adam/ });
+      expect(row.textContent).toContain(label);
+    },
+  );
+
+  it("keeps the old role when told to", async () => {
+    mockOrg();
+    render(<OrganizationSettingsPage />);
+    const panel = await open("Bob");
+    await userEvent.click(panel.getByRole("radio", { name: "Admin" }));
+    await userEvent.click(
+      panel.getByRole("button", { name: "Keep as member" }),
+    );
+
+    expect(
+      panel.getByRole<HTMLInputElement>("radio", { name: "Member" }).checked,
+    ).toBe(true);
+    expect(
+      panel.getByRole("button", { name: "Remove Bob from Acme Inc" }),
+    ).toBeDefined();
+  });
+
+  it("stays on the choice when it can't be saved, and says why", async () => {
+    mockOrg();
+    server.use(
+      http.patch("*/api/orgs/:orgId/members/:uid", () =>
+        HttpResponse.json({ detail: "Not allowed" }, { status: 403 }),
+      ),
+    );
+    render(<OrganizationSettingsPage />);
+    const panel = await open("Bob");
+    await userEvent.click(panel.getByRole("radio", { name: "Admin" }));
+    await userEvent.click(
+      panel.getByRole("button", { name: "Make Bob an admin" }),
+    );
+
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Couldn't change Bob's role",
+          description: "Not allowed",
+        }),
+      ),
+    );
+    expect(
+      panel.getByRole("button", { name: "Make Bob an admin" }),
+    ).toBeDefined();
+  });
+
+  it("leaves another person's panel alone when an earlier change is saved", async () => {
+    let save = () => {};
+    const saved = new Promise<void>((resolve) => (save = resolve));
+    mockOrg({ members: [OWNER_MEMBER, ADMIN_MEMBER, PLAIN_MEMBER] });
+    server.use(
+      getPatchV2UpdateMemberRoleMockHandler(async () => {
+        await saved;
+        return { ...PLAIN_MEMBER, is_billing_manager: true };
+      }),
+    );
+    render(<OrganizationSettingsPage />);
+    let adam;
+    try {
+      const bob = await open("Bob");
+      await userEvent.click(
+        bob.getByRole("radio", { name: "Billing manager" }),
+      );
+      await userEvent.click(
+        bob.getByRole("button", { name: "Make Bob a billing manager" }),
+      );
+      await userEvent.click(bob.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      adam = await open("Adam");
+      await userEvent.click(adam.getByRole("radio", { name: "Member" }));
+    } finally {
+      save();
+    }
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Bob is now a billing manager" }),
+      ),
+    );
+    expect(
+      adam.getByRole("button", { name: "Make Adam a member" }),
+    ).toBeDefined();
+  });
+
+  it("saves two changes of one person's role one after the other", async () => {
+    const sent: unknown[] = [];
+    let answerFirst = () => {};
+    const first = new Promise<void>((resolve) => (answerFirst = resolve));
+    mockOrg({ members: EVERYONE });
+    server.use(
+      http.patch("*/api/orgs/:orgId/members/:uid", async ({ request }) => {
+        const flags = (await request.json()) as Partial<OrgMemberResponse>;
+        sent.push(flags);
+        if (sent.length === 1) await first;
+        return HttpResponse.json({ ...BILLING_MEMBER, ...flags });
+      }),
+    );
+    render(<OrganizationSettingsPage />);
+
+    for (const role of ["Admin", "Member"]) {
+      const panel = await open("Billy");
+      await userEvent.click(panel.getByRole("radio", { name: role }));
+      await userEvent.click(panel.getByRole("button", { name: /^Make Billy/ }));
+      await userEvent.click(panel.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+    expect(sent).toHaveLength(1);
+    answerFirst();
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toMatchObject({
+      is_admin: false,
+      is_billing_manager: false,
+    });
+  });
+
+  it("opens the person in a drawer on a phone", async () => {
+    const width = window.innerWidth;
+    window.innerWidth = 390;
+    try {
+      mockOrg();
+      render(<OrganizationSettingsPage />);
+      const panel = await open("Bob");
+      expect(
+        panel.getByText("bob@acme.test · Joined Jan 1, 2026"),
+      ).toBeDefined();
+      expect(panel.getAllByRole("radio")).toHaveLength(4);
+    } finally {
+      window.innerWidth = width;
+    }
+  });
+});
+
+describe("Removing someone", () => {
+  it("says what is deleted and what is kept, then removes them", async () => {
+    let members = [OWNER_MEMBER, PLAIN_MEMBER];
+    const removed: string[] = [];
+    mockOrg({ plan: { ...TEAM_PLAN, seats: 15, seats_in_use: 14 } });
+    server.use(
+      getGetV2ListOrganizationMembersMockHandler(() => members),
+      getDeleteV2RemoveMemberFromOrganizationMockHandler(({ request }) => {
+        removed.push(new URL(request.url).pathname);
+        members = [OWNER_MEMBER];
+      }),
+    );
+    render(<OrganizationSettingsPage />);
+    const dialog = await askToRemove("Bob");
+
+    expect(dialog.getByText("bob@acme.test")).toBeDefined();
+    expect(
+      dialog.getByText(
+        "Bob loses access to Acme Inc right away. This can't be undone.",
+      ),
+    ).toBeDefined();
+    expect(
+      dialog.getAllByRole("listitem").map((line) => line.textContent),
+    ).toEqual([
+      "Bob's chats and filesDeleted",
+      "Bob's runs, schedules, triggers and templatesDeleted",
+      "Bob's own expertsDeleted",
+      "Bob's own connections and API keysAnything built on the keys stops working.Deleted",
+      "Workflows only Bob can openTheir Marketplace listings go too.Deleted",
+      "Workflows other people here useHanded to you or a teammateKept",
+    ]);
+    expect(
+      dialog.getByText(
+        "This frees Bob's seat. Bob keeps their own AutoGPT account and isn't told by email.",
+      ),
+    ).toBeDefined();
+
+    await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Removed Bob" }),
+      ),
+    );
+    expect(removed).toEqual([
+      expect.stringMatching(/\/api\/orgs\/org-company\/members\/user-member$/),
+    ]);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /^Bob/ })).toBeNull(),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says that an admin's open invitations are taken back, uncounted", async () => {
+    mockOrg({
+      members: [OWNER_MEMBER, ADMIN_MEMBER],
+      plan: { ...TEAM_PLAN, seats: 15, seats_in_use: 14 },
+    });
+    render(<OrganizationSettingsPage />);
+    const dialog = await askToRemove("Adam");
+
+    expect(
+      dialog.getByText("Any invitations Adam sent that nobody has accepted"),
+    ).toBeDefined();
+    expect(
+      dialog.getByText(
+        "This frees Adam's seat, and one more for each invitation taken back. Adam keeps their own AutoGPT account and isn't told by email.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("leaves the seats out once the plan has ended", async () => {
+    mockOrg({
+      plan: { ...TEAM_PLAN, state: "ended", seats: null, seats_in_use: null },
+    });
+    render(<OrganizationSettingsPage />);
+    const dialog = await askToRemove("Bob");
+    expect(
+      dialog.getByText(
+        "Bob keeps their own AutoGPT account and isn't told by email.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("shows the refusal while the team is still being looked for", async () => {
+    let find = () => {};
+    const found = new Promise<void>((resolve) => (find = resolve));
+    mockOrg();
+    server.use(
+      http.get("*/api/orgs/:orgId/workspaces", async ({ request }) => {
+        if (new URL(request.url).searchParams.has("detail")) await found;
+        return HttpResponse.json([
+          {
+            ...MARKETING_TEAM,
+            admins: [
+              {
+                user_id: PLAIN_MEMBER.user_id,
+                name: "Bob",
+                email: "bob@acme.test",
+              },
+            ],
+          },
+        ]);
+      }),
+      http.delete("*/api/orgs/:orgId/members/:uid", () =>
+        HttpResponse.json(
+          { detail: "They are the last admin of a workspace." },
+          { status: 400 },
+        ),
+      ),
+    );
+    render(<OrganizationSettingsPage />);
+    const dialog = await askToRemove("Bob");
+    await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
+
+    try {
+      expect((await dialog.findByRole("alert")).textContent).toBe(
+        "They are the last admin of a workspace.",
+      );
+    } finally {
+      find();
+    }
+    expect(
+      await dialog.findByText("Bob is the only team admin of Marketing"),
+    ).toBeDefined();
+  });
+
+  it("removes nobody when they are kept", async () => {
+    const removed = vi.fn();
+    mockOrg();
+    server.use(getDeleteV2RemoveMemberFromOrganizationMockHandler(removed));
+    render(<OrganizationSettingsPage />);
+    const dialog = await askToRemove("Bob");
+    await userEvent.click(dialog.getByRole("button", { name: "Keep Bob" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(removed).not.toHaveBeenCalled();
+  });
+
+  it("shows the server's reason in the dialog when it fails", async () => {
+    mockOrg();
+    server.use(
+      http.delete("*/api/orgs/:orgId/members/:uid", () =>
+        HttpResponse.json(
+          {
+            detail:
+              "This removal didn't finish. Contact support to restore the membership.",
+          },
+          { status: 503 },
+        ),
+      ),
+    );
+    render(<OrganizationSettingsPage />);
+    const dialog = await askToRemove("Bob");
+    await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
+
+    expect((await dialog.findByRole("alert")).textContent).toBe(
+      "This removal didn't finish. Contact support to restore the membership.",
+    );
+    expect(dialog.getByRole("button", { name: "Remove Bob" })).toBeDefined();
+  });
+
+  const bob = {
+    user_id: PLAIN_MEMBER.user_id,
+    name: "Bob",
+    email: PLAIN_MEMBER.email,
+  };
+  const jane = { ...bob, user_id: OWNER_MEMBER.user_id, name: "Jane" };
+
+  it.each([
+    [
+      "one team",
+      [bob, jane],
+      "Bob is the only team admin of MarketingGive Marketing another team admin, then come back and remove Bob. Nothing has been deleted.",
+    ],
+    [
+      "several teams",
+      [bob],
+      "Bob is the only team admin of Marketing and EngineeringGive them another team admin, then come back and remove Bob. Nothing has been deleted.",
+    ],
+  ])(
+    "leads to %s that would be left without a team admin",
+    async (_, engineeringAdmins, text) => {
+      mockOrg();
+      server.use(
+        getGetV2ListWorkspacesMockHandler([
+          { ...DEFAULT_TEAM, admins: [bob] },
+          { ...MARKETING_TEAM, admins: [bob] },
+          { ...ENGINEERING_TEAM, admins: engineeringAdmins },
+        ]),
+        http.delete("*/api/orgs/:orgId/members/:uid", () =>
+          HttpResponse.json(
+            {
+              detail:
+                "Cannot remove this member while they are the last admin of a workspace. Promote another workspace member first.",
+            },
+            { status: 400 },
+          ),
+        ),
+      );
+      render(<OrganizationSettingsPage />);
+      const dialog = await askToRemove("Bob");
+      await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
+
+      expect((await dialog.findByRole("alert")).textContent).toBe(text);
+      expect(
+        dialog.getByRole("link", { name: "Go to Teams" }).getAttribute("href"),
+      ).toBe("/settings/organization?tab=teams");
+      expect(dialog.queryByRole("button", { name: "Remove Bob" })).toBeNull();
+      expect(dialog.queryByText("Bob's chats and files")).toBeNull();
+    },
+  );
+});
+
+it("shows another refusal as it is, though the person is a team's only admin", async () => {
+  mockOrg();
+  server.use(
+    getGetV2ListWorkspacesMockHandler([
+      {
+        ...MARKETING_TEAM,
+        admins: [
+          {
+            user_id: PLAIN_MEMBER.user_id,
+            name: "Bob",
+            email: "bob@acme.test",
+          },
+        ],
+      },
+    ]),
+    http.delete("*/api/orgs/:orgId/members/:uid", () =>
+      HttpResponse.json(
+        { detail: "They would be locked out." },
+        { status: 400 },
+      ),
+    ),
+  );
+  render(<OrganizationSettingsPage />);
+  const dialog = await askToRemove("Bob");
+  await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
+
+  expect((await dialog.findByRole("alert")).textContent).toBe(
+    "They would be locked out.",
+  );
+  expect(dialog.queryByRole("link", { name: "Go to Teams" })).toBeNull();
+});
+
+describe("Focus", () => {
+  const rowOfBob = () => screen.getByRole("button", { name: /^Bob/ });
+
+  it("goes back to the row when the panel closes", async () => {
+    mockOrg();
+    render(<OrganizationSettingsPage />);
+    await open("Bob");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(rowOfBob()));
+  });
+
+  it("goes back to the row when the removal is called off", async () => {
+    mockOrg();
+    render(<OrganizationSettingsPage />);
+    const dialog = await askToRemove("Bob");
+    await userEvent.click(dialog.getByRole("button", { name: "Keep Bob" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(rowOfBob()));
+  });
+});
+
+describe("Everyone else opens a person", () => {
+  it("an admin reads a member's role, and may remove them", async () => {
+    mockOrg({ members: membersViewedAs(ADMIN_MEMBER, [PLAIN_MEMBER]) });
+    render(<OrganizationSettingsPage />);
+    const panel = await open("Bob");
+
+    expect(panel.queryByRole("radio")).toBeNull();
+    expect(panel.getByText("Only Olivia can change roles.")).toBeDefined();
+    await userEvent.click(
+      panel.getByRole("button", { name: "Remove Bob from Acme Inc" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: /^Remove Bob\?/ });
+    expect(
+      within(dialog).getByText("Handed to Olivia or a teammate"),
+    ).toBeDefined();
+  });
+
+  it.each([
+    ["Billy", "Billing manager"],
+    ["Olivia", "Owner"],
+  ])("an admin can't remove %s, who has a role", async (name, role) => {
+    mockOrg({ members: membersViewedAs(ADMIN_MEMBER, [BILLING_MEMBER]) });
+    render(<OrganizationSettingsPage />);
+    const panel = await open(name);
+
+    expect(panel.getByText(role)).toBeDefined();
+    expect(
+      panel.getByText(
+        "Only Olivia can change roles or remove someone with a role.",
+      ),
+    ).toBeDefined();
+    expect(panel.queryByRole("button", { name: /^Remove/ })).toBeNull();
+  });
+
+  it.each([
+    [
+      "Olivia",
+      "Olivia owns Acme Inc. Ask about roles, the plan, or anything an admin can't do.",
+    ],
+    [
+      "Adam",
+      "Adam can invite people, add you to a private team, start a team and remove you from Acme Inc.",
+    ],
+    [
+      "Abby",
+      "Abby can invite people, add you to a private team and start a team, and looks after seats and credits.",
+    ],
+    ["Billy", "Billy looks after seats, credits and what things cost."],
+    ["Carl", "Carl is a member, like you."],
+  ])(
+    "a member reads what %s does, and how to reach them",
+    async (name, text) => {
+      mockOrg({
+        members: membersViewedAs(PLAIN_MEMBER, [
+          ADMIN_MEMBER,
+          ADMIN_BILLING_MEMBER,
+          BILLING_MEMBER,
+          { ...PLAIN_MEMBER, id: "m-9", user_id: "user-carl", name: "Carl" },
+        ]),
+      });
+      render(<OrganizationSettingsPage />);
+      const panel = await open(name);
+
+      expect(panel.getByText(text)).toBeDefined();
+      expect(
+        panel.getByRole("link", { name: `Email ${name}` }).getAttribute("href"),
+      ).toMatch(/^mailto:[a-z]+@acme\.test$/);
+      expect(panel.queryByRole("radio")).toBeNull();
+      expect(panel.queryByRole("button", { name: /^Remove/ })).toBeNull();
+    },
+  );
+
+  it("a billing manager isn't told that an admin can remove them", async () => {
+    mockOrg({ members: membersViewedAs(BILLING_MEMBER, [ADMIN_MEMBER]) });
+    render(<OrganizationSettingsPage />);
+    const panel = await open("Adam");
+    expect(
+      panel.getByText(
+        "Adam can invite people, add you to a private team and start a team.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("a member copies someone's address", async () => {
+    const user = userEvent.setup();
+    mockOrg({ members: membersViewedAs(PLAIN_MEMBER) });
+    render(<OrganizationSettingsPage />);
+    await user.click(await screen.findByRole("button", { name: /^Olivia/ }));
+    await user.click(await screen.findByRole("button", { name: "Copy email" }));
+
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Email copied" }),
+      ),
+    );
+    expect(await navigator.clipboard.readText()).toBe("jane@acme.test");
+  });
+});
+
+describe("Your own row", () => {
+  it.each([
+    [
+      PLAIN_MEMBER,
+      "Bob",
+      "You're a member",
+      "You make and run workflows, chats and files in your teams. Only Olivia can change your role.",
+    ],
+    [
+      ADMIN_MEMBER,
+      "Adam",
+      "You're an admin",
+      "You invite and remove people, manage every team and can rename Acme Inc. Only Olivia can change your role.",
+    ],
+    [
+      BILLING_MEMBER,
+      "Billy",
+      "You're a billing manager",
+      "You see the plan, seats, credits and all spend. Only Olivia can change your role.",
+    ],
+    [
+      ADMIN_BILLING_MEMBER,
+      "Abby",
+      "You're an admin and billing manager",
+      "You invite and remove people, manage every team, can rename Acme Inc and see its credits. Only Olivia can change your role.",
+    ],
+  ])("says what you can do as $name", async (viewer, name, title, detail) => {
+    mockOrg({ members: membersViewedAs(viewer) });
+    render(<OrganizationSettingsPage />);
+    const panel = await open(name);
+
+    expect(panel.getByText(title)).toBeDefined();
+    expect(panel.getByText(detail)).toBeDefined();
+    expect(panel.queryByRole("radio")).toBeNull();
+    expect(panel.queryByRole("button", { name: /^Remove/ })).toBeNull();
+    expect(
+      panel.queryByRole("link", { name: "Open billing" })?.getAttribute("href"),
+    ).toBe(viewer.is_billing_manager ? "/settings/billing" : undefined);
+  });
+
+  it("tells the owner they own it", async () => {
+    mockOrg();
+    render(<OrganizationSettingsPage />);
+    const panel = await open("Jane");
+    expect(panel.getByText("You own Acme Inc")).toBeDefined();
+    expect(panel.queryByRole("radio")).toBeNull();
+  });
+});

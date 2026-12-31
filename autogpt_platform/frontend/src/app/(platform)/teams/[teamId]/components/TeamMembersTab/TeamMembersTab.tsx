@@ -165,7 +165,7 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
       ))}
       {mayChange ? null : (
         <Text variant="small" tone="muted" className="mx-1">
-          To add someone or change the team, ask {whomToAsk(members)}.
+          To add someone or change the team, ask {whomToAsk(members, orgName)}.
         </Text>
       )}
       {opened ? (

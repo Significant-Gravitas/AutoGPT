@@ -67,7 +67,11 @@ from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 from backend.blocks.own_model_lists import own_model_replacements
 from backend.data import ownership
-from backend.data.grants import grant_covers_version, resolve_graph_grants
+from backend.data.grants import (
+    grant_covers_version,
+    resolve_graph_grants,
+    version_it_opens,
+)
 from backend.data.llm_registry.llm_models import (
     LEGACY_MODEL_MAPPINGS,
     LLMModel,
@@ -2034,18 +2038,8 @@ async def get_graph(
         if version is not None:
             grants = [grant for grant in grants if grant_covers_version(grant, version)]
         for grant in grants:
-            # Constrain to the grant's org: a followLatest grant must not
-            # follow a graph that has since moved to a different organization.
-            grant_where: AgentGraphWhereInput = {
-                "id": graph_id,
-                "organizationId": grant.organizationId,
-            }
-            if grant.followLatest:
-                grant_where["isActive"] = True
-            else:
-                grant_where["version"] = grant.agentGraphVersion
             candidate = await AgentGraph.prisma().find_first(
-                where=grant_where,
+                where=version_it_opens(grant),
                 include=AGENT_GRAPH_INCLUDE,
                 order={"version": "desc"},
             )

@@ -12,10 +12,11 @@
 * [Marketplace](marketplace.md)
 * [Routines and Reminders](routines.md)
 * [Scheduling & Triggers](scheduling-and-triggers.md)
+* [Start Workflows from Zapier, Make or n8n](zapier-make-n8n.md)
 * [Templates](templates.md)
 * [Credits & Billing](credits-and-billing.md)
 * [Rate Limits](rate-limits.md)
-* [Integrations & Credentials](integrations-and-credentials.md)
+* [Connect Your Apps](integrations-and-credentials.md)
 * [Data Flow & Execution](data-flow-and-execution.md)
 * [Sharing & Exporting Agents](sharing-and-exporting.md)
 

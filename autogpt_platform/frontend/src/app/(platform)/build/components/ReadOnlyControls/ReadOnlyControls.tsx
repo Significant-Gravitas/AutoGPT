@@ -1,5 +1,11 @@
-import { GrantCapability } from "@/app/(platform)/library/components/ShareAgentDialog/helpers";
+import {
+  GrantCapability,
+  organizationInSentence,
+} from "@/app/(platform)/library/components/ShareAgentDialog/helpers";
 import { Button } from "@/components/atoms/Button/Button";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
+import { useDropRunLink } from "../../hooks/useDropRunLink";
 import { useGraphShare } from "../../hooks/useGraphShare";
 import { BuilderActions } from "../BuilderActions/BuilderActions";
 import { BannerShell } from "../ReadOnlyBanner/components/BannerShell";
@@ -20,6 +26,15 @@ interface Props {
 export function ReadOnlyControls({ startsFromTrigger }: Props) {
   const { share, coversVersion, isCheckingShare, hasShareError, retryShare } =
     useGraphShare();
+  const { organizationId } = useBuilderTenantScope();
+  const organizationName = useOrgTeamStore(
+    (state) => state.orgs.find((org) => org.id === organizationId)?.name ?? "",
+  );
+  const canRun =
+    share?.capability === GrantCapability.Execute &&
+    coversVersion &&
+    !startsFromTrigger;
+  useDropRunLink(!isCheckingShare && !hasShareError && !canRun);
 
   if (isCheckingShare) return <BannerShell title={READ_ONLY_TITLE} />;
   if (hasShareError) {
@@ -63,7 +78,7 @@ export function ReadOnlyControls({ startsFromTrigger }: Props) {
     <>
       <BannerShell
         title="This workflow is shared with your team to run."
-        hint="It runs with your own connections, or ones your team lets you use."
+        hint={`It runs with your own connections, or ones your team or ${organizationInSentence(organizationName)} lets you use.`}
       />
       <BuilderActions isShared />
     </>
