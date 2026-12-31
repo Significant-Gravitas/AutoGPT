@@ -1,5 +1,5 @@
 import { render, screen } from "@/tests/integrations/test-utils";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ExpertArtifact } from "../../../../store";
 import { CopilotChatActionsProvider } from "../../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { ExpertArtifactContent } from "../ExpertArtifactContent";
@@ -209,6 +209,9 @@ describe("ExpertArtifactContent", () => {
 
   it("calls an expert yours in your own chat, not in one shared with you", () => {
     orgs.on = true;
+    onTestFinished(() => {
+      orgs.on = false;
+    });
     const hired = expert({ id: "exp-1", applied: true });
     const { unmount } = render(<ExpertArtifactContent expert={hired} />);
     expect(screen.getByText("One of your experts")).toBeDefined();
@@ -221,6 +224,5 @@ describe("ExpertArtifactContent", () => {
     );
     expect(screen.getByText("On the team")).toBeDefined();
     expect(screen.queryByText(/your experts/)).toBeNull();
-    orgs.on = false;
   });
 });

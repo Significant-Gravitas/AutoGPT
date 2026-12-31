@@ -403,8 +403,9 @@ describe("A team place outside a company", () => {
     expect(recorded.seen).toHaveLength(0);
   });
 
-  it("is not found in a personal organization", () => {
+  it("is not found in somebody else's personal organization", () => {
     openCompany(true);
+    useOrgTeamStore.setState({ personalOrgID: "org-own" });
     openTeam(DESIGN);
 
     expect(() => render(<TeamPlacePage />)).toThrow("NEXT_NOT_FOUND");

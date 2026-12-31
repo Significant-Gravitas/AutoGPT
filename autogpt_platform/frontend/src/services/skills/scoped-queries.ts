@@ -90,3 +90,30 @@ export function useDownloadCopilotSkillPackage<
     queryClient,
   );
 }
+
+export function useListCopilotSharedFiles<
+  TData = Awaited<ReturnType<typeof api.listCopilotSharedFiles>>,
+  TError = api.ListCopilotSharedFilesQueryError,
+>(
+  params?: Parameters<typeof api.useListCopilotSharedFiles<TData, TError>>[0],
+  options?: Parameters<typeof api.useListCopilotSharedFiles<TData, TError>>[1],
+  queryClient?: Parameters<
+    typeof api.useListCopilotSharedFiles<TData, TError>
+  >[2],
+  scope?: PrivateResourceScope,
+) {
+  const resolved = usePrivateResourceScope(scope);
+  return api.useListCopilotSharedFiles<TData, TError>(
+    params,
+    {
+      ...options,
+      query: scopedResourceQuery(
+        api.getListCopilotSharedFilesQueryKey(params),
+        resolved,
+        options?.query,
+      ),
+      request: pinnedResourceRequest(resolved, options?.request),
+    },
+    queryClient,
+  );
+}

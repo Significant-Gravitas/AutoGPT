@@ -9,7 +9,6 @@ import {
 import { getPostHogBaseProperties } from "@/services/analytics/posthog-base-properties";
 import { capturePostHogEvent } from "@/services/analytics/posthog-capture";
 import { PageEvent } from "@/services/analytics/posthog-events";
-import { reportPlainPageTitle } from "@/services/analytics/page-title";
 import { markImpersonatedEvent } from "@/services/analytics/posthog-request-context";
 import { maskRecordedAttribute } from "@/services/analytics/posthog-replay-masking";
 import {
@@ -71,7 +70,6 @@ export function PostHogProvider({ children }: { children: ReactNode }) {
           maskStoredLandingOnCapture(posthog),
           dropWithoutConsent,
           scrubURLSecrets,
-          reportPlainPageTitle,
           markImpersonatedEvent,
         ],
       });
