@@ -6,7 +6,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { UnfoldMoreIcon } from "@hugeicons/core-free-icons";
 import { cn } from "@/lib/utils";
-import { WaitingDot } from "../../OrganizationSwitcher/components/WaitingDot";
+import { WaitingDot } from "@/components/atoms/WaitingDot/WaitingDot";
 import type { Person } from "../../OrganizationSwitcher/helpers";
 import { useOrganizationPlaces } from "../../OrganizationSwitcher/useOrganizationPlaces";
 import { InitialAvatar } from "./InitialAvatar";

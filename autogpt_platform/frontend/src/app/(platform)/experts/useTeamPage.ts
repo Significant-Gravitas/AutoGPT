@@ -4,7 +4,7 @@ import { Expert } from "@/app/api/__generated__/models/expert";
 import { okData } from "@/app/api/helpers";
 import { useState } from "react";
 import { SETUP_POLL_MS } from "@/services/experts/useTeamExperts";
-import { useKeptSoul } from "./components/SoulDrawer/useKeptSoul";
+import { useIsSoulWaiting } from "./components/SoulDrawer/useKeptSoul";
 import { useCompanyExperts } from "./useCompanyExperts";
 import {
   AUTOPILOT_CHAT_TARGET,
@@ -19,7 +19,6 @@ export function useTeamPage() {
   const [soulDrawerKey, setSoulDrawerKey] = useState(0);
   const [chatTarget, setChatTarget] = useState<ChatTarget | null>(null);
   const [chatDrawerKey, setChatDrawerKey] = useState(0);
-  const { kept: chatSoul } = useKeptSoul(chatTarget?.expertId ?? null);
 
   const expertsQuery = useListExperts({
     query: {
@@ -35,6 +34,9 @@ export function useTeamPage() {
     query: { select: (res) => okData(res) ?? [] },
   });
   const hiredExperts = getHiredExperts(expertsQuery.data ?? []);
+  const isChatSoulWaiting = useIsSoulWaiting(
+    hiredExperts.find(({ id }) => id === chatTarget?.expertId) ?? null,
+  );
   const schedules = schedulesQuery.data ?? [];
   const companyExperts = useCompanyExperts({
     hiredCount: hiredExperts.length,
@@ -61,7 +63,6 @@ export function useTeamPage() {
     setSoulExpertId(null);
   }
 
-  // An open one stays as it is.
   function openSoul(expertId: string) {
     if (soulExpertId === expertId) return;
     setChatTarget(null);
@@ -106,7 +107,7 @@ export function useTeamPage() {
     openSoul,
     closeSoul,
     chatTarget,
-    isChatSoulWaiting: chatSoul !== null,
+    isChatSoulWaiting,
     chatDrawerKey,
     openChat,
     closeChat,

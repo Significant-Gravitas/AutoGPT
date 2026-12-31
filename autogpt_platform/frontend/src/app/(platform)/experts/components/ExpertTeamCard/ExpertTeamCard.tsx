@@ -30,7 +30,7 @@ import { ExpertNotices } from "../ExpertNotices";
 import { FireExpertDialog } from "../FireExpertDialog/FireExpertDialog";
 import { FireExpertMenu } from "../FireExpertMenu/FireExpertMenu";
 import { EditSoulButton } from "../SoulDrawer/EditSoulButton";
-import { useKeptSoul } from "../SoulDrawer/useKeptSoul";
+import { useIsSoulWaiting } from "../SoulDrawer/useKeptSoul";
 import { useExpertTeamCard } from "./useExpertTeamCard";
 
 interface Props {
@@ -55,7 +55,7 @@ export function ExpertTeamCard({
   onEditSoul,
   onChat,
 }: Props) {
-  const { kept } = useKeptSoul(expert.id);
+  const isSoulWaiting = useIsSoulWaiting(expert);
   const weeklySpend = getWeeklySpend(expert);
   const {
     handleResume,
@@ -86,7 +86,7 @@ export function ExpertTeamCard({
       <div className="absolute top-4 right-4 z-raised flex items-center gap-1.5">
         <EditSoulButton
           isOnCard
-          isWaiting={kept !== null && !isSoulOpen}
+          isWaiting={isSoulWaiting && !isSoulOpen}
           onClick={handleEditSoulClick}
         />
         <FireExpertMenu

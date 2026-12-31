@@ -15,7 +15,7 @@ import { ExpertCardBody } from "../ExpertTeamCard/components/ExpertCardBody";
 import { IntegrationIcons } from "../ExpertTeamCard/components/IntegrationIcons";
 import { SetupStatus } from "../ExpertTeamCard/components/SetupStatus";
 import { EditSoulButton } from "../SoulDrawer/EditSoulButton";
-import { useKeptSoul } from "../SoulDrawer/useKeptSoul";
+import { useIsSoulWaiting } from "../SoulDrawer/useKeptSoul";
 import { describeShare } from "./helpers";
 import { FireTeamExpertDialog } from "./FireTeamExpertDialog";
 import { TeamExpertMenu } from "./TeamExpertMenu";
@@ -42,7 +42,7 @@ export function TeamExpertItem({
   onEditSoul,
   isRow,
 }: Props) {
-  const { kept } = useKeptSoul(expert.id);
+  const isSoulWaiting = useIsSoulWaiting(expert);
   const actions = useTeamExpertActions(expert);
   const isPaused = expert.paused_at !== null;
   const href = getTeamExpertHref(expert);
@@ -119,7 +119,7 @@ export function TeamExpertItem({
         {permissions.can_manage ? (
           <EditSoulButton
             isOnCard
-            isWaiting={kept !== null && !isSoulOpen}
+            isWaiting={isSoulWaiting && !isSoulOpen}
             onClick={() => onEditSoul(expert)}
           />
         ) : null}

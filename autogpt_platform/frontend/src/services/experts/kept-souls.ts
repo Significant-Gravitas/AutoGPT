@@ -1,12 +1,19 @@
 import type { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdate";
 import { create } from "zustand";
 
-interface KeptSoul {
-  /** What was typed into an expert's Soul and isn't saved. */
-  text: ExpertSoulUpdate;
+export type SoulField = keyof ExpertSoulUpdate;
+
+export interface TypedField {
+  text: string;
   /** What was saved when it was begun, and what the person saved since. Anything
    *  else that is saved by now is somebody else's. */
-  basedOn: ExpertSoulUpdate[];
+  basedOn: string[];
+}
+
+export interface KeptSoul {
+  /** What was typed into an expert's Soul and isn't saved. Only the fields that
+   *  were changed, so that the others stay as they are saved. */
+  typed: Partial<Record<SoulField, TypedField>>;
   /** A save is on its way, also of a panel that was closed since. */
   isSaving: boolean;
 }
@@ -28,6 +35,7 @@ export function soulKey(
 }
 
 export function keepSoul(key: string, soul: KeptSoul) {
+  if (Object.keys(soul.typed).length === 0) return dropSoul(key);
   useKeptSoulStore.setState(({ souls }) => ({
     souls: { ...souls, [key]: soul },
   }));

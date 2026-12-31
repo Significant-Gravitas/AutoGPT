@@ -1,7 +1,7 @@
 import type { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdate";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { isSameSoul, isSavedAs, soulOf } from "./helpers";
+import { hasClash, isWaiting, soulOf, withTyped } from "./helpers";
 import { useKeptSoul } from "./useKeptSoul";
 
 interface Args {
@@ -14,14 +14,11 @@ interface Args {
 
 /** The fields of an expert's Soul, one's own or a team's. */
 export function useSoulForm({ expert, send, readAgain, onClose }: Args) {
-  const keptSoul = useKeptSoul(expert.id);
+  const { kept, read, type, drop, ...saving } = useKeptSoul(expert);
   const saved = soulOf(expert);
-  // Until something is typed, the fields follow what is saved.
-  const [typed, setTyped] = useState(keptSoul.kept?.text ?? null);
-  const [wasKept] = useState(keptSoul.kept !== null);
-  const soul = typed ?? saved;
-  // What stands in the fields by the time a save is done.
-  const latest = useRef(typed);
+  const soul = withTyped(saved, kept);
+  const isTextWaiting = isWaiting(kept, saved);
+  const [wasWaiting] = useState(isTextWaiting);
   // Each opening is a panel of its own: one that was closed while it saved must
   // not close the next.
   const isCurrent = useRef(true);
@@ -35,58 +32,47 @@ export function useSoulForm({ expert, send, readAgain, onClose }: Args) {
     };
   }, []);
 
-  function show(text: ExpertSoulUpdate | null) {
-    latest.current = text;
-    setTyped(text);
-  }
-
-  function updateField(field: keyof ExpertSoulUpdate, value: string) {
-    const text = { ...(latest.current ?? saved), [field]: value };
-    show(keptSoul.keep(text, saved) ? text : null);
-  }
-
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    keptSoul.startSave(soul);
+    saving.startSave(soul);
     try {
       await send(soul);
       await readAgain();
-      keptSoul.endSave(soul);
+      saving.endSave(soul);
       toast({ title: "Soul saved", variant: "success" });
       // It stays open for what was typed since.
-      const isDone = !latest.current || isSameSoul(latest.current, soul);
-      if (isCurrent.current && isDone) onClose();
+      if (isCurrent.current && !read()) onClose();
     } catch {
-      keptSoul.endSave(saved);
-      if (latest.current && isSameSoul(latest.current, saved)) show(null);
+      saving.failSave();
       toast({
         title: "Couldn't save Soul",
-        description: isCurrent.current
-          ? "Your edits are still here. Please try again."
-          : `Your changes weren't saved. Open ${expert.name}'s Soul to try again.`,
+        description: describeFailure(),
         variant: "destructive",
       });
     }
   }
 
-  const hasChanged =
-    keptSoul.kept !== null &&
-    !keptSoul.kept.basedOn.some((known) => isSavedAs(known, saved));
+  function describeFailure() {
+    if (isCurrent.current)
+      return "Your edits are still here. Please try again.";
+    const again = read() ? ` Open ${expert.name}'s Soul to try again.` : "";
+    return `Your changes weren't saved.${again}`;
+  }
 
   function cancel() {
-    keptSoul.drop();
+    drop();
     onClose();
   }
 
   return {
     soul,
-    updateField,
+    updateField: type,
     save,
     cancel,
     /** It was opened with what had been typed before, which still isn't saved. */
-    isKept: wasKept && keptSoul.kept !== null,
-    /** Somebody else saved it since this was begun: whose Soul it is. */
-    changedName: hasChanged ? expert.name : null,
+    isKept: wasWaiting && isTextWaiting,
+    /** Whose Soul somebody else has saved, in a field that was changed here. */
+    changedName: hasClash(kept, saved) ? expert.name : null,
     canSave: Boolean(soul.name.trim() && soul.identity.trim()),
   };
 }

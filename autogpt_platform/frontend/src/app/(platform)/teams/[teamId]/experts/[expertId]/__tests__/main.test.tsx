@@ -9,6 +9,7 @@ import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { forgetKeptSouls } from "@/services/experts/kept-souls";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { expectTypingKept } from "@/tests/integrations/typing";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { tabTitle } from "@/tests/integrations/tab-title";
 import {
@@ -721,6 +722,38 @@ describe("A team's expert's page", () => {
       ).toBeDefined();
     });
 
+    it("stands beside the waiting text when it is another field", async () => {
+      const sent: unknown[] = [];
+      server.use(
+        http.patch(`${EXPERT_URL}/profile`, async ({ request }) => {
+          sent.push(await request.json());
+          return HttpResponse.json({ expert, permissions });
+        }),
+      );
+      await leaveTextWaiting();
+      expert = {
+        ...expert,
+        voice_preferences: "",
+        boundaries: "Ask before you publish.",
+      };
+      await press(/^Edit Soul/);
+      await waitFor(() =>
+        expect(
+          screen.getByLabelText<HTMLTextAreaElement>("Boundaries").value,
+        ).toBe("Ask before you publish."),
+      );
+      expect(voice().value).toBe("Crisp.");
+      expect(screen.queryByText(CHANGED)).toBeNull();
+      await press("Save Soul");
+      await screen.findByText("Soul saved");
+      expect(sent).toEqual([
+        expect.objectContaining({
+          voice_preferences: "Crisp.",
+          boundaries: "Ask before you publish.",
+        }),
+      ]);
+    });
+
     it("shows in the fields while nothing was typed", async () => {
       renderPage();
       const edit = await screen.findByRole("button", { name: "Edit Soul" });
@@ -769,11 +802,13 @@ describe("A team's expert's page", () => {
   });
 
   it.each([
-    ["with the panel left open", false],
-    ["also in a panel opened during the save", true],
+    ["what was there before", "with the panel left open", "Old.", false],
+    ["what was there before", "in a panel opened since", "Old.", true],
+    ["something else", "with the panel left open", "Newer.", false],
+    ["something else", "in a panel opened since", "Newer.", true],
   ])(
-    "keeps what was there before when it is typed during a save, %s",
-    async (_, isOpenedAnew) => {
+    "keeps %s when it is typed during a save, %s",
+    async (_, _panel, typed, isOpenedAnew) => {
       expert = { ...MARIA, identity: "Old.", voice_preferences: "Old." };
       let answer = () => {};
       const isHeld = new Promise<void>((resolve) => {
@@ -801,14 +836,24 @@ describe("A team's expert's page", () => {
         await press("Close Soul panel");
         await press(/^Edit Soul/);
       }
-      write("Old.");
+      write(typed);
       answer();
       await screen.findByText("Soul saved");
       await press("Close Soul panel");
       await press("Edit Soul. Your changes aren't saved yet.");
-      expect(voice().value).toBe("Old.");
+      expect(voice().value).toBe(typed);
     },
   );
+
+  it("keeps the caret in the middle of a text", async () => {
+    expert = { ...MARIA, voice_preferences: "Plain words." };
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Edit Soul" }),
+    );
+    const voice = screen.getByLabelText<HTMLTextAreaElement>("Voice");
+    await expectTypingKept(voice, "short ", 6);
+  });
 
   it("has nothing waiting when that save fails", async () => {
     expert = { ...MARIA, identity: "Old.", voice_preferences: "Old." };

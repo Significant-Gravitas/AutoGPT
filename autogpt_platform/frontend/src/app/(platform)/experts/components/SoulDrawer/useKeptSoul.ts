@@ -3,58 +3,75 @@ import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import {
   dropSoul,
   keepSoul,
+  type SoulField,
   soulKey,
   useKeptSoulStore,
 } from "@/services/experts/kept-souls";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { isSameSoul } from "./helpers";
+import { isWaiting, soulOf, typedFields } from "./helpers";
+
+type Expert = ExpertSoulUpdate & { id: string };
+
+/** Whether an expert has text in the Soul that isn't saved. It changes with the
+ *  first letter and the last, not with each. */
+export function useIsSoulWaiting(expert: Expert | null) {
+  const key = useSoulKey(expert?.id ?? "");
+  return useKeptSoulStore(
+    ({ souls }) => expert !== null && isWaiting(souls[key] ?? null, expert),
+  );
+}
 
 /** What was typed into an expert's Soul and isn't saved: the same wherever in
  *  the app the expert is opened, and another one's in each organization. */
-export function useKeptSoul(expertID: string | null) {
-  const userID = useAuthStore((state) => state.user?.id ?? null);
-  const orgID = useOrgTeamStore((state) => state.activeOrgID);
-  const key = expertID && soulKey(userID, orgID, expertID);
-  const kept = useKeptSoulStore((state) =>
-    key ? (state.souls[key] ?? null) : null,
-  );
+export function useKeptSoul(expert: Expert) {
+  const key = useSoulKey(expert.id);
+  const kept = useKeptSoulStore(({ souls }) => souls[key] ?? null);
 
   // As it is by now, also for a save whose panel has gone.
   function read() {
-    return key ? useKeptSoulStore.getState().souls[key] : undefined;
+    return useKeptSoulStore.getState().souls[key] ?? null;
+  }
+
+  /** Drops the fields that read as the server has them. */
+  function settle(server: ExpertSoulUpdate) {
+    const typed = typedFields(read()).filter(
+      ([field, { text }]) => text !== server[field],
+    );
+    keepSoul(key, { typed: Object.fromEntries(typed), isSaving: false });
   }
 
   return {
     kept,
-    /** `saved` is what the server has: what was there before is no change, but
-     *  it is one while something else is being saved. False if it is none. */
-    keep: (text: ExpertSoulUpdate, saved: ExpertSoulUpdate) => {
-      const { basedOn = [saved], isSaving = false } = read() ?? {};
-      const isChange = isSaving || !isSameSoul(text, saved);
-      if (key && isChange) keepSoul(key, { text, basedOn, isSaving });
-      else if (key) dropSoul(key);
-      return isChange;
-    },
-    drop: () => {
-      if (key) dropSoul(key);
-    },
-    /** What is being saved is no change of somebody else's. */
-    startSave: (sent: ExpertSoulUpdate) => {
-      const now = read();
-      if (!key || !now) return;
+    read,
+    type: (field: SoulField, text: string) => {
+      const { typed = {}, isSaving = false } = read() ?? {};
+      const { [field]: before, ...others } = typed;
+      // What was there before is no change, except while something else is
+      // being saved.
+      const isChange = isSaving || text !== expert[field];
+      const basedOn = before?.basedOn ?? [expert[field]];
       keepSoul(key, {
-        ...now,
-        basedOn: [...now.basedOn, sent],
-        isSaving: true,
+        typed: isChange ? { ...others, [field]: { text, basedOn } } : others,
+        isSaving,
       });
     },
-    /** `saved` is what the server has by now: the text is dropped unless
-     *  something else was typed since. */
-    endSave: (saved: ExpertSoulUpdate) => {
-      const now = read();
-      if (!key || !now) return;
-      if (isSameSoul(now.text, saved)) dropSoul(key);
-      else keepSoul(key, { ...now, isSaving: false });
+    drop: () => dropSoul(key),
+    /** What is being saved is no change of somebody else's. */
+    startSave: (sent: ExpertSoulUpdate) => {
+      const typed = typedFields(read()).map(([field, { text, basedOn }]) => [
+        field,
+        { text, basedOn: [...basedOn, sent[field]] },
+      ]);
+      keepSoul(key, { typed: Object.fromEntries(typed), isSaving: true });
     },
+    /** What was typed since goes on waiting. */
+    endSave: (sent: ExpertSoulUpdate) => settle(sent),
+    failSave: () => settle(soulOf(expert)),
   };
+}
+
+function useSoulKey(expertID: string) {
+  const userID = useAuthStore((state) => state.user?.id ?? null);
+  const orgID = useOrgTeamStore((state) => state.activeOrgID);
+  return soulKey(userID, orgID, expertID);
 }

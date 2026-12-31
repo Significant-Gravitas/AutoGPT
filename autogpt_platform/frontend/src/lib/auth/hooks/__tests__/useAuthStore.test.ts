@@ -680,14 +680,9 @@ describe("useAuthStore unsaved Souls", () => {
   const kept = () => Object.keys(useKeptSoulStore.getState().souls);
 
   beforeEach(() => {
-    const soul = {
-      name: "Maria",
-      identity: "Crisp.",
-      voice_preferences: "",
-      boundaries: "",
-    };
-    keepSoul(mine, { text: soul, basedOn: [], isSaving: false });
-    keepSoul(theirs, { text: soul, basedOn: [], isSaving: false });
+    const typed = { identity: { text: "Crisp.", basedOn: [] } };
+    keepSoul(mine, { typed, isSaving: false });
+    keepSoul(theirs, { typed, isSaving: false });
   });
 
   afterEach(async () => {

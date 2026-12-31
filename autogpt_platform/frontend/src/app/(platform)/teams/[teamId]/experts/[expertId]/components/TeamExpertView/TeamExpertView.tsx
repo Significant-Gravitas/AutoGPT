@@ -14,7 +14,7 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { TeamSoulDrawer } from "@/app/(platform)/experts/components/SoulDrawer/TeamSoulDrawer";
-import { useKeptSoul } from "@/app/(platform)/experts/components/SoulDrawer/useKeptSoul";
+import { useIsSoulWaiting } from "@/app/(platform)/experts/components/SoulDrawer/useKeptSoul";
 import {
   PROFILE_TABS_INDICATOR_CLASS,
   PROFILE_TABS_LIST_CLASS,
@@ -147,7 +147,7 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
   const back = getWayBack(team, isInTeam);
   const [isSoulOpen, setIsSoulOpen] = useState(false);
   const [soulKey, setSoulKey] = useState(0);
-  const keptSoul = useKeptSoul(expert.id);
+  const isSoulWaiting = useIsSoulWaiting(expert);
 
   // Whoever has gone elsewhere meanwhile stays there.
   function leave() {
@@ -179,7 +179,7 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
           expert={expert}
           team={team}
           permissions={permissions}
-          isSoulWaiting={keptSoul.kept !== null && !isSoulOpen}
+          isSoulWaiting={isSoulWaiting && !isSoulOpen}
           onEditSoul={openSoul}
           onFired={leave}
         />

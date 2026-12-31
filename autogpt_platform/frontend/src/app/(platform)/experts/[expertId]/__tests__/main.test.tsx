@@ -1061,7 +1061,9 @@ describe("ExpertDetailPage", () => {
           status === 200 ? "Soul saved" : "Couldn't save Soul",
         ),
       ).toBeDefined();
-      expect(await screen.findByRole("button", { name })).toBeDefined();
+      await user.click(await screen.findByRole("button", { name }));
+      // This server goes on answering with the Soul from before.
+      expect(identity().value).toBe(status === 200 ? maria.identity : "Crisp.");
     });
   });
 

@@ -5,7 +5,7 @@ import {
   TooltipPointerInputContext,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
-import { WaitingDot } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/WaitingDot";
+import { WaitingDot } from "@/components/atoms/WaitingDot/WaitingDot";
 import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { type MouseEvent, useContext, useState } from "react";
 
