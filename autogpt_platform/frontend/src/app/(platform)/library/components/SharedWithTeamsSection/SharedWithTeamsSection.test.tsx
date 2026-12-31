@@ -233,6 +233,44 @@ describe("SharedWithTeamsSection", () => {
     ).toContain("Shared with your teams2");
   });
 
+  it.each([
+    ["beside one that does", [RECEIVED_GRANT]],
+    ["and shows nothing when there is no other", []],
+  ])(
+    "leaves out a share that opens nothing any more, %s",
+    async (_, others) => {
+      const gone = {
+        ...RECEIVED_GRANT,
+        id: "grant-gone",
+        graph_name: null,
+        graph_description: null,
+        shared_by_name: "Nicholas",
+      };
+      answerWith([gone, ...others]);
+      const queryClient = new QueryClient();
+      render(<SharedWithTeamsSection />, { queryClient });
+
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryState(
+            getGetV2ListGrantsSharedWithMyTeamsQueryKey("org-1"),
+          )?.status,
+        ).toBe("success"),
+      );
+      if (others.length === 0) {
+        expect(screen.queryByTestId("shared-with-teams-section")).toBeNull();
+        return;
+      }
+      await screen.findByText("Ops Copilot");
+      expect(screen.getAllByRole("listitem")).toHaveLength(1);
+      expect(screen.queryByText("Shared workflow")).toBeNull();
+      expect(
+        screen.getByRole("region", { name: "Shared with your teams" })
+          .textContent,
+      ).toContain("Shared with your teams1");
+    },
+  );
+
   it("offers no Run for one that starts by itself, and says so", async () => {
     answerWith([{ ...RECEIVED_GRANT, has_external_trigger: true }]);
     render(<SharedWithTeamsSection />);

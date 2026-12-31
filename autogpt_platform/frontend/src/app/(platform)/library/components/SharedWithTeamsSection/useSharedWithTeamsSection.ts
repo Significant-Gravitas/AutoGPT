@@ -31,8 +31,11 @@ export function useSharedWithTeamsSection() {
   const isRefused = useForgetWhenRefused(query);
   const received = isShown && !isRefused ? (query.data ?? []) : [];
   // Only other teams' workflows: one of a team they're in is among their own.
+  // The server names each that opens, so one without a name opens nothing.
   const grants = received.filter(
-    (grant) => !teams.some((team) => team.id === grant.from_team_id),
+    (grant) =>
+      grant.graph_name !== null &&
+      !teams.some((team) => team.id === grant.from_team_id),
   );
 
   return {

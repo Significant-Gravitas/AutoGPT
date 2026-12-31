@@ -25,7 +25,7 @@ export function SharedWorkflowRow({
   mark,
   line,
 }: Props) {
-  const name = grant.graph_name ?? "Shared workflow";
+  const name = grant.graph_name || "Shared workflow";
   // One that starts by itself has nothing to press.
   const canRun =
     grant.capability === GrantCapability.Execute && !grant.has_external_trigger;

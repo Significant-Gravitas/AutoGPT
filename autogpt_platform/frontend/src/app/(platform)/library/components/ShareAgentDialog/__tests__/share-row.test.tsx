@@ -203,6 +203,17 @@ describe("what the menu offers", () => {
     expect(screen.queryByRole("menuitem", { name: /^Send them/ })).toBeNull();
   });
 
+  it("still lists and stops a share that opens nothing any more", async () => {
+    acme.grants = [grant("sales", { follow_latest: true })];
+    acme.versions = [version(3, day(12, 20)), version(2, day(12, 1))];
+    openBox();
+    await salesSays("gets every change");
+
+    await choose(/^Stop sharing with Sales/);
+    await salesSays("No longer has this workflow");
+    expect(acme.stops).toEqual(["grant-sales"]);
+  });
+
   it("leaves out what it keeps when the workflow's history isn't known", async () => {
     acme.versions = { failsWith: 404 };
     openBox();
