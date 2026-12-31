@@ -6,8 +6,9 @@ import {
 import { environment } from "@/services/environment";
 import * as React from "react";
 import { useIsPlaceChipShown } from "@/app/(platform)/PlatformChrome/components/PlaceChip/useHasPlaceChip";
+import { StartOrganizationDialog } from "@/components/contextual/StartOrganization/StartOrganizationDialog";
 import { cn } from "@/lib/utils";
-import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
+import { useWaitingNews } from "../OrganizationSwitcher/useWaitingNews";
 import { MenuItemGroup } from "../../helpers";
 import { useOptionalSidebar } from "@/components/molecules/Sidebar/Sidebar";
 import { useOrganizationPlaces } from "../OrganizationSwitcher/useOrganizationPlaces";
@@ -46,9 +47,10 @@ export function AccountMenu({
 }: Props) {
   const popupId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
+  const [isStarting, setIsStarting] = React.useState(false);
   const isPhone = useOptionalSidebar()?.isMobile ?? false;
   const { isOn, isAlone, listState } = useOrganizationPlaces();
-  const { invitations } = useWaitingInvitations();
+  const news = useWaitingNews();
   const isChipShown = useIsPlaceChipShown();
   // On a phone the chip on the page holds them, while it is there.
   const showsPlaces =
@@ -57,19 +59,25 @@ export function AccountMenu({
   const isAloneOnPhone = isOn && isPhone && isAlone;
   // The dot says what the menu holds: a phone's chip has both, where there is
   // one, and while the places load neither does.
-  const holdsInvitations = showsPlaces || isAloneOnPhone;
+  const holdsNews = showsPlaces || isAloneOnPhone;
   const person = {
     name: isLoading ? undefined : userName,
     handle: userHandle,
     avatarSrc,
   };
 
+  // The dialog is part of the menu, and goes with it.
+  function handleOpenChange(open: boolean) {
+    setIsOpen(open);
+    if (!open) setIsStarting(false);
+  }
+
   return (
-    <Popover open={isOpen} onOpenChange={setIsOpen}>
+    <Popover open={isOpen} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <AccountMenuButton
           person={{ name: userName, handle: userHandle, avatarSrc }}
-          isInvited={holdsInvitations && invitations.length > 0}
+          news={holdsNews ? news : null}
           aria-controls={popupId}
           aria-haspopup="true"
         />
@@ -103,11 +111,21 @@ export function AccountMenu({
           ) : (
             <AccountMenuPlaces
               person={person}
-              onSwitch={() => setIsOpen(false)}
+              onSwitch={() => handleOpenChange(false)}
+              onStart={() => setIsStarting(true)}
             />
           )}
           {isAloneOnPhone ? (
-            <AccountMenuAloneRows onPick={() => setIsOpen(false)} />
+            <AccountMenuAloneRows
+              onPick={() => handleOpenChange(false)}
+              onStart={() => setIsStarting(true)}
+            />
+          ) : null}
+          {isOn ? (
+            <StartOrganizationDialog
+              open={isStarting}
+              onOpenChange={setIsStarting}
+            />
           ) : null}
 
           {menuItemGroups.map((group, groupIndex) => {
