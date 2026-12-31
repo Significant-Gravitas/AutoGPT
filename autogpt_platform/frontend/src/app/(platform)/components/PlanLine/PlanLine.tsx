@@ -53,8 +53,7 @@ function StoppedLine({
   // The link to the owner waits for the members, and the sentence with it, but
   // not through one failed try after another.
   const people = useOrgPeople(organizationID);
-  const isLinkComing =
-    !plan.can_renew && people.isLoading && !people.isRetrying;
+  const isLinkComing = !plan.can_renew && !people.isAnswered;
   // Without a plan, the sentence depends on what the person's chats run on.
   if (chats.isLoading || isLinkComing) return null;
 

@@ -16,6 +16,7 @@ import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -125,6 +126,22 @@ describe("The line of a plan that has stopped", () => {
     open({ plan: planForMember(ENDED), place });
     await screen.findByRole("button", { name: "Ask Nicholas to renew" });
     expect(screen.queryByRole("status") !== null).toBe(isRead);
+  });
+
+  it("stays, with the owner the plan names, when the members can't be read", async () => {
+    const refused = vi.fn();
+    open({ plan: planForMember(ENDED) });
+    server.use(
+      http.get("*/api/orgs/:orgId/members", () => {
+        refused();
+        return HttpResponse.json({ detail: "down" }, { status: 503 });
+      }),
+    );
+    await screen.findByRole("button", { name: "Ask Nicholas to renew" });
+    const asked = refused.mock.calls.length;
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    expect(lineWords()).toMatch(/^Acme's plan ended.*Ask Nicholas to renew$/);
+    expect(refused.mock.calls.length - asked).toBeLessThan(2);
   });
 
   it("shows its sentence together with the link", async () => {

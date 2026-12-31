@@ -11,7 +11,7 @@ export function useOrgPeople(organizationOverride?: string | null) {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const organizationID =
     organizationOverride === undefined ? activeOrgID : organizationOverride;
-  const { data, isLoading, isError, failureCount, refetch } =
+  const { data, isLoading, isFetched, isError, failureCount, refetch } =
     useGetV2ListOrganizationMembers(organizationID ?? "", {
       request: getTenantRequestInit(organizationID, null),
       query: {
@@ -29,8 +29,9 @@ export function useOrgPeople(organizationOverride?: string | null) {
     // The server shows the balance to the owner and billing managers alone.
     canSeeBalance: Boolean(viewer?.is_owner || viewer?.is_billing_manager),
     isLoading,
-    // Still asking, after a first try that failed.
-    isRetrying: isLoading && failureCount > 0,
+    // True after the first answer, a failed try included, and through later
+    // reads: what mounts next asks for a failed list again.
+    isAnswered: isFetched || failureCount > 0,
     isError,
     refetch,
   };
