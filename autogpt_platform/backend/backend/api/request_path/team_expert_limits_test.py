@@ -114,6 +114,20 @@ async def test_archived_ones_count_only_as_made(
     assert sent == [(*near, team.reported("made", 8, 10))]
 
 
+async def test_a_team_near_both_limits_at_once_is_reported_for_each(
+    api: httpx.AsyncClient, team: Team, sent: Sent
+) -> None:
+    await team.has(3)
+    await team.has(4, isArchived=True)
+
+    assert (await _raise(api, team)).status_code == 200
+
+    assert [data for _, _, data in sent] == [
+        team.reported("at_work", 4, 5),
+        team.reported("made", 8, 10),
+    ]
+
+
 async def test_hires_from_the_roster_count_only_at_work(
     api: httpx.AsyncClient, team: Team, sent: Sent
 ) -> None:
