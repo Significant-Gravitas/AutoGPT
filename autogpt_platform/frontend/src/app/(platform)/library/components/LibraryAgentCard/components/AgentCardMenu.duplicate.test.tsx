@@ -137,6 +137,19 @@ it("starts in General when no team was picked", async () => {
   ).toBeDefined();
 });
 
+it("says who gets the copy in a team of one", async () => {
+  useOrgTeamStore.setState((state) => ({
+    teams: state.teams.map((each) => ({ ...each, memberCount: 1 })),
+  }));
+  fireEvent.click(await openMenu({ ...WORKFLOW, team_id: "team-finance" }));
+
+  expect(
+    await screen.findByText(
+      "You're the only one in General so far. Everyone who joins can run and change the duplicate.",
+    ),
+  ).toBeDefined();
+});
+
 it("starts on the team whose page it is on, and remembers it once it is used", async () => {
   setLastUsedTeam("org-1", "team-design");
   noteCopies();
