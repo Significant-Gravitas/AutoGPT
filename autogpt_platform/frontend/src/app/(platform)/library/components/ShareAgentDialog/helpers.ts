@@ -49,11 +49,16 @@ export function activeOrganizationName(state: {
 
 const LONGEST_NAME_IN_SENTENCE = 24;
 
-/** Whose connections the organization's are, in a sentence: "Acme's". */
-export function organizationPossessive(name: string) {
+/** The organization in a sentence: "Acme", or for a long name, "the
+ *  organization". */
+export function organizationInSentence(name: string) {
   return name && name.length <= LONGEST_NAME_IN_SENTENCE
-    ? `${name}'s`
-    : "the organization's";
+    ? name
+    : "the organization";
+}
+
+export function organizationPossessive(name: string) {
+  return `${organizationInSentence(name)}'s`;
 }
 
 // Offered in a team organization where the person is in a team; a personal
