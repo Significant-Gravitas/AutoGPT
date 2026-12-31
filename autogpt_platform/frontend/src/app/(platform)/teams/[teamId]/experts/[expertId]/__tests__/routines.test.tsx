@@ -248,6 +248,56 @@ describe("The Routines tab of a team's expert", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("gives the keyboard back to the row it was opened from", async () => {
+    routines = [routine("Posts check"), routine("Links check")];
+    renderPage();
+    const row = await screen.findByRole("button", { name: /^Links check/ });
+    row.focus();
+    await userEvent.keyboard("{Enter}");
+    await screen.findByRole("dialog", { name: "Links check" });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(row);
+  });
+
+  it("doesn't say that a routine uses nothing when that isn't known", async () => {
+    let isDown = true;
+    routines = [routine("Posts check", { connection_ids: ["c1"] })];
+    server.use(
+      http.get(`${ROUTINES_URL.replace("routines", "connections")}`, () =>
+        isDown
+          ? HttpResponse.json({ detail: "Down" }, { status: 500 })
+          : HttpResponse.json({
+              connections: [
+                {
+                  id: "c1",
+                  title: "Design wiki",
+                  provider: "notion",
+                  type: "oauth2",
+                  service: "notion",
+                  service_name: "Notion",
+                  service_icon: null,
+                  owner: "team",
+                },
+              ],
+              permissions: MANAGER,
+            }),
+      ),
+    );
+    renderPage("?tab=routines&routine=Posts check");
+    const sheet = await screen.findByRole("dialog", { name: "Posts check" });
+    expect(
+      await within(sheet).findByText("Couldn't load Maria's connections."),
+    ).toBeDefined();
+    expect(within(sheet).queryByText("No connection")).toBeNull();
+
+    isDown = false;
+    await userEvent.click(
+      within(sheet).getByRole("button", { name: "Try again" }),
+    );
+    expect(await within(sheet).findByText("Design wiki")).toBeDefined();
+  });
+
   it("opens the routine a link names, with its open questions", async () => {
     routines = [
       routine("Digest", {

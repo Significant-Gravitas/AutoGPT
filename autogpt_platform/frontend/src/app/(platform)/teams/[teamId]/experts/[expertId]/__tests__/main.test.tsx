@@ -163,6 +163,7 @@ function renderPage(
 beforeEach(() => {
   openCompany();
   search.value = "";
+  window.history.replaceState(null, "", "/teams/design/experts/maria");
   push.mockClear();
   replace.mockClear();
   expert = MARIA;
@@ -201,7 +202,10 @@ beforeEach(() => {
   );
 });
 
-afterEach(leaveCompany);
+afterEach(() => {
+  leaveCompany();
+  window.history.replaceState(null, "", "/");
+});
 
 describe("A team's expert's page", () => {
   it("says whose expert it is and what it may spend", async () => {
@@ -508,6 +512,34 @@ describe("A team's expert's page", () => {
     answer();
     await waitFor(() => expect(push).toHaveBeenCalledWith("/experts"));
     expect(await screen.findByText("Maria was fired")).toBeDefined();
+  });
+
+  it("doesn't bring back somebody who left while it fired", async () => {
+    let answer = () => {};
+    server.use(
+      http.delete(EXPERT_URL, async () => {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.get(`${EXPERT_URL}/routines`, () =>
+        HttpResponse.json({ routines: [], permissions }),
+      ),
+    );
+    onTestFinished(() => answer());
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Fire Maria" }),
+    );
+    const confirm = await screen.findByTestId("fire-expert-confirm");
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(confirm);
+
+    window.history.replaceState(null, "", "/home");
+    answer();
+    expect(await screen.findByText("Maria was fired")).toBeDefined();
+    expect(push).not.toHaveBeenCalled();
   });
 
   it("fires nobody while a pause is on its way", async () => {

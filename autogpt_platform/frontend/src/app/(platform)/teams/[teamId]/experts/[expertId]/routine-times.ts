@@ -32,7 +32,8 @@ export function describeTimes(
     const at = new Date(run_at);
     // Only one that nobody is responsible for has surely missed it. Of any other
     // it isn't known here whether it ran.
-    return describeOnce(at, now, Boolean(stopped_by) && hasPassed(at, now));
+    const wasMissed = Boolean(stopped_by) && hasPassed(at, now);
+    return describeOnce(at, { now, wasMissed, timeZone: readerTimezone });
   }
   const times = LIST.format(crons.map(describeCron));
   const isElsewhere = timezone !== null && timezone !== readerTimezone;
@@ -46,12 +47,25 @@ function describeCron(cron: string) {
   const days = describeDays(dayOfWeek);
   const isWeekly = dayOfMonth === "*" && month === "*" && days !== null;
   if (!isWeekly || !/^\d+$/.test(hour) || !/^(\d+|H)$/.test(minute)) {
-    return safeHumanizeCronExpression(cron.replace(/^H /, "0 "));
+    const words = safeHumanizeCronExpression(cron.replace(/^H /, "0 "));
+    return minute === "H" ? words.replace(AT_FULL_HOURS, sayWindows) : words;
   }
-  // "H": any minute of that hour, picked when it is switched on.
   return minute === "H"
-    ? `${days}, between ${sayHour(+hour, false)} and ${sayHour(+hour + 1)}`
+    ? `${days}, ${sayWindow(+hour)}`
     : `${days} at ${sayHour(+hour, true, +minute)}`;
+}
+
+// " at 09:00", " at 09:00 and 15:00", as the app says a schedule.
+const AT_FULL_HOURS = / at \d{1,2}:00(?:(?:, | and |, and )\d{1,2}:00)*/;
+
+function sayWindows(times: string) {
+  const hours = times.match(/\d+(?=:00)/g) ?? [];
+  return `, ${LIST.format(hours.map((hour) => sayWindow(+hour)))}`;
+}
+
+// "H": any minute of that hour, picked when the routine is switched on.
+function sayWindow(hour: number) {
+  return `between ${sayHour(hour, false)} and ${sayHour(hour + 1)}`;
 }
 
 function describeDays(field: string | undefined) {
@@ -60,7 +74,9 @@ function describeDays(field: string | undefined) {
   const days = new Set(
     field.split(",").flatMap((part) => {
       const [from, to = from] = part.split("-").map(Number);
-      return Array.from({ length: to - from + 1 }, (_, i) => (from + i) % 7);
+      // "6-1" goes over the end of the week.
+      const length = to < from ? to - from + 8 : to - from + 1;
+      return Array.from({ length }, (_, i) => (from + i) % 7);
     }),
   );
   if (days.size === 7) return "Every day";
