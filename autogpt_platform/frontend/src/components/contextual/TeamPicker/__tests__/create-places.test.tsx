@@ -371,11 +371,11 @@ describe.each(PLACES)("$name", (place) => {
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
   });
 
-  it("starts in the organization when no team was picked", async () => {
+  it("starts in General when no team was picked", async () => {
     open(place);
 
-    await shows(place, "Organization");
-    await createsIn(place, "org-1", null);
+    await shows(place, "General");
+    await createsIn(place, "org-1", GENERAL.id);
   });
 
   it("goes to the team picked last, also when that changes while it is open", async () => {
@@ -412,23 +412,23 @@ describe.each(PLACES)("$name", (place) => {
     expect(getLastUsedTeam("org-1", place.memory)).toBe(DESIGN.id);
   });
 
-  it("goes to the organization after the person leaves the team", async () => {
+  it("goes to General after the person leaves the team", async () => {
     setLastUsedTeam("org-1", DESIGN.id, place.memory);
     open(place);
     await shows(place, "Design");
 
     act(() => useOrgTeamStore.getState().setTeams([GENERAL, FINANCE]));
 
-    await shows(place, "Organization");
-    await createsIn(place, "org-1", null);
+    await shows(place, "General");
+    await createsIn(place, "org-1", GENERAL.id);
   });
 
-  it("goes to the organization when the picked team no longer exists", async () => {
+  it("goes to General when the picked team no longer exists", async () => {
     setLastUsedTeam("org-1", "team-gone", place.memory);
     open(place);
 
-    await shows(place, "Organization");
-    await createsIn(place, "org-1", null);
+    await shows(place, "General");
+    await createsIn(place, "org-1", GENERAL.id);
     expect(getLastUsedTeam("org-1", place.memory)).toBeNull();
   });
 });
@@ -444,12 +444,56 @@ it("saves a workflow that has its team already, also when the teams can't be loa
   expect(screen.queryByText("We couldn't load your teams.")).toBeNull();
 });
 
+describe("the save shortcut in the builder", () => {
+  const [save] = PLACES;
+
+  function pressShortcut() {
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+  }
+
+  beforeEach(() => useControlPanelStore.setState({ saveControlOpen: false }));
+
+  it("shows the team of a new workflow first, and saves there when pressed again", async () => {
+    setLastUsedTeam("org-1", DESIGN.id);
+    open(save);
+
+    pressShortcut();
+    await shows(save, "Design");
+    expect(sent).toEqual([]);
+
+    pressShortcut();
+    await waitFor(() =>
+      expect(sent).toEqual([{ org: "org-1", team: DESIGN.id }]),
+    );
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  });
+
+  it("saves at once in the person's own organization", async () => {
+    useOrgTeamStore.setState({
+      orgs: [{ ...organization("org-1", "Personal"), isPersonal: true }],
+      teams: [GENERAL],
+    });
+    open(save);
+
+    pressShortcut();
+    await waitFor(() => expect(sent).toEqual([{ org: "org-1", team: null }]));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  });
+
+  it("opens nothing for a workflow that is saved already", async () => {
+    open({ ...save, searchParams: "?flowID=graph-1" });
+
+    pressShortcut();
+    expect(useControlPanelStore.getState().saveControlOpen).toBe(false);
+  });
+});
+
 describe("a pick in one place", () => {
   it("is the team of every other place open on the page", async () => {
     const [save, duplicate] = PLACES;
     open(save);
     open(duplicate);
-    await shows(duplicate, "Organization");
+    await shows(duplicate, "General");
 
     fireEvent.click(await screen.findByRole("combobox", { name: "Team" }));
     fireEvent.click(await screen.findByRole("option", { name: "Design" }));
@@ -463,7 +507,7 @@ describe("a pick in one place", () => {
     const apiKey = PLACES[PLACES.length - 1];
     setLastUsedTeam("org-1", DESIGN.id);
     open(apiKey);
-    await shows(apiKey, "Organization");
+    await shows(apiKey, "General");
 
     fireEvent.click(screen.getByRole("combobox", { name: "Restrict to team" }));
     fireEvent.click(await screen.findByRole("option", { name: "Finance" }));

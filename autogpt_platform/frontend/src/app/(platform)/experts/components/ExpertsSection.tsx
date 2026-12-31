@@ -4,9 +4,11 @@ import { SECTION_INSET_CLASS, TEAM_GRID_CLASS } from "../helpers";
 
 interface SectionHeadingProps {
   title: ReactNode;
-  count: number;
-  /** Who can use these experts. Null while that isn't known. */
-  sentence: string | null;
+  /** Left out where it isn't known, or says nothing. */
+  count?: number | null;
+  /** Who can use these experts. Null while that isn't known; left out where
+   *  there is nobody to use. */
+  sentence?: string | null;
 }
 
 /** Whose experts these are, how many, and a grey line on who can use them. */
@@ -21,13 +23,17 @@ export function SectionHeading({
         <Text as="h2" variant="body-md" weight="medium" tone="primary">
           {title}
         </Text>
-        <Text as="span" variant="small" tone="muted" tabular>
-          {count}
-        </Text>
+        {count == null ? null : (
+          <Text as="span" variant="small" tone="muted" tabular>
+            {count}
+          </Text>
+        )}
       </div>
-      <Text variant="small" tone="muted">
-        {sentence ?? "\u00a0"}
-      </Text>
+      {sentence === undefined ? null : (
+        <Text variant="small" tone="muted">
+          {sentence ?? "\u00a0"}
+        </Text>
+      )}
     </div>
   );
 }

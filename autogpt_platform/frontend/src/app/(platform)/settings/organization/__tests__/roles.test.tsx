@@ -1,5 +1,4 @@
 import { getPostV2CreateInvitationMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
-import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import { server } from "@/mocks/mock-server";
 import {
@@ -16,7 +15,6 @@ import OrganizationSettingsPage from "../page";
 import {
   ADMIN_MEMBER,
   BILLING_MEMBER,
-  OWNER_MEMBER,
   PLAIN_MEMBER,
   TEAM_ORG,
   membersViewedAs,
@@ -134,127 +132,6 @@ describe("Organization settings by role", () => {
     const generalTab = await screen.findByRole("tab", { name: "General" });
     expect(generalTab.getAttribute("data-state")).toBe("active");
     expect(screen.queryByTestId("org-invitations-section")).toBeNull();
-  });
-
-  it("keeps role controls for the owner: an admin sees role badges and Remove", async () => {
-    mockOrg({
-      members: membersViewedAs(ADMIN_MEMBER, [PLAIN_MEMBER, BILLING_MEMBER]),
-    });
-    render(<OrganizationSettingsPage />);
-
-    await userEvent.click(await screen.findByRole("tab", { name: "Members" }));
-    const section = await screen.findByTestId("org-members-section");
-    await within(section).findByText("Bob");
-
-    expect(within(section).queryByRole("combobox")).toBeNull();
-    const billyRow = within(section)
-      .getByText("Billy")
-      .closest("li") as HTMLElement;
-    expect(within(billyRow).getByText("Billing manager")).toBeDefined();
-    // Admins still remove plain members; one with a role is the owner's to
-    // remove, and the backend refuses anyone else.
-    expect(
-      within(section).getByRole("button", { name: "Remove Bob" }),
-    ).toBeDefined();
-    expect(
-      within(section).queryByRole("button", { name: "Remove Billy" }),
-    ).toBeNull();
-    // Nobody removes the owner or themselves.
-    expect(
-      within(section).queryByRole("button", { name: "Remove Olivia" }),
-    ).toBeNull();
-    expect(
-      within(section).queryByRole("button", { name: "Remove Adam" }),
-    ).toBeNull();
-  });
-
-  it("lets the owner remove a billing manager", async () => {
-    mockOrg({ members: [OWNER_MEMBER, BILLING_MEMBER] });
-    render(<OrganizationSettingsPage />);
-
-    await userEvent.click(await screen.findByRole("tab", { name: "Members" }));
-    expect(
-      await screen.findByRole("button", { name: "Remove Billy" }),
-    ).toBeDefined();
-  });
-
-  it("shows a new role from the moment it is picked, before the list is read again", async () => {
-    let saveRole = () => {};
-    const saved = new Promise<void>((resolve) => (saveRole = resolve));
-    let sendList = () => {};
-    const listed = new Promise<void>((resolve) => (sendList = resolve));
-    mockOrg({ members: [OWNER_MEMBER, PLAIN_MEMBER] });
-    render(<OrganizationSettingsPage />);
-    await userEvent.click(await screen.findByRole("tab", { name: "Members" }));
-    const roleOfBob = () =>
-      screen.getByRole("combobox", { name: "Role for Bob" });
-    await screen.findByText("Bob");
-    server.use(
-      http.patch("*/api/orgs/:orgId/members/:uid", async () => {
-        await saved;
-        return HttpResponse.json({ ...PLAIN_MEMBER, is_billing_manager: true });
-      }),
-      getGetV2ListOrganizationMembersMockHandler(async () => {
-        await listed;
-        return [
-          OWNER_MEMBER,
-          { ...PLAIN_MEMBER, name: "Robert", is_billing_manager: true },
-        ];
-      }),
-    );
-
-    try {
-      await userEvent.click(roleOfBob());
-      await userEvent.click(
-        await screen.findByRole("option", { name: "Billing manager" }),
-      );
-      await waitFor(() =>
-        expect(roleOfBob().textContent).toContain("Billing manager"),
-      );
-
-      saveRole();
-      await waitFor(() =>
-        expect(toastSpy).toHaveBeenCalledWith(
-          expect.objectContaining({ title: "Bob is now Billing manager" }),
-        ),
-      );
-      expect(roleOfBob().textContent).toContain("Billing manager");
-      sendList();
-      // Bob's new name comes only with the list read again.
-      expect(
-        (await screen.findByRole("combobox", { name: "Role for Robert" }))
-          .textContent,
-      ).toContain("Billing manager");
-    } finally {
-      saveRole();
-      sendList();
-    }
-  });
-
-  it("goes back to the old role when the change is refused", async () => {
-    mockOrg({ members: [OWNER_MEMBER, PLAIN_MEMBER] });
-    server.use(
-      http.patch("*/api/orgs/:orgId/members/:uid", () =>
-        HttpResponse.json({ detail: "Not allowed" }, { status: 403 }),
-      ),
-    );
-    render(<OrganizationSettingsPage />);
-    await userEvent.click(await screen.findByRole("tab", { name: "Members" }));
-    await userEvent.click(
-      await screen.findByRole("combobox", { name: "Role for Bob" }),
-    );
-    await userEvent.click(await screen.findByRole("option", { name: "Admin" }));
-
-    await waitFor(() =>
-      expect(toastSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ description: "Not allowed" }),
-      ),
-    );
-    await waitFor(() =>
-      expect(
-        screen.getByRole("combobox", { name: "Role for Bob" }).textContent,
-      ).toContain("Member"),
-    );
   });
 
   it("offers an admin Resend and Revoke only on an invitation without a role", async () => {

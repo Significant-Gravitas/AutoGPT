@@ -65,8 +65,15 @@ class CodedHTTPException(fastapi.HTTPException):
     """A refusal whose body has a stable `code` beside its `detail`: the sentence
     is for a person to read, the code for a page to tell refusals apart by."""
 
-    def __init__(self, status_code: int, *, detail: str, code: str) -> None:
-        super().__init__(status_code, detail=detail)
+    def __init__(
+        self,
+        status_code: int,
+        *,
+        detail: str,
+        code: str,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(status_code, detail=detail, headers=headers)
         self.code = code
 
 
@@ -208,7 +215,9 @@ def _handle_coded_refusal(
 ) -> fastapi.responses.Response:
     assert isinstance(exc, CodedHTTPException)
     return fastapi.responses.JSONResponse(
-        content={"detail": exc.detail, "code": exc.code}, status_code=exc.status_code
+        content={"detail": exc.detail, "code": exc.code},
+        status_code=exc.status_code,
+        headers=exc.headers,
     )
 
 

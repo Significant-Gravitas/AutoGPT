@@ -11,22 +11,55 @@ export function invitedRole({ is_admin, is_billing_manager }: InvitedRole) {
   return "a member";
 }
 
-/** An invitation's last day: "Mon, Dec 28", which stays on one line. */
+/** The server's INVITATION_TTL_DAYS (orgs/invitation_routes.py). */
+export const INVITATIONS_STAY_OPEN = "Invitations stay open for 7 days.";
+
+const DAY = { weekday: "short", month: "short", day: "numeric" } as const;
+
+/** A day of the reader's: "Mon, Dec 28", which stays on one line. */
 export function formatInvitationDay(day: Date | string) {
-  return new Date(day)
-    .toLocaleDateString("en-US", {
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-    })
-    .replaceAll(" ", "\u00a0");
+  return onOneLine(new Date(day).toLocaleDateString("en-US", DAY));
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+
+/**
+ * How long an invitation stays open: "Mon, Dec 28". The day is the one its
+ * email names (`_last_day` in org_invitation.py), the last that is open to its
+ * end in every time zone. Once that day is over for the reader, it is the end
+ * itself: "Tue, Dec 29, 11:00 AM".
+ */
+export function formatOpenUntil(expiresAt: Date | string, now = new Date()) {
+  const end = new Date(expiresAt);
+  // A day ends last in UTC-12, so there the day before is over.
+  const lastDay = new Date(end.getTime() - 36 * HOUR_MS);
+  const isOver =
+    now >=
+    new Date(
+      lastDay.getUTCFullYear(),
+      lastDay.getUTCMonth(),
+      lastDay.getUTCDate() + 1,
+    );
+  return isOver
+    ? end.toLocaleString("en-US", {
+        ...DAY,
+        hour: "numeric",
+        minute: "2-digit",
+      })
+    : onOneLine(
+        lastDay.toLocaleDateString("en-US", { ...DAY, timeZone: "UTC" }),
+      );
+}
+
+function onOneLine(text: string) {
+  return text.replaceAll(" ", "\u00a0");
 }
 
 /** The second line of an invitation's row: "As a member · until Mon, Dec 28". */
 export function invitationRowDetail(
   invitation: InvitedRole & { expires_at: Date | string },
 ) {
-  return `As ${invitedRole(invitation)} · until\u00a0${formatInvitationDay(invitation.expires_at)}`;
+  return `As ${invitedRole(invitation)} · until\u00a0${formatOpenUntil(invitation.expires_at)}`;
 }
 
 /** What joining means for the person, by the role they are invited to. */

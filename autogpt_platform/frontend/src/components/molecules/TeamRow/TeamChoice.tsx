@@ -48,7 +48,7 @@ export function TeamChoice({
       )}
     >
       {children}
-      {!isDisabled && (
+      {(!isDisabled || isSelected) && (
         <PickedMark isSelected={isSelected} isDrawer={isDrawer} />
       )}
     </button>

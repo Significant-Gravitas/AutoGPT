@@ -1426,7 +1426,7 @@ describe("TeamPage - setup needed card", () => {
       "Team Notion",
     );
     await userEvent.type(
-      within(dialog).getByPlaceholderText("sk-..."),
+      within(dialog).getByPlaceholderText("Paste your API key"),
       "secret-value",
     );
     await userEvent.click(
