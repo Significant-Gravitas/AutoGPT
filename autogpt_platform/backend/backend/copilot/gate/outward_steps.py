@@ -190,14 +190,13 @@ def _inputs(step: Step) -> tuple[str, bool]:
 
 def _told_as_json(inputs: dict[str, Any]) -> str:
     """Without the keys that the web addresses in it carry."""
-    return _IN_QUERY.sub(
-        lambda found: (
-            f"{found[1]}{found[2]}={_REDACTED}"
-            if _is_secret_key(found[2])
-            else found[0]
-        ),
-        json.dumps(inputs, ensure_ascii=False),
-    )
+
+    def plain(found: re.Match[str]) -> str:
+        name = found[2]
+        is_secret = _is_secret_key(name) or name.lower() == "key"
+        return f"{found[1]}{name}={_REDACTED}" if is_secret else found[0]
+
+    return _IN_QUERY.sub(plain, json.dumps(inputs, ensure_ascii=False))
 
 
 def _without_secrets(inputs: dict[str, Any]) -> tuple[dict[str, Any], bool]:

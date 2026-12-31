@@ -263,6 +263,7 @@ _BROKEN = '{"api_key": "sk-hunter2", do: delete'
             False,
         ),
         ({"to": ["https://a.example/?token=hunter2"]}, "?token=[redacted]", False),
+        ("https://maps.example/api?Key=hunter2", "?Key=[redacted]", False),
     ],
 )
 def test_a_secret_in_a_text_is_not_told(body, told_as, unread):
