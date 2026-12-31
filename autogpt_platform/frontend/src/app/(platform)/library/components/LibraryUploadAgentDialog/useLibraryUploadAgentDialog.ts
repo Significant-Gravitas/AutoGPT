@@ -9,10 +9,13 @@ import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { uploadAgentFormSchema } from "./LibraryUploadAgentDialog";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
+import { getDoneMessage } from "@/components/contextual/TeamPicker/teamActions";
+import { getWorkPlace } from "@/components/contextual/TeamPicker/workPlace";
 import { getBuilderHref } from "@/services/org-team/builder";
 
 export function useLibraryUploadAgentDialog(options?: {
   onSuccess?: () => void;
+  verb?: "Imported" | "Uploaded";
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const { toast } = useToast();
@@ -26,12 +29,17 @@ export function useLibraryUploadAgentDialog(options?: {
         onSuccess: ({ data }) => {
           setIsOpen(false);
           options?.onSuccess?.();
-          toast({
-            title: "Success",
-            description: "Workflow uploaded successfully",
-            variant: "default",
-          });
           const graph = data as GraphModel;
+          const place = getWorkPlace(graph);
+          toast(
+            place
+              ? { title: getDoneMessage(options?.verb ?? "Uploaded", place) }
+              : {
+                  title: "Success",
+                  description: "Workflow uploaded successfully",
+                  variant: "default",
+                },
+          );
           window.location.href = getBuilderHref({
             graphId: graph.id,
             organizationId: graph.organization_id ?? null,

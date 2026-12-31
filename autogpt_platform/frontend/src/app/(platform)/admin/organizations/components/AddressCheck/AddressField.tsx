@@ -60,7 +60,8 @@ export function AddressField({ ref, id, label, check, disabled }: Props) {
 
 interface CheckFailedProps {
   children: string;
-  onRetry: () => void;
+  /** Left out where trying again can't help. */
+  onRetry?: () => void;
   disabled?: boolean;
 }
 
@@ -70,16 +71,18 @@ export function CheckFailed({ children, onRetry, disabled }: CheckFailedProps) {
       <Text variant="body" tone="secondary">
         {children}
       </Text>
-      <Button
-        type="button"
-        variant="secondary"
-        size="small"
-        disabled={disabled}
-        onClick={onRetry}
-        className="shrink-0"
-      >
-        Try again
-      </Button>
+      {onRetry ? (
+        <Button
+          type="button"
+          variant="secondary"
+          size="small"
+          disabled={disabled}
+          onClick={onRetry}
+          className="shrink-0"
+        >
+          Try again
+        </Button>
+      ) : null}
     </div>
   );
 }

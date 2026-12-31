@@ -165,7 +165,7 @@ test.each([
     ).toHaveProperty("value", WORKFLOW.description);
 
     await userEvent.click(
-      within(dialog).getByRole("button", { name: "Upload" }),
+      within(dialog).getByRole("button", { name: "Import" }),
     );
     await waitFor(() => expect(sent).toHaveBeenCalledOnce());
     expect(sent.mock.calls[0][0]).toMatchObject({
@@ -226,7 +226,7 @@ test('an imported workflow drops the exporter\'s credentials and keeps data keye
 
   const name = within(dialog).getByRole("textbox", { name: "Workflow name" });
   await waitFor(() => expect(name).toHaveProperty("value", file.name));
-  await userEvent.click(within(dialog).getByRole("button", { name: "Upload" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Import" }));
 
   await waitFor(() => expect(sent).toHaveBeenCalledOnce());
   const imported = sent.mock.calls[0][0].graph.nodes ?? [];

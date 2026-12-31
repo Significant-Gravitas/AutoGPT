@@ -332,8 +332,8 @@ describe("Every customer in the list", () => {
     const checked = accounts();
     render(<TeamCustomers />);
     await findRow("Acme");
-    vi.useRealTimers();
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // No real time from here on: a slow machine can't make a pause longer.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     for (const typed of ["mia@", "mia@acme.t", "mia@acme.te"]) {
       search(typed);
       // Longer than the list waits, and shorter than a whole address does.
@@ -341,9 +341,13 @@ describe("Every customer in the list", () => {
     }
     search("mia@acme.test");
 
-    expect(
-      await screen.findByText("No account signs in with mia@acme.test."),
-    ).toBeDefined();
+    const nobody = "No account signs in with mia@acme.test.";
+    while (!screen.queryByText(nobody)) {
+      await act(async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(10);
+      });
+    }
     expect(checked).toEqual(["mia@acme.test"]);
   });
 
@@ -437,13 +441,50 @@ describe("Every customer in the list", () => {
       await waitFor(() =>
         expect(rowNames().toSorted()).toEqual(names.toSorted()),
       );
-      // Nothing comes over it later either.
-      await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+      // Nor once a later request has its answer too.
+      openTab("Ending soon 1");
+      await screen.findByText(/^Renew adds one year/);
       expect(
         screen.getByRole("searchbox", { name: "Find a company" }),
       ).toHaveProperty("value", value);
     },
   );
+
+  it("searches for the address of an older link, and asks for no account by it", async () => {
+    waiting(() => []);
+    customers(() => ALL);
+    const checked = accounts();
+    window.history.replaceState(
+      null,
+      "",
+      "/admin/organizations?account=owner%40acme.test",
+    );
+    render(<TeamCustomers />);
+
+    await waitFor(() => expect(checked).toEqual(["owner@acme.test"]));
+    expect(rowNames()).toEqual(["Acme"]);
+    expect(window.location.search).toBe("");
+    expect(
+      screen.getByRole("searchbox", { name: "Find a company" }),
+    ).toHaveProperty("value", "owner@acme.test");
+  });
+
+  it("isn't loading once an address is cleared", async () => {
+    waiting(() => []);
+    customers(() => ALL);
+    accounts();
+    render(<TeamCustomers />);
+    await findRow("Acme");
+    search("mia@acme.test");
+    await screen.findByText("No account signs in with mia@acme.test.");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    search("");
+    // The list's own wait, and not the one for an address.
+    await act(() => vi.advanceTimersByTimeAsync(310));
+
+    expect(rowNames()).toHaveLength(6);
+    expect(document.querySelector('[data-slot="skeleton"]')).toBeNull();
+  });
 
   it("shows 25 at a time, and never a setup before customers that come first", async () => {
     const many = Array.from({ length: 60 }, (_, index) =>
