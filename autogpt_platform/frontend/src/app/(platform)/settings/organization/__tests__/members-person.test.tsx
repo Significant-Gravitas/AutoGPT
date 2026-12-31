@@ -616,6 +616,39 @@ describe("Removing someone", () => {
     expect(removed).not.toHaveBeenCalled();
   });
 
+  it("names a long address in the title of what stands in the way", async () => {
+    const email = "maximiliana.featherstonehaugh@acme.test";
+    const max = { ...PLAIN_MEMBER, name: null, email };
+    mockOrg({ members: [OWNER_MEMBER, max] });
+    server.use(
+      getGetV2ListWorkspacesMockHandler([{ ...MARKETING_TEAM, admins: [max] }]),
+      http.delete("*/api/orgs/:orgId/members/:uid", () =>
+        HttpResponse.json(
+          { detail: "They are the last admin of a workspace." },
+          { status: 400 },
+        ),
+      ),
+    );
+    render(<OrganizationSettingsPage />);
+    const panel = await open("maximiliana");
+    await userEvent.click(
+      panel.getByRole("button", { name: "Remove them from Acme Inc" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: `Remove ${email}?` }),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Remove them" }));
+
+    expect(
+      (
+        await dialog.findByText(`${email} is the only team admin of Marketing`)
+      ).closest("[role=alert]")?.textContent,
+    ).toBe(
+      `${email} is the only team admin of MarketingGive Marketing another team admin, then come back and remove them. Nothing has been deleted.`,
+    );
+    expect(dialog.getByRole("button", { name: "Keep them" })).toBeDefined();
+  });
+
   it("shows the server's reason in the dialog when it fails", async () => {
     mockOrg();
     server.use(

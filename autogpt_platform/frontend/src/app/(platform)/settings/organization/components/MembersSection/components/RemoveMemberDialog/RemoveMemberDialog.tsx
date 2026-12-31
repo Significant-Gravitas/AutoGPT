@@ -14,7 +14,13 @@ import {
 } from "@/components/molecules/Alert/Alert";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
-import { joinNames, memberRowId, personName, wordsFor } from "../../helpers";
+import {
+  firstName,
+  joinNames,
+  memberRowId,
+  personName,
+  wordsFor,
+} from "../../helpers";
 import { seatCount } from "../../plan";
 import { Outcomes } from "../Outcomes";
 import { ReturnFocusTo } from "../ReturnFocusTo";
@@ -123,12 +129,14 @@ function OnlyTeamAdmin({
   member: OrgMemberResponse;
   teams: TeamResponse[];
 }) {
-  const { They, them, verb } = wordsFor(member);
+  const { them } = wordsFor(member);
   const teamNames = joinNames(teams.map((team) => team.name));
   return (
     <Alert variant="warning">
       <AlertTitle>
-        {They} {verb("is", "are")} the only team admin of {teamNames}
+        <span className="[overflow-wrap:anywhere]">
+          {firstName(member)} is the only team admin of {teamNames}
+        </span>
       </AlertTitle>
       <AlertDescription>
         Give {teams.length === 1 ? teamNames : "them"} another team admin, then
