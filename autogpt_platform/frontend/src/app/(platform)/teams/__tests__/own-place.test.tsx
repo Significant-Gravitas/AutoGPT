@@ -83,8 +83,8 @@ const INVITATION: UserInvitationResponse = {
   org_slug: "acme",
   is_admin: false,
   is_billing_manager: false,
-  expires_at: new Date("2026-12-28T12:00:00Z"),
-  created_at: new Date("2026-12-21T12:00:00Z"),
+  expires_at: new Date("2026-12-29T17:00:00Z"),
+  created_at: new Date("2026-12-22T17:00:00Z"),
 };
 const JUST_YOU_HERE =
   "Teams are part of an organization. Right now it's just you here.";
@@ -140,6 +140,10 @@ function arrive() {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date("2026-12-22T17:00:00Z"),
+  });
   process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
   route.teamId = DESIGN.id;
   window.history.replaceState(null, "", "/teams");
@@ -151,6 +155,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
   sonner.dismiss();
   vi.clearAllMocks();
