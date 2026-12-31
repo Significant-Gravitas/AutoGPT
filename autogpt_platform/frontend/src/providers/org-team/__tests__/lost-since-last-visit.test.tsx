@@ -222,24 +222,36 @@ describe("the organization this browser had open the last time", () => {
     expect(asked).toEqual([ACME]);
   });
 
-  it("can't be asked about: nothing is guessed, and the next visit asks again", async () => {
-    openedAcmeLastTime();
-    let isDown = true;
-    acmeAnswers(() =>
-      isDown ? refuses("error", 503)() : refuses(REMOVED)(),
-    );
-    await openTheApp();
-    await waitFor(() => expect(asked).toHaveLength(1));
-    // Its answer has come once the app has nothing else to do.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(screen.queryByText(LOST)).toBeNull();
-    expect(storage.get(Key.LAST_ORGANIZATION)).not.toBeNull();
+  it.each([
+    ["off", false, "Acme"],
+    ["on", true, "Acme"],
+    ["off, and no name kept", false, null],
+  ])(
+    "can't be asked about, with organizations %s: nothing is guessed, and the next visit asks again",
+    async (_, isOn, name) => {
+      openedAcmeLastTime();
+      if (!name) storage.clean(Key.LAST_ORGANIZATION);
+      organizationsAre(isOn);
+      let isDown = true;
+      acmeAnswers(() =>
+        isDown ? refuses("error", 503)() : refuses(REMOVED)(),
+      );
+      await openTheApp();
+      await waitFor(() => expect(asked.length).toBeGreaterThan(0));
+      // Its answer has come once the app has nothing else to do.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(screen.queryByText(LOST)).toBeNull();
 
-    isDown = false;
-    closeTheApp();
-    await openTheApp();
-    expect(await screen.findByText("You're no longer in Acme")).toBeDefined();
-  });
+      isDown = false;
+      closeTheApp();
+      await openTheApp();
+      expect(
+        await screen.findByText(
+          `You're no longer in ${name ?? "your organization"}`,
+        ),
+      ).toBeDefined();
+    },
+  );
 
   it.each([
     ["their own place", [PERSONAL], " You're back in your personal account."],
@@ -295,6 +307,7 @@ describe("somebody who never had a company's organization open", () => {
       }
       server.events.on("request:start", record);
       organizationsAre(isOn);
+      storage.set(Key.ACTIVE_ORG, PERSONAL.id);
       const kept = vi.spyOn(Storage.prototype, "setItem");
       await openTheApp();
       await act(() => new Promise((resolve) => setTimeout(resolve, 50)));

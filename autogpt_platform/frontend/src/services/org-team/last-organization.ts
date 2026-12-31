@@ -14,10 +14,15 @@ export interface LastOrganization {
  */
 export function keepLastOrganization(org: Org | undefined) {
   if (!org || org.isPersonal) return forgetLastOrganization();
-  storage.set(
-    Key.LAST_ORGANIZATION,
-    JSON.stringify({ id: org.id, name: org.name }),
-  );
+  write({ id: org.id, name: org.name });
+}
+
+/**
+ * Keeps one the server couldn't say anything about, for the next page load,
+ * unless another company's organization has been opened since.
+ */
+export function keepForNextLoad(last: LastOrganization) {
+  if (!storage.get(Key.LAST_ORGANIZATION)) write(last);
 }
 
 export function readLastOrganization(): LastOrganization | null {
@@ -26,6 +31,10 @@ export function readLastOrganization(): LastOrganization | null {
 
 export function forgetLastOrganization() {
   storage.clean(Key.LAST_ORGANIZATION);
+}
+
+function write(last: LastOrganization) {
+  storage.set(Key.LAST_ORGANIZATION, JSON.stringify(last));
 }
 
 function parse(kept: string | null | undefined): LastOrganization | null {
