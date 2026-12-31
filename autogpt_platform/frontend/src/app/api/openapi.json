@@ -31361,7 +31361,7 @@
           "is_whole": {
             "type": "boolean",
             "title": "Is Whole",
-            "description": "Whether older entries were left out."
+            "description": "False when older entries were left out."
           }
         },
         "type": "object",

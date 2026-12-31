@@ -24,6 +24,8 @@ T = TypeVar("T", bound=BaseModel)
 
 # The newest rows a history is made of. A customer has a few a year.
 MOST_ROWS = 500
+# More than one start is written with.
+_MOST_WITH_A_START = 10
 
 HistoryStep = Literal[
     "set_up",
@@ -125,7 +127,7 @@ class HistoryEntry(BaseModel):
 
 class CustomerHistory(BaseModel):
     entries: list[HistoryEntry] = Field(description="Newest first.")
-    is_whole: bool = Field(description="Whether older entries were left out.")
+    is_whole: bool = Field(description="False when older entries were left out.")
 
 
 async def history_of_organization(org_id: str) -> CustomerHistory:
@@ -201,7 +203,16 @@ async def _newest(where: Any) -> list[AuditLog]:
 async def _told(rows: list[AuditLog]) -> CustomerHistory:
     unique = {row.id: row for row in rows if row.action in _STEPS}
     newest = sorted(unique.values(), key=_written, reverse=True)
-    shown, starts = _without_what_came_with_a_start(newest[:MOST_ROWS])
+    kept = newest[:MOST_ROWS]
+    started = [row for row in kept if _STEPS[row.action] == "started"]
+    came = await asyncio.gather(*(_came_with(row) for row in started))
+    starts = {row.id: gave for row, gave in zip(started, came)}
+    with_a_start = {row.id for gave in came for row in gave}
+    shown = [
+        row
+        for row in kept
+        if row.id not in with_a_start and not _is_part_of_signing_in(row)
+    ]
     names, methods = await asyncio.gather(
         _staff_names({row.actorUserId for row in shown}),
         _sign_in_methods(
@@ -225,38 +236,44 @@ def _written(row: AuditLog) -> tuple[datetime, int, str]:
     return row.createdAt, 4 if row.action in _WRITTEN_LAST else 3, row.id
 
 
-def _without_what_came_with_a_start(
-    newest: list[AuditLog],
-) -> tuple[list[AuditLog], dict[str, list[AuditLog]]]:
-    """*newest* without the rows that belong to another: applying a setup writes the
-    plan, the credits and the access it gives just before its own row, in one
-    transaction and by the same member of staff, and claiming one turns organizations
-    on. By the id of the start, its plan and credits."""
-    starts: dict[str, list[AuditLog]] = {}
-    hidden: set[str] = set()
-    for index, row in enumerate(newest):
-        came_with_a_setup = _json(row.afterJson).get("note") == ACCESS_NOTE
-        if came_with_a_setup and _STEPS[row.action] in (
-            "turned_on",
-            "turned_on_for_buyer",
-        ):
-            hidden.add(row.id)
-        if _STEPS[row.action] != "started":
+async def _came_with(start: AuditLog) -> list[AuditLog]:
+    """What applying a setup wrote before *start*, its own row, in one transaction: the
+    plan, the credits and the access it gave. Read for each start, so that it is told
+    whole wherever a history ends or whichever it is part of."""
+    before = await AuditLog.prisma().find_many(
+        where={
+            "organizationId": start.organizationId,
+            "action": {
+                "in": ["org_plan.set", "org_credits.grant", "organization_access.grant"]
+            },
+            "createdAt": {"lte": start.createdAt},
+        },
+        order=[{"createdAt": "desc"}, {"id": "desc"}],
+        take=_MOST_WITH_A_START,
+    )
+    made_by_it = _json(start.afterJson).get("created") is True
+    came: list[AuditLog] = []
+    for row in sorted(before, key=_written, reverse=True):
+        if row.action == "organization_access.grant":
+            if _json(row.afterJson).get("note") == ACCESS_NOTE:
+                came.append(row)
             continue
-        gave: list[AuditLog] = []
-        for before in newest[index + 1 :]:
-            if (before.organizationId, before.actorUserId) != (
-                row.organizationId,
-                row.actorUserId,
-            ):
-                continue
-            if before.action in ("org_credits.grant", "org_plan.set"):
-                gave.append(before)
-            if before.action == "org_plan.set":
-                break
-        starts[row.id] = gave
-        hidden |= {each.id for each in gave}
-    return [row for row in newest if row.id not in hidden], starts
+        if row.actorUserId != start.actorUserId:
+            continue
+        came.append(row)
+        # The plan comes first, but for the access of an organization made with it.
+        if row.action == "org_plan.set" and not made_by_it:
+            break
+    return came
+
+
+def _is_part_of_signing_in(row: AuditLog) -> bool:
+    """Whether it is the access an account got by claiming its setup, which only that
+    records with this note."""
+    return (
+        row.action == "org_access.grant"
+        and _json(row.afterJson).get("note") == ACCESS_NOTE
+    )
 
 
 def _entry(

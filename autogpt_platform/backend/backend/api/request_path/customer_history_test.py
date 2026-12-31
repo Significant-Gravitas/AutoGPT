@@ -68,6 +68,13 @@ async def test_an_organizations_history_begins_with_its_setup(shop: Shop) -> Non
     assert (started["plan_before"], started["plan_after"]["seats"]) == (None, 20)
     assert started["credits"] == {"amount": 5000, "reference": f"INV-{buyer}"}
     assert started["created"] is True
+    # The setup's own history says the same.
+    assert await _history(shop, f"/setups/{setup['id']}") == [
+        started,
+        signed_in,
+        change,
+        set_up,
+    ]
 
     rosa = await _named(shop, "Rosa")
     await _plan(shop, org_id, seats=12, note="Fewer people")
@@ -110,6 +117,37 @@ async def test_an_organizations_history_begins_with_its_setup(shop: Shop) -> Non
     await prisma.user.delete(where={"id": rosa})
     entries = await _history(shop, f"/orgs/{org_id}")
     assert (entries[0]["by_user_id"], entries[0]["by_name"]) == (rosa, None)
+
+
+async def test_a_start_is_told_whole_and_nothing_after_it_is_taken_for_it(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _named(shop, "Dana")
+    buyer = shop.buyer()
+    await shop.sign_in(buyer)
+    await shop.saved(buyer, organization_name=f"Acme {buyer}")
+    [org] = await shop.orgs(buyer)
+    path = f"/orgs/{org['org_id']}"
+    started = (await _history(shop, path))[0]
+    assert (started["step"], started["credits"]["amount"]) == ("started", 5000)
+
+    # Off for the organization, on again through the buyer's account: that records the
+    # note of the setup, which gave the account its access.
+    await shop.send(
+        shop.staff, "DELETE", f"/api/admin/org-access/orgs/{org['org_id']}", json={}
+    )
+    await shop.switch_access(buyer, True)
+    on, off, *before = await _history(shop, path)
+    assert [_said(e) for e in (off, on)] == [
+        ("turned_off", "Dana"),
+        ("turned_on", "Dana"),
+    ]
+    assert before[0] == started
+
+    # Among the newest rows, but not what was written with it.
+    monkeypatch.setattr(customer_history, "MOST_ROWS", 3)
+    cut = await _read(shop, path)
+    assert (cut["is_whole"], cut["entries"]) == (False, [on, off, started])
 
 
 async def test_a_waiting_setup_says_who_stopped_it_and_when(shop: Shop) -> None:
