@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -131,11 +132,12 @@ function refusal(status: number, detail: string) {
   return HttpResponse.json({ detail }, { status });
 }
 
-function openHome(href = "/home") {
+function openHome(href = "/home", queryClient?: QueryClient) {
   return render(
     <NuqsTestingAdapter hasMemory searchParams={href.split("?")[1] ?? ""}>
       <CopilotPage />
     </NuqsTestingAdapter>,
+    { queryClient },
   );
 }
 
@@ -424,6 +426,44 @@ describe("starting an organization with the plan that waits", () => {
     ).toBeDefined();
   });
 
+  it.each([
+    [409, "Your team plan changed while this page was open."],
+    [403, "Creating organizations is not enabled for this account."],
+  ])(
+    "gives the server's reason when it refuses with %i though the same plan still waits",
+    async (status, reason) => {
+      mockCreating(() => refusal(status, reason));
+      const dialog = await openDialog("Your team plan is ready");
+      await userEvent.type(nameField(dialog), "Acme");
+      await press(dialog, "Create Acme");
+
+      expect(
+        await within(dialog).findByText(`We couldn't create it. ${reason}`),
+      ).toBeDefined();
+      expect(nameField(dialog).value).toBe("Acme");
+    },
+  );
+
+  it("doesn't say the plan is gone when that can't be read", async () => {
+    mockCreating(() => {
+      server.use(
+        http.get("/api/proxy/api/orgs/default", () => refusal(400, "Away")),
+      );
+      return refusal(409, "Not now.");
+    });
+    const dialog = await openDialog("Your team plan is ready");
+    await userEvent.type(nameField(dialog), "Acme");
+    await press(dialog, "Create Acme");
+
+    expect(
+      await within(dialog).findByText(
+        "We couldn't create it. Not now.",
+        undefined,
+        { timeout: 5_000 },
+      ),
+    ).toBeDefined();
+  });
+
   it("shows a waiting invitation first", async () => {
     invitations = [NORTHWIND];
     const dialog = await openDialog("One invitation is waiting for you");
@@ -434,9 +474,39 @@ describe("starting an organization with the plan that waits", () => {
     expect(router.push).toHaveBeenCalledWith("/home?invitation=inv-northwind");
   });
 
+  it("creates it on Enter, also with an invitation above the form", async () => {
+    invitations = [NORTHWIND];
+    mockCreating();
+    const dialog = await openDialog("One invitation is waiting for you");
+    await userEvent.type(nameField(dialog), "Acme{Enter}");
+
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ name: "Acme", for_team_plan: true });
+    expect(router.push).not.toHaveBeenCalled();
+  });
+
+  it("keeps to the plan when the payment setting can't be read", async () => {
+    server.use(
+      http.get("/api/proxy/api/platform-config", () => refusal(500, "Down")),
+    );
+    mockCreating();
+    openHome(START_ORGANIZATION_HREF);
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name: "Your team plan is ready" },
+      { timeout: 8_000 },
+    );
+    await userEvent.type(nameField(dialog), "Acme");
+    await press(dialog, "Create Acme");
+
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ for_team_plan: true });
+  });
+
   it("closes on Not now with nothing created", async () => {
     mockCreating();
     const dialog = await openDialog("Your team plan is ready");
+    await userEvent.type(nameField(dialog), "Acme");
     await press(dialog, "Not now");
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -480,20 +550,43 @@ describe("without a plan", () => {
   });
 
   it("asks the server once more before it says there is none", async () => {
+    // Home's own reading, which the dialog finds again.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { staleTime: Infinity } },
+    });
     context = { ...NOTHING, team_plan_ready: null };
-    openHome();
+    const home = openHome("/home", queryClient);
     await screen.findByText("Turn on notifications");
-    context = READY;
-    const second = openHome(START_ORGANIZATION_HREF);
+    home.unmount();
 
+    context = READY;
+    openHome(START_ORGANIZATION_HREF, queryClient);
+    await screen.findByRole("dialog");
     expect(
-      await screen.findByRole("dialog", { name: "Your team plan is ready" }),
+      screen.getByRole("dialog", { name: "Your team plan is ready" }),
     ).toBeDefined();
-    second.unmount();
   });
 });
 
+it("opens nothing while organizations are off", async () => {
+  vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "false");
+  const queryClient = new QueryClient();
+  openHome(START_ORGANIZATION_HREF, queryClient);
+
+  expect(await screen.findByText("Turn on notifications")).toBeDefined();
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 describe("on a server without payments", () => {
+  it("has no bar for a plan the dialog wouldn't mention", async () => {
+    server.use(getGetPlatformConfigMockHandler({ payment_enabled: false }));
+    openHome();
+
+    expect(await screen.findByText("Turn on notifications")).toBeDefined();
+    expect(screen.queryByText(/^Your team plan is ready/)).toBeNull();
+  });
+
   it("creates an organization with no word of plans", async () => {
     server.use(getGetPlatformConfigMockHandler({ payment_enabled: false }));
     context = NOTHING;

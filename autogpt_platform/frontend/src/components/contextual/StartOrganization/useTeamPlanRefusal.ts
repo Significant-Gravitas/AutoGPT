@@ -37,9 +37,10 @@ export function useTeamPlanRefusal() {
         variant: "destructive",
         duration: READING_TIME_MS,
       });
-      return;
+      return true;
     }
     setErrors({ name: { type: "server", message: creationError(error) } });
+    return true;
   }
 
   return { errors, handlePlanRefused };

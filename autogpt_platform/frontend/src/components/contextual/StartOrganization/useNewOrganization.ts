@@ -26,8 +26,9 @@ interface Args {
   isForPlan: boolean;
   /** Why the last try was refused, when the page around the form keeps it. */
   errors?: FieldErrors<NewOrganizationValues>;
-  /** No plan can start with it, so nothing was created. */
-  onPlanRefused: (name: string, error: unknown) => Promise<void>;
+  /** No plan can start with it, so nothing was created. Answers whether it was
+   * explained; otherwise the reason stands under the name. */
+  onPlanRefused: (name: string, error: unknown) => Promise<boolean>;
   onBusyChange?: (isBusy: boolean) => void;
 }
 
@@ -91,9 +92,13 @@ export function useNewOrganization({
       setOrgs([...orgs, normalizeOrg(org)]);
       await openOrganization(org.id);
     } catch (error) {
-      if (isForPlan && isPlanRefusal(error)) {
-        await onPlanRefused(values.name, error);
-      } else form.setError("name", { message: creationError(error) });
+      const isExplained =
+        isForPlan &&
+        isPlanRefusal(error) &&
+        (await onPlanRefused(values.name, error));
+      if (!isExplained) {
+        form.setError("name", { message: creationError(error) });
+      }
     } finally {
       setIsCreating(false);
     }
