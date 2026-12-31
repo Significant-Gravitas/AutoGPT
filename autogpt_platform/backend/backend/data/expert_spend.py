@@ -298,11 +298,20 @@ async def read_spends(
     kept = await _read_kept([*spent.values(), *map(_approved_key, spent.values())])
     return {
         expert_id: WindowSpend(
-            spent=_whole_credits(kept[key]) if key in kept else None,
+            spent=_spent_of(kept[key], expert_id) if key in kept else None,
             approved=kept.get(_approved_key(key)) is not None,
         )
         for expert_id, key in spent.items()
     }
+
+
+def _spent_of(counter: str | bytes | None, expert_id: str) -> int | None:
+    """None for one that is no number, so that only this expert's spend is unknown."""
+    try:
+        return _whole_credits(counter)
+    except (ValueError, OverflowError) as e:
+        logger.warning(f"The spend kept for expert #{expert_id} is no number: {e}")
+        return None
 
 
 async def _read_kept(keys: list[str]) -> dict[str, str | bytes | None]:
@@ -322,11 +331,13 @@ async def _read_kept(keys: list[str]) -> dict[str, str | bytes | None]:
         *(asyncio.wait_for(redis.get(key), READ_ALONE_SECONDS) for key in keys),
         return_exceptions=True,
     )
-    return {
+    read = {
         key: value
         for key, value in zip(keys, alone)
         if not isinstance(value, BaseException)
     }
+    logger.warning(f"Read alone, {len(keys) - len(read)} of {len(keys)} gave no answer")
+    return read
 
 
 def _whole_credits(counter: str | bytes | None) -> int:

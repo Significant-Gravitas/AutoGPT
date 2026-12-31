@@ -758,15 +758,20 @@ async def test_with_all_of_redis_down_nobody_waits_for_each_expert(
     for _ in range(3):
         expected = await _one_of_each(scene, scene.lead, "Lee")
     redis = await get_redis_async()
-    asked: list[str] = []
-    given_up: list[str] = []
+    get = redis.get
+    waiting: set[str] = set()
+    most_at_once = 0
 
     async def never(key: str) -> Any:
-        asked.append(key)
+        nonlocal most_at_once
+        if "expert-spend" not in key:
+            return await get(key)
+        waiting.add(key)
+        most_at_once = max(most_at_once, len(waiting))
         try:
             await asyncio.Event().wait()
         finally:
-            given_up.append(key)
+            waiting.discard(key)
 
     monkeypatch.setattr(
         redis, "mget_nonatomic", AsyncMock(side_effect=ConnectionError("down"))
@@ -784,9 +789,46 @@ async def test_with_all_of_redis_down_nobody_waits_for_each_expert(
         id for id, what in expected.items() if what.startswith("resume")
     }
     assert not [need for need in needs if need.action == "approve_more"]
-    assert asked and sorted(asked) == sorted(given_up)
-    # A line for the weekly spend of those over their budget, and one for approvals.
-    assert len(caplog.records) == 2
+    # The spend and the approval of each that has a threshold, together.
+    experts = await db.expert.count(where={"teamId": scene.squad, "isArchived": False})
+    assert most_at_once >= 2 * experts and not waiting
+    # Two lines for the weekly spend of those over their budget, and two for approvals.
+    said = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == expert_spend.__name__
+    ]
+    assert len(said) == 4
+    assert f"Read alone, {2 * experts} of {2 * experts} gave no answer" in said
+
+
+async def test_a_counter_that_is_no_number_costs_only_its_expert(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """On Home and in the team's list, whether it waits for approval or is paused."""
+    expected = await _one_of_each(scene, scene.lead, "Lee")
+    broken = await _one_of_each(scene, scene.lead, "Lee")
+    await db.user.update(where={"id": scene.lead.user_id}, data={"name": "Lee"})
+    redis = await get_redis_async()
+    for id in broken:
+        key = expert_spend.spend_key(id, "week")
+        await redis.set(key, "torn", ex=600)
+
+    needs = await list_team_expert_needs(scene.lead.user_id, scene.org_id)
+    listed = await team_experts.list_team_experts(
+        scene.lead.user_id, scene.org_id, scene.squad
+    )
+
+    said = {
+        need.expert.id: f"{need.action} {need.paused_by} {need.spent}/{need.limit}"
+        for need in needs
+    }
+    assert said == expected | {
+        id: what if "Lee" in what else "resume None 0/40"
+        for id, what in broken.items()
+        if what.startswith("resume")
+    }
+    assert {*expected, *broken} <= {expert.id for expert in listed.experts}
 
 
 async def test_a_record_between_two_pauses_names_nobody_for_the_later(

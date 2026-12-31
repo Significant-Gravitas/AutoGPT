@@ -80,11 +80,12 @@ async def list_team_expert_needs(
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
     now = expert_spend.spend_now()
-    pauses, approvals = await asyncio.gather(
-        pauses_of(rows, now), approvals_needed_by_teams(rows, now)
-    )
-    await managers.ask_of_responsible(
-        (routine, str(row.teamId)) for row in rows for routine in row.Routines or []
+    pauses, approvals, _ = await asyncio.gather(
+        pauses_of(rows, now),
+        approvals_needed_by_teams(rows, now),
+        managers.ask_of_responsible(
+            (routine, str(row.teamId)) for row in rows for routine in row.Routines or []
+        ),
     )
     needs: list[TeamExpertNeed] = []
     for row in rows:
