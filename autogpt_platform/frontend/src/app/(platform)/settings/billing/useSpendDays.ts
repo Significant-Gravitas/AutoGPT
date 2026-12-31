@@ -23,5 +23,8 @@ export function useSpendDays(orgName: string) {
     days: describeDays({ choice, chosen, now, orgName, madeAt }),
     setChoice,
     chooseDays,
+    // Undefined once the days reach back to the start.
+    showEarlier:
+      choice === "since-start" ? undefined : () => setChoice("since-start"),
   };
 }
