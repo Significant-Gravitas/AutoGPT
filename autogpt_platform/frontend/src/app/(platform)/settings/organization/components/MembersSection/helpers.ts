@@ -160,23 +160,15 @@ export function splitInvitations(invitations: InvitationResponse[]) {
 }
 
 // The teams an invitation leads to: General, which everyone joins, then those
-// it names. One deleted since is left out, as joining skips it. Empty while
-// the organization's teams aren't known, and where one of them may be a
-// private team the viewer isn't told about.
+// it names. None while General isn't known, as half a list would mislead.
 export function invitedTeamNames(
   invitation: InvitationResponse,
   teams: TeamResponse[],
-  seesEveryTeam: boolean,
 ) {
-  const isKnown = invitation.team_ids.every((id) =>
-    teams.some((team) => team.id === id),
-  );
-  if (!isKnown && !seesEveryTeam) return [];
   const general = teams.find((team) => team.is_default);
-  const named = invitation.team_ids
-    .map((id) => teams.find((team) => team.id === id))
-    .filter((team) => team !== undefined && !team.is_default);
-  return [general, ...named].flatMap((team) => (team ? [team.name] : []));
+  if (!general) return [];
+  const named = (invitation.teams ?? []).filter(({ id }) => id !== general.id);
+  return [general, ...named].map((team) => team.name);
 }
 
 export function invitedLine(

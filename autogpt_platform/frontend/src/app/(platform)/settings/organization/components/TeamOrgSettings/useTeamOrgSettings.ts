@@ -13,7 +13,7 @@ export function useTeamOrgSettings() {
   const { isBillingEnabled, isResolved } = useBillingStatus();
 
   // Spend is part of Billing, or a page of its own on an installation without
-  // Billing, where its tab leads.
+  // Billing.
   const router = useRouter();
   const isSpendAsked = isResolved && tab === SPEND_TAB;
   const spendPage = isBillingEnabled ? "/settings/billing" : "/settings/spend";
@@ -24,14 +24,5 @@ export function useTeamOrgSettings() {
     [isSpendAsked, spendPage, router],
   );
 
-  function openTab(next: string) {
-    if (next === SPEND_TAB) router.push(spendPage);
-    else setTab(next);
-  }
-
-  return {
-    activeTab: resolveTab(tab),
-    hasSpendTab: isResolved && !isBillingEnabled,
-    openTab,
-  };
+  return { activeTab: resolveTab(tab), setTab };
 }

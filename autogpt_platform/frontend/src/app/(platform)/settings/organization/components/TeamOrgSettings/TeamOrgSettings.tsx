@@ -13,7 +13,7 @@ import { MembersComputersSection } from "../MembersComputersSection/MembersCompu
 import { MembersSection } from "../MembersSection/MembersSection";
 import { OrgHeader } from "../OrgHeader/OrgHeader";
 import { TeamsSection } from "../TeamsSection/TeamsSection";
-import { SPEND_TAB } from "./helpers";
+import { TEAMS_TAB } from "./helpers";
 import { useTeamOrgSettings } from "./useTeamOrgSettings";
 
 interface Props {
@@ -33,7 +33,7 @@ export function TeamOrgSettings({
   isAdmin,
   onOrgChanged,
 }: Props) {
-  const { activeTab, hasSpendTab, openTab } = useTeamOrgSettings();
+  const { activeTab, setTab } = useTeamOrgSettings();
 
   return (
     <div className="flex flex-col gap-6">
@@ -44,14 +44,11 @@ export function TeamOrgSettings({
         isAdmin={isAdmin}
         onSaved={onOrgChanged}
       />
-      <TabsLine value={activeTab} onValueChange={openTab}>
+      <TabsLine value={activeTab} onValueChange={setTab}>
         <div className="overflow-x-auto">
           <TabsLineList className="w-max min-w-full">
             <TabsLineTrigger value="members">Members</TabsLineTrigger>
-            <TabsLineTrigger value="teams">Teams</TabsLineTrigger>
-            {hasSpendTab ? (
-              <TabsLineTrigger value={SPEND_TAB}>Spend</TabsLineTrigger>
-            ) : null}
+            <TabsLineTrigger value={TEAMS_TAB}>Teams</TabsLineTrigger>
           </TabsLineList>
         </div>
 
@@ -72,7 +69,7 @@ export function TeamOrgSettings({
           </div>
         </TabsLineContent>
 
-        <TabsLineContent value="teams">
+        <TabsLineContent value={TEAMS_TAB}>
           <TeamsSection
             orgId={org.id}
             orgMembers={members}

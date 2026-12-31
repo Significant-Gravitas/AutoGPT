@@ -107,7 +107,7 @@ describe("OrganizationSettingsPage", () => {
     expect(screen.queryByText(/danger zone|delete/i)).toBeNull();
 
     const tabs = screen.getAllByRole("tab").map((tab) => tab.textContent);
-    expect(tabs).toEqual(["Members", "Teams", "Spend"]);
+    expect(tabs).toEqual(["Members", "Teams"]);
     // Inactive tabs' sections stay unmounted until selected.
     expect(screen.queryByTestId("org-teams-section")).toBeNull();
   });
