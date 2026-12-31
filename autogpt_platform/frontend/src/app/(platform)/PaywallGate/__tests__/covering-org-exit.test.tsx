@@ -176,7 +176,7 @@ describe("Choose your plan, in the personal organization of someone a company's 
     });
     expect(
       await screen.findByText(
-        "Acme Inc's plan covers your work there. Your personal organization needs a plan of its own.",
+        "Acme Inc's plan covers your work there. Your personal account needs a plan of its own.",
       ),
     ).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Open Acme Inc" }));
@@ -212,7 +212,7 @@ describe("Choose your plan, in the personal organization of someone a company's 
 
     expect(
       await screen.findByText(
-        "Acme Inc's plan covers your work there. Your personal organization needs a plan of its own.",
+        "Acme Inc's plan covers your work there. Your personal account needs a plan of its own.",
       ),
     ).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Open Acme Inc" }));
