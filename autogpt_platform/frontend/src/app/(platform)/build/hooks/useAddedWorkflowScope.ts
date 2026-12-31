@@ -19,9 +19,10 @@ export function useAddedWorkflowScope() {
   const { offReason } = useOrgWork(organizationId);
 
   const openGraph = loadedGraph?.id === flowID ? loadedGraph : null;
+  // Once it has loaded, its own place counts, which can be no team at all.
   const { teamId, isReady } = flowID
     ? {
-        teamId: openGraph?.team_id ?? tenantScope.teamId,
+        teamId: openGraph?.team_id ?? null,
         isReady: tenantScope.isReady && openGraph !== null,
       }
     : newWork;

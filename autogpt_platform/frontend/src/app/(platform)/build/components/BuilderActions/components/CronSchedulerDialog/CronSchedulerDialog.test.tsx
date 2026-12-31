@@ -1,4 +1,6 @@
 import { getPostV1CreateExecutionScheduleResponseMock } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
 import {
   ORG_HEADER_NAME,
@@ -65,6 +67,8 @@ function team(id: string, name: string, isDefault = false) {
 }
 
 describe("CronSchedulerDialog team picker", () => {
+  const { user: previousUser } = useAuthStore.getState();
+
   beforeEach(() => {
     // A team organization with teams, working in Growth, so the dialog would
     // offer a team choice unless it leaves it out.
@@ -92,6 +96,7 @@ describe("CronSchedulerDialog team picker", () => {
   });
 
   afterEach(() => {
+    useAuthStore.setState({ user: previousUser });
     delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
     window.localStorage.clear();
   });
@@ -130,6 +135,32 @@ describe("CronSchedulerDialog team picker", () => {
     renderDialog("");
 
     expect(screen.getByRole("combobox", { name: "Team" })).toBeDefined();
+  });
+
+  it("forgets a company-wide choice once it is closed", async () => {
+    useAuthStore.setState({ user: { id: "me" } as User });
+    server.use(
+      http.get("*/api/orgs/org-1/members", () =>
+        HttpResponse.json([
+          { id: "m-1", user_id: "me", is_owner: true, is_admin: false },
+        ]),
+      ),
+    );
+    const user = userEvent.setup();
+    renderDialog("");
+
+    await waitFor(async () => {
+      await user.click(screen.getByRole("combobox", { name: "Team" }));
+      await user.click(screen.getByRole("option", { name: "Company-wide" }));
+    });
+    expect(screen.getByRole("combobox", { name: "Team" }).textContent).toBe(
+      "Company-wide",
+    );
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(screen.getByRole("combobox", { name: "Team" }).textContent).toBe(
+      "Acme",
+    );
   });
 });
 

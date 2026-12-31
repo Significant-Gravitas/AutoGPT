@@ -15,7 +15,7 @@ const GHOST =
   "bg-transparent border-transparent hover:bg-surface-muted hover:border-surface-muted disabled:text-surface-active";
 
 // Text colour over the variant's own: the shared tones (see
-// src/components/styles/tones.ts), and four for a ghost Button that also
+// src/components/styles/tones.ts), and those of a ghost Button that also
 // change on hover.
 const BUTTON_TONES = {
   ...tones,
@@ -29,6 +29,8 @@ const BUTTON_TONES = {
   // A small icon action on a file: preview turns blue, clear turns red.
   "quiet-info": "text-foreground-tertiary hover:text-info-foreground",
   "quiet-remove": "text-foreground-tertiary hover:text-error-hover",
+  // An icon action on a yellow notice, whose fill hides the usual hover.
+  "on-warning": "hover:border-orange/25 hover:bg-orange/25",
 } as const;
 
 // Corner radius, from the radius tokens. A look that squares controls

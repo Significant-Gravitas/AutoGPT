@@ -61,7 +61,7 @@ export function useCronSchedulerDialog({
         onSuccess: (response, create) => {
           forgetScheduleCreateKey({ userId, create });
           if (response.status === 200) {
-            setOpen(false);
+            handleOpenChange(false);
             toast({
               title: "Schedule created",
               description: "Schedule created successfully",
@@ -99,6 +99,11 @@ export function useCronSchedulerDialog({
       setScheduleNameError("");
     }
   }, [open]);
+
+  function handleOpenChange(isOpen: boolean) {
+    if (!isOpen) teamSelection.forgetCompanyWide();
+    setOpen(isOpen);
+  }
 
   function handleScheduleNameChange(name: string) {
     setScheduleName(name);
@@ -150,6 +155,7 @@ export function useCronSchedulerDialog({
     setCronExpression,
     userTimezone,
     timezoneDisplay,
+    handleOpenChange,
     handleCreateSchedule,
     setScheduleName: handleScheduleNameChange,
     scheduleName,

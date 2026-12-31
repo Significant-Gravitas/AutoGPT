@@ -11,11 +11,14 @@ interface Args {
   isAdmin: boolean;
 }
 
+// The open tab is the one the address names, so a link to another tab works
+// while the page is open. A clicked tab opens at once and goes into the
+// address, or a link to the tab the address still named would do nothing.
 export function useTeamOrgSettings({ isAdmin }: Args) {
   const searchParams = useSearchParams();
-  const [requestedTab, setRequestedTab] = useState<string | null>(() =>
-    searchParams.get("tab"),
-  );
+  const address = searchParams.get("tab");
+  const [requested, setRequested] = useState({ address, tab: address });
+  if (requested.address !== address) setRequested({ address, tab: address });
   const { isBillingEnabled, isResolved } = useBillingStatus();
   const allowedTabs = getAllowedTabs({
     isAdmin,
@@ -23,7 +26,7 @@ export function useTeamOrgSettings({ isAdmin }: Args) {
   });
 
   const router = useRouter();
-  const spendMoved = isBillingEnabled && searchParams.get("tab") === "billing";
+  const spendMoved = isBillingEnabled && address === "billing";
   useEffect(
     function openBillingInstead() {
       if (spendMoved) router.replace("/settings/billing");
@@ -31,10 +34,17 @@ export function useTeamOrgSettings({ isAdmin }: Args) {
     [spendMoved, router],
   );
 
+  function handleTabChange(tab: string) {
+    setRequested({ address, tab });
+    const next = new URLSearchParams(searchParams);
+    next.set("tab", tab);
+    window.history.replaceState(null, "", `?${next}`);
+  }
+
   return {
-    activeTab: resolveTab(requestedTab, allowedTabs),
+    activeTab: resolveTab(requested.tab, allowedTabs),
     canSeeInvitations: allowedTabs.includes("invitations"),
     hasSpendTab: allowedTabs.includes("billing"),
-    handleTabChange: setRequestedTab,
+    handleTabChange,
   };
 }

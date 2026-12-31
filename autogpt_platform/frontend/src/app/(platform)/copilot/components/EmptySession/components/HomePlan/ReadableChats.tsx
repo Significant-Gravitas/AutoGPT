@@ -26,7 +26,7 @@ interface Props {
 /** Under Home's message box while the plan keeps it off: chats stay open to
  *  read. */
 export function ReadableChats({ organizationId, expertsById }: Props) {
-  const params = { limit: SHOWN_CHATS };
+  const params = { limit: SHOWN_CHATS, pinned_first: false };
   const { data } = useGetV2ListSessions(params, {
     query: {
       queryKey: getTeamScopedQueryKey(

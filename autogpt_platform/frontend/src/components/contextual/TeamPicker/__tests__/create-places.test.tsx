@@ -344,7 +344,7 @@ describe.each(PLACES)("$name", (place) => {
   it("makes nothing while the teams load, nor when they can't be, until they are there", async () => {
     setLastUsedTeam("org-1", DESIGN.id, place.memory);
     useOrgTeamStore.setState({ teams: [], isLoaded: false, isOrgOpen: true });
-    let fail = () => {};
+    let fail: (() => void) | undefined;
     answerTeams(
       () =>
         new Promise((resolve) => {
@@ -355,7 +355,8 @@ describe.each(PLACES)("$name", (place) => {
     await place.fill?.();
     await sendsNothing(place);
 
-    fail();
+    await waitFor(() => expect(fail).toBeDefined());
+    fail?.();
     const retry = await screen.findByRole("button", { name: /Try again$/ });
     await sendsNothing(place);
 

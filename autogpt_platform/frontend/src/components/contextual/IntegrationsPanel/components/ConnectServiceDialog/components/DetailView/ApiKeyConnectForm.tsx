@@ -65,7 +65,7 @@ export function ApiKeyConnectForm({
                 autoComplete="new-password"
                 spellCheck={false}
                 label="API key"
-                placeholder="sk-..."
+                placeholder="Paste your API key"
                 wrapperClassName="!mb-0"
               />
             </FormControl>

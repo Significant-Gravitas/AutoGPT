@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { getGetV2GetCopilotUsageQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
 import {
@@ -51,6 +51,24 @@ export function useHomePlan({ organizationId, needsPlan }: Args) {
       ? "missing"
       : null;
 
+  // The usage is what turns the message box off. When it still asks for a plan
+  // that is there, it is read once more, and what it says then stands.
+  const isUsageBehind = mayBeMissing && isInEffect;
+  const [hasReadUsageAgain, setHasReadUsageAgain] = useState(false);
+  useEffect(() => {
+    if (!isUsageBehind) return;
+    let isCurrent = true;
+    void queryClient
+      .invalidateQueries({ queryKey: getGetV2GetCopilotUsageQueryKey() })
+      .then(() => {
+        if (isCurrent) setHasReadUsageAgain(true);
+      });
+    return () => {
+      isCurrent = false;
+      setHasReadUsageAgain(false);
+    };
+  }, [isUsageBehind, organizationId, queryClient]);
+
   // The notice goes by itself once staff have set the plan up, whether the
   // person asked again or the page did. It can go for other reasons too, such
   // as another AI connection, so the plan itself says whether it is back.
@@ -82,6 +100,8 @@ export function useHomePlan({ organizationId, needsPlan }: Args) {
           queryFn: () =>
             getV2GetOrganizationPlan(orgId, getTenantRequestInit(orgId, null)),
           staleTime: 0,
+          // This is the only read that can say so, and `fetchQuery` asks once.
+          retry: 3,
         })
         .catch(() => null);
       const state = response && okData(response)?.state;
@@ -108,9 +128,9 @@ export function useHomePlan({ organizationId, needsPlan }: Args) {
   return {
     status,
     notice: status && kind ? { kind, status } : null,
-    // Which of the two notices to show isn't known yet, or the plan is back
-    // and only the usage has yet to say so.
-    isUnsettled: mayBeMissing && (plan.isLoading || isInEffect),
+    // Which of the two notices to show, if any, isn't known yet.
+    isUnsettled:
+      (mayBeMissing && plan.isLoading) || (isUsageBehind && !hasReadUsageAgain),
     checkAgain,
   };
 }

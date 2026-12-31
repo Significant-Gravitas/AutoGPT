@@ -114,7 +114,8 @@ function useCopilotPageSession() {
   );
   const [expertIdParam] = useQueryState("expertId", parseAsString);
   const [newThreadParam] = useQueryState("new", parseAsString);
-  const expertId = expertIdParam;
+  // An empty one names no expert, and the request would leave it out.
+  const expertId = expertIdParam || null;
   const [kickoffParam, setKickoffParam] = useQueryState(
     "kickoff",
     parseAsString,
@@ -375,6 +376,7 @@ function useCopilotPageSession() {
     hasCreateTeams,
     createLinkScope: explicitCreateScope,
     isTeamContextReady,
+    createTeamsFailed,
     isChatTransportPending,
   };
 }
@@ -440,6 +442,7 @@ function useCopilotPageChat(
     hasCreateTeams,
     createLinkScope,
     isTeamContextReady,
+    createTeamsFailed,
     isChatTransportPending,
   } = session;
   const runtimeStream = "appendLocalUserRows" in stream ? stream : null;
@@ -812,6 +815,8 @@ function useCopilotPageChat(
     setPendingFileParts,
     isSendLocked:
       isExpertSendLocked || isChatTransportPending || !isTeamContextReady,
+    isPrefillLocked:
+      isExpertSendLocked || (!isTeamContextReady && !createTeamsFailed),
   });
 
   const { isKickoffStarting } = useExpertKickoff({

@@ -7,6 +7,7 @@ import {
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { blockMenuButtonBase } from "./style";
 import { cn } from "@/lib/utils";
+import { formatCount } from "@/lib/pluralize";
 import Image from "next/image";
 import React, { ButtonHTMLAttributes } from "react";
 import Link from "next/link";
@@ -121,7 +122,7 @@ export const MarketplaceAgentBlock: MarketplaceAgentBlockComponent = ({
             tone={isGrey ? "subtle" : "muted"}
             className="truncate"
           >
-            {number_of_runs} runs
+            {formatCount(number_of_runs ?? 0, "run")}
           </Text>
           <Text
             variant="body"

@@ -1,0 +1,31 @@
+"use client";
+
+import {
+  PLAIN_TITLE_ATTRIBUTE,
+  SITE_TITLE,
+} from "@/services/analytics/page-title";
+import { useOrganizationPlaces } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOrganizationPlaces";
+
+interface Props {
+  page: string;
+  /** The tab's title outside an organization; the site's name without one. */
+  otherwise?: string;
+}
+
+// The route's only <title>: its layout gives Next none, because Next's
+// streams in after the page and would win.
+export function OrganizationTabTitle({ page, otherwise }: Props) {
+  const { active, isInOrganization } = useOrganizationPlaces();
+
+  if (active && isInOrganization) {
+    const plainTitle = { [PLAIN_TITLE_ATTRIBUTE]: `${page} – ${SITE_TITLE}` };
+    return (
+      <title {...plainTitle}>
+        {`${page} · ${active.name} – ${SITE_TITLE}`}
+      </title>
+    );
+  }
+  return (
+    <title>{otherwise ? `${otherwise} – ${SITE_TITLE}` : SITE_TITLE}</title>
+  );
+}

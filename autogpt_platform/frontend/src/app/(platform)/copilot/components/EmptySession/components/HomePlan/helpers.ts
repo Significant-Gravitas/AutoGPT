@@ -8,6 +8,9 @@ import { Key, storage } from "@/services/storage/local-storage";
 /** Why Home's message box is off: the plan has ended, or there never was one. */
 export type PlanNoticeKind = "ended" | "missing";
 
+/** Billing, with its email about the plan open. */
+export const PLAN_EMAIL_PATH = "/settings/billing?email=time";
+
 const DAY_MS = 24 * 60 * 60_000;
 // From here on the strip stays until the plan ends.
 const LAST_DAYS = 3;
@@ -110,11 +113,11 @@ interface ClosedStrip {
 }
 
 /** What closing the strip now is remembered as: for this end date, so that a
- *  later one is told of again, and on this day of the person's own. */
+ *  later one is told of again, and on this UTC day, as the days left count. */
 export function closedNow({ ends_at }: OrgPlanStatus, now: number) {
   return {
     endsAt: ends_at ? new Date(ends_at).toISOString() : "",
-    day: new Date(now).toDateString(),
+    day: new Date(now).toISOString().slice(0, 10),
   };
 }
 

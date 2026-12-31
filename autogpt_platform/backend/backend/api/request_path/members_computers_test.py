@@ -313,11 +313,14 @@ async def test_with_screens_off_otto_works_in_the_folder_and_sees_nothing(
     )
     assert stopped.status_code == 200, stopped.text
 
-    # The chat's next message: files and commands, and no tool for the screen.
+    # The chat's next message: files and commands work, and a call for the screen says
+    # why it doesn't.
     working = await _next_message(scene, chat)
     assert isinstance(working, LocalPCShim)
     assert (await working.commands.run("dir")).stdout == "Done."
-    assert (await _begin(scene, chat, working)).tools == {}
+    turn, before = await _begin(scene, chat, working), list(computer.asked)
+    assert read(await turn.call(SEE))["code"] == "COMPUTER_USE_OFF_IN_ORGANIZATION"
+    assert computer.asked == before
 
     await _change(api, scene.boss, scene.acme, members_screens_allowed=True)
 

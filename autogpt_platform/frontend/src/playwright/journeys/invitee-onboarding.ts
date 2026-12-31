@@ -3,25 +3,23 @@ import type { JourneyUser } from "./journey-user";
 import type { Org } from "./organizations";
 
 // Someone new joining a company's organization from its emailed invitation:
-// signing up from the link, accepting in the app, then onboarding, all
-// through the app as they would.
+// signing up on its page, accepting there, then onboarding, all through the
+// app as they would.
 
-/** Opens the invitation signed out, creates the account it was sent to from
- * there, and comes back to the invitation, as its email leads someone new. */
+/** Opens the invitation signed out and creates the account it was sent to on
+ * its page, which then asks whether they want to join. */
 export async function signUpFromTheInvitation(
   page: Page,
   token: string,
   user: JourneyUser,
 ) {
   await page.goto(`/org/invite/${token}`);
-  await page.getByRole("link", { name: "Create an account" }).click();
-  await expect(page).toHaveURL(/\/signup\?next=/);
+  await expect(
+    page.getByRole("heading", { name: "You have an invitation" }),
+  ).toBeVisible({ timeout: 30_000 });
   await page.getByLabel("Email").fill(user.email);
   await page.getByLabel("Password", { exact: true }).fill(user.password);
-  await page.getByRole("button", { name: "Sign up" }).click();
-  await expect(page).toHaveURL(new RegExp(`/org/invite/${token}$`), {
-    timeout: 30_000,
-  });
+  await page.getByRole("button", { name: "Create account" }).click();
 }
 
 /** Creates the account on the app's own sign-up page, as someone who found
@@ -34,14 +32,20 @@ export async function signUpThroughTheApp(page: Page, user: JourneyUser) {
   await expect(page).toHaveURL(/\/onboarding/, { timeout: 30_000 });
 }
 
-/** Accepts the invitation on its page, which opens the organization and
- * leaves for Home. */
+/** Joins on the invitation's page, reads the welcome, and goes on from it. */
 export async function acceptTheInvitation(page: Page, org: Org) {
   await expect(
-    page.getByRole("heading", { name: `Join ${org.name}` }),
+    page.getByRole("heading", { name: `Join ${org.name}?` }),
+  ).toBeVisible({ timeout: 30_000 });
+  // The button leaves out a name that is too long for it.
+  await page
+    .getByRole("button", { name: /^Join\b/ })
+    .click({ timeout: 15_000 });
+  await expect(
+    page.getByRole("heading", { name: `You're in ${org.name}` }),
   ).toBeVisible({ timeout: 30_000 });
   await page
-    .getByRole("button", { name: "Accept invitation" })
+    .getByRole("button", { name: "Continue", exact: true })
     .click({ timeout: 15_000 });
   await expect(page).not.toHaveURL(/\/org\/invite\//, { timeout: 30_000 });
 }

@@ -166,9 +166,11 @@ function holdRequests() {
 }
 
 let scopes: { org: string | null; team: string | null }[] = [];
+let experts: unknown[] = [];
 
 beforeEach(() => {
   scopes = [];
+  experts = [];
   vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
   resetChatRuntimes();
   useCopilotStreamStore.getState().resetAll();
@@ -188,7 +190,9 @@ beforeEach(() => {
     ),
     http.get("*/api/experts/identities", () => HttpResponse.json([MARIA])),
     getGetV2ListChatTransportsMockHandler200(TRANSPORTS),
-    http.post("*/api/chat/sessions", ({ request }) => {
+    http.post("*/api/chat/sessions", async ({ request }) => {
+      const { expert_id } = (await request.json()) as { expert_id?: string };
+      experts.push(expert_id);
       scopes.push({
         org: request.headers.get("X-Org-Id"),
         team: request.headers.get("X-Team-Id"),
@@ -315,6 +319,8 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     expect(composer.value).toBe("plan the launch");
 
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(useOrgTeamStore.getState().teamRetries).toBe(1);
+    act(() => useOrgTeamStore.getState().setLoaded(false));
     await screen.findByRole("status", { name: "Loading teams" });
     act(() => {
       useOrgTeamStore.getState().setTeams(TEAMS);
@@ -328,6 +334,29 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     await waitFor(() =>
       expect(scopes).toEqual([{ org: "org-1", team: "team-b" }]),
     );
+  });
+
+  it("keeps what was typed over a prompt from the address once the teams are back", async () => {
+    useOrgTeamStore.setState({ teams: [] });
+    window.history.replaceState({}, "", "/copilot#prompt=Original");
+    renderHost({ newChat: true });
+
+    await screen.findByText("We couldn't load your teams.");
+    const composer = screen.getByLabelText(
+      "Chat message input",
+    ) as HTMLTextAreaElement;
+    await waitFor(() => expect(composer.value).toBe("Original"));
+    fireEvent.change(composer, { target: { value: "Original, my way" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    act(() => {
+      useOrgTeamStore.getState().setTeams(TEAMS);
+      useOrgTeamStore.getState().setLoaded(true);
+    });
+    await screen.findByRole("button", { name: /^Starting in/ });
+    await waitFor(() => expect(composer.disabled).toBe(false));
+    expect(composer.value).toBe("Original, my way");
+    expect(scopes).toEqual([]);
   });
 
   it("starts a chat with an expert without the teams, as the expert has its own", async () => {
@@ -344,6 +373,20 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
 
     await waitFor(() => expect(scopes).toHaveLength(1));
     expect(scopes[0].org).toBe("org-1");
+    expect(experts).toEqual([MARIA.id]);
+  });
+
+  it("waits for the teams when the address names no expert after all", async () => {
+    useOrgTeamStore.setState({ teams: [] });
+    renderHost({ newChat: true, searchParams: "?expertId=" });
+    await screen.findByText("We couldn't load your teams.");
+    await typeAndSend("send the invoices");
+
+    expect(
+      (screen.getByLabelText("Chat message input") as HTMLTextAreaElement)
+        .value,
+    ).toBe("send the invoices");
+    expect(scopes).toEqual([]);
   });
 
   it("offers and sends no team in the person's own organization", async () => {
@@ -363,22 +406,54 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
 
   it("sends nothing while the teams are loading, and then once", async () => {
     setLastUsedTeam("org-1", "team-b");
-    useOrgTeamStore.setState({ teams: [], isLoaded: false, isOrgOpen: true });
     renderHost({ newChat: true });
-    await screen.findByRole("status", { name: "Loading teams" });
+    await screen.findByRole("button", startingIn("Research"));
     const composer = screen.getByLabelText(
       "Chat message input",
     ) as HTMLTextAreaElement;
+    await waitFor(() => expect(composer.disabled).toBe(false));
+    fireEvent.change(composer, { target: { value: "plan the launch" } });
+    act(() =>
+      useOrgTeamStore.setState({ teams: [], isLoaded: false, isOrgOpen: true }),
+    );
+    await screen.findByRole("status", { name: "Loading teams" });
     expect(composer.disabled).toBe(true);
     fireEvent.keyDown(composer, { key: "Enter" });
+    expect(composer.value).toBe("plan the launch");
     expect(scopes).toEqual([]);
 
     act(() => useOrgTeamStore.setState({ teams: TEAMS, isLoaded: true }));
     await screen.findByRole("button", startingIn("Research"));
-    await typeAndSend("plan the launch");
+    await waitFor(() => expect(composer.disabled).toBe(false));
+    expect(composer.value).toBe("plan the launch");
+    fireEvent.keyDown(composer, { key: "Enter" });
     await waitFor(() =>
       expect(scopes).toEqual([{ org: "org-1", team: "team-b" }]),
     );
+  });
+
+  it("says under each team who is in it, with a lock on a private one", async () => {
+    useOrgTeamStore.setState({
+      teams: [
+        { ...TEAMS[0], memberCount: 12 },
+        { ...TEAMS[1], memberCount: 1 },
+        { ...TEAMS[2], memberCount: 3, joinPolicy: "PRIVATE" },
+      ],
+    });
+    renderHost({ newChat: true });
+    const list = await openMenu("General");
+    const [general, research, finance] = within(list).getAllByRole("radio");
+
+    expect(
+      within(general).getByText("Everyone at Acme · 12 members"),
+    ).toBeDefined();
+    expect(within(research).getByText("1 member")).toBeDefined();
+    expect(within(finance).getByText("Private · 3 members")).toBeDefined();
+    expect(
+      [general, research, finance].map(
+        (row) => row.querySelector('[data-slot="team-private-mark"]') !== null,
+      ),
+    ).toEqual([false, false, true]);
   });
 
   it("moves with the arrows, picks with Enter and closes with Escape", async () => {

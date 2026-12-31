@@ -48,15 +48,23 @@ beforeEach(() => {
     http.get(/\/api\/proxy\/api\/home(?:\?.*)?$/, () =>
       HttpResponse.json(makeDashboard([])),
     ),
-    http.get("*/api/chat/sessions", ({ request }) =>
-      request.headers.get("X-Org-Id") === ACME.id
-        ? HttpResponse.json({ sessions: chats, total: chats.length })
-        : HttpResponse.json({}, { status: 400 }),
-    ),
+    // In the server's order: pinned chats first, unless told otherwise.
+    http.get("*/api/chat/sessions", ({ request }) => {
+      if (request.headers.get("X-Org-Id") !== ACME.id) {
+        return HttpResponse.json({}, { status: 400 });
+      }
+      const { searchParams } = new URL(request.url);
+      const sessions =
+        searchParams.get("pinned_first") === "false"
+          ? chats
+          : chats.toSorted((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
+      return HttpResponse.json({ sessions, total: chats.length });
+    }),
   );
 });
 
 afterEach(() => {
+  process.env.TZ = "UTC";
   vi.useRealTimers();
 });
 
@@ -220,13 +228,31 @@ describe("a plan that ends within two weeks", () => {
     expect(await screen.findByText(/in 9 days/)).toBeDefined();
   });
 
+  it("is back when the days left count down, wherever the person is", async () => {
+    process.env.TZ = "America/New_York";
+    vi.setSystemTime(new Date("2027-01-05T23:00:00Z"));
+    workInAcme(planStatus({ state: "ending", can_renew: true }));
+    const { unmount } = openHome();
+    expect(await screen.findByText(/in 10 days/)).toBeDefined();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Hide until tomorrow" }),
+    );
+    unmount();
+
+    vi.setSystemTime(new Date("2027-01-06T01:00:00Z"));
+    openHome();
+    expect(await screen.findByText(/in 9 days/)).toBeDefined();
+  });
+
   it("tells a member once, and again three days before the end", async () => {
     const message =
       "Acme's plan ends on Fri, Jan 15. After that it's read-only until renewed. Nothing you make will be deleted. Dana, its owner, looks after the plan.";
     workInAcme(planStatus({ state: "ending" }));
     const { unmount } = openHome();
     expect(await screen.findByText(message)).toBeDefined();
-    expect(screen.queryByRole("link", { name: /Email AutoGPT/ })).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "Email AutoGPT to renew" }),
+    ).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Got it" }));
     expect(screen.queryByText(message)).toBeNull();
     unmount();
@@ -345,15 +371,37 @@ describe("a plan that has ended", () => {
     expect(messageBox().disabled).toBe(false);
   });
 
+  it("says that the plan is back though the first read of it fails", async () => {
+    let status: OrgPlanStatus = planStatus({ state: "ended", can_renew: true });
+    workInAcme(() => status);
+    openHome();
+    const checkAgain = await screen.findByRole("button", {
+      name: "Check again",
+    });
+
+    status = planStatus({ state: "none", can_renew: true, ends_at: null });
+    answerPlan("active");
+    server.use(
+      http.get(
+        `*/api/orgs/${ACME.id}/plan`,
+        () => HttpResponse.json({}, { status: 500 }),
+        { once: true },
+      ),
+    );
+    fireEvent.click(checkAgain);
+
+    expect(
+      await screen.findByText("Acme's plan was renewed", {}, { timeout: 5000 }),
+    ).toBeDefined();
+  });
+
   it("says when it couldn't check", async () => {
-    let isDown = false;
     workInAcme(planStatus({ state: "ended", can_renew: true }));
     openHome();
     const check = await screen.findByRole("button", { name: "Check again" });
-    isDown = true;
     server.use(
       http.get(`*/api/orgs/${ACME.id}/plan-status`, () =>
-        HttpResponse.json({}, { status: isDown ? 500 : 200 }),
+        HttpResponse.json({}, { status: 500 }),
       ),
     );
     fireEvent.click(check);
@@ -368,7 +416,7 @@ describe("a plan that has ended", () => {
       chat("c1", "Follow-ups for this week"),
       chat("c2", null),
       chat("c3", "Notes from Tuesday"),
-      chat("c4", "Too old to list"),
+      { ...chat("c4", "Too old to list"), pinned: true },
     ];
     workInAcme(planStatus({ state: "ended" }));
     openHome();

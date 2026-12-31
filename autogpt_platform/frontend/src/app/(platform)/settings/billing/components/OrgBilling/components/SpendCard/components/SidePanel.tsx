@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 
 import {
   Sheet,
@@ -10,7 +10,8 @@ import { useIsMobile } from "@/hooks/use-mobile";
 interface Props {
   isOpen: boolean;
   onClose: () => void;
-  // As the panel gives the focus back.
+  // Before the panel gives the focus back to what opened it, unless the event's
+  // default is prevented.
   onClosed: (event: Event) => void;
   above: ReactNode;
   heading: ReactNode;
@@ -27,6 +28,8 @@ export function SidePanel({
   children,
 }: Props) {
   const isMobile = useIsMobile();
+  // The sheet only knows a trigger of its own, and the rows aren't one.
+  const openedFrom = useRef<Element | null>(null);
 
   return (
     <Sheet
@@ -38,7 +41,16 @@ export function SidePanel({
       <SheetContent
         side={isMobile ? "bottom" : "right"}
         aria-describedby={undefined}
-        onCloseAutoFocus={onClosed}
+        onOpenAutoFocus={() => {
+          openedFrom.current = document.activeElement;
+        }}
+        onCloseAutoFocus={(event) => {
+          onClosed(event);
+          if (event.defaultPrevented) return;
+          event.preventDefault();
+          if (openedFrom.current instanceof HTMLElement)
+            openedFrom.current.focus({ preventScroll: true });
+        }}
         className={isMobile ? undefined : "w-full overflow-y-auto sm:max-w-md"}
       >
         {above}
