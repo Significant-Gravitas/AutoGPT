@@ -106,6 +106,8 @@ export function useCreateTeamSelection(
   useEffect(() => {
     if (memory !== "new-work" || !picksTeam || !activeOrgID) return;
     if (chosenTeamId === null || chosenTeamName === null) return;
+    // Another tab has picked a team since, and noted its name.
+    if (getLastUsedTeam(activeOrgID) !== chosenTeamId) return;
     noteTeamName(activeOrgID, chosenTeamId, chosenTeamName);
   }, [memory, picksTeam, activeOrgID, chosenTeamId, chosenTeamName]);
 

@@ -14,6 +14,7 @@ import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getLastUsedTeam, setLastUsedTeam } from "../helpers";
+import { noteTeamLeft, noteTeamName } from "../leftTeam";
 import { TeamActionButton } from "../TeamActionButton";
 import { useCreateTeamSelection } from "../useCreateTeamSelection";
 
@@ -512,6 +513,37 @@ describe("the line under the button", () => {
 
     render(<Harness />);
     expect(screen.getByText(/^You are no longer in Growth/)).toBeDefined();
+  });
+
+  it("says so when the organization is known only after the form is there", async () => {
+    noteTeamName("org-1", "team-a", "Growth");
+    noteTeamLeft("org-1", "team-a");
+    render(<Harness />);
+    act(() => seedTeams([GENERAL]));
+
+    expect(
+      await screen.findByText(/^You are no longer in Growth/),
+    ).toBeDefined();
+  });
+
+  it("says so of the team another tab picked while this one was loading", async () => {
+    setLastUsedTeam("org-1", "team-a");
+    seedTeams([]);
+    useOrgTeamStore.setState({ isLoaded: false });
+    const { unmount } = render(<Harness />);
+    window.localStorage.setItem(
+      "create-surface-teams",
+      JSON.stringify({ "org-1:copilot": "team-b" }),
+    );
+    noteTeamName("org-1", "team-b", "Platform");
+    act(() => seedTeams([GENERAL, TEAM_A, TEAM_B]));
+    unmount();
+
+    seedTeams([GENERAL, TEAM_A]);
+    render(<Harness />);
+    expect(
+      await screen.findByText(/^You are no longer in Platform/),
+    ).toBeDefined();
   });
 
   it("says nothing of a team left once another is picked", async () => {
