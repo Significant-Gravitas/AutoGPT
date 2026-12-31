@@ -57,13 +57,14 @@ export function RemoveConnectionDialog({
   onClose,
 }: Props) {
   const service = serviceName(connection);
-  const { isRemoving, isInUse, handleRemove } = useRemoveConnectionDialog({
-    orgID,
-    connection,
-    service,
-    ownerName: owner.name,
-    onClose,
-  });
+  const { isRemoving, isInUse, hasFailed, handleRemove } =
+    useRemoveConnectionDialog({
+      orgID,
+      connection,
+      service,
+      ownerName: owner.name,
+      onClose,
+    });
   const isTeam = owner.kind === "team";
   const name = isTeam ? teamInSentence(owner.name) : owner.name;
 
@@ -125,6 +126,13 @@ export function RemoveConnectionDialog({
               It can&apos;t be put back. To use {service} again, someone
               connects it again.
             </Text>
+            {hasFailed ? (
+              <div role="alert">
+                <Text variant="body" tone="error-strong">
+                  Couldn&apos;t remove {service}. Please try again.
+                </Text>
+              </div>
+            ) : null}
             <div className="flex flex-col gap-2 pt-3 lg:flex-row-reverse">
               <Button
                 variant="destructive"
@@ -211,7 +219,9 @@ function fatesOf({
       mark: null,
     });
   fates.push(
-    connection.type === "oauth2"
+    // A pasted token for an MCP server is kept as a sign-in, but nothing signs
+    // it out at the service.
+    connection.type === "oauth2" && !connection.mcp_auth_scheme
       ? {
           icon: Logout03Icon,
           text: `${connection.username || connection.title || "The account"} is signed out at ${service}`,

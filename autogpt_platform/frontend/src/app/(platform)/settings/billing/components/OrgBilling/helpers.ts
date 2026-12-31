@@ -11,9 +11,16 @@ export function orgSideSentence(orgName: string) {
   return `What ${who} has, where it went, and your own use.`;
 }
 
-export function memberSentence(orgName: string, ownerName: string | null) {
+// The owner as the plan names them, by a name on record or without one.
+export interface PlanOwner {
+  name: string | null;
+}
+
+export function memberSentence(orgName: string, owner: PlanOwner | null) {
   const pays = `${orgName} pays for you here, so you don't need a plan of your own.`;
-  return ownerName ? `${pays} ${ownerName} looks after the plan.` : pays;
+  return owner
+    ? `${pays} ${owner.name ?? "Its owner"} looks after the plan.`
+    : pays;
 }
 
 export function orgTabLabel(orgName: string) {

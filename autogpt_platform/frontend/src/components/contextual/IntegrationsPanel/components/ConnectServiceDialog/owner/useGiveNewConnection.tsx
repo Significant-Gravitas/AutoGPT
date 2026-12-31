@@ -36,12 +36,36 @@ export function sayStillYours() {
   });
 }
 
+/** "Finance has Stripe". A sign-in says whose it is, for somebody who took
+ *  their own account by habit. */
+export function whatItHas(
+  credential: CredentialsMetaResponse,
+  owner: ConnectOwner,
+) {
+  const account =
+    credential.type === "oauth2" && credential.username
+      ? `, signed in as ${credential.username}`
+      : "";
+  return `${owner.name} has ${serviceName(credential)}${account}`;
+}
+
+export function sayGiven(
+  credential: CredentialsMetaResponse,
+  owner: ConnectOwner,
+) {
+  toast({
+    title: whatItHas(credential, owner),
+    description: `${whoCanUseIt(owner)}${owner.kind === "team" ? " Choose which experts do." : ""}`,
+    variant: "success",
+  });
+}
+
 /** The second half of connecting for others: what was just connected is the
  *  person's own until it is given, for good. Only a connection made in this
  *  dialog is: one they had before stays theirs. */
 export function useGiveNewConnection({ orgID, isOpen }: Args) {
   const { give, refresh } = useGiveConnection();
-  const wasMadeHere = useMadeHere({ orgID, isOpen });
+  const { wasMadeHere, ownListRead } = useMadeHere({ orgID, isOpen });
 
   async function giveIfNew(giving: Giving) {
     const { credential, owner } = giving;
@@ -57,7 +81,7 @@ export function useGiveNewConnection({ orgID, isOpen }: Args) {
   }
 
   async function handOver(giving: Giving) {
-    const { credential, orgID, owner } = giving;
+    const { credential, orgID, owner, onGiven = sayGiven } = giving;
     try {
       await give(credential, {
         orgID,
@@ -68,7 +92,7 @@ export function useGiveNewConnection({ orgID, isOpen }: Args) {
       const isStillTheirs = await isOnOwnList(credential.id, orgID);
       if (isStillTheirs === false) {
         await refresh();
-        sayGiven(giving);
+        onGiven(credential, owner);
         return;
       }
       if (isStillTheirs === null) {
@@ -100,22 +124,10 @@ export function useGiveNewConnection({ orgID, isOpen }: Args) {
       });
       return;
     }
-    sayGiven(giving);
-  }
-
-  return giveIfNew;
-}
-
-function sayGiven({ credential, owner, onGiven }: Giving) {
-  if (onGiven) {
     onGiven(credential, owner);
-    return;
   }
-  toast({
-    title: `${owner.name} has ${serviceName(credential)}`,
-    description: whoCanUseIt(owner),
-    variant: "success",
-  });
+
+  return { giveNewConnection: giveIfNew, ownListRead };
 }
 
 function accountOf(credential: CredentialsMetaResponse) {

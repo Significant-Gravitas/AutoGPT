@@ -1,4 +1,5 @@
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
+import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import {
   formatCredentialName,
   serviceName,
@@ -78,4 +79,10 @@ export function whoCanUseIt({ kind, name, memberCount }: Users) {
   return memberCount === 1
     ? `You're the only one ${place} so far. Everyone who joins can use it.`
     : `All ${memberCount} members of ${name} can use it.`;
+}
+
+/** "Design's team admins, and Acme's owner and admins in this team": they
+ *  "can connect one". */
+export function whoConnects(teamName: string, orgName: string) {
+  return `${teamInSentence(teamName, "The team")}'s team admins, and ${orgName}'s owner and admins in this team`;
 }
