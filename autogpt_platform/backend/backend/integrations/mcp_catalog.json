@@ -989,21 +989,6 @@
     }
   },
   {
-    "name": "mcp_fergus",
-    "display_name": "Fergus",
-    "description": "Look up and update jobs, quotes, customers, sites, calendar events and stock, and check invoices and time entries in Fergus.",
-    "mcp_server": {
-      "server_url": "https://mcp.fergus.com/mcp",
-      "documentation_url": "https://help.fergus.com/en/articles/15439294-what-is-the-fergus-mcp-server",
-      "setup_instructions": "You need to be a Full User with Master Admin permissions in Fergus. Sign in with your Fergus login to approve access. The connection reaches everything a Master Admin can, including financials and all customers. It can delete customers and publish, accept, decline or void quotes, so check each change before you approve it.",
-      "connection_mode": "hosted",
-      "auth_methods": [
-        "oauth"
-      ],
-      "icon_id": "fergus"
-    }
-  },
-  {
     "name": "mcp_fieldcamp",
     "display_name": "FieldCamp",
     "description": "Schedule jobs and visits, manage clients, inventory and purchasing, create and email estimates and invoices, and record payments.",
@@ -1051,21 +1036,6 @@
         "bearer"
       ],
       "icon_id": "fireflies"
-    }
-  },
-  {
-    "name": "mcp_fmx",
-    "display_name": "FMX",
-    "description": "Find, create and update maintenance requests, tasks, event bookings, trips, equipment, inventory and purchase orders in FMX.",
-    "mcp_server": {
-      "server_url": "https://mcp.iris.gofmx.com/mcp/tools/mcp",
-      "documentation_url": "https://help.gofmx.com/hc/en-us/articles/49613077608717-Use-FMX-s-MCP-With-Claude-ChatGPT-and-Other-AI-Assistants-Early-Access",
-      "setup_instructions": "FMX offers this as early access, so ask your FMX account owner whether your organization has it. On the sign-in page, enter the first part of your FMX web address (for abc-org.gofmx.com, enter abc-org), then sign in. The connection has your FMX permissions, which can include canceling events and adding or removing users.",
-      "connection_mode": "hosted",
-      "auth_methods": [
-        "oauth"
-      ],
-      "icon_id": "fmx"
     }
   },
   {

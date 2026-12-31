@@ -88,7 +88,6 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_customer_io_eu", "Customer.io (EU)"],
   ["mcp_datarobot", "DataRobot"],
   ["mcp_fieldcamp", "FieldCamp"],
-  ["mcp_fmx", "FMX"],
   ["mcp_godaddy", "GoDaddy"],
   ["mcp_gojiberry_ai", "Gojiberry AI"],
   ["mcp_highlevel", "HighLevel"],
