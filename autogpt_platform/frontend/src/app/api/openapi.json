@@ -46723,12 +46723,22 @@
               { "type": "null" }
             ],
             "title": "Code",
-            "description": "Null for a request that is wrong in itself."
+            "description": "Absent or null for a request that is wrong in itself."
+          },
+          "message": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Message",
+            "description": "What failed: the call."
+          },
+          "hint": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Hint"
           }
         },
         "type": "object",
         "required": ["detail"],
-        "title": "SetupRefusal"
+        "title": "SetupRefusal",
+        "description": "The common error answer, with the code."
       },
       "SetupRequirementsResponse": {
         "properties": {

@@ -2,8 +2,11 @@
 
 from backend.data.proven_email import select_proven_emails
 
-# The audit log's word for a setup that was put on an organization.
-SETUP_APPLIED = "org_customer_setup.apply"
+# How the audit log names what happens to a setup: `org_customer_setup.audit` writes it,
+# and whoever asks whether one was put on an organization reads it.
+SETUP_ACTIONS = "org_customer_setup"
+APPLY = "apply"
+SETUP_APPLIED = f"{SETUP_ACTIONS}.{APPLY}"
 
 # A condition on "OrgCustomerSetup": one account $1 claimed, whatever its
 # address is now and whether it is still proved, or one nobody claimed that was

@@ -76,7 +76,7 @@ async def org_plan_summary(org_id: str) -> OrgPlanSummary:
         }
     )
     wallet = await OrgBalance.prisma().find_unique(where={"orgId": org_id})
-    applied = await AuditLog.prisma().count(
+    applied = await AuditLog.prisma().find_first(
         where={"organizationId": org_id, "action": SETUP_APPLIED}
     )
     plan = plan_from_row(org.Subscription)
@@ -94,5 +94,5 @@ async def org_plan_summary(org_id: str) -> OrgPlanSummary:
         seats_in_use=members + pending,
         balance=wallet.balance if wallet else 0,
         access_enabled=org.Access is not None,
-        from_setup=bool(applied),
+        from_setup=applied is not None,
     )

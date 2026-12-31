@@ -40,10 +40,15 @@ CHARACTER_IN_ADDRESS = "character_in_address"
 
 
 class SetupRefusal(BaseModel):
+    """The common error answer, with the code."""
+
     detail: str
     code: SetupRefusalCode | None = Field(
-        default=None, description="Null for a request that is wrong in itself."
+        default=None,
+        description="Absent or null for a request that is wrong in itself.",
     )
+    message: str | None = Field(default=None, description="What failed: the call.")
+    hint: str | None = None
 
 
 class SetupConflictError(CodedError, ConflictError):

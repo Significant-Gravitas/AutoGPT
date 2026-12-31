@@ -575,7 +575,9 @@ class ExpertRunPausedError(ValueError):
 
 class CodedError(Exception):
     """A refusal with a stable `code`, which the answer carries beside the sentence.
-    Combined with the error that decides its status."""
+    Combined with the error that decides its status. For what is refused below the API,
+    in the data layer or behind a service; a route that refuses by itself raises
+    `CodedHTTPException` (`backend.api.utils.exceptions`)."""
 
     def __init__(self, message: str, code: str) -> None:
         super().__init__(message)

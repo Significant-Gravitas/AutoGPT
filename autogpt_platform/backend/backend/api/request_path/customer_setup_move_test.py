@@ -196,9 +196,12 @@ async def test_a_setup_of_a_newer_servers_plan_waits_for_that_server(
         where={"id": setup["id"]}, data={"planTier": "UNHEARD_OF"}
     )
 
+    before = await _row(setup)
+
     refused = await _move(shop, setup, shop.buyer())
 
     assert (refused.status_code, refused.json()["code"]) == (409, "plan_not_known")
+    assert await _row(setup) == before
 
 
 async def test_the_account_there_can_be_given_another_organization(shop: Shop) -> None:
