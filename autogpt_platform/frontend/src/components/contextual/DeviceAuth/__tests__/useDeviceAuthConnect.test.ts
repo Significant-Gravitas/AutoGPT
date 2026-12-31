@@ -31,10 +31,13 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
   toast: vi.fn(),
 }));
 
-const connecting = vi.hoisted(() => ({ isForOthers: false }));
+const connecting = vi.hoisted(() => ({
+  isForOthers: false,
+  hold: () => () => {},
+}));
 vi.mock(
   "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner",
-  () => ({ useConnectingFor: () => connecting }),
+  () => ({ useConnectingFor: () => connecting, useHoldWhile: () => {} }),
 );
 
 const initiate = vi.mocked(postV1InitiateDeviceCodeOauthFlow);

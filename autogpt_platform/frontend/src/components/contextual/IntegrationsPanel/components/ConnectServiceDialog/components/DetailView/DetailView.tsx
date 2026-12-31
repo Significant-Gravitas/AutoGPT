@@ -19,7 +19,7 @@ import {
   opensOnNativeMethods,
   type AuthMethod,
 } from "../../helpers";
-import { useIsForOthers } from "../../owner/ConnectOwner";
+import { useConnectOwner, useIsForOthers } from "../../owner/ConnectOwner";
 import { ConnectOwnerField } from "../../owner/ConnectOwnerField";
 import { McpConnectPanel } from "./McpConnectPanel";
 import { McpFirstPanel } from "./McpFirstPanel";
@@ -66,6 +66,8 @@ export function DetailView({
   const description = provider.description;
   const reduceMotion = useReducedMotion();
   const isForOthers = useIsForOthers();
+  // Another form in its place would hide what is being connected.
+  const isSettled = useConnectOwner()?.isSettled ?? false;
   const hasBrowserSignIn = provider.supportedAuthTypes.includes(
     AuthType.oauth2,
   );
@@ -87,6 +89,7 @@ export function DetailView({
           variant="icon"
           size="icon"
           onClick={onBack}
+          disabled={isSettled}
           aria-label="Back to services"
           className="size-9 shrink-0"
           withTooltip={false}
@@ -154,7 +157,11 @@ export function DetailView({
             >
               <TabsLineList>
                 {tabs.map((method) => (
-                  <TabsLineTrigger key={method} value={method}>
+                  <TabsLineTrigger
+                    key={method}
+                    value={method}
+                    disabled={isSettled}
+                  >
                     {getAuthMethodLabel(provider, method)}
                   </TabsLineTrigger>
                 ))}
@@ -184,6 +191,7 @@ export function DetailView({
             <Button
               variant="ghost"
               size="small"
+              disabled={isSettled}
               onClick={() => setShowNative(false)}
             >
               {getSignInFallbackLabel(provider)}

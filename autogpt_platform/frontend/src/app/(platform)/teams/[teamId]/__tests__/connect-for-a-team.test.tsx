@@ -403,10 +403,12 @@ describe("Removing a connection", () => {
       title: "Newsletter",
     });
     const { dialog } = await askToRemove(mail, "Smtp", gone(null));
-    expect(dialog.getByText("The login is deleted here")).toBeDefined();
+    expect(
+      dialog.getByText("The username and password are deleted here"),
+    ).toBeDefined();
     expect(
       dialog.getByText(
-        "Its password stays the same at Smtp until someone changes it there.",
+        "The password stays the same at Smtp until someone changes it there.",
       ),
     ).toBeDefined();
   });

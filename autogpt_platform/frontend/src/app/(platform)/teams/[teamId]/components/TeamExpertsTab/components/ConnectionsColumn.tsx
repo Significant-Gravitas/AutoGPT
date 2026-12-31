@@ -117,7 +117,7 @@ export function ConnectionsColumn(props: Props) {
           )}
         </section>
       ) : null}
-      {ofOrg.length > 0 || !column.hasTeamList ? (
+      {ofOrg.length > 0 || team.is_default ? (
         <section aria-label={`From ${orgName}`} className="flex flex-col gap-3">
           <ColumnHeading
             title={`From ${orgName}`}

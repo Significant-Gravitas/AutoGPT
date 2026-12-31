@@ -8,7 +8,12 @@ import { server } from "@/mocks/mock-server";
 import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL } from "../../__tests__/fixtures";
-import { STRIPE, renderExpertsTab, serveTeamExperts } from "./experts";
+import {
+  GOOGLE as DESIGNS_GOOGLE,
+  STRIPE,
+  renderExpertsTab,
+  serveTeamExperts,
+} from "./experts";
 import { NADIA, serveTeam, signInAs, signOut } from "./place";
 
 const toastSpy = vi.hoisted(() => vi.fn(() => ({ dismiss: vi.fn() })));
@@ -295,6 +300,11 @@ describe("Connecting for a team with a sign-in", () => {
         }),
       );
       const dialog = await openService("google", /^Google/);
+      server.use(
+        http.get("*/api/integrations/shared-credentials", () =>
+          HttpResponse.json(isGiven ? [STRIPE, DESIGNS_GOOGLE] : [STRIPE]),
+        ),
+      );
       await userEvent.click(
         await dialog.findByRole("button", { name: "Sign in for Design" }),
       );
@@ -302,6 +312,10 @@ describe("Connecting for a team with a sign-in", () => {
         expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining(said)),
       );
       expect(toastSpy).toHaveBeenCalledTimes(1);
+      if (canRead)
+        expect(
+          await screen.findByRole("listitem", { name: "Google" }),
+        ).toBeDefined();
     },
   );
 

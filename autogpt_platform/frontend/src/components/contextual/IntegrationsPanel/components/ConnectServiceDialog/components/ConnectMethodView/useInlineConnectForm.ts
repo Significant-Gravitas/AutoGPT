@@ -30,9 +30,10 @@ export function useInlineConnectForm({
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
   // Whoever gives it on says what became of it.
-  const { isForOthers } = useConnectingFor({ isConnecting: isPending });
+  const { isForOthers, hold } = useConnectingFor();
 
   async function submit(body: Parameters<typeof postV1CreateCredentials>[1]) {
+    const release = hold();
     setIsPending(true);
     try {
       // customMutator throws on non-2xx, so reaching this line means success.
@@ -56,6 +57,7 @@ export function useInlineConnectForm({
       });
     } finally {
       setIsPending(false);
+      release();
     }
   }
 

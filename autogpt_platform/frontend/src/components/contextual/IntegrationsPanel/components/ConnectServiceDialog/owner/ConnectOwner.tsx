@@ -5,7 +5,9 @@ import {
   useContext,
   useEffect,
   useState,
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
 } from "react";
 
 import { teamInSentence } from "@/app/(platform)/teams/helpers";
@@ -36,7 +38,7 @@ interface ConnectOwnerChoice extends ReturnType<typeof useConnectOwners> {
   setIsAsking: (isAsking: boolean) => void;
   /** Something is being connected, for whoever was chosen when it began. */
   isSettled: boolean;
-  setIsSettled: (isSettled: boolean) => void;
+  setRunning: Dispatch<SetStateAction<number>>;
 }
 
 const ConnectOwnerContext = createContext<ConnectOwnerChoice | null>(null);
@@ -47,6 +49,10 @@ interface Props {
   setOwner: (owner: ConnectOwner) => void;
   /** Nothing is chosen yet, as on a page that is about no team. */
   isAskedFirst: boolean;
+  /** How many connections are being made. The dialog counts them, because a
+   *  form can be gone before what it sent is answered. */
+  running: number;
+  setRunning: Dispatch<SetStateAction<number>>;
   children: ReactNode;
 }
 
@@ -56,11 +62,12 @@ export function ConnectOwnerProvider({
   owner,
   setOwner,
   isAskedFirst,
+  running,
+  setRunning,
   children,
 }: Props) {
   const owners = useConnectOwners(orgID);
   const [isAsking, setIsAsking] = useState(isAskedFirst);
-  const [isSettled, setIsSettled] = useState(false);
 
   return (
     <ConnectOwnerContext.Provider
@@ -70,8 +77,8 @@ export function ConnectOwnerProvider({
         setOwner,
         isAsking,
         setIsAsking,
-        isSettled,
-        setIsSettled,
+        isSettled: running > 0,
+        setRunning,
       }}
     >
       {children}
@@ -99,15 +106,32 @@ export function useIsForOthers() {
 }
 
 /** For whatever connects a service: says whether it is for others, and keeps
- *  the choice as it is while it runs. */
-export function useConnectingFor({ isConnecting }: { isConnecting: boolean }) {
-  const setIsSettled = useConnectOwner()?.setIsSettled;
+ *  the choice as it is from `hold()` until what that returns is called, also
+ *  when the form is gone by then. */
+export function useConnectingFor() {
+  const setRunning = useConnectOwner()?.setRunning;
+  return {
+    isForOthers: useIsForOthers(),
+    hold: () => holdChoice(setRunning),
+  };
+}
+
+/** The same, for a wait that ends with the form. */
+export function useHoldWhile(isWaiting: boolean) {
+  const setRunning = useConnectOwner()?.setRunning;
   useEffect(() => {
-    if (!isConnecting) return;
-    setIsSettled?.(true);
-    return () => setIsSettled?.(false);
-  }, [isConnecting, setIsSettled]);
-  return { isForOthers: useIsForOthers() };
+    if (isWaiting) return holdChoice(setRunning);
+  }, [isWaiting, setRunning]);
+}
+
+function holdChoice(setRunning?: Dispatch<SetStateAction<number>>) {
+  let isHeld = true;
+  setRunning?.((count) => count + 1);
+  return function release() {
+    if (!isHeld) return;
+    isHeld = false;
+    setRunning?.((count) => count - 1);
+  };
 }
 
 /** What the button of a form says: "Sign in for Finance", or its own words. */

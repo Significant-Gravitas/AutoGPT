@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useGetV1ListProviders } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
@@ -47,6 +47,17 @@ export function useConnectServiceDialog({
   // Until somebody else is chosen, whoever the page it opens from is about.
   const [chosenOwner, setOwner] = useState<ConnectOwner | null>(null);
   const owner = chosenOwner ?? askWhose?.preset ?? JUST_YOU;
+  const [running, setRunning] = useState(0);
+  // What the person sees now. A connection that was being made meanwhile is
+  // for whoever was chosen when it began, and only while that still stands.
+  const [opening, setOpening] = useState(0);
+  const shown = useRef<{ opening: number; ownerID: string } | null>(null);
+  useEffect(() => {
+    shown.current = open ? { opening, ownerID: owner.id } : null;
+    return () => {
+      shown.current = null;
+    };
+  }, [open, opening, owner.id]);
   const giveNewConnection = useGiveNewConnection({
     orgID: askWhose?.orgID ?? null,
     isOpen: open,
@@ -64,6 +75,7 @@ export function useConnectServiceDialog({
       setSelectedId(initialProviderId ?? null);
       setQuery(initialQuery ?? "");
       setOwner(null);
+      setOpening((count) => count + 1);
     } else {
       setQuery("");
       setSelectedId(null);
@@ -104,6 +116,12 @@ export function useConnectServiceDialog({
   function handleSuccess(credential?: CredentialsMetaResponse) {
     if (!askWhose || owner.kind === "you") {
       if (credential) onConnected?.(credential);
+    } else if (
+      shown.current?.opening !== opening ||
+      shown.current.ownerID !== owner.id
+    ) {
+      sayStillYours();
+      return;
     } else if (credential) {
       void giveNewConnection({
         credential,
@@ -134,5 +152,7 @@ export function useConnectServiceDialog({
     handleSuccess,
     owner,
     setOwner,
+    running,
+    setRunning,
   };
 }

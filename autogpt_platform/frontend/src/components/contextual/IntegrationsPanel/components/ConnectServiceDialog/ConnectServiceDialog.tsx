@@ -86,6 +86,8 @@ export function ConnectServiceDialog({
     handleSuccess,
     owner,
     setOwner,
+    running,
+    setRunning,
   } = useConnectServiceDialog({
     open,
     onOpenChange,
@@ -174,6 +176,8 @@ export function ConnectServiceDialog({
                         owner={owner}
                         setOwner={setOwner}
                         isAskedFirst={askWhose.preset === null}
+                        running={running}
+                        setRunning={setRunning}
                       >
                         {detail}
                       </ConnectOwnerProvider>

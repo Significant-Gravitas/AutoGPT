@@ -29,7 +29,7 @@ export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
   // Whoever gives it on says what became of it.
-  const { isForOthers } = useConnectingFor({ isConnecting: isPending });
+  const { isForOthers, hold } = useConnectingFor();
 
   const form = useForm<ApiKeyConnectFormValues>({
     resolver: zodResolver(apiKeyConnectSchema),
@@ -38,6 +38,7 @@ export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
   });
 
   async function handleSubmit(values: ApiKeyConnectFormValues) {
+    const release = hold();
     setIsPending(true);
     try {
       // customMutator throws on non-2xx, so reaching this line means success.
@@ -70,6 +71,7 @@ export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
       });
     } finally {
       setIsPending(false);
+      release();
     }
   }
 

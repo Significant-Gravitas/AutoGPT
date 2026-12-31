@@ -133,6 +133,26 @@ describe("What a team has connected", () => {
     ).toBeDefined();
   });
 
+  it("says before removing one that it can't tell who uses it, when the experts didn't load", async () => {
+    serveTeam({ team: RUN_BY_ME });
+    serveTeamExperts({ connections: [STRIPE] });
+    server.use(
+      http.get("*/api/orgs/:orgId/workspaces/:teamId/experts", () =>
+        HttpResponse.json({ detail: "Down" }, { status: 400 }),
+      ),
+    );
+    renderExpertsTab();
+    const design = await list("Design's connections");
+    await userEvent.click(
+      design.getByRole("button", { name: "More for Stripe" }),
+    );
+    await userEvent.click(await screen.findByRole("menuitem"));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(
+      dialog.getByText("It isn't known which experts use it"),
+    ).toBeDefined();
+  });
+
   it("counts the experts once there are more than two", async () => {
     const experts = [MARIA, QUINN, teamExpert("Vera")];
     openTab({
@@ -250,6 +270,19 @@ describe("What a team has connected", () => {
     expect(
       screen.queryByRole("button", { name: "Connect for General" }),
     ).toBeNull();
+  });
+
+  it("lets the organization's admins connect the first one in General, though it has one of its own", async () => {
+    signInAs(NICHOLAS);
+    openTab(
+      { experts: [], connections: [STRIPE] },
+      { ...GENERAL, id: DESIGN.id },
+    );
+    const acme = await list("From Acme");
+    expect(acme.getByText("Acme has nothing connected yet")).toBeDefined();
+    expect(
+      acme.getByRole("button", { name: "Connect for Acme" }),
+    ).toBeDefined();
   });
 
   it("shows General the organization's alone", async () => {

@@ -198,7 +198,13 @@ function fatesOf({
       detail: `Until ${users.length === 1 ? `${users[0]} is` : "they are"} given another ${service} connection`,
       mark: "Stops",
     });
-  if (isTeam && unknownUsers.length > 0)
+  if (isTeam && !users)
+    fates.push({
+      icon: AiUserIcon,
+      text: "It isn't known which experts use it",
+      mark: null,
+    });
+  else if (isTeam && unknownUsers.length > 0)
     fates.push({
       icon: AiUserIcon,
       text: `It isn't known whether ${ANY_OF.format(unknownUsers)} ${unknownUsers.length === 1 ? "uses" : "use"} it`,
@@ -214,8 +220,8 @@ function fatesOf({
       : connection.type === "user_password"
         ? {
             icon: Key01Icon,
-            text: "The login is deleted here",
-            detail: `Its password stays the same at ${service} until someone changes it there.`,
+            text: "The username and password are deleted here",
+            detail: `The password stays the same at ${service} until someone changes it there.`,
             mark: null,
           }
         : {
