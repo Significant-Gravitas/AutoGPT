@@ -1,6 +1,7 @@
 """Which accounts have organizations without a plan, as staff list them: through the
 real app, Postgres and the setups' own routes."""
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -44,6 +45,35 @@ async def test_each_account_comes_with_its_organizations_and_whether_they_have_a
     await _plan(shop, colleagues, status="canceled")
     assert await _listed(shop, unplanned) == [("Birch", True), ("Oakline", False)]
     assert await _without_plan(shop, alone, unplanned, customer) == {alone}
+
+
+async def test_only_a_live_plan_of_their_own_leaves_them_out(shop: Shop) -> None:
+    """The plan of an organization they are only a member of isn't theirs, nor that of
+    one they are leaving, nor of a deleted one."""
+    owner, colleague = shop.buyer(), shop.buyer()
+    for account in (owner, colleague):
+        await shop.sign_in(account)
+        await shop.switch_access(account, True)
+    await shop.saved(owner, organization_name="Acme")
+    [acme] = await shop.orgs(owner)
+    org_id = acme["org_id"]
+    await prisma.orgmember.create(
+        data={"orgId": org_id, "userId": colleague, "status": "ACTIVE"}
+    )
+    assert await _without_plan(shop, owner, colleague) == {colleague}
+
+    await prisma.orgmember.update_many(
+        where={"orgId": org_id, "userId": owner}, data={"status": "SUSPENDED"}
+    )
+    assert await _without_plan(shop, owner) == {owner}
+    await prisma.orgmember.update_many(
+        where={"orgId": org_id, "userId": owner}, data={"status": "ACTIVE"}
+    )
+    assert await _without_plan(shop, owner) == set()
+    await prisma.organization.update(
+        where={"id": org_id}, data={"deletedAt": datetime.now(UTC)}
+    )
+    assert await _without_plan(shop, owner) == {owner}
 
 
 async def test_whom_a_setup_waits_for_is_not_without_one(shop: Shop) -> None:

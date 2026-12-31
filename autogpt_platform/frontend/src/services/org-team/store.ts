@@ -50,6 +50,9 @@ interface OrgTeamState {
   // not load the new organization's data, which would hold up Home's own
   // scripts, nor write to the URL, which would cancel the navigation.
   leavingPath: string | null;
+  // The page that was open when an organization gave way to another (left,
+  // lost or switched from there), until another page opens.
+  orgLeftOn: string | null;
   // Goes up each time an organization gives way to another (or is closed),
   // never as the first one opens: what rebuilds the parts of the app that
   // belong to one organization.
@@ -70,6 +73,8 @@ interface OrgTeamState {
   // The personal organization is missed by a screen that lists places, so the
   // provider asks the server for it, once however often it is missed.
   missesPersonalOrg: boolean;
+  // The server was asked for it and couldn't say, until it is asked again.
+  personalOrgFailed: boolean;
   // The organization the person just lost while it was open, until they have
   // been told.
   lostOrg: { name: string; isDeleted: boolean } | null;
@@ -133,7 +138,12 @@ interface OrgTeamState {
 // leaves state behind that belongs to the organization in between.
 function countSwitch(state: OrgTeamState, orgID: string | null) {
   const replacesOrg = state.activeOrgID !== null && state.activeOrgID !== orgID;
-  return replacesOrg ? state.switchCount + 1 : state.switchCount;
+  return replacesOrg
+    ? {
+        switchCount: state.switchCount + 1,
+        orgLeftOn: window.location.pathname,
+      }
+    : {};
 }
 
 // What opening `orgID` as the workspace (null: none) sets, whichever way it
@@ -155,7 +165,7 @@ function openScope(
     isLoaded: false,
     isOrgOpen: false,
     leavingPath: null,
-    switchCount: countSwitch(state, orgID),
+    ...countSwitch(state, orgID),
     awaitingPersonalOrg: false,
   };
 }
@@ -173,12 +183,14 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   isLoaded: false,
   isOrgOpen: false,
   leavingPath: null,
+  orgLeftOn: null,
   switchCount: 0,
   lookupRetries: 0,
   teamRetries: 0,
   personalOrgID: null,
   awaitingPersonalOrg: false,
   missesPersonalOrg: false,
+  personalOrgFailed: false,
   lostOrg: null,
 
   setActiveOrg(orgID: string, leavingPath: string | null = null) {
@@ -188,9 +200,12 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   },
 
   arriveAt(pathname: string | null) {
-    const { leavingPath } = get();
+    const { leavingPath, orgLeftOn } = get();
     if (leavingPath !== null && leavingPath !== pathname) {
       set({ leavingPath: null });
+    }
+    if (orgLeftOn !== null && orgLeftOn !== pathname) {
+      set({ orgLeftOn: null });
     }
   },
 
@@ -245,6 +260,8 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   retryLookup() {
     set((state) => ({
       lookupRetries: state.lookupRetries + 1,
+      missesPersonalOrg: state.missesPersonalOrg || state.personalOrgFailed,
+      personalOrgFailed: false,
       isLoaded: state.activeOrgID !== null && state.isLoaded,
     }));
   },
@@ -307,7 +324,11 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   },
 
   setPersonalOrgID(orgID: string) {
-    const named = { personalOrgID: orgID, missesPersonalOrg: false };
+    const named = {
+      personalOrgID: orgID,
+      missesPersonalOrg: false,
+      personalOrgFailed: false,
+    };
     if (!get().awaitingPersonalOrg) {
       set(named);
       return;
@@ -317,11 +338,17 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   },
 
   missPersonalOrg() {
-    if (get().personalOrgID === null) set({ missesPersonalOrg: true });
+    if (get().personalOrgID === null) {
+      set({ missesPersonalOrg: true, personalOrgFailed: false });
+    }
   },
 
   stopAwaitingPersonalOrg() {
-    set({ awaitingPersonalOrg: false, missesPersonalOrg: false });
+    set({
+      awaitingPersonalOrg: false,
+      missesPersonalOrg: false,
+      personalOrgFailed: true,
+    });
   },
 
   // Signing out isn't a switch: switchCount stays, so the subtrees keyed on it
@@ -340,9 +367,11 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       isLoaded: false,
       isOrgOpen: false,
       leavingPath: null,
+      orgLeftOn: null,
       personalOrgID: null,
       awaitingPersonalOrg: false,
       missesPersonalOrg: false,
+      personalOrgFailed: false,
       lostOrg: null,
     });
   },

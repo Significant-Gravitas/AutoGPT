@@ -26,6 +26,15 @@ export function hasAllowance(plan: OrgPlanResponse | undefined) {
   return ["active", "grace", "not_required"].includes(plan.state);
 }
 
+export const SPEND_CARD_ID = "where-the-credits-went";
+export const CHARGES_ID = "charges";
+
+export function showCard(id: string) {
+  const card = document.getElementById(id);
+  card?.scrollIntoView({ block: "start" });
+  card?.focus({ preventScroll: true });
+}
+
 export const ORG_SIDE_CLOSING =
   "Credits pay for workflow runs and paid tools. $1 is 100 credits. Chats use each person's allowance.";
 export const OWN_SIDE_CLOSING =

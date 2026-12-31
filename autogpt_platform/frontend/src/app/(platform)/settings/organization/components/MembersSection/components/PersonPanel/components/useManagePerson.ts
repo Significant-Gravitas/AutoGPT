@@ -16,7 +16,7 @@ import {
   getRole,
   roleToFlags,
   type OrgRole,
-} from "../../../../OrgRoleSelect/roleAccess";
+} from "../../../../../roleAccess";
 import { firstName, personName } from "../../../helpers";
 import { refreshPeople } from "../../../../../refreshPeople";
 
@@ -29,7 +29,9 @@ interface Args {
 export function useManagePerson({ orgId, member, onRoleSaved }: Args) {
   const queryClient = useQueryClient();
   const role = flagsToRole(member);
-  const [chosen, setChosen] = useState<OrgRole>(role);
+  // Null until one is picked: the role can change elsewhere meanwhile.
+  const [picked, setPicked] = useState<OrgRole | null>(null);
+  const chosen = picked ?? role;
   const name = personName(member);
   // These run even if the panel was closed meanwhile.
   const { mutate: updateRole, isPending: isSaving } =
@@ -90,5 +92,11 @@ export function useManagePerson({ orgId, member, onRoleSaved }: Args) {
     );
   }
 
-  return { role, chosen, isSaving, setChosen, handleSave };
+  return {
+    role,
+    chosen,
+    isSaving,
+    setChosen: (choice: OrgRole) => setPicked(choice === role ? null : choice),
+    handleSave,
+  };
 }

@@ -1,9 +1,7 @@
 "use client";
 
+import type { OrgAccessGrantInfo } from "@/app/api/__generated__/models/orgAccessGrantInfo";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
-import { Button } from "@/components/atoms/Button/Button";
-import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
-import { Text } from "@/components/atoms/Text/Text";
 import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
 import {
   TabsLine,
@@ -11,19 +9,19 @@ import {
   TabsLineList,
   TabsLineTrigger,
 } from "@/components/molecules/TabsLine/TabsLine";
-import { cn } from "@/lib/utils";
 import { useState } from "react";
 import type { SetupFix } from "../CustomerSetups/states";
-import { COLUMNS } from "./components/columns";
-import { CustomerRow } from "./components/CustomerRow";
+import { NoPlanRows } from "./components/NoPlanRows";
+import { SetupRows } from "./components/SetupRows";
 import {
   isTabID,
-  matchesSearch,
+  putFirst,
   ROWS_AT_A_TIME,
   sortIntoTabs,
   type TabID,
   TABS,
 } from "./helpers";
+import { useNoPlanAccounts } from "./useNoPlanAccounts";
 
 interface Props {
   /** Undefined until they load. */
@@ -34,7 +32,11 @@ interface Props {
   onTabChange: (tab: TabID) => void;
   onOpen: (setup: PendingCustomerSetup) => void;
   onFix: (setup: PendingCustomerSetup, fix: SetupFix) => void;
-  onSetUp: () => void;
+  onSetUp: (email?: string) => void;
+  onTurnOn: () => void;
+  onTurnOff: (grant: OrgAccessGrantInfo) => void;
+  /** The one just saved: first and marked while its receipt is open. */
+  newSetupID?: string;
 }
 
 export function CustomerList({
@@ -46,23 +48,34 @@ export function CustomerList({
   onOpen,
   onFix,
   onSetUp,
+  onTurnOn,
+  onTurnOff,
+  newSetupID,
 }: Props) {
   const [search, setSearch] = useState("");
   const [limit, setLimit] = useState(ROWS_AT_A_TIME);
+  // Its accounts load when the tab is first opened, and its count stays then.
+  const [wasNoPlanOpen, setWasNoPlanOpen] = useState(false);
+  const noPlan = useNoPlanAccounts({ setups, isEnabled: wasNoPlanOpen });
   const tabs = setups ? sortIntoTabs(setups) : null;
-  const rows = tabs?.[tab] ?? [];
-  const isSearching = search.trim() !== "";
-  const found = isSearching
-    ? rows.filter((setup) => matchesSearch(setup, search))
-    : rows;
-  const hidden = Math.max(0, found.length - limit);
+  const paging = {
+    search,
+    limit,
+    onMore: () => setLimit(limit + ROWS_AT_A_TIME),
+  };
 
   function changeTab(value: string) {
     if (!isTabID(value)) return;
     onTabChange(value);
     setLimit(ROWS_AT_A_TIME);
+    if (value === "no-plan") setWasNoPlanOpen(true);
   }
 
+  function getCount(id: TabID) {
+    return id === "no-plan" ? noPlan.count : tabs?.[id].length;
+  }
+
+  const isCounted = tabs !== null && (tab !== "no-plan" || !!noPlan.count);
   return (
     <TabsLine value={tab} onValueChange={changeTab} variant="compact">
       <div
@@ -72,11 +85,13 @@ export function CustomerList({
         <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between md:gap-6">
           <div className="-m-1 min-w-0 overflow-x-auto p-1">
             {/* The underline is measured as the tabs appear, so they appear anew
-                once their counts are there. */}
-            <TabsLineList key={tabs ? "counted" : "loading"}>
+                once the open one's count is there. */}
+            <TabsLineList key={isCounted ? "counted" : "loading"}>
               {TABS.map(({ id, label }) => (
                 <TabsLineTrigger key={id} value={id}>
-                  {tabs ? `${label} ${tabs[id].length}` : label}
+                  {[label, getCount(id)]
+                    .filter((part) => part !== undefined)
+                    .join(" ")}
                 </TabsLineTrigger>
               ))}
             </TabsLineList>
@@ -96,119 +111,30 @@ export function CustomerList({
         </div>
         <TabsLineContent value={tab} className="mt-0">
           <div className="overflow-hidden rounded-2xl border border-border-base bg-surface">
-            {found.length > 0 ? <ListHeader /> : null}
-            <ul className="divide-y divide-separator">
-              {isError ? (
-                <li className="flex items-center justify-between gap-3 px-4 py-3">
-                  <Text variant="body" tone="secondary">
-                    {"Couldn't load the setups that are waiting."}
-                  </Text>
-                  <Button
-                    variant="secondary"
-                    size="small"
-                    onClick={onRetry}
-                    className="shrink-0"
-                  >
-                    Retry
-                  </Button>
-                </li>
-              ) : null}
-              {!setups && !isError ? <LoadingRows /> : null}
-              {found.slice(0, limit).map((setup) => (
-                <CustomerRow
-                  key={setup.id}
-                  setup={setup}
-                  onOpen={() => onOpen(setup)}
-                  onFix={(fix) => onFix(setup, fix)}
-                />
-              ))}
-              {hidden > 0 ? (
-                <li className="px-4 py-3">
-                  <Button
-                    variant="link"
-                    size="inline"
-                    onClick={() => setLimit(limit + ROWS_AT_A_TIME)}
-                  >
-                    {`Show ${Math.min(hidden, ROWS_AT_A_TIME)} more`}
-                  </Button>
-                </li>
-              ) : null}
-              {setups && found.length === 0 ? (
-                <li className="px-4 py-4">
-                  <NoRows
-                    tab={tab}
-                    isSearching={isSearching}
-                    onSetUp={onSetUp}
-                  />
-                </li>
-              ) : null}
-              {tab === "waiting" && found.length > 0 ? (
-                <li className="px-4 py-3">
-                  <Text variant="small" tone="muted">
-                    A setup waits until they sign up, or you cancel it.
-                  </Text>
-                </li>
-              ) : null}
-            </ul>
+            {tab === "no-plan" ? (
+              <NoPlanRows
+                {...paging}
+                noPlan={noPlan}
+                onSetUp={onSetUp}
+                onTurnOn={onTurnOn}
+                onTurnOff={onTurnOff}
+              />
+            ) : (
+              <SetupRows
+                {...paging}
+                tab={tab}
+                setups={tabs ? putFirst(tabs[tab], newSetupID) : undefined}
+                isError={isError}
+                onRetry={onRetry}
+                newSetupID={newSetupID}
+                onOpen={onOpen}
+                onFix={onFix}
+                onSetUp={() => onSetUp()}
+              />
+            )}
           </div>
         </TabsLineContent>
       </div>
     </TabsLine>
   );
-}
-
-function ListHeader() {
-  return (
-    <div
-      className={cn(
-        "hidden gap-4 border-b border-separator px-4 py-2.5 md:grid",
-        COLUMNS,
-      )}
-    >
-      {["Customer", "State", "Plan", "Last day"].map((column) => (
-        <Text key={column} variant="small" as="span" tone="muted">
-          {column}
-        </Text>
-      ))}
-    </div>
-  );
-}
-
-interface NoRowsProps {
-  tab: TabID;
-  isSearching: boolean;
-  onSetUp: () => void;
-}
-
-function NoRows({ tab, isSearching, onSetUp }: NoRowsProps) {
-  const nothing = TABS.find(({ id }) => id === tab)?.nothing;
-  return (
-    <Text variant="body" tone="secondary">
-      {isSearching ? "No company matches that." : nothing}
-      {tab === "all" && !isSearching ? (
-        <>
-          {" "}
-          <Button variant="link" size="inline" onClick={onSetUp}>
-            Set up the first one.
-          </Button>
-        </>
-      ) : null}
-    </Text>
-  );
-}
-
-function LoadingRows() {
-  return [0, 1, 2].map((row) => (
-    <li
-      key={row}
-      aria-hidden="true"
-      className="flex items-center gap-3 px-4 py-3"
-    >
-      <Skeleton className="size-10 shrink-0 rounded-md" />
-      <span className="flex flex-1 flex-col gap-2">
-        <Skeleton className="h-4 w-40" />
-        <Skeleton className="h-3 w-64 max-w-full" />
-      </span>
-    </li>
-  ));
 }

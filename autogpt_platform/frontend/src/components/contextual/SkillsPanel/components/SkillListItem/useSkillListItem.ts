@@ -4,6 +4,7 @@ import {
 } from "@/services/org-team/private-resource-scope";
 import {
   downloadCopilotSkillPackage,
+  getListCopilotSharedFilesQueryKey,
   getListCopilotSkillsQueryKey,
   readCopilotSkill,
 } from "@/app/api/__generated__/endpoints/skills/skills";
@@ -132,6 +133,10 @@ export function useSkillListItem({ skill }: Args) {
       setIsDeleteOpen(false);
       queryClient.invalidateQueries({
         queryKey: getListCopilotSkillsQueryKey(),
+      });
+      // Each shared file lists the skills that use it.
+      queryClient.invalidateQueries({
+        queryKey: getListCopilotSharedFilesQueryKey(),
       });
     } catch (error) {
       toast({
