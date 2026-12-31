@@ -56,6 +56,7 @@ describe("formatProviderName", () => {
     expect(formatProviderName("sam_gov")).toBe("SAM.gov");
     expect(formatProviderName("callrail")).toBe("CallRail");
     expect(formatProviderName("shipstation")).toBe("ShipStation");
+    expect(formatProviderName("xai")).toBe("xAI");
   });
 
   test("title-cases unknown snake_case slugs", () => {
@@ -264,6 +265,16 @@ describe("filterProviders", () => {
   test("returns the full list when query is blank", () => {
     expect(filterProviders(providers, "")).toEqual(providers);
     expect(filterProviders(providers, "   ")).toEqual(providers);
+  });
+
+  test("keeps a connected xAI key when searching for Grok", () => {
+    const xai = {
+      id: "xai",
+      name: "xAI",
+      credentials: [makeView({ id: "x1", title: "Work" })],
+    };
+
+    expect(filterProviders([...providers, xai], "grok")).toEqual([xai]);
   });
 
   test("matches by provider name case-insensitively", () => {
