@@ -42,7 +42,9 @@ interface Args {
 
 /** Moves a waiting setup to another address, in one step of the server: when
  * it refuses or asks back, nothing has changed. */
-export function useFixAddress({ setup, setups, onMoved }: Args) {
+export function useFixAddress({ setup: opened, setups, onMoved }: Args) {
+  // Somebody else may have changed or moved it since the dialog opened.
+  const setup = setups.find(({ id }) => id === opened.id) ?? opened;
   const { toast } = useStaffToast();
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();
@@ -124,10 +126,8 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
     }
     const code = getRefusalCode(moveError);
     if (unanswered.includes(email) && code === "setup_has_that_address") {
-      const moved = setups.find(({ id }) => id === setup.id);
       // The list may not be loaded again yet. The receipt follows it then.
-      const isListed = moved?.email === email;
-      finish(email, { pending: isListed ? moved : { ...setup, email } }, {});
+      finish(email, { pending: { ...setup, email } }, {});
       return;
     }
     if (code === "setup_gone") {
@@ -192,6 +192,8 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
   }
 
   return {
+    /** As it is now. */
+    setup,
     check: { ...check, change: changeAddress },
     question: getQuestion(),
     isSending,
@@ -220,6 +222,7 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
       (choice === null || isChosen) &&
       isNameAccepted,
     isThereAlready,
+    hasPlace: isChosen || !!name?.trim(),
     move: () => move(),
   };
 }
