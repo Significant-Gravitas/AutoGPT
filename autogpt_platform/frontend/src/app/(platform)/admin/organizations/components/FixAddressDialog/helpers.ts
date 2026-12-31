@@ -1,4 +1,5 @@
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
+import { PendingCustomerSetupState } from "@/app/api/__generated__/models/pendingCustomerSetupState";
 import type { CheckedAccount } from "../AddressCheck/checkAddress";
 
 /** How the server's refusals begin that this dialog has an answer to
@@ -41,8 +42,18 @@ export function describeGivenAtOnce(
   account: CheckedAccount | null,
 ) {
   if (!account?.user.emailVerified || account.user.banned) return null;
-  const proved = `${account.user.email} has proved this address`;
-  return setup.credits
-    ? `${proved}, so the plan and credits are given at once. Credits can't be taken back.`
-    : `${proved}, so the plan is given at once.`;
+  const what = setup.credits ? "the plan and credits" : "the plan";
+  // The server keeps some of those that were stopped until staff give them again.
+  const given =
+    setup.state === PendingCustomerSetupState.access_revoked
+      ? "may be"
+      : setup.credits
+        ? "are"
+        : "is";
+  return [
+    `${account.user.email} has proved this address, so ${what} ${given} given at once.`,
+    setup.credits ? "Credits can't be taken back." : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
 }

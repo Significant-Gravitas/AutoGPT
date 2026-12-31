@@ -430,6 +430,12 @@ describe("Fix the address", () => {
       { ...SETUP, credits: null, credit_reference: null },
       `${NEW} has proved this address, so the plan is given at once.`,
     ],
+    [
+      "a setup that was stopped",
+      {},
+      { ...SETUP, state: "access_revoked" },
+      `${NEW} has proved this address, so the plan and credits may be given at once. Credits can't be taken back.`,
+    ],
     ["one that hasn't", { emailVerified: false }, SETUP, null],
     ["a banned one", { banned: true }, SETUP, null],
   ])(
