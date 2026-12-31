@@ -1328,17 +1328,20 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_activecampaign",
     "mcp_albi",
     "mcp_billy",
+    "mcp_bsport",
     "mcp_buffer",
     "mcp_cal_com",
     "mcp_databox",
     "mcp_deel",
     "mcp_dial",
     "mcp_drata",
+    "mcp_egnyte",
     "mcp_evernote",
     "mcp_fieldcamp",
     "mcp_found",
     "mcp_givebutter",
     "mcp_godaddy",
+    "mcp_greenhouse",
     "mcp_harvest",
     "mcp_highlevel",
     "mcp_hospitable",
@@ -1358,6 +1361,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_pandadoc",
     "mcp_pipedrive",
     "mcp_planning_center",
+    "mcp_properly",
     "mcp_proposify",
     "mcp_quo",
     "mcp_recruit_crm",
@@ -1371,8 +1375,11 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_stack",
     "mcp_syncro",
     "mcp_tax1099",
+    "mcp_teamviewer",
     "mcp_tiktok_ads",
     "mcp_trello",
+    "mcp_vanta",
+    "mcp_wheelhouse",
     "mcp_whitespark",
     "mcp_wisk",
     "mcp_wrike",
@@ -1380,7 +1387,7 @@ SMALL_BUSINESS_SERVERS = [
 ]
 # These publish no tool names, but their vendors document that nothing on the
 # server can create, change or delete data.
-DOCUMENTED_READ_ONLY_SERVERS = {"mcp_minut", "mcp_wisk"}
+DOCUMENTED_READ_ONLY_SERVERS = {"mcp_minut", "mcp_properly", "mcp_wisk"}
 SMALL_BUSINESS_EFFECT_MAPS = [
     name for name in SMALL_BUSINESS_SERVERS if name not in DOCUMENTED_READ_ONLY_SERVERS
 ]
@@ -1485,7 +1492,18 @@ def test_every_small_business_server_has_an_effect_map_or_is_read_only(name):
 
 
 @pytest.mark.parametrize(
-    "name", ["mcp_fieldcamp", "mcp_jibble", "mcp_recruit_crm", "mcp_stack"]
+    "name",
+    [
+        "mcp_bsport",
+        "mcp_egnyte",
+        "mcp_fieldcamp",
+        "mcp_greenhouse",
+        "mcp_jibble",
+        "mcp_recruit_crm",
+        "mcp_stack",
+        "mcp_vanta",
+        "mcp_wheelhouse",
+    ],
 )
 def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name):
     # These names come from copies of the vendors' listings, so any may be out
@@ -1493,8 +1511,9 @@ def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name)
     effects = get_mcp_effect_maps()[name]
     for tool in effects.external + effects.irreversible:
         assert looks_like_write(tool), tool
-    entry = next(e for e in get_mcp_catalog() if e.name == name)
-    url = entry.mcp_server.server_url
+    server = next(e for e in get_mcp_catalog() if e.name == name).mcp_server
+    # A server with an address for each region is found by any of them.
+    url = server.server_url or server.server_url_options[0].url
     assert needs_review("send_renamed_tool", catalog_server=True, server_url=url)
     assert not needs_review("get_renamed_tool", catalog_server=True, server_url=url)
 
