@@ -1,3 +1,7 @@
+import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
+import { server } from "@/mocks/mock-server";
+import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 import {
   ACME,
   PERSONAL,
@@ -7,6 +11,7 @@ import {
   workInAcme,
 } from "@/tests/integrations/org-plan-status";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { CopilotPage } from "../CopilotPage";
 
@@ -18,6 +23,8 @@ const chat = vi.hoisted(() => ({
   newChatOrganizationId: "",
   isNewChatOrganizationPending: false,
   sessionId: "chat-1" as string | null,
+  isRoutineRun: false,
+  expertIdentity: null as { isArchived: boolean } | null,
 }));
 
 // The chat itself is stubbed: the page only needs its organization.
@@ -70,6 +77,8 @@ vi.mock("../useCopilotPage", () => ({
     rateLimitMessage: null,
     dismissRateLimit: vi.fn(),
     sessionDryRun: false,
+    isRoutineRun: chat.isRoutineRun,
+    expertIdentity: chat.expertIdentity,
   }),
 }));
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
@@ -89,8 +98,16 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importActual) => ({
 
 afterEach(() => {
   chat.isNewChatOrganizationPending = false;
+  chat.isRoutineRun = false;
+  chat.expertIdentity = null;
   vi.useRealTimers();
 });
+
+// The plan as the message box reads it, which is another request.
+function PlanProbe() {
+  const { plan } = useOrgPlan(chat.organizationId);
+  return plan ? <p>The plan is {plan.state}</p> : null;
+}
 
 function openChatIn(
   organizationId: string,
@@ -104,13 +121,75 @@ function openChatIn(
     <>
       <CopilotPage />
       <PlanStateProbe />
+      <PlanProbe />
     </>,
   );
 }
 
+function servePlan(state: OrgPlanResponse["state"]) {
+  server.use(
+    getGetV2GetOrganizationPlanMockHandler({
+      org_id: ACME.id,
+      state,
+      tier: "BUSINESS",
+      ends_at: null,
+      full_access_until: null,
+      seats: null,
+      seats_in_use: null,
+      owner_name: "Dana",
+      can_renew: false,
+    }),
+  );
+}
+
 describe("the plan banner above a chat", () => {
-  test("tells of Acme, whose plan ended, for Acme's chat opened from the personal organization", async () => {
-    workInAcme(planStatus({ state: "ended" }), { active: PERSONAL });
+  test("tells of Acme's grace days, for Acme's chat opened from the personal organization", async () => {
+    workInAcme(planStatus({ state: "grace" }), { active: PERSONAL });
+    servePlan("grace");
+    openChatIn(ACME.id);
+
+    expect(
+      await screen.findByText(/^The plan ended on Jan 15\./),
+    ).toBeDefined();
+  });
+
+  test("gives way once the plan has ended, which the message box says", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    servePlan("ended");
+    openChatIn(ACME.id);
+
+    expect(await screen.findByText("The plan is ended")).toBeDefined();
+    await waitFor(() =>
+      expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
+    );
+    expect(await screen.findByTestId("chat-container")).toBeDefined();
+    expect(screen.queryByTestId("org-plan-banner")).toBeNull();
+  });
+
+  test.each([
+    ["a routine's run", () => (chat.isRoutineRun = true)],
+    [
+      "a chat with an expert who was let go",
+      () => (chat.expertIdentity = { isArchived: true }),
+    ],
+  ])("stays over %s, which has no message box", async (_what, prepare) => {
+    prepare();
+    workInAcme(planStatus({ state: "ended" }));
+    servePlan("ended");
+    openChatIn(ACME.id);
+
+    expect(
+      await screen.findByText(`${READ_ONLY_REASON} Ask Dana to renew.`),
+    ).toBeDefined();
+  });
+
+  test("stays when the plan can't be read, so that the box is on", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan`, () =>
+        HttpResponse.json({ detail: "down" }, { status: 503 }),
+      ),
+    );
     openChatIn(ACME.id);
 
     expect(
