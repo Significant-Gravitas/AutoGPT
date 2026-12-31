@@ -4,6 +4,7 @@ import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useEffect, useState } from "react";
 
 import { useDuplicateWorkflow } from "../../hooks/useDuplicateWorkflow";
@@ -39,8 +40,10 @@ export function ShareAgentDialog({
   // from would be the open one's, and the server doesn't find it there.
   const canDuplicate = useOrgTeamStore(
     (state) =>
-      isTeamOrgActive(state) && state.activeOrgID === agent.organization_id,
+      isTeamOrgActive(state) &&
+      state.activeOrgID === (agent.organization_id ?? state.activeOrgID),
   );
+  const { offReason } = useOrgWork(agent.organization_id ?? undefined);
   const { duplicate, isDuplicating } = useDuplicateWorkflow({
     agent,
     asksForTeam: canDuplicate,
@@ -78,6 +81,7 @@ export function ShareAgentDialog({
             onDuplicate={
               canDuplicate ? () => setIsDuplicateShown(true) : undefined
             }
+            duplicateOffReason={offReason}
           />
         )}
       </Dialog.Content>

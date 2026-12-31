@@ -1,3 +1,4 @@
+import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
@@ -9,6 +10,7 @@ import {
 } from "@/tests/integrations/test-utils";
 import { server } from "@/mocks/mock-server";
 import { QueryClient } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -673,6 +675,64 @@ describe("a workflow nobody can share", () => {
       ).toBeNull();
     },
   );
+
+  it("takes one without an organization for one of the open organization", async () => {
+    acme.listing = { failsWith: 404 };
+    acme.versions = { failsWith: 404 };
+    openBox({ ...FROM_MARKETPLACE, organization_id: null } as LibraryAgent);
+
+    expect(await screen.findByText(/duplicate it/)).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Duplicate workflow" }),
+    ).toBeDefined();
+  });
+
+  it("offers no copy in the person's own organization, which has no teams", async () => {
+    acme.listing = { failsWith: 404 };
+    acme.versions = { failsWith: 404 };
+    useOrgTeamStore.setState(({ orgs }) => ({
+      orgs: orgs.map((org) => ({ ...org, isPersonal: true })),
+    }));
+    openBox(FROM_MARKETPLACE);
+
+    expect(
+      await screen.findByText(
+        "It's your own copy of a Marketplace workflow, so it can't be shared.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: "Duplicate workflow" }),
+    ).toBeNull();
+  });
+
+  it("duplicates nothing once the plan has ended, and says why", async () => {
+    acme.listing = { failsWith: 404 };
+    acme.versions = { failsWith: 404 };
+    server.use(
+      getGetV2GetOrganizationPlanMockHandler({
+        org_id: "org-1",
+        state: "ended",
+        tier: "BUSINESS",
+        ends_at: new Date("2026-12-21T00:00:00Z"),
+        full_access_until: new Date("2026-12-21T00:00:00Z"),
+        seats: null,
+        seats_in_use: null,
+        owner_name: "Nicholas",
+        can_renew: false,
+      }),
+    );
+    openBox(FROM_MARKETPLACE);
+
+    const off = await screen.findByTestId("read-only-reason");
+    const button = within(off).getByRole<HTMLButtonElement>("button", {
+      name: "Duplicate workflow",
+    });
+    expect(button.disabled).toBe(true);
+    await userEvent.hover(off);
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      "Read-only until Acme's plan is renewed",
+    );
+  });
 
   it("knows one from the Marketplace by its listing too, as its own page has it", async () => {
     acme.listing = { failsWith: 404 };

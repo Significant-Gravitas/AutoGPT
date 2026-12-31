@@ -33,11 +33,18 @@ interface Props {
   /** For one that can't be shared: a copy for one of their teams instead. Left
    *  out where it can't be made. */
   onDuplicate?: () => void;
+  /** Why a copy can't be made now, if it can't. */
+  duplicateOffReason: string | null;
 }
 
 /** Who has the workflow, and adding a team. What was just done stays said
  *  until the dialog closes, which unmounts this. */
-export function ShareBox({ agent, orgId, onDuplicate }: Props) {
+export function ShareBox({
+  agent,
+  orgId,
+  onDuplicate,
+  duplicateOffReason,
+}: Props) {
   const box = useShareBox(orgId, agent);
   const actions = useShareActions({
     orgId,
@@ -96,6 +103,7 @@ export function ShareBox({ agent, orgId, onDuplicate }: Props) {
         isTeams={agent.owner_type === OwnerType.TEAM}
         teamName={teams.find(({ id }) => id === agent.team_id)?.name ?? null}
         onDuplicate={onDuplicate}
+        offReason={duplicateOffReason}
       />
     );
   }

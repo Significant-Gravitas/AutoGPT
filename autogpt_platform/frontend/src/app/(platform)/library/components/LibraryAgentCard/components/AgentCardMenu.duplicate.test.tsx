@@ -291,7 +291,7 @@ it("duplicates from the share box on a team's page as the menu does: from that t
   const sent = noteCopies();
   await openForm();
   await user.click(
-    screen.getByRole("button", { name: "Duplicate to Finance" }),
+    await screen.findByRole("button", { name: "Duplicate to Finance" }),
   );
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(dots));
