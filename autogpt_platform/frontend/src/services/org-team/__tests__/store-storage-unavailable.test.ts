@@ -4,7 +4,9 @@ const captureException = vi.hoisted(() => vi.fn());
 const isServerSide = vi.hoisted(() => vi.fn(() => false));
 
 vi.mock("@sentry/nextjs", () => ({ captureException }));
-vi.mock("@/services/environment", () => ({ environment: { isServerSide } }));
+vi.mock("@/services/environment", () => ({
+  environment: { isServerSide, isClientSide: () => !isServerSide() },
+}));
 
 /**
  * `OrgTeamProvider` sits in `src/app/providers.tsx`, so every route pulls this

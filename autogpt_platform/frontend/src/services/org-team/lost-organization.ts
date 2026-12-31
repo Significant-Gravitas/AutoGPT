@@ -36,6 +36,13 @@ export function isLostOrganizationResponse(status: number, body: unknown) {
   return detail !== undefined && LOST_ORGANIZATION_COPY.has(detail);
 }
 
+/** Why the person can no longer act in the organization a refused request
+ *  named; null when the refusal says something else. */
+export function lostOrganizationReason(status: number, body: unknown) {
+  if (!isLostOrganizationResponse(status, body)) return null;
+  return refusalDetail(status, body) === DELETED_DETAIL ? "deleted" : "removed";
+}
+
 export function isLostTeamResponse(status: number, body: unknown) {
   return refusalDetail(status, body) === LOST_TEAM_DETAIL;
 }
@@ -67,9 +74,9 @@ export function handleRefusedScope(
   teamID?: string,
 ) {
   if (!orgID) return;
-  if (isLostOrganizationResponse(status, body)) {
-    const isDeleted = refusalDetail(status, body) === DELETED_DETAIL;
-    useOrgTeamStore.getState().loseOrg(orgID, isDeleted);
+  const reason = lostOrganizationReason(status, body);
+  if (reason) {
+    useOrgTeamStore.getState().loseOrg(orgID, reason === "deleted");
   } else if (teamID && isLostTeamResponse(status, body)) {
     useOrgTeamStore.getState().loseTeam(orgID, teamID);
   }

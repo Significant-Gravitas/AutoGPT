@@ -1,5 +1,6 @@
 "use client";
 
+import { cn } from "@/lib/utils";
 import * as React from "react";
 import { toast as sonnerToast } from "sonner";
 
@@ -42,12 +43,19 @@ function toast({
   const message = title || description || "";
   const descriptionText = title && description ? description : undefined;
 
+  const lasting = dismissable ? duration : Infinity;
+
   const toastOptions = {
     id: replaceKey,
-    duration: dismissable ? duration : Infinity,
+    duration: lasting,
     action,
     description: descriptionText,
-    className: isPrivate ? "ph-no-capture" : undefined,
+    className: cn(
+      isPrivate && "ph-no-capture",
+      // An open dialog takes the pointer from everything else on the page. One
+      // that never goes by itself has to be closed there too.
+      lasting === Infinity && "pointer-events-auto",
+    ),
   };
 
   let toastId: string | number;

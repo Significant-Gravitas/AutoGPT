@@ -3,6 +3,7 @@ import { isComposingEvent } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
 import { PropsWithChildren } from "react";
 import { Drawer } from "vaul";
+import { isOnToast } from "../helpers";
 import { DialogCtx } from "../useDialogCtx";
 import { compactStyles, drawerStyles, modalStyles } from "./styles";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
@@ -69,8 +70,11 @@ export function DrawerWrap({
         data-testid={testId}
         onEscapeKeyDown={handleEscapeKeyDown}
         onCloseAutoFocus={handleCloseAutoFocus}
-        // No onInteractOutside close: Radix dismisses outside taps itself and
-        // vetoes the focus a closing DropdownMenu hands back to its trigger.
+        // No close here: Radix dismisses outside taps itself and vetoes the
+        // focus a closing DropdownMenu hands back to its trigger.
+        onInteractOutside={(event) => {
+          if (isOnToast(event)) event.preventDefault();
+        }}
       >
         <div
           data-slot="drawer-header"
