@@ -49,7 +49,7 @@ const OWNS = {
   status: 409,
   body: {
     detail:
-      "This account already owns Acme, with a plan. Change it under Team plans, or give another name.",
+      "This account already owns Acme, with a plan. Open its record to change its plan, or give another name.",
   },
 };
 
@@ -239,7 +239,7 @@ describe("Fix the address", () => {
     press(dialog, "Move it");
 
     const why =
-      "This account already owns Acme. Open its record to change its plan, or give another name.";
+      "This account already owns Acme, with a plan. Open its record to change its plan, or give another name.";
     expect(await dialog.findByText(why)).toBeDefined();
     expect(dialog.getByLabelText("Organization")).toHaveProperty(
       "value",
