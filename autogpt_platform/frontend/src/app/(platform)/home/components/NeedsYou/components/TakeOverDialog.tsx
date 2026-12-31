@@ -53,10 +53,10 @@ export function TakeOverDialog({
   const hasChanged = !!refused && !!routine && routine.version !== refused;
   const [picked, setPicked] = useState<string | null>(null);
   const [isPicking, setIsPicking] = useState(false);
-  // Also one whose time has passed since Home was read.
+  // As the routine is now: since Home was read its time may have passed, or
+  // somebody may have moved it.
   const runAt = routine?.run_at ? new Date(routine.run_at) : null;
-  const needsNewTime =
-    runAt !== null && (action.needs_a_new_time || hasPassed(runAt));
+  const needsNewTime = runAt !== null && hasPassed(runAt);
   const wanted = needsNewTime ? (picked ?? proposeNewTime(runAt)) : "";
   const newTime = wanted ? new Date(wanted) : undefined;
   const isTooLate = !!newTime && hasPassed(newTime);

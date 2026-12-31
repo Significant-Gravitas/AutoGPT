@@ -349,7 +349,7 @@ test.each([
   },
 );
 
-test("one whose single time is still to come asks for none", async () => {
+test("one that was moved to a time to come, after Home was read, keeps it", async () => {
   server.use(
     http.get(`${EXPERT}/routines`, () =>
       HttpResponse.json({
@@ -368,17 +368,23 @@ test("one whose single time is still to come asks for none", async () => {
       }),
     ),
   );
-  show(need("take_over", "“Digest” needs someone responsible"));
+  const calls = answers("/routines/digest/enable", {
+    routine: {},
+    notice: NOTICE,
+  });
+  const item = need("take_over", "“Digest” needs someone responsible");
+  if (item.team_expert) item.team_expert.needs_a_new_time = true;
+  show(item);
   await userEvent.click(screen.getByRole("button", { name: /^Take it over/ }));
   const dialog = await screen.findByRole("dialog");
   await within(dialog).findByText(/Sum up the week/);
   expect(within(dialog).getByText(/^Once, on /)).toBeDefined();
   expect(within(dialog).queryByLabelText("New time")).toBeNull();
-  expect(
-    within(dialog)
-      .getByRole("button", { name: "Take it over" })
-      .hasAttribute("disabled"),
-  ).toBe(false);
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Take it over" }),
+  );
+  await waitFor(() => expect(calls).toHaveLength(1));
+  expect(await calls[0].json()).toEqual({ version: "first" });
 });
 
 test("one whose instructions can't be read isn't taken over", async () => {
