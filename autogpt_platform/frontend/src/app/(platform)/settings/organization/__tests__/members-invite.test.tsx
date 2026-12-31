@@ -371,6 +371,18 @@ describe("Role and teams", () => {
     ]);
   });
 
+  it("names an owner without a name by their role alone", async () => {
+    const [owner, ...others] = membersViewedAs(ADMIN_MEMBER);
+    mockOrg({ members: [{ ...owner, name: null }, ...others] });
+    const dialog = await openInvite();
+
+    expect(
+      dialog.getByText(
+        "They join as members. Only the owner can invite someone with a role.",
+      ),
+    ).toBeDefined();
+  });
+
   it("lets an admin invite members only, and not one the owner gave a role", async () => {
     mockOrg({
       members: membersViewedAs(ADMIN_MEMBER),
@@ -1220,6 +1232,18 @@ describe("An invitation, opened", () => {
       panel.getByRole<HTMLButtonElement>("button", { name: "Send again" })
         .disabled,
     ).toBe(true);
+  });
+
+  it("starts its sentence with the role of an owner without a name", async () => {
+    const [owner, ...others] = membersViewedAs(BILLING_MEMBER);
+    mockOrg({
+      members: [{ ...owner, name: null }, ...others],
+      orgInvitations: [MEI],
+    });
+    const panel = await openInvitation(MEI.email);
+    expect(
+      panel.getByText("The owner can send it again or take it back."),
+    ).toBeDefined();
   });
 
   it("says that nobody can join while the plan has ended", async () => {

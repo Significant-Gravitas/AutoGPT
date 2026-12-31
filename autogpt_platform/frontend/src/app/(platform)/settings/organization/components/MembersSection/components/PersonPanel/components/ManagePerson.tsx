@@ -6,6 +6,7 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { theOwner } from "@/components/contextual/PlanContact/message";
 
 import { getRole } from "../../../../../roleAccess";
 import { memberRoleLabel, wordsFor } from "../../../helpers";
@@ -18,7 +19,7 @@ interface Props {
   org: OrgResponse;
   member: OrgMemberResponse;
   isOwner: boolean;
-  ownerName: string;
+  ownerName: string | null;
   onRoleSaved: () => void;
   onHandOver: () => void;
   onRemove: () => void;
@@ -69,8 +70,8 @@ export function ManagePerson({
             </div>
             <Text variant="small" tone="muted">
               {isPlain
-                ? `Only ${ownerName} can change roles.`
-                : `Only ${ownerName} can change roles or remove someone with a role.`}
+                ? `Only ${theOwner(ownerName)} can change roles.`
+                : `Only ${theOwner(ownerName)} can change roles or remove someone with a role.`}
             </Text>
           </>
         )}
