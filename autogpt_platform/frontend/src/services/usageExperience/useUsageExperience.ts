@@ -15,6 +15,10 @@ import { getUsageBudget } from "./budget";
 import { getUsageExperience } from "./helpers";
 import { usePlanCheck } from "./usePlanCheck";
 
+/** Whether this install bills: "unknown" while its setting is still loading,
+ *  or couldn't be read, so callers don't guess either way. */
+export type BillingStatus = "on" | "off" | "unknown";
+
 export type UsageSnapshot = Pick<
   ReturnType<typeof useUsageExperience>,
   "budget" | "usage" | "experience"
@@ -60,6 +64,11 @@ export function useUsageExperience(organizationId?: string | null) {
   });
   const payment = usePlatformPayment();
   const isBillingEnabled = payment.isPaymentEnabled;
+  const billingStatus: BillingStatus = isBillingEnabled
+    ? "on"
+    : payment.isResolved && !payment.isError
+      ? "off"
+      : "unknown";
   const experience = getUsageExperience(usage.data, trialData, plan.tier, {
     isTeamPlan: isTeamOrg,
     isPlanRequired: isBillingEnabled,
@@ -84,6 +93,7 @@ export function useUsageExperience(organizationId?: string | null) {
     trial: trialData,
     subscription: subscriptionData,
     isBillingEnabled,
+    billingStatus,
     // Why the chat's organization won't say: the person isn't in it any more,
     // or it was deleted. Asking again can't help.
     lostOrganizationMessage: isOrganizationLost

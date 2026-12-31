@@ -1,6 +1,7 @@
 import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
@@ -66,6 +67,31 @@ function openWith(
   render(<Probe />);
 }
 
+// The status, and whether the setting has failed to load (read straight
+// from the setting, so a test can wait for the failure itself).
+function BillingProbe() {
+  const { billingStatus } = useUsageExperience();
+  const { isError } = usePlatformPayment();
+  return (
+    <output>{isError ? `${billingStatus}, unread` : billingStatus}</output>
+  );
+}
+
+function openBilling(answerPayments: () => Response | Promise<Response>) {
+  useAuthStore.setState({
+    user: { id: "user-1", email: "me@acme.test" } as User,
+    initialize: async () => {},
+  });
+  server.use(
+    http.get("*/api/platform-config", answerPayments),
+    http.get("*/api/chat/usage", () => HttpResponse.json({ tier: "PRO" })),
+    http.get("*/api/credits/subscription", () =>
+      HttpResponse.json({ tier: "PRO" }),
+    ),
+  );
+  render(<BillingProbe />);
+}
+
 async function read() {
   return JSON.parse((await screen.findByRole("status")).textContent ?? "");
 }
@@ -91,6 +117,51 @@ describe("useUsageExperience", () => {
       expect(await read()).toMatchObject({ upgradesTo, isLoading: false });
     },
   );
+
+  it.each([
+    [true, "on"],
+    [false, "off"],
+  ])(
+    "with payments set to %s, says billing is %s",
+    async (paymentEnabled, status) => {
+      openBilling(() => HttpResponse.json({ payment_enabled: paymentEnabled }));
+
+      await waitFor(() =>
+        expect(screen.getByRole("status").textContent).toBe(status),
+      );
+    },
+  );
+
+  it("says billing is unknown, not off, until the setting answers", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    openBilling(async () => {
+      await held;
+      return HttpResponse.json({ payment_enabled: false });
+    });
+
+    try {
+      expect((await screen.findByRole("status")).textContent).toBe("unknown");
+    } finally {
+      release();
+    }
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe("off"),
+    );
+  });
+
+  it("says billing is unknown, not off, when the setting can't be read", async () => {
+    openBilling(() => HttpResponse.json({}, { status: 503 }));
+
+    // The setting is asked for three times, a second apart, before it fails.
+    await waitFor(
+      () =>
+        expect(screen.getByRole("status").textContent).toBe("unknown, unread"),
+      { timeout: 10_000 },
+    );
+  });
 
   it("doesn't ask for the person's own trial in a team", async () => {
     const asked = vi.fn();
