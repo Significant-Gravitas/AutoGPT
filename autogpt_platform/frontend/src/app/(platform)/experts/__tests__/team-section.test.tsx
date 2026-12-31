@@ -133,12 +133,13 @@ function setScreenWidth(width: number) {
 
 const COMPUTER = window.innerWidth;
 
-function renderPage(search = "") {
+function renderPage(search = "", queryClient?: QueryClient) {
   render(
     <NuqsTestingAdapter searchParams={search} hasMemory>
       <ExpertsPage />
       <Toaster />
     </NuqsTestingAdapter>,
+    { queryClient },
   );
 }
 
@@ -149,7 +150,7 @@ async function pickTeam(from: string, to: string) {
     }),
   );
   await userEvent.click(
-    await screen.findByRole("radio", { name: new RegExp(`${to}\\b`) }),
+    await screen.findByRole("radio", { name: new RegExp(`^${to}\\b`) }),
   );
 }
 
@@ -302,7 +303,13 @@ describe("One team's experts on the Experts page", () => {
           HttpResponse.json({ detail: "Down" }, { status: 500 }),
         ),
       );
-      renderPage();
+      // As in the app, it is asked again, and not at once.
+      renderPage(
+        "",
+        new QueryClient({
+          defaultOptions: { queries: { retry: 1, retryDelay: 60_000 } },
+        }),
+      );
       expect(await findSection("Design")).toBeDefined();
     });
 

@@ -11,6 +11,7 @@ import {
   TabsLineTrigger,
   TabsLineContent,
 } from "@/components/molecules/TabsLine/TabsLine";
+import { useConnectOwner } from "../../owner/ConnectOwner";
 import { McpConnectPanel } from "./McpConnectPanel";
 import { PublicMCPPanel } from "./PublicMCPPanel";
 
@@ -34,6 +35,7 @@ interface Props {
 
 export function MCPPresetPanel({ server, onSuccess, actions }: Props) {
   const methods = server.auth_methods;
+  const isSettled = useConnectOwner()?.isSettled ?? false;
   return (
     <div className="flex flex-col gap-4">
       <Text variant="body" tone="secondary">
@@ -53,7 +55,7 @@ export function MCPPresetPanel({ server, onSuccess, actions }: Props) {
         <TabsLine defaultValue={methods[0]}>
           <TabsLineList aria-label="Connection method">
             {methods.map((method) => (
-              <TabsLineTrigger key={method} value={method}>
+              <TabsLineTrigger key={method} value={method} disabled={isSettled}>
                 {METHOD_LABELS[method]}
               </TabsLineTrigger>
             ))}

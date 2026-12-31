@@ -9,11 +9,12 @@ export interface Fate {
   icon: IconSvgElement;
   text: string;
   // Null when there is nothing for something to happen to.
-  mark: "Deleted" | "Kept" | null;
+  mark: "Deleted" | "Stops" | "Kept" | null;
   detail?: ReactNode;
 }
 
-/** What happens to each thing someone has in a team when they leave it. */
+/** What happens to each thing when someone leaves a team, or a connection is
+ *  removed for everyone. */
 export function FateList({ fates }: { fates: Fate[] }) {
   return (
     <ul className="flex flex-col divide-y divide-separator">

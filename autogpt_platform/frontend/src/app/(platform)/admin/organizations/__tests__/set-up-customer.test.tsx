@@ -500,23 +500,26 @@ describe("Setting a customer up", () => {
     ).toBeDefined();
   });
 
+  const USED =
+    "This payment reference was already used: its credits went to Pinecrest.";
+
   it.each([
+    ["invoice_used", USED, "Plan"],
+    ["last_day_passed", "The plan's last day has already passed", "Plan"],
+    ["owns_that_name", "This account already owns Acme, with a plan.", "Plan"],
     [
-      "The email has a character that isn't a plain letter, digit or symbol. Type it instead of pasting it.",
-      "Buyer",
-    ],
-    [
-      "This payment reference was already used: its credits went to Pinecrest.",
+      "owns_one_with_a_plan",
+      "This account owns Pinecrest, which already has a plan.",
       "Plan",
     ],
-    ["The plan's last day has already passed", "Plan"],
-    ["This account already owns Acme, with a plan.", "Plan"],
-    // A company's name doesn't send staff anywhere.
-    ["Pinecrest is already waiting is being erased.", "Review"],
-    ["Something new that no step knows.", "Review"],
-  ])("opens the step a refusal is about: %s", async (detail, name) => {
+    ["several_accounts", "More than one account signs in with it.", "Buyer"],
+    // By the code alone: the words can change, or hold a company's name.
+    ["organization_unavailable", "This account is being erased.", "Plan"],
+    ["a_newer_code", "Something new that no step knows.", "Review"],
+    [undefined, USED, "Review"],
+  ])("opens the step that %s is about", async (code, detail, name) => {
     accounts();
-    saving({ status: 409, body: { detail } });
+    saving({ status: 409, body: { detail, code } });
     waiting(() => []);
     const panel = await openPanel();
     await goToReview(panel);
@@ -533,17 +536,40 @@ describe("Setting a customer up", () => {
     expect(screen.queryByText(/^Saved/)).toBeNull();
   });
 
+  it("opens the address for a character that it can't have", async () => {
+    accounts();
+    saving({
+      status: 422,
+      body: {
+        detail: [
+          {
+            type: "character_in_address",
+            loc: ["body", "email"],
+            msg: "Value error, email has a character that isn't a plain letter.",
+          },
+        ],
+      },
+    });
+    waiting(() => []);
+    const panel = await openPanel();
+    await goToReview(panel);
+    press(panel, "Set up Acme");
+
+    expect(
+      await step("Buyer").findByText(
+        "Email has a character that isn't a plain letter.",
+      ),
+    ).toBeDefined();
+  });
+
   it.each([
-    [
-      "Invoice",
-      "This payment reference was already used: its credits went to Pinecrest.",
-    ],
-    ["Last day", "The plan's last day has already passed"],
+    ["Invoice", USED, "invoice_used"],
+    ["Last day", "The plan's last day has already passed", "last_day_passed"],
   ])(
     "puts a refusal under the field it is about: %s",
-    async (label, detail) => {
+    async (label, detail, code) => {
       accounts();
-      saving({ status: 409, body: { detail } });
+      saving({ status: 409, body: { detail, code } });
       waiting(() => []);
       const panel = await openPanel();
       await goToReview(panel);
@@ -566,6 +592,7 @@ describe("Setting a customer up", () => {
       body: {
         detail:
           "The account that signs in with this address changed meanwhile, so nothing was saved. Save it again to check the account it is now.",
+        code: "account_changed",
       },
     });
     waiting(() => []);
@@ -593,6 +620,7 @@ describe("Setting a customer up", () => {
         body: {
           detail:
             "The account that signs in with this address changed meanwhile, so nothing was saved. Save it again to check the account it is now.",
+          code: "account_changed",
         },
       },
     );
@@ -623,8 +651,8 @@ describe("Setting a customer up", () => {
       "A setup for this address is already waiting. Change that one instead.";
     const sent = saving(
       { body: { choice: { account: ACCOUNT } } },
-      { status: 409, body: { detail: erased } },
-      { status: 409, body: { detail: already } },
+      { status: 409, body: { detail: erased, code: "account_being_erased" } },
+      { status: 409, body: { detail: already, code: "setup_already_waiting" } },
     );
     waiting(() => (sent.length > 2 ? [SETUP] : []));
     const panel = await openPanel();
