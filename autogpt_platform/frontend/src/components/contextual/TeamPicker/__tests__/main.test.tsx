@@ -573,6 +573,20 @@ describe("the line under the button", () => {
     ).toBeDefined();
   });
 
+  it("says so when the person is known only after the form is there", async () => {
+    noteTeamName(MY_NOTE, "team-a", "Growth");
+    noteTeamLeft(MY_NOTE, "team-a");
+    useAuthStore.setState({ user: null });
+    seedTeams([GENERAL]);
+    render(<Harness />);
+    expect(screen.queryByText(/^You are no longer/)).toBeNull();
+    act(() => useAuthStore.setState({ user: { id: "me" } as User }));
+
+    expect(
+      await screen.findByText(/^You are no longer in Growth/),
+    ).toBeDefined();
+  });
+
   it("says so of the team another tab picked while this one was loading", async () => {
     setLastUsedTeam("org-1", "team-a");
     seedTeams([]);
