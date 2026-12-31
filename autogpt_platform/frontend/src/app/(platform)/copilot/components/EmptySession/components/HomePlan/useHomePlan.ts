@@ -82,6 +82,8 @@ export function useHomePlan({ organizationId, needsPlan }: Args) {
           queryFn: () =>
             getV2GetOrganizationPlan(orgId, getTenantRequestInit(orgId, null)),
           staleTime: 0,
+          // This is the only read that can say so, and `fetchQuery` asks once.
+          retry: 3,
         })
         .catch(() => null);
       const state = response && okData(response)?.state;
