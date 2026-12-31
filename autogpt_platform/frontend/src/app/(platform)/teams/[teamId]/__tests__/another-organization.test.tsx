@@ -112,9 +112,7 @@ test("a team of another organization says where it is, and opens there on the sa
   expect(
     screen.getByText("You're in Acme, so it can't open here."),
   ).toBeDefined();
-  expect(
-    screen.getByText("Signed in as sam@acme.com, in Acme."),
-  ).toBeDefined();
+  expect(screen.getByText("Signed in as sam@acme.com, in Acme.")).toBeDefined();
   expect(screen.queryByText(NOT_AVAILABLE)).toBeNull();
 
   await userEvent.click(

@@ -27,7 +27,9 @@ export function useFindTeam(teamID: string) {
       }),
     ),
   });
-  const teams = answers.map(({ data }) => data?.find(({ id }) => id === teamID));
+  const teams = answers.map(({ data }) =>
+    data?.find(({ id }) => id === teamID),
+  );
   const index = teams.findIndex(Boolean);
   const team = teams[index];
 
