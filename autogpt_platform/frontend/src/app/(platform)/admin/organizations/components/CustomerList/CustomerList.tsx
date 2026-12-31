@@ -58,7 +58,7 @@ export function CustomerList({
   const [limit, setLimit] = useState(ROWS_AT_A_TIME);
   // Its accounts load when the tab is first opened, and its count stays then.
   const [wasNoPlanOpen, setWasNoPlanOpen] = useState(false);
-  const noPlan = useNoPlanAccounts({ setups, isEnabled: wasNoPlanOpen });
+  const noPlan = useNoPlanAccounts(wasNoPlanOpen);
   const list = useListRows({ setups, tab, search, limit, newSetupID });
   const counts = { ...list.counts, "no-plan": noPlan.count };
 

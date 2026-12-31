@@ -28,14 +28,24 @@ export function useTurnOn({ initialEmail, onClose }: Args) {
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
   const user = check.isKnown ? (check.account?.user ?? null) : null;
-  // Turning it on again changes nothing: the server keeps the first reason.
+  // Turning it on again changes nothing: the server keeps the first reason. So
+  // it waits until this is known, and from now, not from an earlier look.
   const statusQuery = useGetAdminGetOrganizationAccess(user?.id ?? "", {
-    query: { select: okData, enabled: user !== null, staleTime: 0 },
+    query: {
+      select: okData,
+      enabled: user !== null,
+      staleTime: 0,
+      retry: 1,
+    },
   });
   const isOnAlready = !!statusQuery.data?.grant;
+  const isStatusKnown =
+    statusQuery.isSuccess && statusQuery.isFetchedAfterMount;
+
+  const canTurnOn = isStatusKnown && !isOnAlready && reason.trim() !== "";
 
   function turnOn() {
-    if (!user || !reason.trim()) return;
+    if (!user || !canTurnOn) return;
     void send(async () => {
       setError(null);
       try {
@@ -74,9 +84,11 @@ export function useTurnOn({ initialEmail, onClose }: Args) {
     },
     user,
     isOnAlready,
+    isStatusFailed: user !== null && statusQuery.isError,
+    loadStatusAgain: () => void statusQuery.refetch(),
     reason,
     setReason,
-    canTurnOn: user !== null && !isOnAlready && reason.trim() !== "",
+    canTurnOn,
     error,
     isSending,
     turnOn,

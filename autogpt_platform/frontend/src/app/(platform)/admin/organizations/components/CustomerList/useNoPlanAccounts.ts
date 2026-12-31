@@ -2,91 +2,42 @@
 
 import {
   getAdminListOrganizationAccess,
-  getGetAdminListAnAccountSTeamOrganizationsQueryOptions,
   getGetAdminListOrganizationAccessQueryKey,
 } from "@/app/api/__generated__/endpoints/admin/admin";
-import type { OrgAccessGrantInfo } from "@/app/api/__generated__/models/orgAccessGrantInfo";
-import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
+import type { ListedOrgAccessGrant } from "@/app/api/__generated__/models/listedOrgAccessGrant";
 import { okData } from "@/app/api/helpers";
-import { useQueries, useQuery } from "@tanstack/react-query";
-import { normalizeAddress } from "../AddressCheck/checkAddress";
-import { ACCESS_FROM_SETUP } from "../TakeBackDialog/helpers";
+import { useQuery } from "@tanstack/react-query";
 
 // The most accounts the server gives in one answer.
 const PAGE_SIZE = 200;
 
-export interface NoPlanAccount {
-  grant: OrgAccessGrantInfo;
-  /** The organizations they own, none with a plan. */
-  owned: string[];
-}
-
-interface Args {
-  setups: PendingCustomerSetup[] | undefined;
-  /** It takes a request for each account, so not before staff look. */
-  isEnabled: boolean;
-}
-
-/** The accounts staff turned on by hand that have no plan, and none waiting. */
-export function useNoPlanAccounts({ setups, isEnabled }: Args) {
-  const grantsQuery = useQuery({
-    queryKey: [...getGetAdminListOrganizationAccessQueryKey(), "all"],
+/** The accounts with organizations that own none with a plan, and that no
+ * setup waits for. Not asked for before staff look. */
+export function useNoPlanAccounts(isEnabled: boolean) {
+  const query = useQuery({
+    queryKey: [...getGetAdminListOrganizationAccessQueryKey(), "no-plan"],
     queryFn: loadAll,
     enabled: isEnabled,
     staleTime: 0,
   });
-  const waiting = new Set(
-    setups?.map((setup) => normalizeAddress(setup.email)),
-  );
-  const byHand = (grantsQuery.data ?? []).filter(
-    (grant) =>
-      grant.note !== ACCESS_FROM_SETUP &&
-      !waiting.has(normalizeAddress(grant.email)),
-  );
-  const queries = useQueries({
-    queries: byHand.map((grant) =>
-      getGetAdminListAnAccountSTeamOrganizationsQueryOptions(
-        { user_id: grant.user_id },
-        { query: { select: okData, enabled: isEnabled, staleTime: 0 } },
-      ),
-    ),
-  });
-  const accounts = byHand.flatMap<NoPlanAccount>((grant, index) => {
-    const organizations = queries[index].data;
-    if (!organizations) return [];
-    const owned = organizations.filter(
-      (org) => org.owner_user_id === grant.user_id,
-    );
-    return owned.some((org) => org.plan !== null)
-      ? []
-      : [{ grant, owned: owned.map((org) => org.name) }];
-  });
-  const isLoading =
-    grantsQuery.isLoading || queries.some((query) => query.isLoading);
-  const isError = grantsQuery.isError || queries.some((query) => query.isError);
 
   return {
-    accounts,
-    isLoading,
-    isError,
-    /** Known once every account was looked at. */
-    count:
-      grantsQuery.data && !isLoading && !isError ? accounts.length : undefined,
-    retry: () => {
-      if (grantsQuery.isError) void grantsQuery.refetch();
-      queries.forEach((query) => {
-        if (query.isError) void query.refetch();
-      });
-    },
+    accounts: query.data ?? [],
+    isLoading: query.isLoading,
+    isError: query.isError,
+    count: query.isError ? undefined : query.data?.length,
+    retry: () => void query.refetch(),
   };
 }
 
+// All of them, for the page to search: the server takes what it searches for
+// in the request's address, where a customer's would reach the logs.
 async function loadAll({ signal }: { signal: AbortSignal }) {
-  const grants = new Map<string, OrgAccessGrantInfo>();
+  const grants = new Map<string, ListedOrgAccessGrant>();
   for (let page = 1; ; page += 1) {
     const answer = okData(
       await getAdminListOrganizationAccess(
-        { page, page_size: PAGE_SIZE },
+        { without_plan: true, page, page_size: PAGE_SIZE },
         { signal },
       ),
     );

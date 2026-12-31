@@ -187,6 +187,52 @@ describe("A customer's record", () => {
     ).toBeDefined();
   });
 
+  it("takes the owner out of the tab No plan once only a plan is set", async () => {
+    let grants = [{ user_id: "user-1", email: EMAIL, name: null }];
+    serve(() => acme(null));
+    accounts({ email: EMAIL, organizations: [acme(null)] });
+    server.use(
+      http.get(ACCESS, () =>
+        HttpResponse.json({
+          grants: grants.map((grant) => ({
+            ...grant,
+            granted_at: "2026-12-08T10:00:00Z",
+            granted_by_user_id: "admin-1",
+            granted_by_email: null,
+            note: null,
+          })),
+          total: grants.length,
+          page: 1,
+          page_size: 200,
+        }),
+      ),
+      http.put(ACME, () => {
+        grants = [];
+        return HttpResponse.json(acme());
+      }),
+    );
+    renderPage(EMAIL);
+    function openTab(name: RegExp) {
+      fireEvent.mouseDown(screen.getByRole("tab", { name }), { button: 0 });
+    }
+    await screen.findByRole("tab", { name: /^All \d/ });
+    openTab(/^No plan/);
+    await screen.findByRole("tab", { name: "No plan 1" });
+    openTab(/^All/);
+    const record = await openRecord("Acme");
+    await record.findByText("Balance");
+    await choose(record, "Set only a plan…");
+    const dialog = await findDialog("Set a plan for Acme");
+    fireEvent.click(dialog.getByRole("combobox", { name: "Tier" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Pro" }));
+    fireEvent.click(dialog.getByRole("checkbox", { name: "No last day" }));
+    press(dialog, "Set Acme's plan");
+
+    expect(
+      await screen.findByRole("tab", { name: "No plan 0", hidden: true }),
+    ).toBeDefined();
+  });
+
   it("sets only a plan, for an organization that a setup can't go on", async () => {
     const sent = savingPlan({ body: acme() });
     const record = await openAcme(acme(null));

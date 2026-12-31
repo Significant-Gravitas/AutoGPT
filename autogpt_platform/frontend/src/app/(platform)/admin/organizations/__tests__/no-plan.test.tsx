@@ -31,7 +31,12 @@ const ACCESS = "*/api/admin/org-access";
 const KAI = grant("kai", "Kai Moreno", "Testing team pages");
 const MIRA = grant("mira", "Mira Sato", "Demo");
 
-function grant(id: string, name: string | null, note: string | null) {
+function grant(
+  id: string,
+  name: string | null,
+  note: string | null,
+  owned: string[] = [],
+) {
   return {
     user_id: id,
     email: `${id}@agpt.test`,
@@ -40,6 +45,11 @@ function grant(id: string, name: string | null, note: string | null) {
     granted_by_user_id: "admin-1",
     granted_by_email: "dana@agpt.test",
     note,
+    owned_organizations: owned.map((org_name) => ({
+      org_id: `org-${org_name}`,
+      org_name,
+      has_plan: false,
+    })),
   };
 }
 
@@ -63,30 +73,24 @@ function org(name: string, owner: string, hasPlan = false) {
   };
 }
 
-/** Answers with these accounts, and with what each belongs to. */
-function serve(
-  grants: () => (typeof KAI)[],
-  organizations: Record<string, ReturnType<typeof org>[]> = {},
-  setups: (typeof SETUP)[] = [],
-) {
-  const asked: (string | null)[] = [];
+/** Answers with these accounts, 200 to a page as the page asks. */
+function serve(grants: () => (typeof KAI)[], setups: (typeof SETUP)[] = []) {
+  const asked: string[] = [];
   waiting(() => setups);
   server.use(
     http.get("*/api/auth/admin/list-users", () =>
       HttpResponse.json({ users: [], total: 0 }),
     ),
-    http.get(ACCESS, () =>
-      HttpResponse.json({
-        grants: grants(),
+    http.get(ACCESS, ({ request }) => {
+      const { search, searchParams } = new URL(request.url);
+      asked.push(search);
+      const page = Number(searchParams.get("page"));
+      return HttpResponse.json({
+        grants: grants().slice((page - 1) * 200, page * 200),
         total: grants().length,
-        page: 1,
+        page,
         page_size: 200,
-      }),
-    ),
-    http.get("*/api/admin/org-plans/orgs", ({ request }) => {
-      const id = new URL(request.url).searchParams.get("user_id");
-      asked.push(id);
-      return HttpResponse.json(organizations[id ?? ""] ?? []);
+      });
     }),
   );
   return asked;
@@ -122,34 +126,25 @@ beforeEach(() => {
 });
 
 describe("The tab No plan", () => {
-  it("lists the accounts turned on by hand that have no plan, once it is opened", async () => {
-    const asked = serve(
-      () => [
-        KAI,
-        MIRA,
-        grant("planned", "Pat", "Trial"),
-        grant("customer", "Cam", "Set up as a customer"),
-        grant("waits", "Wim", "Early access"),
-      ],
-      {
-        mira: [org("Oakline", "mira"), org("Elsewhere", "somebody", true)],
-        planned: [org("Paid", "planned", true)],
-      },
-      [{ ...SETUP, email: "waits@agpt.test" }],
-    );
+  it("lists the accounts that the server says have no plan, once it is opened", async () => {
+    const asked = serve(() => [
+      KAI,
+      grant("mira", "Mira Sato", "Demo", ["Oakline", "Birch"]),
+    ]);
     await openNoPlan();
 
-    const rows = await screen.findAllByTestId("no-plan-row");
-    expect(await screen.findByRole("tab", { name: "No plan 2" })).toBeDefined();
+    await screen.findByRole("tab", { name: "No plan 2" });
+    const rows = screen.getAllByTestId("no-plan-row");
     expect(rows).toHaveLength(2);
     const [kai, mira] = rows.map((row) => within(row));
     expect(kai.getByText("Kai Moreno")).toBeDefined();
     expect(kai.getAllByText("No organization yet")).not.toHaveLength(0);
     expect(kai.getAllByText("Testing team pages")).not.toHaveLength(0);
     expect(kai.getByText("Dec 8, 2026")).toBeDefined();
-    expect(mira.getAllByText("Owns Oakline, no plan")).not.toHaveLength(0);
-    // Nothing is asked for an account that a setup gave its access.
-    expect(new Set(asked)).toEqual(new Set(["kai", "mira", "planned"]));
+    expect(mira.getAllByText("Owns Oakline, Birch, no plan")).not.toHaveLength(
+      0,
+    );
+    expect(asked).toEqual(["?without_plan=true&page=1&page_size=200"]);
   });
 
   it("asks for no account before it is opened", async () => {
@@ -159,6 +154,28 @@ describe("The tab No plan", () => {
 
     expect(screen.getByRole("tab", { name: "No plan" })).toBeDefined();
     expect(asked).toEqual([]);
+  });
+
+  it("counts and searches all of them, and sends the search nowhere", async () => {
+    const many = Array.from({ length: 200 }, (_, index) =>
+      grant(`a${index}`, null, null),
+    );
+    const asked = serve(() => [...many, MIRA]);
+    await openNoPlan();
+    await screen.findByRole("tab", { name: "No plan 201" });
+    const search = screen.getByPlaceholderText("Find a company");
+    fireEvent.change(search, { target: { value: MIRA.email } });
+
+    await waitFor(() =>
+      expect(screen.getAllByTestId("no-plan-row")).toHaveLength(1),
+    );
+    expect(screen.getByText("Mira Sato")).toBeDefined();
+    fireEvent.change(search, { target: { value: "nobody" } });
+    expect(await screen.findByText("No account matches that.")).toBeDefined();
+    expect(asked).toEqual([
+      "?without_plan=true&page=1&page_size=200",
+      "?without_plan=true&page=2&page_size=200",
+    ]);
   });
 
   it("says when there is none, and when they couldn't be loaded", async () => {
@@ -192,24 +209,6 @@ describe("The tab No plan", () => {
     ).toBeDefined();
   });
 
-  it("keeps the accounts it knows when one of them couldn't be looked at", async () => {
-    serve(() => [KAI, MIRA]);
-    server.use(
-      http.get("*/api/admin/org-plans/orgs", ({ request }) =>
-        new URL(request.url).searchParams.get("user_id") === "mira"
-          ? HttpResponse.json({}, { status: 500 })
-          : HttpResponse.json([]),
-      ),
-    );
-    await openNoPlan();
-
-    expect(
-      await screen.findByText("Couldn't load the accounts."),
-    ).toBeDefined();
-    expect(await screen.findAllByTestId("no-plan-row")).toHaveLength(1);
-    expect(screen.getByRole("tab", { name: "No plan" })).toBeDefined();
-  });
-
   it("sets an account's plan up with its address filled in", async () => {
     serve(() => [KAI]);
     await openNoPlan();
@@ -227,7 +226,7 @@ describe("The tab No plan", () => {
 
   it("turns an account off after saying what goes with it", async () => {
     let isOn = true;
-    serve(() => (isOn ? [MIRA] : []), { mira: [org("Oakline", "mira")] });
+    serve(() => (isOn ? [MIRA] : []));
     server.use(
       http.get(`${ACCESS}/users/mira`, () =>
         HttpResponse.json(
@@ -267,6 +266,32 @@ describe("The tab No plan", () => {
         "A customer setup is still waiting for this address and starts once they verify it. To stop it too, cancel it under Waiting in Team customers.",
       variant: "success",
     });
+  });
+});
+
+describe("Turning an account off", () => {
+  it.each([
+    [
+      [
+        { name: "Oakline", enabled: true },
+        { name: "Birch", enabled: true },
+      ],
+      "This also turns off the team organizations they own: Oakline, Birch. Organizations they only belong to stay on.",
+    ],
+    [
+      [{ name: "Oakline", enabled: false }],
+      "They own no team organization that is on.",
+    ],
+  ])("says how many of theirs go off with it", async (owned, sentence) => {
+    serve(() => [MIRA]);
+    server.use(
+      http.get(`${ACCESS}/users/mira`, () => HttpResponse.json(status(owned))),
+    );
+    await openNoPlan();
+    press(within(await screen.findByTestId("no-plan-row")), "Turn off");
+    const dialog = await findDialog("Turn organizations off for this account?");
+
+    expect(await dialog.findByText(sentence)).toBeDefined();
   });
 });
 
@@ -312,18 +337,17 @@ describe("Turning organizations on without a plan", () => {
     expect(dialog.getByText(`What ${MIRA.email} gets:`)).toBeDefined();
     expect(dialog.getByText("They can create an organization.")).toBeDefined();
     // What goes on with the account, before the press.
-    expect(
-      dialog
-        .getAllByRole("listitem")
-        .slice(2)
-        .map((line) => line.textContent),
-    ).toEqual([
+    for (const line of [
       "Oakline, which they own, turns on too. It has no plan, so it can't invite anyone or run workflows.",
       "Paid, which they own, turns on too.",
       "Bare, which they own, has no plan, so it can't invite anyone or run workflows.",
-    ]);
+    ]) {
+      expect(dialog.getByText(line)).toBeDefined();
+    }
+    expect(dialog.queryByText(/^Theirs/)).toBeNull();
     expect(turnOn).toHaveProperty("disabled", true);
     type(dialog, "Reason", " Demo ");
+    await waitFor(() => expect(turnOn).toHaveProperty("disabled", false));
     fireEvent.click(turnOn);
     fireEvent.click(turnOn);
 
@@ -378,6 +402,45 @@ describe("Turning organizations on without a plan", () => {
     expect(dialog.queryByLabelText("Reason")).toBeNull();
   });
 
+  it("turns nothing on before it is known whether they are on already", async () => {
+    const dialog = await openQuestion();
+    accounts({ email: MIRA.email, id: "mira" });
+    let isDown = true;
+    let answer = () => {};
+    const isHeld = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    server.use(
+      http.get(`${ACCESS}/users/mira`, async () => {
+        await isHeld;
+        return isDown
+          ? HttpResponse.json({}, { status: 500 })
+          : HttpResponse.json(status());
+      }),
+    );
+    const turnOn = dialog.getByRole("button", {
+      name: "Turn on without a plan",
+    });
+    try {
+      type(dialog, "Account email", MIRA.email);
+      press(dialog, "Check");
+      await dialog.findByText(/^What/);
+      type(dialog, "Reason", "Demo");
+      expect(turnOn).toHaveProperty("disabled", true);
+    } finally {
+      answer();
+    }
+
+    await dialog.findByText(
+      "Couldn't load whether organizations are on for them already.",
+    );
+    expect(turnOn).toHaveProperty("disabled", true);
+    isDown = false;
+    press(dialog, "Try again");
+    await waitFor(() => expect(turnOn).toHaveProperty("disabled", false));
+    expect(dialog.getByLabelText("Reason")).toHaveProperty("value", "Demo");
+  });
+
   it.each([
     [{ status: 403, body: { detail: "Not allowed" } }, "Not allowed"],
     [{ status: 0 }, /it isn't known whether organizations are on/],
@@ -392,7 +455,11 @@ describe("Turning organizations on without a plan", () => {
     press(dialog, "Check");
     await dialog.findByText(/^What/);
     type(dialog, "Reason", "Demo");
-    press(dialog, "Turn on without a plan");
+    const turnOn = dialog.getByRole("button", {
+      name: "Turn on without a plan",
+    });
+    await waitFor(() => expect(turnOn).toHaveProperty("disabled", false));
+    fireEvent.click(turnOn);
 
     expect(await dialog.findByText(why)).toBeDefined();
     expect(mockToast).not.toHaveBeenCalled();
@@ -401,7 +468,7 @@ describe("Turning organizations on without a plan", () => {
 
 describe("Coming from Admin > Users to set an account up", () => {
   function open(setUp: string, setups: (typeof SETUP)[] = []) {
-    serve(() => [], {}, setups);
+    serve(() => [], setups);
     window.history.replaceState(
       null,
       "",
