@@ -18,9 +18,9 @@ import type { Fate } from "./FateList";
  * Everything that goes, and what the team keeps, when somebody leaves a team
  * or is removed from it. Neither can be undone, so both lists name all that
  * the server deletes, which is the same for both (`member_removal.py`,
- * `org_segment.py`, and `finalize_team_member_removal` for the API keys): a line added to one belongs in the other. Group chats the
- * person started go too, for everyone in them: they get a line here once
- * customers have them.
+ * `org_segment.py`, and `finalize_team_member_removal` for the API keys): a
+ * line added to one belongs in the other. Group chats the person started are
+ * deleted too, for everyone in them: when group chats ship, add a line here.
  */
 
 const KEPT = "They stay with the team";

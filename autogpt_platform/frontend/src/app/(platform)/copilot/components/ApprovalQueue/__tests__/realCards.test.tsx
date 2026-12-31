@@ -155,6 +155,40 @@ test("a long body opens whole, in a box that scrolls", async () => {
   expect(box.className).toContain("overflow-y-auto");
 });
 
+test("a browser card names the site and says each thing it does there", async () => {
+  const card = cards.find((c) => c.story === "Browser Form")!;
+  server.use(
+    http.get(`*/api/review/session/${CHAT_SESSION}`, () =>
+      HttpResponse.json([card.review]),
+    ),
+  );
+  render(
+    <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
+      <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+      />
+    </CopilotChatActionsProvider>,
+  );
+
+  expect(
+    await screen.findByRole("heading", {
+      name: "On www.renfe.com, do 3 things, among them: click Pagar 43,20 €",
+    }),
+  ).toBeDefined();
+  const lines = [
+    "You didn't ask for this, so Otto is asking first.",
+    "Type \u201cDana Ruiz\u201d into \u201cNombre y apellidos\u201d.",
+    "Choose \u201cBásico\u201d in \u201cTarifa\u201d.",
+    "Click \u201cPagar 43,20 €\u201d.",
+  ];
+  for (const line of lines) expect(screen.getByText(line)).toBeDefined();
+  // The numbers that the page has for them say nothing to a person.
+  const shown = screen.getByRole("region", { name: "Waiting for you" });
+  expect(shown.textContent).not.toMatch(/\be12\b|s-41|Ref scope/i);
+});
+
 test("a card the check opens says why, quotes its note and names what runs", async () => {
   const card = cards.find((c) => c.story === "Checked Command")!;
   server.use(

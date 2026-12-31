@@ -16,12 +16,8 @@ from backend.api.features.library.model import (
 from backend.copilot.config import ChatConfig
 from backend.copilot.constants import MAX_TOOL_WAIT_SECONDS
 from backend.copilot.context import get_current_permissions, is_unattended_turn
-from backend.copilot.gate.subject import (
-    NO_OP,
-    Subject,
-    graph_cost_credits,
-    workflow_subject,
-)
+from backend.copilot.gate.outward_steps import Run, run_subject
+from backend.copilot.gate.subject import NO_OP, Subject, graph_cost_credits
 from backend.copilot.gate.unwatched import (
     why_workflow_not_now,
     why_workflow_not_unwatched,
@@ -244,6 +240,7 @@ class RunAgentTool(BaseTool):
             return NO_OP
         if params.dry_run or session.dry_run or _not_for_team_experts(params):
             return NO_OP
+        preset = None
         try:
             if params.preset_id:
                 preset, graph = await _preset_graph(user_id, session, params.preset_id)
@@ -266,11 +263,16 @@ class RunAgentTool(BaseTool):
             return NO_OP
         if not params.preset_id and _asks_for_inputs(graph, params):
             return NO_OP  # the run answers with the inputs it needs
-        return workflow_subject(
-            graph,
+        run = Run(
+            user_id=user_id,
+            chat_began=session.started_at,
             schedules=bool(params.schedule_name or params.cron),
-            saves_preset=params.save_as_preset,
+            cron=params.cron,
+            timezone=params.timezone,
+            preset_name=preset.name if preset else "",
+            preset_inputs=preset.inputs if preset else None,
         )
+        return run_subject(graph, run, saves_preset=params.save_as_preset)
 
     @property
     def allow_external_use(self):

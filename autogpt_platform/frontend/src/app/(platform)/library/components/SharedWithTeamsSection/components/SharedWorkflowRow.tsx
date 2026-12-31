@@ -23,14 +23,16 @@ export function SharedWorkflowRow({ grant, team, organizationId }: Props) {
   const teamName = team?.name ?? "A team";
   const canRun = grant.capability === GrantCapability.Execute;
   const lookInside = `Look inside ${name}`;
-  const href = getBuilderHref({
+  const place = {
     graphId: grant.agent_graph_id,
     // A share that gets every change opens whichever version is active now;
     // the one it stores is the one first shared.
     graphVersion: grant.follow_latest ? null : grant.agent_graph_version,
     organizationId,
     teamId: grant.principal_id,
-  });
+  };
+  const href = getBuilderHref(place);
+  const runHref = getBuilderHref({ ...place, opensRunDialog: true });
 
   return (
     <li
@@ -74,7 +76,7 @@ export function SharedWorkflowRow({ grant, team, organizationId }: Props) {
               </Button>
               <Button
                 as="NextLink"
-                href={href}
+                href={runHref}
                 size="small"
                 leadingIcon={PlayIcon}
                 aria-label={`Run ${name}`}

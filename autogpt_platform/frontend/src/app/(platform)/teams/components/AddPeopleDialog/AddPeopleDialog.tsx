@@ -37,6 +37,8 @@ export function AddPeopleDialog({ orgID, orgName, team, onClose }: Props) {
   const isLong = isLongTeamName(team.name);
   const teamName = teamInSentence(team.name);
   const count = ticked.length;
+  // With somebody else ticked too, it is adding people again.
+  const isRetry = problem && ticked.every((id) => failed.includes(id));
 
   return (
     <Dialog
@@ -110,7 +112,7 @@ export function AddPeopleDialog({ orgID, orgName, team, onClose }: Props) {
                 loading={isAdding}
                 onClick={() => void handleAdd()}
               >
-                {problem
+                {isRetry
                   ? "Try again"
                   : count === 0
                     ? "Add people"

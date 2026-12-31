@@ -21,6 +21,8 @@ export function useWaitingSetups() {
 
   return {
     setups: query.data,
+    /** When these came, 0 before the first. */
+    loadedAt: query.dataUpdatedAt,
     isLoading: query.isLoading,
     isError: query.isError,
     retry: () => void query.refetch(),

@@ -1,22 +1,27 @@
 "use client";
 
-import { Expert } from "@/app/api/__generated__/models/expert";
 import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { getThisWeekSpendLabel } from "../../../helpers";
-import { useEditBudgetDialog } from "./useEditBudgetDialog";
+import {
+  type BudgetedExpert,
+  type BudgetTeam,
+  useEditBudgetDialog,
+} from "./useEditBudgetDialog";
 
 interface Props {
-  expert: Expert;
+  expert: BudgetedExpert;
+  team?: BudgetTeam;
+  /** Under the weekly limit: what is spent of it, or who shares it. */
+  note: string;
   open: boolean;
   onClose: () => void;
 }
 
 const AMOUNT_ERROR = "Enter a dollar amount like 25 or 12.50";
 
-export function EditBudgetDialog({ expert, open, onClose }: Props) {
+export function EditBudgetDialog({ expert, team, note, open, onClose }: Props) {
   const {
     value,
     setValue,
@@ -31,7 +36,7 @@ export function EditBudgetDialog({ expert, open, onClose }: Props) {
     isInvalid,
     isPending,
     save,
-  } = useEditBudgetDialog({ expert, open, onClose });
+  } = useEditBudgetDialog({ expert, team, open, onClose });
 
   return (
     <Dialog
@@ -64,7 +69,7 @@ export function EditBudgetDialog({ expert, open, onClose }: Props) {
               for the default, or enter 0 to remove the cap.
             </Text>
             <Text variant="small" tone="muted">
-              This week: {getThisWeekSpendLabel(expert)}
+              {note}
             </Text>
           </div>
           <div className="flex flex-col gap-1.5">

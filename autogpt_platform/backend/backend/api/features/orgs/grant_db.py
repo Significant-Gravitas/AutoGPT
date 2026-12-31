@@ -199,7 +199,6 @@ async def list_received_grants(
             "principalType": GrantPrincipalType.TEAM,
             "principalId": {"in": team_ids},
         },
-        include={"AgentGraph": True},
         order={"createdAt": "desc"},
     )
     return await describe_received(grants, user_id, org_id)
