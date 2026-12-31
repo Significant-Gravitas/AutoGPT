@@ -21,6 +21,7 @@ import { newWorkflowInTeam } from "../../startInTeam";
 import { useTeamWorkflows } from "../../useTeamWorkflows";
 import { CountedHeading } from "./components/CountedHeading";
 import { SharedWithTeam } from "./components/SharedWithTeam";
+import { useRunsAfterReconnect } from "./useRunsAfterReconnect";
 
 interface Props {
   orgID: string;
@@ -40,8 +41,9 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
     isError,
     refetch,
   } = useTeamWorkflows({ orgID, teamID });
-  const statusMap = useAgentStatusMap(workflows);
+  const statusMap = useAgentStatusMap(workflows, { orgID, teamID });
   const name = teamInSentence(teamName);
+  useRunsAfterReconnect({ orgID, teamID });
 
   return (
     <div className="flex flex-col gap-8">
@@ -79,7 +81,7 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
           <ErrorCard
             context="workflows"
             responseError={{
-              message: `We couldn't load ${teamName}'s workflows.`,
+              message: `We couldn't load ${name}'s workflows.`,
             }}
             onRetry={() => refetch()}
           />

@@ -54,9 +54,19 @@ async def list_org_access(
     search: str | None = Query(default=None, max_length=320),
     page: int = Query(default=1, ge=1, le=MAX_PAGE),
     page_size: int = Query(default=50, ge=1, le=200),
+    without_plan: bool = Query(
+        default=False,
+        description=(
+            "Only accounts that own no organization with a plan, and that no "
+            "customer's setup waits for."
+        ),
+    ),
 ) -> OrgAccessGrantPage:
-    """Accounts an admin has given organizations, newest first. Admin-only."""
-    return await list_org_access_grants(search, page, page_size)
+    """Accounts an admin has given organizations, newest first, with the team
+    organizations each owns and whether those have a plan. Admin-only."""
+    return await list_org_access_grants(
+        search, page, page_size, without_plan=without_plan
+    )
 
 
 @router.get("/users/{user_id}", summary="Get organization access")

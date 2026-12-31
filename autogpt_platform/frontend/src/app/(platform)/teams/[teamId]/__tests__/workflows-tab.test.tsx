@@ -54,10 +54,10 @@ function answerReceived(...grants: ReceivedGrantResponse[]) {
   server.use(http.get(RECEIVED_URL, () => HttpResponse.json(grants)));
 }
 
-async function openWorkflows() {
+async function openWorkflows(name = "Made in Design") {
   render(<TeamPlacePage />);
   await userEvent.click(await screen.findByRole("tab", { name: "Workflows" }));
-  return screen.findByRole("region", { name: "Made in Design" });
+  return screen.findByRole("region", { name });
 }
 
 function sharedSection() {
@@ -171,6 +171,38 @@ describe("a team's Workflows tab", () => {
       within(made).getByRole("button", { name: "New workflow" }),
     ).toBeDefined();
     expect(screen.queryByText(/^Shared with/)).toBeNull();
+  });
+
+  it("leaves out a share that opens nothing any more", async () => {
+    answerReceived(
+      shared("Release notes draft"),
+      shared("gone", { graph_name: null, from_team_name: null }),
+    );
+    await openWorkflows();
+
+    const section = await sharedSection();
+    expect(section.textContent).toContain("Shared with Design1");
+    expect(within(section).getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("says this team where its name is too long for a sentence", async () => {
+    serveTeam({
+      team: { ...DESIGN, name: "International Partnerships and Alliances" },
+    });
+    answerReceived(shared("Release notes draft"));
+    server.use(
+      http.get("/api/proxy/api/library/agents", () =>
+        HttpResponse.json({ detail: "no" }, { status: 500 }),
+      ),
+    );
+    await openWorkflows("Made in this team");
+
+    expect(
+      await screen.findByText("We couldn't load this team's workflows."),
+    ).toBeDefined();
+    expect(
+      await screen.findByRole("region", { name: "Shared with this team" }),
+    ).toBeDefined();
   });
 
   it("shows what was shared with a team that made nothing itself", async () => {

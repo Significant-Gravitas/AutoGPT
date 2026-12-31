@@ -129,6 +129,16 @@ export function cannotShareCopy(args: {
   return "You can’t share this workflow.";
 }
 
+/** Who can share it again, to someone who may stop a share but not make one,
+ *  and so gets no Undo. */
+export function whoCanShareAgain(view: ShareView): string | null {
+  if (view.kind === "join")
+    return `A team admin of ${view.team.name} can share it again.`;
+  if (view.kind === "cannot" && view.reason === CannotShareReason.team_deleted)
+    return "It can't be shared again.";
+  return null;
+}
+
 // A refused share can mean their place changed, such as leaving the
 // workflow's team; a missing team or workflow, that one was deleted. Either
 // way the box asks the server again which teams there are.
@@ -187,13 +197,13 @@ export function describeOwner(args: {
   return { teamId, team, isTeams, isYours, line };
 }
 
-/** The teams that can still get it: not those that have it, nor its own. */
+/** The teams that can still get it: not those with a row, nor its own. */
 export function teamsWithoutIt(args: {
   teams: Team[];
-  grants: GrantResponse[];
+  rows: SharedRow[];
   ownTeamId: string | null;
 }) {
-  const having = new Set(args.grants.map((grant) => grant.principal_id));
+  const having = new Set(args.rows.map(({ grant }) => grant.principal_id));
   return args.teams.filter(
     ({ id }) => id !== args.ownTeamId && !having.has(id),
   );
@@ -207,6 +217,36 @@ export function sortForSharing(teams: Team[]) {
       (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) ||
       a.name.localeCompare(b.name),
   );
+}
+
+export interface SharedRow {
+  grant: GrantResponse;
+  isStopped: boolean;
+  /** Since when it has the workflow, as the box first showed it: a share made
+   *  again to undo a stop is new to the server. */
+  since: Date;
+}
+
+/** The teams that have the workflow, oldest first, and in their old places
+ *  those that lost it since the box opened. */
+export function shareRows(
+  grants: GrantResponse[],
+  stopped: GrantResponse[],
+): SharedRow[] {
+  const isOf = (teamId: string) => (grant: GrantResponse) =>
+    grant.principal_id === teamId;
+  const gone = stopped.filter(
+    (grant) => !grants.some(isOf(grant.principal_id)),
+  );
+  return [...grants, ...gone]
+    .map((grant) => ({
+      grant,
+      isStopped: gone.includes(grant),
+      since: new Date(
+        (stopped.find(isOf(grant.principal_id)) ?? grant).created_at,
+      ),
+    }))
+    .sort((a, b) => a.since.getTime() - b.since.getTime());
 }
 
 const MOST_PILLS = 6;

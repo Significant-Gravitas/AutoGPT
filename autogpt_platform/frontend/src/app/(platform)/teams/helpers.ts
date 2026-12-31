@@ -13,6 +13,37 @@ export function teamInSentence(name: string, instead = "this team") {
   return isLongTeamName(name) ? instead : name;
 }
 
+export const MAX_TEAM_NAME_LENGTH = 100;
+export const MAX_TEAM_PURPOSE_LENGTH = 500;
+// An Input without a placeholder repeats its label in the empty field.
+export const NO_PLACEHOLDER = " ";
+
+/** Why a team can't be called this, or null: another team has the name, or it
+ *  is General's. `teamID`: the team being renamed. */
+export function teamNameProblem(
+  name: string,
+  teams: TeamResponse[],
+  teamID?: string,
+) {
+  const typed = name.trim();
+  if (typed.toLowerCase() === "general") {
+    return "General is the team everyone is in. Pick another name.";
+  }
+  return teams.some((team) => team.id !== teamID && team.name === typed)
+    ? `Another team is called ${typed}.`
+    : null;
+}
+
+/** The same at the start of a sentence. */
+export function teamAtStart(name: string) {
+  return isLongTeamName(name) ? "This team" : name;
+}
+
+/** What General is for, until somebody says something else. */
+export function generalPurpose(orgName: string) {
+  return `The team everyone at ${orgName} is in`;
+}
+
 /** General first, then by name. */
 export function sortTeams(teams: TeamResponse[]) {
   return [...teams].sort(

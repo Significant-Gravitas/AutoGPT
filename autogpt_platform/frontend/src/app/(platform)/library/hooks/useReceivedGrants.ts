@@ -10,7 +10,8 @@ interface Args {
   isShown: boolean;
 }
 
-/** Every workflow somebody shared with a team the person is in. */
+/** Every workflow somebody shared with a team the person is in, but for
+ *  shares that open nothing any more. */
 export function useReceivedGrants({ orgId, isShown }: Args) {
   const query = useGetV2ListGrantsSharedWithMyTeams(orgId ?? "", {
     query: {
@@ -19,9 +20,13 @@ export function useReceivedGrants({ orgId, isShown }: Args) {
     },
   });
   const isRefused = useForgetWhenRefused(query);
+  // The server names each that opens, so one without a name opens nothing.
+  const opening = (query.data ?? []).filter(
+    (grant) => grant.graph_name !== null,
+  );
 
   return {
-    received: isShown && !isRefused ? (query.data ?? []) : [],
+    received: isShown && !isRefused ? opening : [],
     couldNotLoad: isShown && query.isError && !query.data && !isRefused,
     isRetrying: query.isFetching,
     retry: () => void query.refetch(),
