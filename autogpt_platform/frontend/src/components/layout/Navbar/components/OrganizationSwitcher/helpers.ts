@@ -10,9 +10,6 @@ import type { Org } from "@/services/org-team/store";
 
 export const JUST_YOU = "Personal · just you";
 
-/** What the orange dot says, for those who can't see it. */
-export const INVITATION_WAITS = "An invitation is waiting";
-
 /** What someone is in the organization: "You're" and this. */
 export function roleOf(member: OrgMemberResponse) {
   if (member.is_owner) return "the owner";

@@ -23,6 +23,7 @@ from backend.api.features.orgs.customer_setup_admin import (
 )
 from backend.api.features.orgs.customer_setup_destination import ChangedCustomerSetup
 from backend.api.features.orgs.customer_setup_move import MovedCustomerSetup, move_setup
+from backend.data.setup_refusals import refused_with
 from backend.util.models import MAX_PAGE
 
 logger = logging.getLogger(__name__)
@@ -47,7 +48,7 @@ async def get_customer_setups(
     return await list_setups(page, page_size)
 
 
-@router.post("", summary="Set up a customer")
+@router.post("", summary="Set up a customer", responses=refused_with(400, 409))
 async def post_customer_setup(
     request: NewCustomerSetup,
     admin: User = Security(requires_admin_user),
@@ -61,7 +62,11 @@ async def post_customer_setup(
     return await set_up_customer(admin.user_id, request)
 
 
-@router.post("/check-address", summary="Check a customer's address")
+@router.post(
+    "/check-address",
+    summary="Check a customer's address",
+    responses=refused_with(409),
+)
 async def post_address_to_check(
     request: AddressToCheck,
     admin: User = Security(requires_admin_user),
@@ -73,7 +78,11 @@ async def post_address_to_check(
     return await check_address(request.email)
 
 
-@router.put("/{setup_id}", summary="Change a waiting customer setup")
+@router.put(
+    "/{setup_id}",
+    summary="Change a waiting customer setup",
+    responses=refused_with(400, 404, 409),
+)
 async def put_customer_setup(
     setup_id: str,
     request: ChangedCustomerSetup,
@@ -84,7 +93,11 @@ async def put_customer_setup(
     return await change_setup(setup_id, admin.user_id, request)
 
 
-@router.post("/{setup_id}/move", summary="Move a waiting customer setup")
+@router.post(
+    "/{setup_id}/move",
+    summary="Move a waiting customer setup",
+    responses=refused_with(400, 404, 409),
+)
 async def move_customer_setup(
     setup_id: str,
     request: MovedCustomerSetup,
@@ -98,7 +111,10 @@ async def move_customer_setup(
 
 
 @router.delete(
-    "/{setup_id}", summary="Cancel a waiting customer setup", status_code=204
+    "/{setup_id}",
+    summary="Cancel a waiting customer setup",
+    status_code=204,
+    responses=refused_with(404, 409),
 )
 async def delete_customer_setup(
     setup_id: str,

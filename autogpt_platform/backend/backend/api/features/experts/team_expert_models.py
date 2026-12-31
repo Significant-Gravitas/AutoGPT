@@ -433,6 +433,9 @@ def _version(row: prisma.models.ExpertRoutine) -> str:
         sorted(row.connectionIds),
         row.responsibleUserId,
     ]
+    if row.firedAt is not None:
+        # It has run its single time, so a new one would have it run again.
+        shown.append("done")
     return hashlib.sha256(json.dumps(shown).encode()).hexdigest()
 
 
@@ -471,6 +474,11 @@ class SwitchTeamExpertRoutineOnRequest(BaseModel):
         max_length=64,
         description="The routine's version that was agreed to. It is refused with 409 "
         "if the routine has changed since.",
+    )
+    run_at: AwareDatetime | None = Field(
+        default=None,
+        description="A new time for one that runs once, which it needs once its own "
+        "has passed. Refused for one that repeats.",
     )
 
 
