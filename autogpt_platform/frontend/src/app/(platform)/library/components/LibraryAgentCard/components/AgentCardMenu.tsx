@@ -33,6 +33,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { isInAPersonsLibrary } from "../helpers";
 import { ShareAgentDialog } from "../../ShareAgentDialog/ShareAgentDialog";
 import { canShareWithATeam } from "../../ShareAgentDialog/helpers";
+import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { getBuilderHref } from "@/services/org-team/builder";
 
@@ -63,8 +64,12 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
   const { mutateAsync: deleteAgent } = useDeleteV2DeleteLibraryAgent({
     request: tenantRequest,
   });
+  // The copy of a team's workflow stays in the team. That of a company-wide
+  // one is the person's new work.
+  const newWork = useCreateTeamSelection(agent.organization_id ?? null);
+  const canPlaceCopy = Boolean(agent.team_id) || newWork.isReady;
   const { mutateAsync: forkAgent } = usePostV2ForkLibraryAgent({
-    request: tenantRequest,
+    request: agent.team_id ? tenantRequest : newWork.teamRequestInit,
   });
   const { mutateAsync: bulkMoveAgents } = usePostV2BulkMoveAgents({
     mutation: {
@@ -211,10 +216,26 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
               e.stopPropagation();
               handleDuplicateAgent();
             }}
-            disabled={isDuplicatingAgent}
+            disabled={isDuplicatingAgent || !canPlaceCopy}
           >
             Duplicate workflow
           </DropdownMenuItem>
+          {newWork.teamsFailed && !agent.team_id && (
+            <DropdownMenuItem
+              onClick={(e) => e.stopPropagation()}
+              onSelect={(e) => {
+                e.preventDefault();
+                newWork.retryTeams();
+              }}
+            >
+              <span className="flex flex-col">
+                <Text as="span" variant="small" tone="secondary">
+                  We couldn&apos;t load your teams.
+                </Text>
+                Try again
+              </span>
+            </DropdownMenuItem>
+          )}
           {showOrgSettings && canShare && (
             <>
               <DropdownMenuSeparator />
