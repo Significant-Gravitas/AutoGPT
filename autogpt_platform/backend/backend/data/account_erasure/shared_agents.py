@@ -18,7 +18,9 @@ owner must be an active member of its org and team: to the org's owner at the
 org's home; in a team, to someone in that team so it stays there (the org's
 owner if they are in it, else its longest-standing admin, else its
 longest-standing member). In a team nobody else is left in, the org's owner
-takes it and joins the team, so nobody new can open it; an archived team's
+takes it and joins the team, so nobody new can open it; when they are the one who
+leaves it, the removal is refused before it stops anything
+(`count_left_without_an_heir`). An archived team's
 agent goes to the org's home instead. The account's own library entries for
 it go to the same person, so it stays in the org's library. Every other
 shared agent goes to the "deleted user" account (`deleted_user.py`).
@@ -485,6 +487,26 @@ async def _transfer(subject: Subject) -> None:
             )
 
 
+class NobodyTakesOverError(RuntimeError):
+    """Nobody is left who could own what others still use."""
+
+
+async def count_left_without_an_heir(
+    user_id: str, organization_id: str, team_id: str
+) -> int:
+    """How many workflows of *user_id*'s in the team others still use, when nobody there
+    or in the organization can take them over; 0 when somebody can. Asked before
+    anything of theirs is stopped, as `hand_over_in_org` can only fail then."""
+    plan = await plan_transfer(user_id, organization_id, team_id)
+    if not plan.graph_ids:
+        return 0
+    try:
+        await _heir(None, user_id, organization_id, team_id)
+    except NobodyTakesOverError:
+        return len(plan.graph_ids)
+    return 0
+
+
 async def hand_over_in_org(
     user_id: str, organization_id: str, team_id: str | None = None
 ) -> TransferPlan:
@@ -683,26 +705,34 @@ async def _hand_over_in_orgs(
 
 
 async def _heir(
-    tx: Prisma, user_id: str, organization_id: str, team_id: str | None
+    client: Prisma | None, user_id: str, organization_id: str, team_id: str | None
 ) -> _Heir:
-    owner = await _other_owner(tx, user_id, organization_id)
+    """Raises `NobodyTakesOverError` when *user_id* is the org's owner and nobody else
+    is left in the team."""
+    owner = await _other_owner(client, user_id, organization_id)
+    team = (
+        await Team.prisma(client).find_unique(where={"id": team_id})
+        if team_id is not None
+        else None
+    )
+    if team is not None and team.archivedAt is None:
+        # Somebody in it first: the org's owner may be the one who leaves it.
+        candidates = await _team_members_who_can_own(
+            client, user_id, organization_id, team.id
+        )
+        if owner is not None and owner.userId in candidates:
+            return _Heir(user_id=owner.userId)
+        admins = [member for member, is_admin in candidates.items() if is_admin]
+        if candidates:
+            return _Heir(user_id=(admins or list(candidates))[0])
     if owner is None:
         # Preflight refuses to erase the only owner of an org others are in.
-        raise RuntimeError(
+        raise NobodyTakesOverError(
             f"Organization {organization_id} has no other owner to take its agents"
         )
-    if team_id is None:
-        return _Heir(user_id=owner.userId)
-    team = await Team.prisma(tx).find_unique(where={"id": team_id})
-    if team is None or team.archivedAt is not None:
-        return _Heir(user_id=owner.userId, leaves_team=True)
-    candidates = await _team_members_who_can_own(tx, user_id, organization_id, team_id)
-    if owner.userId in candidates:
-        return _Heir(user_id=owner.userId)
-    admins = [member for member, is_admin in candidates.items() if is_admin]
-    if admins or candidates:
-        return _Heir(user_id=(admins or list(candidates))[0])
-    return _Heir(user_id=owner.userId, joins_team=True)
+    if team is not None and team.archivedAt is None:
+        return _Heir(user_id=owner.userId, joins_team=True)
+    return _Heir(user_id=owner.userId, leaves_team=team_id is not None)
 
 
 async def _other_owner(
@@ -721,7 +751,7 @@ async def _other_owner(
 
 
 async def _team_members_who_can_own(
-    tx: Prisma, user_id: str, organization_id: str, team_id: str
+    tx: Prisma | None, user_id: str, organization_id: str, team_id: str
 ) -> dict[str, bool]:
     """The team's other active members, active in the organization too,
     longest-standing first, each with whether they are its admin."""

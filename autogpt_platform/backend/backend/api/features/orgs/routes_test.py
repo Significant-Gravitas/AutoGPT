@@ -131,6 +131,10 @@ def _patch_clearing_their_part(mocker):
         mocker.patch(
             f"backend.api.features.orgs.member_removal.{step}", new_callable=AsyncMock
         )
+    mocker.patch(
+        "backend.api.features.orgs.member_removal.count_left_without_an_heir",
+        new=AsyncMock(return_value=0),
+    )
 
 
 def _configure_membership_lock(mocker):

@@ -8,14 +8,21 @@ import random
 import time
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from typing import ParamSpec
+from typing import Literal, ParamSpec
+
+import prisma.models
+from pydantic import BaseModel
 
 from backend.api.features.account_deletion.scheduled_work import (
     stop_member_work_in_org,
 )
+from backend.api.utils.exceptions import CodedHTTPException
 from backend.data import tenancy
 from backend.data.account_erasure.org_segment import delete_org_segment
-from backend.data.account_erasure.shared_agents import hand_over_in_org
+from backend.data.account_erasure.shared_agents import (
+    count_left_without_an_heir,
+    hand_over_in_org,
+)
 from backend.util.exceptions import OrganizationBusyError, RemovalUnfinishedError
 
 from . import db as org_db
@@ -24,6 +31,25 @@ from .member_runs import stop_member_runs
 
 logger = logging.getLogger(__name__)
 P = ParamSpec("P")
+
+ONLY_ONE_IN_TEAM = "only_one_in_team"
+
+
+class _NobodyTakesOver(Exception):
+    """Others still use *workflows* of theirs, and nobody is left to own them."""
+
+    def __init__(self, workflows: int) -> None:
+        super().__init__(workflows)
+        self.workflows = workflows
+
+
+class TeamNotLeft(BaseModel):
+    """The body when somebody can't leave a team, or be removed from it, as nobody could
+    take over what others use of theirs there."""
+
+    detail: str
+    code: Literal["only_one_in_team"]
+
 
 # How long the step that ends a suspended membership, or the one that gives it
 # back, keeps asking again while the organization is busy, each try waiting at
@@ -152,7 +178,30 @@ async def _remove_team_membership(
             ),
             functools.partial(_left_suspended, resolved_org_id, user_id, team_id=ws_id),
         )
+        if isinstance(cause, _NobodyTakesOver):
+            raise await _only_one_there(
+                ws_id, cause.workflows, leaves=requesting_user_id == user_id
+            ) from cause
         raise
+
+
+async def _only_one_there(
+    team_id: str, workflows: int, *, leaves: bool
+) -> CodedHTTPException:
+    """The refusal of `_NobodyTakesOver`, to them or to whoever removes them."""
+    team = await prisma.models.Team.prisma().find_unique_or_raise(where={"id": team_id})
+    used = "a workflow" if workflows == 1 else f"{workflows} workflows"
+    return CodedHTTPException(
+        409,
+        detail=(
+            f"You're the only one in {team.name}, and other people still use {used} "
+            "you made here. Add someone to the team first, then leave."
+            if leaves
+            else f"They're the only one in {team.name}, and other people still use "
+            f"{used} they made there. Add someone to the team first."
+        ),
+        code=ONLY_ONE_IN_TEAM,
+    )
 
 
 async def _give_back(
@@ -250,7 +299,16 @@ async def _clear_their_part(
     user_id: str, org_id: str, team_id: str | None = None
 ) -> None:
     """Stop their work in the organization (or the team), hand over what
-    others there use, and delete the rest."""
+    others there use, and delete the rest.
+
+    Whether somebody can take that over is decided first, so that a refusal has stopped
+    nothing. Only the organization's owner is ever refused, in a team nobody else is in:
+    from anybody else, and from everybody removed from the organization, the owner takes
+    it. With the membership suspended, nothing new of theirs is made meanwhile."""
+    if team_id is not None:
+        left = await count_left_without_an_heir(user_id, org_id, team_id)
+        if left:
+            raise _NobodyTakesOver(left)
     await stop_member_work_in_org(user_id, org_id, team_id)
     await stop_member_runs(org_id, user_id, team_id)
     await hand_over_in_org(user_id, org_id, team_id)
