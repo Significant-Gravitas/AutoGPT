@@ -1,6 +1,8 @@
 """Which routines of a team's experts are on with nobody responsible for them, so that
 none of their runs starts until somebody who manages the experts takes them over."""
 
+import asyncio
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -30,6 +32,18 @@ class Managers:
                 user_id, self._organization_id, team_id
             )
         return self._known[key]
+
+    async def ask_of_responsible(
+        self, routines: Iterable[tuple[prisma.models.ExpertRoutine, str]]
+    ) -> None:
+        """Ask at once about all who are responsible for *routines*, each with its team,
+        so that `why_nobody` asks for none of them by itself."""
+        people = {
+            (routine.responsibleUserId, team_id)
+            for routine, team_id in routines
+            if routine.responsibleUserId is not None
+        }
+        await asyncio.gather(*(self.has(*person) for person in people))
 
 
 def time_has_passed(routine: prisma.models.ExpertRoutine) -> bool:

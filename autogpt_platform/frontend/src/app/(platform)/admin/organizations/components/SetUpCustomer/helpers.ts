@@ -4,6 +4,11 @@ import { getPlanName, pluralize } from "../../../users/helpers";
 import { describeDaysAhead, formatDay, formatLastDay } from "../../dates";
 import { formatCreditCount, parseDollars } from "../../dollars";
 import type { CheckedAccount } from "../AddressCheck/checkAddress";
+import {
+  describeBlocked,
+  getTiming,
+  type Timing,
+} from "../AddressCheck/timing";
 import { getEnd, type SetupForm } from "../CustomerSetups/form";
 import { formatDollars } from "../../dollars";
 
@@ -27,6 +32,9 @@ export function describeBuyer(
   if (!account) return `${address} · no account yet, so it waits`;
   if (account.user.banned) {
     return `${address} · their account, banned, so nothing is given while it is`;
+  }
+  if (account.user.isClosed) {
+    return `${address} · their account, closed, so nothing is given while it is`;
   }
   return account.user.emailVerified
     ? `${address} · their account, made ${formatDay(account.user.createdAt)}`
@@ -63,16 +71,12 @@ export function getReviewLines(
   serverAccount: ExistingAccount | null,
   form: SetupForm,
 ): Line[] {
-  const isGivenNow =
-    account !== null && account.user.emailVerified && !account.user.banned;
+  const timing = getTiming(
+    account ?? (serverAccount ? "asked" : null),
+    getOrganizationName(form) !== null,
+  );
+  const mayBeNow = timing === "may-be-now" || timing === "asked";
   const seats = Number(form.seats);
-
-  // The server doesn't say of its account whether the address is verified.
-  function getMoment() {
-    if (!account && serverAccount) return "unknown";
-    return isGivenNow ? "now" : "later";
-  }
-
   const endsAt = getEnd(form);
   const credits = parseDollars(form.dollars);
   const about = form.about.trim();
@@ -82,7 +86,7 @@ export function getReviewLines(
       value: address,
       note: describeWhose(account, serverAccount),
     },
-    describeOrganization(address, form, getMoment()),
+    describeOrganization(address, form, timing),
     about
       ? {
           label: "About",
@@ -114,7 +118,7 @@ export function getReviewLines(
       : {
           label: "Credits",
           value: `${formatDollars(credits)}, which is ${formatCreditCount(credits)}`,
-          note: `For ${form.invoice.trim()}. ${isGivenNow ? "Goes in now and can't be taken back here." : "Can't be taken back here."}`,
+          note: `For ${form.invoice.trim()}. ${mayBeNow ? "May go in at once, and can't be taken back here." : "Can't be taken back here."}`,
         },
   ];
   return lines.filter((line) => line !== null);
@@ -130,32 +134,27 @@ function describeWhose(
   if (!account) {
     return "No account yet. It waits until they sign up with this address and verify it.";
   }
-  if (account.user.banned) {
-    return "This account is banned, so nothing is given while it is.";
-  }
+  const blocked = describeBlocked(account);
+  if (blocked) return blocked;
   return account.user.emailVerified
     ? `Their account, made ${formatDay(account.user.createdAt)}.`
     : "Their account. It waits until they verify this address.";
 }
 
-const CREATED = {
-  now: (address: string) => `Created now, with ${address} as its owner.`,
-  later: () => "Created for them when they sign in.",
-  unknown: () =>
-    "Created now if they have verified this address, and otherwise when they sign in.",
-};
-
 function describeOrganization(
   address: string,
   form: SetupForm,
-  moment: "now" | "later" | "unknown",
+  timing: Timing,
 ): Line {
   const label = "Organization";
   if (form.organization) {
     return {
       label,
       value: form.organization.name,
-      note: "They made it. The plan goes on it now.",
+      note:
+        timing === "may-be-now"
+          ? "It has no plan yet. This one may go on it at once."
+          : "It has no plan yet.",
     };
   }
   const name = form.organizationName.trim();
@@ -163,12 +162,25 @@ function describeOrganization(
     return {
       label,
       value: "They name it",
-      note: "The plan waits for the organization they create.",
+      note:
+        timing === "asked"
+          ? "The plan goes on the organization they made, or waits for the one they create."
+          : "The plan waits for the organization they create.",
     };
   }
-  return {
-    label,
-    value: name,
-    note: CREATED[moment](address),
-  };
+  return { label, value: name, note: describeCreation(address, timing) };
+}
+
+function describeCreation(address: string, timing: Timing) {
+  switch (timing) {
+    case "may-be-now":
+      return `May be created at once, with ${address} as its owner.`;
+    case "asked":
+      return "May be created at once if they have verified this address, and otherwise when they sign in.";
+    case "banned":
+    case "closed":
+      return `Not created while the account is ${timing}.`;
+    default:
+      return "Created for them when they sign in.";
+  }
 }
