@@ -121,9 +121,9 @@ class TeamExpertBudgets(BaseModel):
 
 
 class UsedOfALimit(BaseModel):
-    used: int = Field(
+    used: int | None = Field(
         description="In credits. A part of one counts as a whole, and a reset or a "
-        "resume begins at zero again."
+        "resume begins at zero again. Null when it can't be read now."
     )
     from_zero_at: datetime = Field(description="When it next begins at zero by itself.")
 
@@ -242,7 +242,7 @@ class TeamExpert(BaseModel):
         if row.organizationId is None or row.teamId is None:
             raise ValueError(f"Expert #{row.id} is not a team's")
         expert = to_model(row)
-        only_looks = standing.access is ExpertAccess.VIEW and not standing.may_stop
+        only_looks = standing.only_looks
         return TeamExpert(
             id=row.id,
             organization_id=row.organizationId,
@@ -433,6 +433,9 @@ def _version(row: prisma.models.ExpertRoutine) -> str:
         sorted(row.connectionIds),
         row.responsibleUserId,
     ]
+    if row.firedAt is not None:
+        # It has run its single time, so a new one would have it run again.
+        shown.append("done")
     return hashlib.sha256(json.dumps(shown).encode()).hexdigest()
 
 
@@ -471,6 +474,11 @@ class SwitchTeamExpertRoutineOnRequest(BaseModel):
         max_length=64,
         description="The routine's version that was agreed to. It is refused with 409 "
         "if the routine has changed since.",
+    )
+    run_at: AwareDatetime | None = Field(
+        default=None,
+        description="A new time for one that runs once, which it needs once its own "
+        "has passed. Refused for one that repeats.",
     )
 
 

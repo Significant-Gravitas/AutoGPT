@@ -14,10 +14,11 @@ export function useLeaveInOwnPlace() {
 
   useEffect(() => {
     if (place !== "own") return;
-    // Whoever left an organization, from here say, asked for no invitation. The
-    // store remembers it: leaving one mounts this page anew.
-    const hasSwitched = useOrgTeamStore.getState().switchCount > 0;
-    router.replace(hasSwitched ? HOME_PATH : getInvitationHref());
+    // Whoever leaves an organization on this page asked for no invitation. The
+    // store remembers it: leaving one mounts the page anew.
+    const { orgLeftOn } = useOrgTeamStore.getState();
+    const hasLeftHere = orgLeftOn === window.location.pathname;
+    router.replace(hasLeftHere ? HOME_PATH : getInvitationHref());
   }, [place, router]);
 
   return { place };
