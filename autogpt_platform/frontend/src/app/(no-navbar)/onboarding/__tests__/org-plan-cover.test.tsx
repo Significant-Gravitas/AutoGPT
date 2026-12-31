@@ -735,67 +735,6 @@ describe("onboarding for someone a team organization's plan covers", () => {
     await waitFor(() => expect(router.replace).toHaveBeenCalled());
   });
 
-  it("leaves an open invitation alone when a look that began before finds no plan", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    onTestFinished(() => void vi.useRealTimers());
-    let answer = () => {};
-    const late = new Promise<void>((resolve) => {
-      answer = resolve;
-    });
-    onTestFinished(() => answer());
-    serveAccount({ covered: false, teamPlanWaiting: true });
-    invite(() => {});
-    renderWithAddress();
-    const view = await screen.findByRole("button", VIEW_NORTHWIND);
-
-    serveAccount({ covered: false });
-    let isAsked = false;
-    server.use(
-      http.get("*/api/orgs/default", async () => {
-        isAsked = true;
-        await late;
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
-    await waitFor(() => expect(isAsked).toBe(true));
-    fireEvent.click(view);
-    await screen.findByRole("dialog", { name: "Join Northwind?" });
-    const looks = readsOfTheAccount;
-    answer();
-    await waitFor(() => expect(readsOfTheAccount).toBeGreaterThan(looks));
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(
-      screen.getByRole("dialog", { name: "Join Northwind?" }),
-    ).toBeDefined();
-
-    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
-    expect(await screen.findByTestId("step-team")).toBeDefined();
-  });
-
-  it("keeps the form, and what is typed, when the plan can't be read after an answer", async () => {
-    serveAccount({ covered: false, teamPlanWaiting: true });
-    const waiting = [NORTHWIND];
-    invite(() => {
-      waiting.length = 0;
-      serveAccount({ covered: false, teamPlanWaiting: null });
-    }, waiting);
-    renderWithAddress();
-    const view = await screen.findByRole("button", VIEW_NORTHWIND);
-    const name = screen.getByLabelText<HTMLInputElement>("Organization name");
-    fireEvent.change(name, { target: { value: "Acme" } });
-    fireEvent.click(view);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Decline instead" }),
-    );
-    const looks = readsOfTheAccount;
-    fireEvent.click(await screen.findByRole("button", { name: "Decline" }));
-
-    await waitFor(() => expect(readsOfTheAccount).toBeGreaterThan(looks));
-    await waitFor(() => expect(view.isConnected).toBe(false));
-    expect(screen.getByLabelText("Organization name")).toBe(name);
-    expect(name.value).toBe("Acme");
-  });
-
   it("asks about the next invitation from the start, after one was declined", async () => {
     serveAccount({ covered: false, teamPlanWaiting: true });
     const waiting = [NORTHWIND];

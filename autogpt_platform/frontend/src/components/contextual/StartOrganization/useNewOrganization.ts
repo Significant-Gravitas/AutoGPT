@@ -1,5 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { type FieldErrors, useForm, useWatch } from "react-hook-form";
 
 import { usePostV2CreateOrganization } from "@/app/api/__generated__/endpoints/orgs/orgs";
@@ -59,12 +59,6 @@ export function useNewOrganization({
     reValidateMode: "onChange",
   });
   const name = useWatch({ control: form.control, name: "name" }).trim();
-
-  // The form keeps an error the page takes back: its plan is another one now.
-  useEffect(() => {
-    const { error } = form.getFieldState("name");
-    if (!errors && error?.type === "server") form.clearErrors("name");
-  }, [errors, form]);
 
   function setIsCreating(isBusy: boolean) {
     setIsCreatingState(isBusy);

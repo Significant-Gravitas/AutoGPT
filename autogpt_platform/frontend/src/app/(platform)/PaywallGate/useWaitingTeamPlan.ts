@@ -48,7 +48,7 @@ export function useWaitingTeamPlan(watch?: { enabled: boolean }) {
           : null,
     },
   });
-  const known = useLastKnown(data, data?.isWaiting !== null && !isHeld);
+  const known = useLastKnown(data, data?.isWaiting !== null);
   if (watch && !watch.enabled) return null;
   return known?.isWaiting ? known.plan : null;
 }

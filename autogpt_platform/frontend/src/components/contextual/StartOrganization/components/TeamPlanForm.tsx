@@ -20,7 +20,7 @@ interface Props {
  * which show it as long as the plan waits.
  */
 export function TeamPlanForm({ plan: latestPlan, onBusyChange }: Props) {
-  const refusal = useTeamPlanRefusal(latestPlan);
+  const refusal = useTeamPlanRefusal();
   // While an organization is being created, its form stays the one that was
   // sent, whatever is read about the plan meanwhile.
   const [sentPlan, setSentPlan] = useState<WaitingPlan | null>(null);
