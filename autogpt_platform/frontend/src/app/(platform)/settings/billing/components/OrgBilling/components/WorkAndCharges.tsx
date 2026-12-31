@@ -5,20 +5,20 @@ import { useWorkCard } from "./SpendCard/useWorkCard";
 interface Props {
   orgName: string;
   scrollsIntoView: boolean;
-  // Off where nobody has a plan, and so no allowance.
-  hasAllowance?: boolean;
+  // Off where payments are: nobody has a plan or an allowance, and nobody pays.
+  hasPlans?: boolean;
 }
 
 // What the viewer's own work used, and their charges of the same days.
 export function WorkAndCharges({
   orgName,
   scrollsIntoView,
-  hasAllowance = true,
+  hasPlans = true,
 }: Props) {
   const card = useWorkCard(orgName);
   return (
     <>
-      <WorkCard card={card} orgName={orgName} hasAllowance={hasAllowance} />
+      <WorkCard card={card} orgName={orgName} hasPlans={hasPlans} />
       <ChargesCard
         heading="Your charges"
         scope={{

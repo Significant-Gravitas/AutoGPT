@@ -8,7 +8,7 @@ import { SpendFrame } from "./SpendCard/components/SpendFrame";
 interface Props {
   spend: ReturnType<typeof useOrgBilling>["spend"];
   // Of the card that would be first here.
-  title: string;
+  title: "Where the credits went" | "What your work used";
   children: ReactNode;
 }
 
@@ -20,6 +20,7 @@ export function SpendPart({ spend, title, children }: Props) {
     return (
       <SpendFrame
         title={title}
+        errorContext={title.charAt(0).toLowerCase() + title.slice(1)}
         line={null}
         daysButton={null}
         isError

@@ -94,8 +94,13 @@ describe("Organization settings by role", () => {
     expect(await tabNames()).toEqual(["Members", "Teams"]);
   });
 
-  it("opens Spend's page from its old address for a plain member", async () => {
-    mockOrg({ members: membersViewedAs(PLAIN_MEMBER) });
+  it.each([
+    ["a plain member", PLAIN_MEMBER],
+    ["an admin", ADMIN_MEMBER],
+    ["a billing manager", BILLING_MEMBER],
+    ["the owner", OWNER_MEMBER],
+  ])("leads %s from Spend's old address to its page", async (_, viewer) => {
+    mockOrg({ members: membersViewedAs(viewer) });
     mockSearchParams.current = new URLSearchParams({ tab: "billing" });
     render(<OrganizationSettingsPage />);
 

@@ -206,10 +206,48 @@ describe("Spend, on an installation without Billing", () => {
 
     expect(await screen.findByRole("tab", { name: "Sales" })).toBeDefined();
     expect(
-      screen.getByText("Where your teams' credits went, and your own use."),
+      screen.getByText("Where Sales's credits went, and your own use."),
     ).toBeDefined();
     expect(
       await screen.findByText(/^You're a team admin of Sales, so you see/),
+    ).toBeDefined();
+  });
+
+  it("speaks of the teams of somebody who manages two", async () => {
+    openSpend({
+      viewer: SAM,
+      view: "teams",
+      teams: [
+        teamOf("team-sales", "Sales", { is_team_admin: true }),
+        teamOf("team-growth", "Growth", { is_team_admin: true }),
+      ],
+    });
+    expect(
+      await screen.findByText(
+        "Where your teams' credits went, and your own use.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("doesn't say who pays for work, used or not", async () => {
+    openSpend({ viewer: SAM, view: "own" });
+    expect(await screen.findByText("$5.00 this month.")).toBeDefined();
+    expect(screen.queryByText(/\bpays\b/)).toBeNull();
+    closeOrgBilling();
+
+    openSpend({
+      viewer: SAM,
+      view: "own",
+      handlers: [
+        http.get("*/api/orgs/:orgId/spend", () =>
+          HttpResponse.json({ ...spendOf("own", SAM), teams: [] }),
+        ),
+      ],
+    });
+    expect(
+      await screen.findByText(
+        "When a workflow you start runs, what it used shows here, by team.",
+      ),
     ).toBeDefined();
   });
 
@@ -240,6 +278,9 @@ describe("Spend, on an installation without Billing", () => {
       ],
     });
     const retry = await screen.findByRole("button", { name: "Try Again" });
+    expect(
+      screen.getByText("Couldn't load where the credits went."),
+    ).toBeDefined();
     const title = screen.getByRole("heading", { name: "Spend" });
     expect(title.parentElement?.children).toHaveLength(1);
 

@@ -298,8 +298,9 @@ async function expectSlice(person: Person, org: Org, slice: Slice) {
       async () => {
         return (
           (await history.getByTestId("charged-to").allTextContents())
-            // The credits an admin added are on it too.
-            .filter((line) => line !== "AutoGPT")
+            // The credits an admin added are on it too, given by nobody the
+            // organization knows.
+            .filter((line) => line !== "" && line !== "AutoGPT")
             .sort()
         );
       },

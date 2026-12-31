@@ -17,7 +17,7 @@ import {
   CREDITS_CLOSING,
   everyonesSentence,
   ownSentence,
-  TEAMS_SENTENCE,
+  teamsSentence,
 } from "./helpers";
 import { useOrgSpendPage } from "./useOrgSpendPage";
 
@@ -45,7 +45,7 @@ export function OrgSpend() {
       <WorkAndCharges
         orgName={orgName}
         scrollsIntoView={false}
-        hasAllowance={false}
+        hasPlans={false}
       />
     </div>
   );
@@ -54,7 +54,7 @@ export function OrgSpend() {
 
   const teams = managing.state === "none" ? undefined : managing;
   return (
-    <Page sentence={teams ? TEAMS_SENTENCE : everyonesSentence(orgName)}>
+    <Page sentence={teams ? teamsSentence(teams) : everyonesSentence(orgName)}>
       <BillingSides
         side={spend.side}
         onSideChange={spend.setSide}
