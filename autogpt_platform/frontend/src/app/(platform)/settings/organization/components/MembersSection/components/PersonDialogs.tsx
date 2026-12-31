@@ -1,5 +1,6 @@
 "use client";
 
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -16,6 +17,7 @@ interface Props {
   currentMember: OrgMemberResponse;
   ownerName: string;
   plan: OrgPlanResponse | undefined;
+  waiting: InvitationResponse[] | null;
   // The person's user id: their role can change while the panel is open.
   panel: ReturnType<typeof useOpened<string>>;
   onHandedOver: (newOwner: OrgMemberResponse) => void;
@@ -28,6 +30,7 @@ export function PersonDialogs({
   currentMember,
   ownerName,
   plan,
+  waiting,
   panel,
   onHandedOver,
 }: Props) {
@@ -70,6 +73,7 @@ export function PersonDialogs({
           org={org}
           member={removal.item}
           plan={plan}
+          waiting={waiting}
           ownerForReader={currentMember.is_owner ? "you" : ownerName}
           isOpen={removal.isOpen}
           onClose={removal.close}
@@ -97,6 +101,7 @@ export function PersonDialogs({
           leaver={currentMember}
           owner={owner}
           members={members}
+          waiting={waiting}
           isOpen={leaving.isOpen}
           onClose={leaving.close}
         />

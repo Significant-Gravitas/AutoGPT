@@ -13,7 +13,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
-import { firstName, nameOnButton, personName } from "../helpers";
+import { firstName, personName, wordsFor } from "../helpers";
 import { handoverMail, mailText, mailtoHref } from "../mail";
 import { hasBilling } from "../plan";
 
@@ -38,10 +38,14 @@ export function HandedOverCard({
   onDone,
 }: Props) {
   const name = firstName(newOwner);
+  const { them, theirs } = wordsFor(newOwner);
   const isBillingManager = currentMember.is_billing_manager;
   const mail = handoverMail({
     orgName,
-    newOwner: { email: newOwner.email, name },
+    newOwner: {
+      email: newOwner.email,
+      name: newOwner.name?.trim() ? name : null,
+    },
     senderName: personName(currentMember),
     credits: hasBilling(plan)
       ? {
@@ -82,8 +86,8 @@ export function HandedOverCard({
             {name} owns {orgName} now
           </Text>
           <Text variant="small" tone="secondary">
-            You&apos;re an admin. We don&apos;t email {name} about this, so send
-            a note. It says what is now {name}&apos;s
+            You&apos;re an admin. We don&apos;t email {them} about this, so send
+            a note. It says what is now {theirs}
             {hasBilling(plan) && !isBillingManager
               ? ", and asks to keep you on the credits."
               : "."}
@@ -96,7 +100,7 @@ export function HandedOverCard({
             size="small"
             leadingIcon={MailSend01Icon}
           >
-            Send {nameOnButton(newOwner)} a note
+            Send {them} a note
           </Button>
           <Button
             variant="secondary"

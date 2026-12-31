@@ -58,6 +58,19 @@ class OrgAccessGrantInfo(BaseModel):
     note: str | None
 
 
+class OwnedOrganizationPlan(BaseModel):
+    org_id: str
+    org_name: str
+    has_plan: bool = Field(description="A canceled or ended one counts too.")
+
+
+class ListedOrgAccessGrant(OrgAccessGrantInfo):
+    owned_organizations: list[OwnedOrganizationPlan] = Field(
+        default=[],
+        description="The team organizations the account owns now, by name.",
+    )
+
+
 class InheritedOrgAccess(BaseModel):
     """A team organization that gives an account access without a grant of its own."""
 
@@ -96,7 +109,7 @@ class OrgAccessStatus(BaseModel):
 
 
 class OrgAccessGrantPage(BaseModel):
-    grants: list[OrgAccessGrantInfo]
+    grants: list[ListedOrgAccessGrant]
     total: int
     page: int
     page_size: int
@@ -189,10 +202,12 @@ async def get_org_access_status(user_id: str) -> OrgAccessStatus:
 
 
 async def list_org_access_grants(
-    search: str | None, page: int, page_size: int
+    search: str | None, page: int, page_size: int, *, without_plan: bool = False
 ) -> OrgAccessGrantPage:
     """Grants, newest first, whose account's email or name holds *search*
-    literally: an ``_`` or ``%`` in it matches only itself.
+    literally: an ``_`` or ``%`` in it matches only itself. *without_plan*, only
+    those of accounts that own no organization with a plan, and that no
+    customer's setup waits for, which brings them one.
 
     Raises:
         ValueError: if *search* holds a NUL character (the API answers 400).
@@ -208,6 +223,9 @@ async def list_org_access_grants(
                 ]
             }
         }
+    if without_plan:
+        planned = await query_raw_with_schema(_GRANTS_WITH_A_PLAN)
+        where["userId"] = {"not_in": [row["user_id"] for row in planned]}
     total = await OrgAccessGrant.prisma().count(where=where)
     rows = await OrgAccessGrant.prisma().find_many(
         where=where,
@@ -217,9 +235,27 @@ async def list_org_access_grants(
         take=page_size,
     )
     grants = await _grant_infos([(row, row.User) for row in rows if row.User])
+    owned = await _owned_with_plans([grant.user_id for grant in grants])
     return OrgAccessGrantPage(
-        grants=grants, total=total, page=page, page_size=page_size
+        grants=[
+            ListedOrgAccessGrant(
+                **grant.model_dump(), owned_organizations=owned.get(grant.user_id, [])
+            )
+            for grant in grants
+        ],
+        total=total,
+        page=page,
+        page_size=page_size,
     )
+
+
+async def _owned_with_plans(
+    user_ids: list[str],
+) -> dict[str, list[OwnedOrganizationPlan]]:
+    owned: dict[str, list[OwnedOrganizationPlan]] = {}
+    for row in await query_raw_with_schema(_OWNED_WITH_PLANS, user_ids):
+        owned.setdefault(row.pop("owner_id"), []).append(OwnedOrganizationPlan(**row))
+    return owned
 
 
 async def grant_org_access(
@@ -418,6 +454,41 @@ _HAS_ACCESS_QUERY = (
     ) AS allowed
 """
 )
+
+# The organizations an account's switch reaches
+# (``organization_access.owned_organizations``), and whether each has a plan.
+_OWNED_PLANS = """
+    SELECT owner."userId" AS owner_id, o."id" AS org_id, o."name" AS org_name,
+        plan."planTier" IS NOT NULL AS has_plan
+    FROM {schema_prefix}"OrgMember" owner
+    JOIN {schema_prefix}"Organization" o ON o."id" = owner."orgId"
+    LEFT JOIN {schema_prefix}"OrganizationSubscription" plan
+        ON plan."organizationId" = o."id"
+    WHERE owner."isOwner" = true
+      AND owner."status" = 'ACTIVE'
+      AND o."isPersonal" = false
+      AND o."deletedAt" IS NULL
+"""
+_OWNED_WITH_PLANS = (
+    _OWNED_PLANS
+    + 'AND owner."userId" = ANY($1::text[]) ORDER BY lower(o."name"), o."id"'
+)
+# A setup counts for the account that claimed it, or that signs in with its address,
+# proved or not: staff see it among the setups that wait.
+_GRANTS_WITH_A_PLAN = f"""
+    SELECT g."userId" AS user_id
+    FROM {{schema_prefix}}"OrgAccessGrant" g
+    WHERE g."userId" IN (
+        SELECT owned.owner_id FROM ({_OWNED_PLANS}) owned WHERE owned.has_plan
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM {{schema_prefix}}"OrgCustomerSetup" setup
+        LEFT JOIN {{schema_prefix}}"UserAuthIdentity" sign_in
+            ON lower(sign_in."email") = setup."email"
+        WHERE COALESCE(setup."claimedByUserId", sign_in."id") = g."userId"
+    )
+"""
 
 _SETUP_FOR_UNPROVED_ADDRESS = (
     'SELECT 1 FROM {schema_prefix}"OrgCustomerSetup" WHERE '

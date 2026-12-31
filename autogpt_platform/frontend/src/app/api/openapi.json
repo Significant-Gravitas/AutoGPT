@@ -2883,7 +2883,7 @@
       "get": {
         "tags": ["admin"],
         "summary": "List organization access",
-        "description": "Accounts an admin has given organizations, newest first. Admin-only.",
+        "description": "Accounts an admin has given organizations, newest first, with the team\norganizations each owns and whether those have a plan. Admin-only.",
         "operationId": "getAdminList organization access",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -2922,6 +2922,18 @@
               "default": 50,
               "title": "Page Size"
             }
+          },
+          {
+            "name": "without_plan",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only accounts that own no organization with a plan, and that no customer's setup waits for.",
+              "default": false,
+              "title": "Without Plan"
+            },
+            "description": "Only accounts that own no organization with a plan, and that no customer's setup waits for."
           }
         ],
         "responses": {
@@ -18018,6 +18030,14 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": {
+            "description": "Not sent, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationNotSent" }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -18106,10 +18126,10 @@
           "403": { "description": "Not a member of this organization" },
           "404": { "description": "Invitation not found in this organization" },
           "409": {
-            "description": "Refused, with why",
+            "description": "Not sent, with why",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+                "schema": { "$ref": "#/components/schemas/InvitationNotSent" }
               }
             }
           },
@@ -37626,7 +37646,12 @@
       "InvitationAcceptResponse": {
         "properties": {
           "orgId": { "type": "string", "title": "Orgid" },
-          "message": { "type": "string", "title": "Message" }
+          "message": { "type": "string", "title": "Message" },
+          "invited_by": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Invited By",
+            "description": "Who sent the invitation, as the list of one's invitations names them. None once their account is gone."
+          }
         },
         "type": "object",
         "required": ["orgId", "message"],
@@ -37753,6 +37778,23 @@
         "title": "InvitationDetailsResponse",
         "description": "An invitation as its link shows it to a signed-in account. An account\nit wasn't sent to gets only the organization's name and, partly hidden,\nthe address it went to; the rest is None for it."
       },
+      "InvitationNotSent": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              { "type": "string", "enum": ["no_plan", "no_free_seat"] },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Set when the organization's plan is the reason: it has ended, was canceled or was never set up, or its seats are all taken"
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "InvitationNotSent",
+        "description": "The body when an invitation can't be sent, or sent again, as things are."
+      },
       "InvitationRefusal": {
         "properties": {
           "detail": { "type": "string", "title": "Detail" },
@@ -37810,6 +37852,11 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Invited By",
             "description": "Who sent it, as the member list names them. Null once their account is gone."
+          },
+          "invited_by_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Invited By User Id",
+            "description": "Who sent it. Removing them from the organization revokes it."
           },
           "teams": {
             "items": { "$ref": "#/components/schemas/InvitedTeam" },
@@ -38784,6 +38831,51 @@
         "required": ["sessions", "total"],
         "title": "ListSessionsResponse",
         "description": "Response model for listing chat sessions."
+      },
+      "ListedOrgAccessGrant": {
+        "properties": {
+          "user_id": { "type": "string", "title": "User Id" },
+          "email": { "type": "string", "title": "Email" },
+          "name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Name"
+          },
+          "granted_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Granted At"
+          },
+          "granted_by_user_id": {
+            "type": "string",
+            "title": "Granted By User Id"
+          },
+          "granted_by_email": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Granted By Email"
+          },
+          "note": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Note"
+          },
+          "owned_organizations": {
+            "items": { "$ref": "#/components/schemas/OwnedOrganizationPlan" },
+            "type": "array",
+            "title": "Owned Organizations",
+            "description": "The team organizations the account owns now, by name.",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "email",
+          "name",
+          "granted_at",
+          "granted_by_user_id",
+          "granted_by_email",
+          "note"
+        ],
+        "title": "ListedOrgAccessGrant"
       },
       "ListedOrgPlan": {
         "properties": {
@@ -41268,7 +41360,7 @@
       "OrgAccessGrantPage": {
         "properties": {
           "grants": {
-            "items": { "$ref": "#/components/schemas/OrgAccessGrantInfo" },
+            "items": { "$ref": "#/components/schemas/ListedOrgAccessGrant" },
             "type": "array",
             "title": "Grants"
           },
@@ -41899,6 +41991,20 @@
         "required": ["org_id", "org_name", "enabled"],
         "title": "OwnedOrganizationAccess",
         "description": "A team organization the account owns now, which its switch reaches."
+      },
+      "OwnedOrganizationPlan": {
+        "properties": {
+          "org_id": { "type": "string", "title": "Org Id" },
+          "org_name": { "type": "string", "title": "Org Name" },
+          "has_plan": {
+            "type": "boolean",
+            "title": "Has Plan",
+            "description": "A canceled or ended one counts too."
+          }
+        },
+        "type": "object",
+        "required": ["org_id", "org_name", "has_plan"],
+        "title": "OwnedOrganizationPlan"
       },
       "OwnerType": {
         "type": "string",
@@ -48630,6 +48736,13 @@
             "anyOf": [{ "type": "integer" }, { "type": "null" }],
             "title": "Approval Threshold",
             "description": "After how many credits its paid work waits until someone who manages the team's experts approves more; null is never. The web app has no field for it yet."
+          },
+          "approval_window": {
+            "type": "string",
+            "enum": ["week", "day"],
+            "title": "Approval Window",
+            "description": "What `approval_threshold` counts in, for every expert of this installation: the calendar week, or the day, in UTC.",
+            "default": "week"
           }
         },
         "type": "object",

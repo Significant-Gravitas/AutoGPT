@@ -250,6 +250,45 @@ describe("Handing the organization over", () => {
     expect(screen.queryByRole("region", { name: /owns Acme/ })).toBeNull();
   });
 
+  it("names a long address once, and says they after that", async () => {
+    const email = "maximiliana.featherstonehaugh@acme.test";
+    serveOrg([OWNER_MEMBER, { ...ADMIN_MEMBER, name: null, email }]);
+    render(<OrganizationSettingsPage />);
+    const panel = await open("maximiliana");
+    await userEvent.click(
+      panel.getByRole("button", { name: /^Make them the owner/ }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", {
+        name: `Make ${email} the owner of Acme Inc?`,
+      }),
+    );
+    expect(dialog.getAllByText(new RegExp(email))).toHaveLength(2);
+    expect(dialog.getByText("Admin")).toBeDefined();
+    expect(dialog.getAllByText("Moves to them")).toHaveLength(3);
+    expect(dialog.getByText("Only they can hand it back")).toBeDefined();
+    expect(
+      dialog.getByText(
+        "It happens at once. They aren't asked, and get no email from us. You can send a note next.",
+      ),
+    ).toBeDefined();
+
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Make them the owner" }),
+    );
+    const card = within(
+      await screen.findByRole("region", { name: `${email} owns Acme Inc now` }),
+    );
+    expect(
+      card.getByText(
+        "You're an admin. We don't email them about this, so send a note. It says what is now theirs, and asks to keep you on the credits.",
+      ),
+    ).toBeDefined();
+    expect(
+      mailOf(card.getByRole("link", { name: "Send them a note" })).body,
+    ).toMatch(/^Hi,\n/);
+  });
+
   it("can't be left while it happens, and can be tried again", async () => {
     let isDown = true;
     let answer = () => {};
@@ -547,12 +586,26 @@ describe("Leaving", () => {
   });
 
   it.each([
-    ["Adam", ADMIN_MEMBER, true],
-    ["Billy", BILLING_MEMBER, false],
+    ["Adam", ADMIN_MEMBER, "user-owner"],
+    ["Adam", ADMIN_MEMBER, "someone-else"],
+    ["Billy", BILLING_MEMBER, "someone-else"],
   ])(
-    "sends %s, who has a role, to the owner",
-    async (name, viewer, canInvite) => {
-      serveOrg(membersViewedAs(viewer));
+    "sends %s, who has a role, to the owner (%#)",
+    async (name, viewer, sender) => {
+      serveOrg(membersViewedAs(viewer), {
+        orgInvitations: [
+          {
+            id: "invite-mei",
+            email: "mei@acme.test",
+            is_admin: false,
+            is_billing_manager: false,
+            team_ids: [],
+            created_at: new Date(),
+            expires_at: new Date(Date.now() + 86_400_000),
+            invited_by_user_id: sender,
+          },
+        ],
+      });
       render(<OrganizationSettingsPage />);
       const panel = await open(name);
       expect(
@@ -569,11 +622,15 @@ describe("Leaving", () => {
           "You can't leave by yourself yet. Only Olivia can remove you, because you have a role. When that happens:",
         ),
       ).toBeDefined();
-      expect(
-        lines(dialog).includes(
-          "Any invitations you sent that nobody has acceptedTaken backDeleted",
+      await waitFor(() =>
+        expect(
+          lines(dialog).filter((line) => /invitations/i.test(line ?? "")),
+        ).toEqual(
+          sender === "user-owner"
+            ? ["Invitations you sent that nobody has acceptedTaken backDeleted"]
+            : [],
         ),
-      ).toBe(canInvite);
+      );
     },
   );
 });

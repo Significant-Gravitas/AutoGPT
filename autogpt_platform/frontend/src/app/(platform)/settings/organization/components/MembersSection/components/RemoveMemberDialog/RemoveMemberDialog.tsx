@@ -1,5 +1,6 @@
 "use client";
 
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -13,13 +14,7 @@ import {
 } from "@/components/molecules/Alert/Alert";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
-import {
-  firstName,
-  joinNames,
-  memberRowId,
-  nameOnButton,
-  personName,
-} from "../../helpers";
+import { joinNames, memberRowId, personName, wordsFor } from "../../helpers";
 import { seatCount } from "../../plan";
 import { Outcomes } from "../Outcomes";
 import { ReturnFocusTo } from "../ReturnFocusTo";
@@ -30,6 +25,8 @@ interface Props {
   org: OrgResponse;
   member: OrgMemberResponse;
   plan: OrgPlanResponse | undefined;
+  // Those nobody has accepted yet. Null while they aren't known.
+  waiting: InvitationResponse[] | null;
   // "you" for the owner, whose first name an admin reads.
   ownerForReader: string;
   isOpen: boolean;
@@ -40,14 +37,15 @@ export function RemoveMemberDialog({
   org,
   member,
   plan,
+  waiting,
   ownerForReader,
   isOpen,
   onClose,
 }: Props) {
   const { isRemoving, refusal, teamsToHandOver, handleRemove } =
     useRemoveMemberDialog({ org, member, onRemoved: onClose });
-  const name = firstName(member);
-  const countsSeats = seatCount(plan) !== null;
+  const { They, them, verb } = wordsFor(member);
+  const seats = seatCount(plan);
 
   return (
     <Dialog
@@ -72,18 +70,20 @@ export function RemoveMemberDialog({
       <Dialog.Content>
         <ReturnFocusTo elementId={memberRowId(member)} />
         {teamsToHandOver.length > 0 ? (
-          <OnlyTeamAdmin name={name} teams={teamsToHandOver} />
+          <OnlyTeamAdmin member={member} teams={teamsToHandOver} />
         ) : (
           <div className="flex flex-col gap-3">
             <Text variant="body" tone="secondary">
-              {name} loses access to {org.name} right away. This can&apos;t be
-              undone.
+              {They} {verb("loses", "lose")} access to {org.name} right away.
+              This can&apos;t be undone.
             </Text>
-            <Outcomes outcomes={removalOutcomes(member, ownerForReader)} />
+            <Outcomes
+              outcomes={removalOutcomes(member, ownerForReader, waiting)}
+            />
             <Text variant="small" tone="muted">
-              {countsSeats ? `${seatsFreed(member)} ` : null}
-              {name} keeps their own AutoGPT account and isn&apos;t told by
-              email.
+              {seats ? `${seatsFreed(member, seats, waiting)} ` : null}
+              {They} {verb("keeps", "keep")} their own AutoGPT account and{" "}
+              {verb("isn't", "aren't")} told by email.
             </Text>
             {refusal ? (
               <Alert variant="error">
@@ -94,7 +94,7 @@ export function RemoveMemberDialog({
         )}
         <div className="flex flex-col-reverse gap-2 pt-6 lg:flex-row lg:justify-end">
           <Button variant="secondary" disabled={isRemoving} onClick={onClose}>
-            Keep {nameOnButton(member)}
+            Keep {them}
           </Button>
           {teamsToHandOver.length > 0 ? (
             // Where a team's admins are changed.
@@ -107,7 +107,7 @@ export function RemoveMemberDialog({
               loading={isRemoving}
               onClick={handleRemove}
             >
-              Remove {nameOnButton(member)}
+              Remove {them}
             </Button>
           )}
         </div>
@@ -117,21 +117,22 @@ export function RemoveMemberDialog({
 }
 
 function OnlyTeamAdmin({
-  name,
+  member,
   teams,
 }: {
-  name: string;
+  member: OrgMemberResponse;
   teams: TeamResponse[];
 }) {
+  const { They, them, verb } = wordsFor(member);
   const teamNames = joinNames(teams.map((team) => team.name));
   return (
     <Alert variant="warning">
       <AlertTitle>
-        {name} is the only team admin of {teamNames}
+        {They} {verb("is", "are")} the only team admin of {teamNames}
       </AlertTitle>
       <AlertDescription>
         Give {teams.length === 1 ? teamNames : "them"} another team admin, then
-        come back and remove {name}. Nothing has been deleted.
+        come back and remove {them}. Nothing has been deleted.
       </AlertDescription>
     </Alert>
   );

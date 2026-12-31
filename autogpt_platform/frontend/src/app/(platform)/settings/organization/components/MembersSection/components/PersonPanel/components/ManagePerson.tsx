@@ -8,7 +8,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
 import { getRole } from "../../../../../roleAccess";
-import { memberRoleLabel, nameOnButton } from "../../../helpers";
+import { memberRoleLabel, wordsFor } from "../../../helpers";
 import { ActionRow } from "../../ActionRow";
 import { RoleChoices } from "../../RoleChoices";
 import { OWNER_DESCRIPTION } from "../helpers";
@@ -40,7 +40,7 @@ export function ManagePerson({
     member,
     onRoleSaved,
   });
-  const name = nameOnButton(member);
+  const { them } = wordsFor(member);
   const isPlain = role === "member" && !member.is_owner;
 
   return (
@@ -78,7 +78,7 @@ export function ManagePerson({
       {chosen !== role ? (
         <div className="flex flex-col gap-2 border-t border-separator pt-4">
           <Button className="w-full" loading={isSaving} onClick={handleSave}>
-            Make {name} {getRole(chosen).withArticle}
+            Make {them} {getRole(chosen).withArticle}
           </Button>
           <Button
             variant="secondary"
@@ -94,7 +94,7 @@ export function ManagePerson({
           {isOwner ? (
             <ActionRow
               icon={CrownIcon}
-              title={`Make ${name} the owner`}
+              title={`Make ${them} the owner`}
               detail="You become an admin. See what changes first."
               action={onHandOver}
             />
@@ -114,7 +114,7 @@ export function ManagePerson({
                 tone="inherit"
                 className="text-left whitespace-normal"
               >
-                Remove {name} from {org.name}
+                Remove {them} from {org.name}
               </Text>
             </Button>
           </div>

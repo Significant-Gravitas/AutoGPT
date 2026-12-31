@@ -2,18 +2,14 @@
 
 import { Mail01Icon } from "@hugeicons/core-free-icons";
 
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
-import {
-  firstName,
-  memberRowId,
-  nameOnButton,
-  personName,
-} from "../../helpers";
+import { firstName, memberRowId, personName, wordsFor } from "../../helpers";
 import { leaveMail, mailtoHref } from "../../mail";
 import { Outcomes } from "../Outcomes";
 import { ReturnFocusTo } from "../ReturnFocusTo";
@@ -24,6 +20,8 @@ interface Props {
   leaver: OrgMemberResponse;
   owner: OrgMemberResponse;
   members: OrgMemberResponse[];
+  // Those nobody has accepted yet. Null for somebody who may not read them.
+  waiting: InvitationResponse[] | null;
   isOpen: boolean;
   onClose: () => void;
 }
@@ -35,6 +33,7 @@ export function LeaveDialog({
   leaver,
   owner,
   members,
+  waiting,
   isOpen,
   onClose,
 }: Props) {
@@ -65,7 +64,7 @@ export function LeaveDialog({
             You can&apos;t leave by yourself yet.{" "}
             {whoCanRemove(leaver, members, ownerName)} When that happens:
           </Text>
-          <Outcomes outcomes={leavingOutcomes(leaver, org.name)} />
+          <Outcomes outcomes={leavingOutcomes(leaver, org.name, waiting)} />
           <Text variant="small" tone="muted">
             The button opens an email to {ownerName}. Nothing is removed until{" "}
             {ownerName} does it.
@@ -78,7 +77,7 @@ export function LeaveDialog({
             href={mailtoHref(mail)}
             leadingIcon={Mail01Icon}
           >
-            Ask {nameOnButton(owner)} to remove you
+            Ask {wordsFor(owner).them} to remove you
           </Button>
           <Button variant="secondary" onClick={onClose}>
             {stayWords(org.name).button}

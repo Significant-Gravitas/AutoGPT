@@ -109,6 +109,7 @@ async def test_a_billing_manager_reads_who_is_invited_as_an_admin_does(
         "created_at",
         "team_ids",
         "invited_by",
+        "invited_by_user_id",
         "teams",
     }
     for row in await _rows(company):
@@ -135,13 +136,16 @@ async def test_each_says_who_sent_it_and_names_its_teams(
     teams = [board, deleted, other, open_team]
     by_admin = await _invitation(company.org_id, teams, company.admin, days=2)
 
-    async def told(person: Account) -> dict[str, tuple[str | None, list[object]]]:
+    async def told(
+        person: Account,
+    ) -> dict[str, tuple[str, str | None, list[object]]]:
         answered = await api.get(
             company.path(), params=EVERYTHING, headers=company.headers(person)
         )
         assert answered.status_code == 200, answered.text
         return {
             row["id"]: (
+                row["invited_by_user_id"],
                 row["invited_by"],
                 [(t["id"], t["name"], t["is_private"]) for t in row["teams"]],
             )
@@ -157,11 +161,12 @@ async def test_each_says_who_sent_it_and_names_its_teams(
     in_two = [(board, "Board", True), (open_team, "Sales", False)]
     expected = {
         company.waiting: (
+            company.owner.user_id,
             "Olive Owner",
             [*in_general, (finance.id, finance.name, True)],
         ),
-        company.expired: ("Olive Owner", in_general),
-        by_admin.id: (address, in_two),
+        company.expired: (company.owner.user_id, "Olive Owner", in_general),
+        by_admin.id: (company.admin.user_id, address, in_two),
     }
     for person in (company.owner, company.admin, company.billing):
         assert await told(person) == expected
@@ -172,7 +177,8 @@ async def test_each_says_who_sent_it_and_names_its_teams(
         await prisma.orginvitation.update(
             where={"id": by_admin.id}, data={"invitedByUserId": sender}
         )
-        assert (await told(company.billing))[by_admin.id] == (None, in_two)
+        told_now = await told(company.billing)
+        assert told_now[by_admin.id] == (sender, None, in_two)
 
 
 async def test_a_billing_manager_does_nothing_with_an_invitation(
