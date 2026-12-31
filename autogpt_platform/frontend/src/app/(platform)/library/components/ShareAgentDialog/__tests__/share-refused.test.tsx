@@ -413,7 +413,12 @@ describe("a workflow nobody can share", () => {
       http.post("*/api/library/agents/library-1/fork", ({ request }) => {
         sentTo.push(request.headers.get("X-Team-Id"));
         return HttpResponse.json(
-          { ...FROM_MARKETPLACE, owner_type: "TEAM", team_id: GENERAL.id },
+          {
+            ...FROM_MARKETPLACE,
+            owner_type: "TEAM",
+            organization_id: "org-1",
+            team_id: GENERAL.id,
+          },
           { status: answer },
         );
       }),
