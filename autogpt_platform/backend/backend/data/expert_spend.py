@@ -21,6 +21,7 @@ the part of it given back later comes off those counters only (see
 ``add_weekly_spend``).
 """
 
+import asyncio
 import logging
 import math
 from datetime import datetime, timedelta, timezone
@@ -306,7 +307,20 @@ async def read_spends(
         logger.warning(
             f"Failed to read spend for {len(keys)} experts: {type(e).__name__}: {e}"
         )
-        return dict.fromkeys(expert_ids, WindowSpend())
+    # A part of the cluster that is down fails all of them, so each is asked for alone.
+    alone = await asyncio.gather(
+        *(_read_window(expert_id, window, now) for expert_id in expert_ids)
+    )
+    return dict(zip(expert_ids, alone))
+
+
+async def _read_window(
+    expert_id: str, window: SpendWindow, now: datetime
+) -> WindowSpend:
+    spent, approved = await asyncio.gather(
+        read_spend(expert_id, window, now), spend_approved(expert_id, window, now)
+    )
+    return WindowSpend(spent=spent, approved=approved)
 
 
 def _whole_credits(counter: str | bytes | None) -> int:

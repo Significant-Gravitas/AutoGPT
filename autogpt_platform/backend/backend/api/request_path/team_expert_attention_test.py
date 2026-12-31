@@ -672,6 +672,37 @@ async def test_many_experts_take_no_more_reads_than_a_few(
     assert reads[2] == 0
 
 
+async def test_what_cannot_be_read_of_one_expert_costs_the_others_nothing(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The part of Redis with one expert's spend is down, so reading them at once fails."""
+    expected = await _one_of_each(scene, scene.lead, "Lee")
+    await db.user.update(where={"id": scene.lead.user_id}, data={"name": "Lee"})
+    lost = await _one_of_each(scene, scene.lead, "Lee")
+    [lost_id] = [id for id, said in lost.items() if said.startswith("approve_more")]
+    redis = await get_redis_async()
+    get = redis.get
+
+    async def unless_it_is_lost(key: str) -> Any:
+        if lost_id in key:
+            raise ConnectionError("down")
+        return await get(key)
+
+    monkeypatch.setattr(
+        redis, "mget_nonatomic", AsyncMock(side_effect=ConnectionError("down"))
+    )
+    monkeypatch.setattr(redis, "get", unless_it_is_lost)
+
+    needs = await list_team_expert_needs(scene.lead.user_id, scene.org_id)
+
+    said = {
+        need.expert.id: f"{need.action} {need.paused_by} {need.spent}/{need.limit}"
+        for need in needs
+    }
+    del lost[lost_id]
+    assert said == expected | lost
+
+
 async def _one_of_each(scene: Scene, person: Account, name: str) -> dict[str, str]:
     """An expert paused by *person*, one paused for its weekly budget, one that waits
     for approval, and one that needs nothing, each with a spend of its own; what each
