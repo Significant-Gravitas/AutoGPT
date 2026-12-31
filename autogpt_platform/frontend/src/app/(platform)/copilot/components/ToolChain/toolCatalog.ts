@@ -5,6 +5,7 @@ import type {
   ChainCategory,
   ToolDisplayContext,
   ToolInput,
+  ToolLabel,
   ToolMeta,
 } from "./toolCatalog.shared";
 
@@ -19,7 +20,7 @@ export function getCatalogLabel(
   toolName: string,
   input: unknown,
   state: "running" | "done" | "error",
-  context: ToolDisplayContext = {},
+  context: ToolDisplayContext,
 ): {
   category: ChainCategory;
   text: string;
@@ -65,15 +66,21 @@ function catalogText(
     !declined &&
     !!meta.empty &&
     isEmptyResult(context.output);
+  const running = labelText(meta.running, context);
+  const done = labelText(meta.done, context);
   const text =
     state === "running"
-      ? `${meta.running}${suffix}…`
+      ? `${running}${suffix}…`
       : state === "error"
-        ? `Failed while ${meta.running.charAt(0).toLowerCase()}${meta.running.slice(1)}${suffix}`
+        ? `Failed while ${running.charAt(0).toLowerCase()}${running.slice(1)}${suffix}`
         : declined
           ? `${meta.declined}${suffix}`
           : emptyResult
-            ? `${meta.done}${suffix} – ${meta.empty}`
-            : `${meta.done}${suffix}`;
+            ? `${done}${suffix} – ${meta.empty}`
+            : `${done}${suffix}`;
   return { text, emptyResult, declined };
+}
+
+function labelText(label: ToolLabel, { labels }: ToolDisplayContext) {
+  return typeof label === "string" ? label : label(labels);
 }
