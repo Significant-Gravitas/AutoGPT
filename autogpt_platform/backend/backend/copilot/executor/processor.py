@@ -1378,6 +1378,10 @@ class CoPilotProcessor:
                 # so a reader told the turn is saved finds it marked.
                 if stopped_reply is not None:
                     await stopped_reply.retry_missed_marker()
+                    if stopped_reply.marker_missed:
+                        # A reader told it is saved stops reading, on a reply
+                        # that ends unmarked. Its timed reads go on instead.
+                        return False
                 return await stream_registry.notify_stopped_turn_saved(
                     entry.session_id, entry.turn_id
                 )

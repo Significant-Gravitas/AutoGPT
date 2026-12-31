@@ -342,6 +342,48 @@ async def test_a_marker_step_that_saw_the_reply_is_not_tried_again(monkeypatch):
     assert len(store.saved_as) == saves
 
 
+async def test_a_marker_one_retry_saved_is_not_owed_after_another_misses(
+    monkeypatch,
+):
+    """The engine's save and the completion each retry a missed marker, and
+    the two can overlap. One that misses the lock after the other saved the
+    marker must not report it owed again."""
+    chat = ChatSession.new("user-1", dry_run=False)
+    reply = stopped_reply.StoppedReply(chat, "turn-1")
+    waiting = asyncio.Event()
+    saved = asyncio.Event()
+    calls = 0
+
+    async def extend_saved(_session_id, _extend) -> bool:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # The engine's save holds the chat's lock.
+            return False
+        if calls == 2:
+            # This retry waits for the lock until the other has saved.
+            waiting.set()
+            await saved.wait()
+            return False
+        saved.set()
+        return True
+
+    monkeypatch.setattr(stopped_reply, "extend_saved_session", extend_saved)
+    await reply.save_marker()
+    assert reply.marker_missed
+
+    missing = asyncio.create_task(reply.retry_missed_marker())
+    try:
+        await asyncio.wait_for(waiting.wait(), timeout=10)
+        await reply.retry_missed_marker()
+        await asyncio.wait_for(missing, timeout=10)
+    finally:
+        await cancel_left_running(missing)
+
+    assert calls == 3
+    assert not reply.marker_missed
+
+
 async def test_a_final_save_still_running_is_waited_for(monkeypatch):
     """The engine's final save outlives a second cancel. The marker step sees
     what it saved, so it adds no second marker and drops nothing."""
@@ -366,6 +408,51 @@ async def test_a_final_save_still_running_is_waited_for(monkeypatch):
     for rows in (store.rows, store.cached.messages):
         assert [row.role for row in rows] == ["user", "assistant", "assistant"]
         assert is_stopped_marker(rows[-1])
+
+
+@pytest.mark.parametrize(
+    "saved_before", ["only the cache holds the reply", "an unanswered save kept it"]
+)
+async def test_a_reply_only_the_cache_holds_is_saved_once_with_its_marker(
+    saved_before, monkeypatch
+):
+    """The engine's final save cached the reply without a sequence: its
+    database write failed, or committed with its answer lost. The marker step
+    saves the reply once, ends it on one marker, and does so only once."""
+    chat = ChatSession.new("user-1", dry_run=False)
+    chat.messages = _rows(_user("hello"))
+    reply = stopped_reply.StoppedReply(chat, "turn-1")
+    store = _ChatStore(chat, monkeypatch)
+    store.may_save.set()
+    store.cached.messages.append(ChatMessage(role="assistant", content="partial"))
+    if saved_before == "an unanswered save kept it":
+        store.rows = _rows(
+            _user("hello"), ChatMessage(role="assistant", content="partial")
+        )
+
+    await reply.save_marker()
+    await stopped_reply.StoppedReply(chat, "turn-1").save_marker()
+
+    cached = await model.get_chat_session(chat.session_id)
+    assert cached is not None
+    for rows in (store.rows, store.cached.messages, cached.messages):
+        assert [row.content for row in rows[:-1]] == ["hello", "partial"]
+        assert is_stopped_marker(rows[-1])
+        assert [row.sequence for row in rows] == [0, 1, 2]
+
+
+async def test_a_reply_only_the_cache_holds_is_left_to_a_newer_turn(monkeypatch):
+    chat = ChatSession.new("user-1", dry_run=False)
+    chat.messages = _rows(_user("hello"))
+    store = _ChatStore(chat, monkeypatch, turn_id="turn-2")
+    store.may_save.set()
+    store.cached.messages.append(ChatMessage(role="assistant", content="next"))
+    cached = store.cached.model_copy(deep=True)
+
+    await stopped_reply.StoppedReply(chat, "turn-1").save_marker()
+
+    assert store.rows == chat.messages
+    assert store.cached == cached
 
 
 async def _rows_of_a_turn_stopped_at(
@@ -549,7 +636,10 @@ class _ChatStore:
         scope = acting_for_headers().get(ACTING_FOR_HEADER)
         self.saved_as.append(json.loads(scope) if scope else {})
         await self.may_save.wait()
-        self.rows.extend(ChatMessage.model_validate(row) for row in messages)
+        self.rows.extend(
+            ChatMessage.model_validate({**row, "sequence": start_sequence + offset})
+            for offset, row in enumerate(messages)
+        )
         return start_sequence
 
     async def _read_cache(self, _session_id: str) -> ChatSession:

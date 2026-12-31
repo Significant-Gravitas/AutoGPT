@@ -235,6 +235,50 @@ async def test_extend_saved_session_keeps_a_reply_only_the_cache_holds(
     recache.assert_awaited_once_with(written)
 
 
+@pytest.mark.asyncio
+async def test_extend_saved_session_takes_no_cached_row_the_database_may_hold(
+    mocker: MockerFixture,
+) -> None:
+    """A save can commit and lose its answer, leaving its cached rows without
+    a sequence. Once the database has rows the cached copy does not know,
+    taking them would save them twice."""
+
+    @asynccontextmanager
+    async def acquired_lock(_session_id: str):
+        yield True
+
+    saved = ChatSession.new(user_id="user-1", dry_run=False)
+    saved.messages = [
+        ChatMessage(role="user", content="hello", sequence=0),
+        ChatMessage(role="assistant", content="partial", sequence=1),
+    ]
+    cached = saved.model_copy(deep=True)
+    cached.messages[-1].sequence = None
+
+    async def extend(session: ChatSession) -> None:
+        session.messages.append(ChatMessage(role="assistant", content="stopped"))
+
+    db = mocker.MagicMock(get_next_sequence=mocker.AsyncMock(return_value=2))
+    mocker.patch.object(chat_model, "chat_db", return_value=db)
+    mocker.patch.object(chat_model, "_get_session_lock", new=acquired_lock)
+    mocker.patch.object(
+        chat_model, "_get_session_from_cache", new=mocker.AsyncMock(return_value=cached)
+    )
+    mocker.patch.object(
+        chat_model, "_get_session_from_db", new=mocker.AsyncMock(return_value=saved)
+    )
+    save = mocker.patch.object(
+        chat_model, "_save_session_to_db", new=mocker.AsyncMock()
+    )
+    mocker.patch.object(chat_model, "cache_chat_session", new=mocker.AsyncMock())
+
+    assert await chat_model.extend_saved_session(saved.session_id, extend)
+
+    assert save.await_args is not None
+    written = save.await_args.args[0]
+    assert [m.content for m in written.messages] == ["hello", "partial", "stopped"]
+
+
 def test_legacy_session_metadata_defaults_to_cloud_execution() -> None:
     metadata = ChatSessionMetadata.model_validate({"dry_run": False})
     assert metadata.execution_target.kind == "cloud"

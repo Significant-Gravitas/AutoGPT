@@ -2874,6 +2874,34 @@ async def test_a_stopped_turn_still_owed_its_marker_is_not_reported_saved():
 
 
 @pytest.mark.asyncio
+async def test_a_stopped_turn_whose_marker_never_lands_sends_no_refresh():
+    """The marker retry can miss the chat's lock again. A refresh would tell an
+    idle tab the stopped turn is saved, and it would stop reading on a reply
+    that ends unmarked. Its timed reads still pick up whatever lands later."""
+    engine_saved: list = []
+
+    async def keep_saver(on_turn_saved) -> None:
+        engine_saved.append(on_turn_saved)
+
+    async def checkpoint() -> None:
+        await write_then_notify(asyncio.sleep(0), engine_saved[0])
+
+    refresh = AsyncMock(return_value=True)
+    _, mark, spawned = await _stop_a_codex_turn(
+        on_aclose=keep_saver,
+        release=checkpoint,
+        # The lock is never had, so no attempt adds the marker.
+        extend_saved=AsyncMock(return_value=False),
+        complete=AsyncMock(return_value=True),
+        notify=refresh,
+    )
+
+    assert len(spawned) == 1 and spawned[0].done()
+    assert mark.await_args.kwargs["turn_saved"] is False
+    refresh.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_codex_release_failure_does_not_fail_successful_turn():
     published = _TrackedStream(events=[])
     lease = MagicMock()

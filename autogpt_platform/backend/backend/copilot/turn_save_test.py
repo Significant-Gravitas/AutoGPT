@@ -1,10 +1,12 @@
 """A stopped turn can finish saving after its stream has already closed."""
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.copilot import model as chat_model
+from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.turn_save import (
     StoppedTurnRefresh,
     TurnSaveTracker,
@@ -71,25 +73,44 @@ async def test_notification_failure_does_not_turn_a_save_into_a_failure() -> Non
 
 @pytest.mark.asyncio
 async def test_cancelled_baseline_write_cannot_replace_a_newer_turn() -> None:
+    """Through the save itself: a write shielded or detached anywhere on the
+    way would still land after the caller was cancelled."""
     started = asyncio.Event()
     release = asyncio.Event()
-    cache = ["original"]
+    rows = ["original"]
     saved = AsyncMock()
 
-    async def write() -> None:
+    async def add_rows(**_kwargs) -> int:
         started.set()
         await release.wait()
-        cache.append("stopped")
+        rows.append("stopped")
+        return 1
 
-    driver = asyncio.create_task(write_then_notify(write(), TurnSaveTracker(saved)))
-    await asyncio.wait_for(started.wait(), timeout=5)
-    driver.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await driver
-    cache.append("successor")
-    release.set()
-    await asyncio.sleep(0)
-    assert cache == ["original", "successor"]
+    session = ChatSession.new("user-1", dry_run=False)
+    session.messages = [
+        ChatMessage(role="user", content="hello", sequence=0),
+        ChatMessage(role="assistant", content="stopped"),
+    ]
+    db = MagicMock(add_chat_messages_batch=add_rows)
+    with patch.object(chat_model, "chat_db", return_value=db):
+        driver = asyncio.create_task(
+            chat_model._save_session_to_db(
+                session,
+                1,
+                skip_existence_check=True,
+                on_db_saved=TurnSaveTracker(saved),
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=5)
+        driver.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await driver
+        rows.append("successor")
+        release.set()
+        for _ in range(5):
+            await asyncio.sleep(0)
+    assert rows == ["original", "successor"]
+    assert session.messages[-1].sequence is None
     saved.assert_not_awaited()
 
 

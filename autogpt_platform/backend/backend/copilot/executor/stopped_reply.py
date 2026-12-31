@@ -44,6 +44,8 @@ class StoppedReply:
         self._finished = False
         # The marker step ran but could not look at the saved reply.
         self._missed = False
+        # An attempt looked at it: the marker is saved, or none is owed.
+        self._seen = False
 
     def observe(self, event: StreamBaseResponse) -> None:
         if isinstance(event, StreamStart):
@@ -64,9 +66,12 @@ class StoppedReply:
                 chat.user_id, chat.organization_id, chat.team_id, "execute"
             ):
                 written = await extend_saved_session(chat.session_id, self._add_marker)
-            self._missed = written is False
+            # Overlapping retries can end in any order: one that missed the
+            # lock after another looked must not report the marker owed.
+            self._seen = self._seen or written is not False
+            self._missed = not self._seen
         except Exception as e:
-            self._missed = True
+            self._missed = not self._seen
             logger.warning(
                 f"Failed to mark the reply in {chat.session_id} as stopped: {e}"
             )
