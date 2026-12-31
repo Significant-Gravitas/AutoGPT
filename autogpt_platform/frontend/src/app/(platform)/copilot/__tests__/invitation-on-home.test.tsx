@@ -79,7 +79,7 @@ const ACME: UserInvitationResponse = {
   is_admin: false,
   is_billing_manager: false,
   invited_by: "Nicholas",
-  expires_at: new Date("2026-12-28T12:00:00Z"),
+  expires_at: new Date("2026-12-29T17:00:00Z"),
   created_at: new Date("2026-12-21T12:00:00Z"),
 };
 const BRIGHTBOOKS: UserInvitationResponse = {
@@ -88,7 +88,7 @@ const BRIGHTBOOKS: UserInvitationResponse = {
   org_id: "org-brightbooks",
   org_name: "Brightbooks",
   is_billing_manager: true,
-  expires_at: new Date("2026-12-29T12:00:00Z"),
+  expires_at: new Date("2026-12-30T17:00:00Z"),
 };
 
 const GENERAL: TeamResponse = {
@@ -213,6 +213,10 @@ function press(container: HTMLElement, name: string | RegExp) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date("2026-12-22T17:00:00Z"),
+  });
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
   window.localStorage.clear();
   router.replace.mockClear();
@@ -324,7 +328,7 @@ describe("Home's bar for an invitation", () => {
     );
     first.unmount();
 
-    waiting = [{ ...ACME, expires_at: new Date("2027-01-04T12:00:00Z") }];
+    waiting = [{ ...ACME, expires_at: new Date("2027-01-05T17:00:00Z") }];
     openHome();
     expect(
       await screen.findByText(

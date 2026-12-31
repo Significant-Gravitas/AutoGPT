@@ -56,8 +56,11 @@ export function resolveView({
   if (details.status === "expired") return "expired";
   if (details.status === "revoked") return "revoked";
   if (details.status === "accepted") return "used";
-  const hasRole = details.is_admin || details.is_billing_manager;
-  return hasRole && isAddressUnproven ? "step-first" : "ready";
+  return hasRole(details) && isAddressUnproven ? "step-first" : "ready";
+}
+
+export function hasRole(details: InvitationDetailsResponse) {
+  return Boolean(details.is_admin || details.is_billing_manager);
 }
 
 function viewForError(error: unknown): InviteView {

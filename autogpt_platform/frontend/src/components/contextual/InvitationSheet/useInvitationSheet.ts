@@ -17,6 +17,7 @@ import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations
 import { ANY_INVITATION, INVITATION_PARAM } from "./helpers";
 
 interface Args {
+  /** Leaves the page the sheet is on, which then keeps its address. */
   onDone?: () => void;
 }
 
@@ -36,8 +37,10 @@ export function useInvitationSheet({ onDone }: Args) {
     joined ??
     invitations.find(({ id }) => id === param) ??
     (isAnyWanted && invitations.length === 1 ? invitations[0] : null);
+  const [isLeaving, setIsLeaving] = useState(false);
   const isOpen =
     param !== null &&
+    (!isLeaving || joined !== null) &&
     (picked !== null || (isAnyWanted && invitations.length > 1));
   const isBusy = accept.isPending || decline.isPending || isEntering;
 
@@ -49,7 +52,7 @@ export function useInvitationSheet({ onDone }: Args) {
   }
 
   // An address nothing answers to must not open a later invitation by itself.
-  const isStale = param !== null && !isLoading && !isOpen;
+  const isStale = param !== null && !isLoading && !isOpen && !isLeaving;
   useEffect(() => {
     if (isStale) void setParam(null);
   }, [isStale, setParam]);
@@ -68,10 +71,17 @@ export function useInvitationSheet({ onDone }: Args) {
     setRefusal(null);
   }
 
+  // Changing the address now would cancel the way to the next page.
+  function finish() {
+    if (!onDone) return close();
+    setIsLeaving(true);
+    onDone();
+  }
+
   function handleClose() {
     if (isBusy) return;
-    close();
-    if (joined) onDone?.();
+    if (joined) finish();
+    else close();
   }
 
   async function handleJoin() {
@@ -103,9 +113,9 @@ export function useInvitationSheet({ onDone }: Args) {
       title: `Invitation to ${picked.org_name} declined`,
       variant: "success",
     });
-    close();
+    if (invitations.length === 1) finish();
+    else close();
     void refetch();
-    if (invitations.length === 1) onDone?.();
   }
 
   async function handleEnter(path?: string) {

@@ -70,7 +70,10 @@ export default function OrgInvitePage() {
       return (
         <StepFirstView
           details={details}
+          userEmail={userEmail}
           invitePath={page.invitePath}
+          isChecking={page.isCheckingAddress}
+          onCheck={page.handleCheckAddress}
           onNotNow={page.handleGoHome}
           onSwitchAccount={page.handleSwitchAccount}
         />

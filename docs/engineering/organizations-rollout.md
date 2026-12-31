@@ -15,7 +15,7 @@ Shared memory and shared chats stay off even then (see
    for development and tests only: it shows or hides the organization screens
    without asking the backend, so with it on and the backend's gate off for an
    account, those screens show and their requests fail with a 403.
-2. **An admin's grant.** **Admin → Organization Access** turns organizations on
+2. **An admin's grant.** **Admin → Team customers** turns organizations on
    for one account, found by its sign-in email, with an optional note such as the
    plan. The Users page shows the same switch for the account being looked up.
    The account may then create team organizations. Each one it creates, or
@@ -44,7 +44,7 @@ then an AutoGPT admin sets the plan up, in one step.
 
 ### Set up a customer
 
-**Admin → Organization Access → Set up a customer** (`/api/admin/org-customer-setups`)
+**Admin → Team customers → Set up a customer** (`/api/admin/org-customer-setups`)
 takes the buyer's email, tier, seats, and optionally a last day, credits with
 their payment reference, a note, an organization name and a text about the
 company ([What a company says about itself](#what-a-company-says-about-itself)).
@@ -103,6 +103,16 @@ address is kept after it. The applying code locks the account, then the row
   account that claimed it. If another account has the address by the time it is
   saved, nothing is, and the admin is asked again. A buyer who signs up or signs
   in later is asked nothing: they have to prove the address.
+- **Moving it to another address** (`customer_setup_move.py`) is one write, so one
+  address or the other always has it. What was sold goes along; an organization
+  chosen for the address before doesn't. The new address's account is asked about
+  and refused as in a new setup, with nothing changed until then. The account
+  before loses the access the setup gave it, as when it is canceled. The audit row
+  names both accounts by id, never an address. A stop is about the account it was
+  made for. A move to another open account ends it. It stays when nobody had claimed
+  the setup, so that nothing says whom it was for, and for an account that is closed
+  or banned. An address without an account takes the setup without it: staff chose the
+  address and can stop whoever proves it.
 - **A payment reference adds its credits once,** whichever organization they are
   for. Saving a setup with one that an organization's credits or another waiting
   setup has is refused, saying where it is; so is adding it by hand to a second
@@ -350,7 +360,8 @@ and converting a personal organization, drop the cached copy at once.
   end of it. Without the link's token, the account must have proved its email
   address is its own (its sign-in is marked verified, and is for that address);
   until it has, its list (`GET /api/invitations/pending`) is empty. The list says
-  who sent each one, as the email and its link do.
+  who sent each one, as the email and its link do, and so does the answer to
+  accepting one.
 
 ### Turning it off
 
@@ -358,7 +369,7 @@ and converting a personal organization, drop the cached copy at once.
   features to everyone in the organization at once. Memberships, data and the
   wallet are kept, and the organization stays visible: the plan decides paid
   features, the switch below decides who sees organizations.
-- Turning an account off (**Admin → Organization Access**, or
+- Turning an account off (**Admin → Team customers**, or
   `DELETE /api/admin/org-access/users/{user_id}`) hides organizations for that
   account and switches off the team organizations it owns at that moment, for
   everyone whose only access came through them. Organizations it only belongs

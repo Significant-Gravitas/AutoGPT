@@ -23,7 +23,13 @@ import {
 import { useEnterJoinedOrganization } from "@/services/org-team/useEnterJoinedOrganization";
 import { HOME_PATH } from "@/services/org-team/useOrganizationNavigation";
 
-import { getLoginRedirect, resolveView, TOKEN_PATTERN } from "./helpers";
+import {
+  getLoginRedirect,
+  hasRole,
+  resolveView,
+  TOKEN_PATTERN,
+} from "./helpers";
+import { useConfirmedAddress } from "./useConfirmedAddress";
 
 export function useOrgInvitePage() {
   const params = useParams();
@@ -57,6 +63,13 @@ export function useOrgInvitePage() {
     },
   });
 
+  const address = useConfirmedAddress({
+    user,
+    isNeeded: !!details && hasRole(details),
+    isRefused: needsVerifiedEmail(refusal),
+    onConfirmed: () => setRefusal(null),
+  });
+
   function forgetWaitingInvitations() {
     void queryClient.invalidateQueries({
       queryKey: getGetV2ListPendingInvitationsForCurrentUserQueryKey(),
@@ -68,8 +81,11 @@ export function useOrgInvitePage() {
   async function handleEnter(path?: string) {
     if (!details?.org_id) return;
     setIsEntering(true);
-    await enterJoinedOrganization(details.org_id, path);
-    setIsEntering(false);
+    try {
+      await enterJoinedOrganization(details.org_id, path);
+    } finally {
+      setIsEntering(false);
+    }
   }
 
   async function handleJoin() {
@@ -124,12 +140,11 @@ export function useOrgInvitePage() {
   return {
     view: resolveView({
       hasToken: Boolean(token),
-      isUserLoading: isUserLoading || isRetrying,
+      isUserLoading: isUserLoading || isRetrying || address.isOpening,
       isSignedIn: Boolean(user),
       details,
       detailsError: detailsQuery.error,
-      isAddressUnproven:
-        user?.email_verified === false || needsVerifiedEmail(refusal),
+      isAddressUnproven: address.isUnproven,
       hasJoined,
       hasDeclined,
     }),
@@ -149,6 +164,8 @@ export function useOrgInvitePage() {
     handleEnter,
     handleSignedUp,
     handleSwitchAccount,
+    isCheckingAddress: address.isChecking,
+    handleCheckAddress: address.handleCheck,
     handleGoHome: () => router.push(HOME_PATH),
     handleRetry: () => void detailsQuery.refetch(),
     askToDecline: () => {

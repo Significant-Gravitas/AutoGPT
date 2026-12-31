@@ -21,7 +21,7 @@ import {
 import { useArtifactsFolders } from "./useArtifactsFolders";
 import { useArtifactsPage } from "./useArtifactsPage";
 import { duration, ease } from "@/components/styles/motion";
-import { useExpertWords } from "@/services/experts/experts-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 
 const SECTION_VARIANTS: Variants = {
   hidden: { opacity: 0, y: 8, filter: "blur(8px)" },
@@ -43,7 +43,7 @@ const MAIN_CLASS_NAME =
 
 export default function ArtifactsPage() {
   const reduceMotion = useReducedMotion();
-  const words = useExpertWords();
+  const words = useExpertsLabels();
   const {
     folders,
     isLoading: isFoldersLoading,
@@ -71,6 +71,7 @@ export default function ArtifactsPage() {
     isLoadingMore,
     loadMore,
     team,
+    isEveryTeam,
     showEveryTeam,
   } = useArtifactsPage({ folders, isFoldersLoading, isFoldersError });
   const { activeExperts, expertsById } = useExpertMap();
@@ -142,6 +143,11 @@ export default function ArtifactsPage() {
           </Button>
         </div>
       ) : null}
+      {isEveryTeam ? (
+        <Text variant="body" tone="secondary">
+          All your files, from every team. A file you add here is in no team.
+        </Text>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <motion.div
           className="flex flex-wrap items-center gap-x-32 gap-y-2"
@@ -203,6 +209,7 @@ export default function ArtifactsPage() {
                   name: expertsById.get(expertFilter)?.name ?? null,
                 }
               : null,
+            labels: words,
           })}
           compactEmpty={hasFolders}
           hasMore={hasMore}

@@ -1,7 +1,15 @@
 import { http, HttpResponse } from "msw";
 import userEvent from "@testing-library/user-event";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { getGetV1CheckIfOnboardingIsCompletedMockHandler } from "@/app/api/__generated__/endpoints/onboarding/onboarding.msw";
@@ -18,6 +26,7 @@ import type { UserInvitationResponse } from "@/app/api/__generated__/models/user
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -43,7 +52,7 @@ const DETAILS: InvitationDetailsResponse = {
   is_member: false,
   is_admin: false,
   is_billing_manager: false,
-  expires_at: new Date("2026-12-28T12:00:00Z"),
+  expires_at: new Date("2026-12-29T17:00:00Z"),
 };
 
 const ANOTHER_ACCOUNTS_VIEW: InvitationDetailsResponse = {
@@ -66,7 +75,7 @@ const WAITING: UserInvitationResponse = {
   org_slug: "acme",
   is_admin: false,
   is_billing_manager: false,
-  expires_at: new Date("2026-12-28T12:00:00Z"),
+  expires_at: new Date("2026-12-29T17:00:00Z"),
   created_at: new Date("2026-12-21T12:00:00Z"),
 };
 
@@ -227,12 +236,26 @@ function refuseJoining(
   );
 }
 
-function openPage() {
-  return render(
-    <NuqsTestingAdapter hasMemory>
+const addressChanged = vi.fn();
+
+function inviteLinksPage() {
+  return (
+    <NuqsTestingAdapter
+      hasMemory
+      onUrlUpdate={({ queryString }) => addressChanged(queryString)}
+    >
       <OrgInvitePage />
-    </NuqsTestingAdapter>,
+    </NuqsTestingAdapter>
   );
+}
+
+function openPage() {
+  return render(inviteLinksPage());
+}
+
+/** Holds the date still; timers run on. */
+function setToday(now: string) {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(now) });
 }
 
 function button(name: string) {
@@ -249,6 +272,7 @@ function heading(name: string) {
 const originalLocation = Object.getOwnPropertyDescriptor(window, "location");
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   if (originalLocation) {
     Object.defineProperty(window, "location", originalLocation);
@@ -259,6 +283,7 @@ afterEach(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setToday("2026-12-22T17:00:00Z");
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
   mockWaiting([]);
   mockUseParams.mockReturnValue({ token: TOKEN });
@@ -272,6 +297,7 @@ beforeEach(() => {
     configurable: true,
     value: {
       href: `http://localhost/org/invite/${TOKEN}`,
+      reload: vi.fn(),
       origin: "http://localhost",
       pathname: `/org/invite/${TOKEN}`,
       search: "",
@@ -291,11 +317,14 @@ describe("the invitation's page, signed out", () => {
     await userEvent.click(button("Create account"));
   }
 
-  it("makes the account on the page and then takes it in", async () => {
+  it("makes the account on the page, then asks the question there", async () => {
     const seen = answerDetails(detailsWith({}));
     mockSignup.mockResolvedValue({ success: true, next: "/onboarding" });
-    mockRefreshSession.mockResolvedValue({ user: { id: "user-sam" } });
-    openPage();
+    mockRefreshSession.mockImplementation(async () => {
+      signIn();
+      return { user: { id: "user-sam" } };
+    });
+    const { rerender } = openPage();
 
     expect(await heading("You have an invitation")).toBeDefined();
     expect(seen).not.toHaveBeenCalled();
@@ -308,7 +337,19 @@ describe("the invitation's page, signed out", () => {
       false,
       `/org/invite/${TOKEN}`,
     );
+    // The auth store, a stand-in here, would render the page again.
+    rerender(inviteLinksPage());
+    expect(await heading("Join Acme Inc?")).toBeDefined();
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it("loads the page again when the new session can't be read", async () => {
+    mockSignup.mockResolvedValue({ success: true, next: "/onboarding" });
+    mockRefreshSession.mockResolvedValue({ user: null });
+    openPage();
+    await fillAndSend();
+
+    await waitFor(() => expect(window.location.reload).toHaveBeenCalledOnce());
   });
 
   it("sends someone with an account to sign in, and back here", async () => {
@@ -406,6 +447,29 @@ describe("the question on the page", () => {
     ).toBeDefined();
     expect(screen.getByText("Signed in as sam@example.com")).toBeDefined();
   });
+
+  it.each([
+    ["UTC", "2026-12-22T17:00:00Z", "Mon, Dec 28"],
+    ["Pacific/Honolulu", "2026-12-22T17:00:00Z", "Mon, Dec 28"],
+    ["Pacific/Honolulu", "2026-12-29T09:59:00Z", "Mon, Dec 28"],
+    // That day is over for the reader, the invitation isn't.
+    ["Pacific/Honolulu", "2026-12-29T10:00:00Z", "Tue, Dec 29, 7:00 AM"],
+    ["UTC", "2026-12-29T10:00:00Z", "Tue, Dec 29, 5:00 PM"],
+    ["Pacific/Kiritimati", "2026-12-28T12:00:00Z", "Wed, Dec 30, 7:00 AM"],
+  ])(
+    "names the day its email does, and the end itself after it: %s, %s",
+    async (zone, now, until) => {
+      vi.stubEnv("TZ", zone);
+      setToday(now);
+      answerDetails(detailsWith({}));
+      openPage();
+
+      const note = await screen.findByText(/^Not now keeps it open until/);
+      expect(note.textContent?.replace(/\s/g, " ")).toBe(
+        `Not now keeps it open until ${until}.`,
+      );
+    },
+  );
 
   it("puts the organization in place of a sender whose account is gone", async () => {
     answerDetails(detailsWith({ invited_by: null }));
@@ -537,6 +601,121 @@ describe("the question on the page", () => {
 });
 
 describe("one step before someone with a role joins", () => {
+  let isConfirmed: boolean;
+
+  beforeEach(() => {
+    isConfirmed = false;
+    server.use(
+      http.get("*/api/auth/get-session", ({ request }) => {
+        const isFresh =
+          new URL(request.url).searchParams.get("disableCookieCache") ===
+          "true";
+        return HttpResponse.json({
+          session: { id: "session-sam" },
+          user: {
+            id: "user-sam",
+            email: "sam@example.com",
+            emailVerified: isFresh && isConfirmed,
+          },
+        });
+      }),
+    );
+  });
+
+  function comeBack() {
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    });
+  }
+
+  async function sendTheLink() {
+    server.use(
+      http.post("*/api/auth/send-verification-email", () =>
+        HttpResponse.json({ status: true }),
+      ),
+    );
+    await heading("One step before you join Acme Inc");
+    await userEvent.click(button("Email me a link"));
+    await screen.findByRole("button", { name: "I've confirmed my address" });
+  }
+
+  it("asks the question once the link was opened, whatever this browser still remembers", async () => {
+    isConfirmed = true;
+    signIn("sam@example.com", false);
+    answerDetails(detailsWith({ is_admin: true }));
+    openPage();
+
+    expect(await heading("Join Acme Inc?")).toBeDefined();
+    expect(screen.queryByText(/One step before/)).toBeNull();
+  });
+
+  it("moves on when they come back from confirming in another tab", async () => {
+    signIn("sam@example.com", false);
+    answerDetails(detailsWith({ is_admin: true }));
+    openPage();
+    await sendTheLink();
+
+    isConfirmed = true;
+    comeBack();
+
+    expect(await heading("Join Acme Inc?")).toBeDefined();
+  });
+
+  it("takes their word for it only when the server agrees", async () => {
+    signIn("sam@example.com", false);
+    answerDetails(detailsWith({ is_admin: true }));
+    openPage();
+    await sendTheLink();
+
+    await userEvent.click(button("I've confirmed my address"));
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Your address isn't confirmed yet",
+        }),
+      ),
+    );
+    expect(screen.queryByRole("button", { name: "Join Acme Inc" })).toBeNull();
+
+    isConfirmed = true;
+    await userEvent.click(button("I've confirmed my address"));
+    expect(await heading("Join Acme Inc?")).toBeDefined();
+  });
+
+  it("still opens when the address can't be checked, and keeps its place while it checks again", async () => {
+    let answer = Promise.resolve();
+    server.use(
+      http.get("*/api/auth/get-session", async () => {
+        await answer;
+        return HttpResponse.json({ message: "Down" }, { status: 500 });
+      }),
+    );
+    signIn("sam@example.com", false);
+    answerDetails(detailsWith({ is_admin: true }));
+    openPage();
+    await sendTheLink();
+
+    let finish = () => {};
+    answer = new Promise((resolve) => {
+      finish = resolve;
+    });
+    onTestFinished(() => finish());
+    await userEvent.click(button("I've confirmed my address"));
+    await waitFor(() =>
+      expect(button("I've confirmed my address").hasAttribute("disabled")).toBe(
+        true,
+      ),
+    );
+    finish();
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "We couldn't check your address" }),
+      ),
+    );
+    expect(button("I've confirmed my address")).toBeDefined();
+  });
+
   it.each([
     [
       { is_admin: true },
@@ -578,15 +757,23 @@ describe("one step before someone with a role joins", () => {
     );
     openPage();
     await heading("One step before you join Acme Inc");
-    await userEvent.click(button("Email me a link"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    fireEvent.click(button("Email me a link"));
 
+    // Vitest's own wait, as Testing Library's needs a clock that runs.
+    await vi.waitFor(
+      () => expect(button("Resend email in 60s")).toBeDefined(),
+      { interval: 0, timeout: 5_000 },
+    );
     // The test DOM reads the possible line break after the @ as a space.
     expect(
-      await screen.findByRole("heading", {
-        name: /^Check sam@ ?example\.com$/,
-      }),
+      screen.getByRole("heading", { name: /^Check sam@ ?example\.com$/ }),
     ).toBeDefined();
-    expect(button("Resend email in 60s")).toBeDefined();
+    // The countdown starts once React has settled.
+    await act(async () => {});
+    act(() => void vi.advanceTimersByTime(1_000));
+    expect(button("Resend email in 59s")).toBeDefined();
     expect(asked).toHaveBeenCalledWith({
       email: "sam@example.com",
       callbackURL: `/auth/callback?method=email&next=${encodeURIComponent(`/org/invite/${TOKEN}`)}`,
@@ -599,6 +786,26 @@ describe("one step before someone with a role joins", () => {
     openPage();
 
     expect(await heading("Join Acme Inc?")).toBeDefined();
+  });
+
+  it("shows the step when the server refuses an address the session calls confirmed, until they come back from it", async () => {
+    isConfirmed = true;
+    answerDetails(detailsWith({ is_admin: true }));
+    refuseJoining(
+      "Verify your email address to accept an invitation that makes you an admin or billing manager.",
+      403,
+      "email_not_proven",
+    );
+    openPage();
+    await heading("Join Acme Inc?");
+    await userEvent.click(button("Join Acme Inc"));
+
+    expect(await heading("One step before you join Acme Inc")).toBeDefined();
+    expect(button("Email me a link")).toBeDefined();
+
+    comeBack();
+    expect(await heading("Join Acme Inc?")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("follows when only the server knows the address isn't confirmed", async () => {
@@ -626,6 +833,9 @@ describe("the page when the invitation can't be answered", () => {
     expect(
       (await screen.findByText(/^This invitation is for/)).textContent,
     ).toBe("This invitation is for s•••@example.com");
+    expect(
+      screen.getByText("An invitation to join").nextElementSibling?.textContent,
+    ).toBe("Acme Inc");
     expect(screen.getByText(/^You're signed in as/).textContent).toBe(
       "You're signed in as bob@other.test, so it won't open from here.",
     );
@@ -681,7 +891,7 @@ describe("the page when the invitation can't be answered", () => {
       openPage();
 
       expect(
-        await heading("This invitation ended on Mon, Dec 28"),
+        await heading("This invitation ended on Tue, Dec 29"),
       ).toBeDefined();
       expect(screen.getByText(advice)).toBeDefined();
       await user.click(button("Copy the message"));
@@ -755,6 +965,13 @@ describe("the page when the invitation can't be answered", () => {
 });
 
 describe("a link that was replaced while an invitation waits", () => {
+  // In the app, a change of the address cancels the way Home. The stand-in
+  // for the router can't show that; the organizations journey does.
+  async function expectAddressKept() {
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+    expect(addressChanged).not.toHaveBeenCalled();
+  }
+
   beforeEach(() => {
     answerDetails(() =>
       HttpResponse.json({ detail: "Invitation not found" }, { status: 404 }),
@@ -791,8 +1008,38 @@ describe("a link that was replaced while an invitation waits", () => {
 
     await within(sheet).findByRole("heading", { name: "You're in Acme Inc" });
     expect(accepted).toHaveBeenCalledWith(WAITING.id);
+    addressChanged.mockClear();
     await userEvent.click(within(sheet).getByRole("button", { name: "Close" }));
     expect(mockPush).toHaveBeenCalledWith("/home");
+    await expectAddressKept();
+  });
+
+  it("goes Home after the last one is declined", async () => {
+    mockWaiting([WAITING]);
+    server.use(
+      http.post(
+        "/api/proxy/api/invitations/by-id/:invitationId/decline",
+        () => {
+          mockWaiting([]);
+          return new HttpResponse(null, { status: 204 });
+        },
+      ),
+    );
+    openPage();
+    await heading("This link doesn't work, but an invitation is waiting");
+    await userEvent.click(button("Join Acme Inc"));
+    const sheet = await screen.findByRole("dialog", { name: "Join Acme Inc?" });
+    await userEvent.click(
+      within(sheet).getByRole("button", { name: "Decline instead" }),
+    );
+    addressChanged.mockClear();
+    await userEvent.click(
+      within(sheet).getByRole("button", { name: "Decline" }),
+    );
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/home"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await expectAddressKept();
   });
 
   it("counts several", async () => {

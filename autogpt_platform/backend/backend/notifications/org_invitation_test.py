@@ -2,7 +2,7 @@
 one link to join, in both parts, in the shared service-email frame."""
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from html import unescape
 
 import pytest
@@ -25,7 +25,7 @@ def _email(**overrides) -> OrgInvitationEmail:
         "inviter_name": "Jane Doe",
         "inviter_email": "jane@acme.test",
         "join_url": JOIN_URL,
-        "expires_at": datetime(2026, 12, 28, 17, tzinfo=timezone.utc),
+        "expires_at": datetime(2026, 12, 29, 17, tzinfo=timezone.utc),
     }
     return OrgInvitationEmail(**{**fields, **overrides})
 
@@ -93,13 +93,36 @@ def test_it_says_the_role_the_invitation_gives(is_admin, is_billing_manager, rol
         assert f"You'll be {role}, and Acme Inc pays" in part
 
 
-@pytest.mark.parametrize("reader", [timezone(timedelta(hours=h)) for h in (-10, 0, 14)])
-def test_the_last_day_is_one_it_is_still_open_on_everywhere(reader):
-    expires_at = datetime(2026, 12, 29, 3, tzinfo=timezone.utc)
+@pytest.mark.parametrize(
+    "expires_at",
+    [
+        datetime(2026, 12, 29, 3, tzinfo=timezone.utc),
+        datetime(2026, 12, 29, 17, tzinfo=timezone.utc),
+        # Midnight in the last time zone, and the second before it.
+        datetime(2026, 12, 29, 12, tzinfo=timezone.utc),
+        datetime(2026, 12, 29, 11, 59, 59, tzinfo=timezone.utc),
+        # The named day is in another month and year.
+        datetime(2027, 1, 1, 17, tzinfo=timezone.utc),
+    ],
+)
+def test_the_day_it_names_is_open_to_its_end_in_every_time_zone(expires_at):
     email = render_org_invitation_email(_email(expires_at=expires_at))
 
-    assert "until Monday, December 28." in email.text
-    assert expires_at.astimezone(reader).date() >= datetime(2026, 12, 28).date()
+    named = re.search(r"only for it, until (\w+, \w+ \d+)\.", email.text)
+    assert named
+    day = next(
+        day
+        for day in (expires_at - timedelta(days=n) for n in range(4))
+        if f"{day:%A, %B} {day.day}" == named[1]
+    ).date()
+
+    def end_of(day: date, hours: int) -> datetime:
+        zone = timezone(timedelta(hours=hours))
+        return datetime.combine(day + timedelta(days=1), time.min, zone)
+
+    assert all(end_of(day, hours) <= expires_at for hours in range(-12, 15))
+    # And it is the last such day.
+    assert end_of(day + timedelta(days=1), -12) > expires_at
 
 
 @pytest.mark.parametrize(

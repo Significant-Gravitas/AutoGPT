@@ -99,10 +99,12 @@ def _role(invitation: OrgInvitationEmail) -> str:
 
 
 def _last_day(expires_at: datetime) -> str:
-    """The last day the invitation is open, such as "Monday, December 28". The
-    reader's time zone isn't known, so it is the day in the last one to reach
-    it: nobody finds the invitation closed on a day the email promised."""
-    day = expires_at.astimezone(timezone(timedelta(hours=-12)))
+    """The last day the invitation is open to its end, such as "Monday, December
+    28". The reader's time zone isn't known, so it is a day that is over by then
+    in every one, UTC-12 being the last: nobody finds the invitation closed on a
+    day the email named. The page names the same day (`formatOpenUntil` in the
+    frontend)."""
+    day = expires_at.astimezone(timezone(timedelta(hours=-12))) - timedelta(days=1)
     return f"{day:%A}, {day:%B} {day.day}"
 
 

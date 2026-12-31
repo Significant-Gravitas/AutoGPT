@@ -170,6 +170,8 @@ export function useSignupForm({ next: rawNext, onSignedUp }: Args) {
     // the Google round trip. Clear it so neither this choice nor one left from
     // an abandoned Google attempt is applied to a later Google sign-in.
     setMarketingOptOutFlag(false);
+    // One left from an earlier try would free the buttons during this one.
+    if (loadingResetTimer.current) clearTimeout(loadingResetTimer.current);
     setIsLoading(true);
 
     if (isTeamEmail(data.email)) {

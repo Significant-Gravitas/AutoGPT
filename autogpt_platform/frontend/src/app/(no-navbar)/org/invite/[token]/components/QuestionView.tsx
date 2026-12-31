@@ -2,7 +2,7 @@ import type { InvitationDetailsResponse } from "@/app/api/__generated__/models/i
 import { InvitedBy } from "@/components/contextual/InvitationSheet/components/InvitedBy";
 import { InvitationAnswer } from "@/components/contextual/InvitationSheet/components/InvitationAnswer";
 import {
-  formatInvitationDay,
+  formatOpenUntil,
   invitedRole,
   joiningMeans,
 } from "@/services/org-team/invitation-words";
@@ -32,7 +32,7 @@ export function QuestionView({ page, details }: Props) {
         orgName={org_name}
         note={
           expires_at
-            ? `Not now keeps it open until ${formatInvitationDay(expires_at)}.`
+            ? `Not now keeps it open until ${formatOpenUntil(expires_at)}.`
             : ""
         }
         refusal={page.refusal}

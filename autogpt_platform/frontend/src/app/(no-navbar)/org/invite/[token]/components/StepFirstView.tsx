@@ -15,7 +15,11 @@ import { SignedInAs } from "./SignedInAs";
 
 interface Props {
   details: InvitationDetailsResponse;
+  userEmail: string | null;
   invitePath: string;
+  isChecking: boolean;
+  /** They say the address is confirmed, perhaps on another device. */
+  onCheck: () => void;
   onNotNow: () => void;
   onSwitchAccount: () => void;
 }
@@ -23,7 +27,10 @@ interface Props {
 /** Someone invited with a role confirms their address before they can join. */
 export function StepFirstView({
   details,
+  userEmail,
   invitePath,
+  isChecking,
+  onCheck,
   onNotNow,
   onSwitchAccount,
 }: Props) {
@@ -82,14 +89,26 @@ export function StepFirstView({
           Not now
         </Button>
       </div>
-      {isSent ? null : (
+      {isSent ? (
+        <div>
+          <Button
+            variant="link-quiet"
+            size="inline-xs"
+            tone="secondary"
+            disabled={isChecking}
+            onClick={onCheck}
+          >
+            I&apos;ve confirmed my address
+          </Button>
+        </div>
+      ) : (
         <Text variant="small" tone="muted">
           Open the link and you&apos;ll come back here, ready to join.
           Can&apos;t get email there? Ask {theSender(details)} to invite you as
           a member and make you {invitedRole(details)} after.
         </Text>
       )}
-      <SignedInAs email={email} onSwitchAccount={onSwitchAccount} />
+      <SignedInAs email={userEmail} onSwitchAccount={onSwitchAccount} />
     </InviteCard>
   );
 }

@@ -3,7 +3,7 @@ import type { ComponentProps } from "react";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import { Text } from "@/components/atoms/Text/Text";
 import {
-  formatInvitationDay,
+  formatOpenUntil,
   invitedRole,
   joiningMeans,
 } from "@/services/org-team/invitation-words";
@@ -34,7 +34,7 @@ export function InvitationQuestion({ invitation, ...answer }: Props) {
       </Text>
       <InvitationAnswer
         orgName={org_name}
-        note={`Open until ${formatInvitationDay(invitation.expires_at)}.`}
+        note={`Open until ${formatOpenUntil(invitation.expires_at)}.`}
         isStackedOnPhone
         {...answer}
       />
