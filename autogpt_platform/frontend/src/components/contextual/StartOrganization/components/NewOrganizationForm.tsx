@@ -33,9 +33,7 @@ export function NewOrganizationForm({
   onNotNow,
 }: Props) {
   const organization = useNewOrganization({
-    lockedName: plan?.name ?? null,
-    about: plan?.about ?? null,
-    isForPlan: plan !== null,
+    plan,
     onPlanRefused,
     onBusyChange,
     onCreated,

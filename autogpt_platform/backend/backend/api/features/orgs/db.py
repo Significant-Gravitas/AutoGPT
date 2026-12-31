@@ -48,7 +48,11 @@ from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundE
 
 from . import general_team, team_use
 from .computers import OrgComputers, members_computers, with_members_computers
-from .customer_setup_creation import TeamPlanConflictError, fill_new_org
+from .customer_setup_creation import (
+    TEAM_PLAN_CHANGED,
+    TeamPlanConflictError,
+    fill_new_org,
+)
 from .memory_model import SharedMemoryOrgAccess, SharedMemoryTeamAccess
 from .model import (
     OrgAliasResponse,
@@ -593,7 +597,7 @@ async def create_org(
             shown_version=team_plan_version,
         )
         if for_team_plan and not has_team_plan:
-            raise TeamPlanConflictError(TEAM_PLAN_NOT_READY, "team_plan_not_ready")
+            raise TeamPlanConflictError(TEAM_PLAN_CHANGED, "team_plan_not_ready")
         if has_team_plan:
             # With the text that came with the plan, if any.
             org = await tx.organization.find_unique_or_raise(where={"id": org.id})
@@ -601,12 +605,6 @@ async def create_org(
         await forget_org_access_best_effort(user_id)
 
     return OrgResponse.from_db(org, member_count=1)
-
-
-TEAM_PLAN_NOT_READY = (
-    "Your team plan changed while this page was open. If you didn't expect that, "
-    "reply to the person you bought it from."
-)
 
 
 async def write_team_org(

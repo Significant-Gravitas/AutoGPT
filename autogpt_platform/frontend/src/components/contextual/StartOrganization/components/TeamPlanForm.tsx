@@ -49,9 +49,7 @@ interface FormProps extends Props {
 
 function Form({ plan, refusal, onBusyChange }: FormProps) {
   const organization = useNewOrganization({
-    lockedName: plan.name,
-    about: plan.about,
-    isForPlan: true,
+    plan,
     errors: refusal.errors,
     onPlanRefused: refusal.handlePlanRefused,
     onFailed: refusal.showFailure,

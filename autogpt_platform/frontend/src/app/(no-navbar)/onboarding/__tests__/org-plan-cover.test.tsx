@@ -13,6 +13,7 @@ import { OnboardingStep } from "@/app/api/__generated__/models/onboardingStep";
 import type { OnboardingWizardProgress } from "@/app/api/__generated__/models/onboardingWizardProgress";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import type { UserOnboardingUpdate } from "@/app/api/__generated__/models/userOnboardingUpdate";
+import type { WaitingPlanTerms } from "@/app/api/__generated__/models/waitingPlanTerms";
 import { Providers } from "@/app/providers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -194,6 +195,7 @@ const TERMS = {
   seats: 15,
   ends_at: new Date("2027-07-01T00:00:00Z"),
   credits: 250_000,
+  version: "as-shown",
 } as const;
 const PERSONAL_ORG = "personal-org";
 const COMPANY_ORG = "company-org";
@@ -207,11 +209,13 @@ function serveAccount({
   teamPlanWaiting = false,
   teamPlanName = null,
   teamPlanAbout = null,
+  teamPlanTerms = TERMS,
 }: {
   covered: boolean;
   teamPlanWaiting?: boolean | null;
   teamPlanName?: string | null;
   teamPlanAbout?: string | null;
+  teamPlanTerms?: WaitingPlanTerms | null;
 }) {
   server.use(
     getGetSubscriptionStatusMockHandler200(
@@ -232,7 +236,7 @@ function serveAccount({
           team_plan_waiting: teamPlanWaiting,
           team_plan_organization_name: teamPlanName,
           team_plan_about: teamPlanAbout,
-          team_plan_terms: teamPlanWaiting ? TERMS : null,
+          team_plan_terms: teamPlanWaiting ? teamPlanTerms : null,
         }),
       );
     }),
@@ -646,6 +650,62 @@ describe("onboarding for someone a team organization's plan covers", () => {
     // The form is gone with its plan, so a message says why.
     expect(await screen.findByText(refused)).toBeDefined();
     expect(screen.queryByText("Your team plan is ready")).toBeNull();
+  });
+
+  it("creates nothing on terms they weren't shown: shows the new ones, keeps what was typed, and starts on those", async () => {
+    const account = { covered: false, teamPlanWaiting: true };
+    const reason = "Your team plan changed while this page was open.";
+    const sent: unknown[] = [];
+    function answerWith(terms: WaitingPlanTerms | null) {
+      server.use(
+        http.post("*/api/orgs", async ({ request }) => {
+          sent.push(await request.json());
+          serveAccount({ ...account, teamPlanTerms: terms });
+          return HttpResponse.json(
+            { detail: reason, code: "team_plan_changed" },
+            { status: 409 },
+          );
+        }),
+      );
+    }
+    serveAccount(account);
+    answerWith({ ...TERMS, seats: 20, version: "changed" });
+    render(<OnboardingPage />);
+    fireEvent.change(await screen.findByLabelText("Organization name"), {
+      target: { value: "Acme" },
+    });
+    fireEvent.change(screen.getByLabelText("About Acme (optional)"), {
+      target: { value: "We bake bread." },
+    });
+    expect(screen.getByText("15, one is yours")).toBeDefined();
+    const create = screen.getByRole("button", { name: "Create Acme" });
+    fireEvent.click(create);
+
+    const refused = `We couldn't create it. ${reason}`;
+    expect(await screen.findByText(refused)).toBeDefined();
+    expect(await screen.findByText("20, one is yours")).toBeDefined();
+    expect(screen.queryByText("15, one is yours")).toBeNull();
+
+    answerWith(null);
+    await waitFor(() => expect(create).toHaveProperty("disabled", false));
+    fireEvent.click(create);
+    await screen.findByText(/^The plan and seats are set up/);
+    await waitFor(() => expect(create).toHaveProperty("disabled", false));
+    fireEvent.click(create);
+    await waitFor(() => expect(sent).toHaveLength(3));
+
+    const typed = {
+      name: "Acme",
+      description: "We bake bread.",
+      for_team_plan: true,
+    };
+    expect(sent).toMatchObject([
+      { ...typed, team_plan_version: "as-shown" },
+      { ...typed, team_plan_version: "changed" },
+      typed,
+    ]);
+    // Terms that couldn't be read were never shown.
+    expect(sent[2]).not.toHaveProperty("team_plan_version");
   });
 
   it("says nothing of a refusal again once they typed past it, though the plan gets a name", async () => {

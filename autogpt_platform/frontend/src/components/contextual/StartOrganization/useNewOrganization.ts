@@ -15,15 +15,13 @@ import {
   newOrganizationSchema,
   type NewOrganizationValues,
   slugsFor,
+  type WaitingPlan,
 } from "./helpers";
 
 interface Args {
-  /** The name AutoGPT set, which can't be changed here. */
-  lockedName: string | null;
-  /** What AutoGPT wrote about the company. */
-  about: string | null;
-  /** It is created only together with the team plan that waits. */
-  isForPlan: boolean;
+  /** The team plan it is created with, and only on the terms shown here; null
+   * where an organization needs none. */
+  plan: WaitingPlan | null;
   /** Why the last try was refused, when the page around the form keeps it. */
   errors?: FieldErrors<NewOrganizationValues>;
   /** No plan can start with it, so nothing was created. Answers whether it was
@@ -38,9 +36,7 @@ interface Args {
 
 /** Names an organization, creates it and opens it. */
 export function useNewOrganization({
-  lockedName,
-  about: latestAbout,
-  isForPlan,
+  plan,
   errors,
   onPlanRefused,
   onFailed,
@@ -51,7 +47,8 @@ export function useNewOrganization({
   const create = usePostV2CreateOrganization();
   const [isCreating, setIsCreatingState] = useState(false);
   // A text AutoGPT writes later never takes the place of what is being typed.
-  const [about] = useState(latestAbout);
+  const [about] = useState(plan?.about ?? null);
+  const lockedName = plan?.name ?? null;
   const form = useForm<NewOrganizationValues>({
     resolver: zodResolver(newOrganizationSchema),
     errors,
@@ -78,7 +75,8 @@ export function useNewOrganization({
             // AutoGPT wrote than the one this form started from.
             description:
               values.about === (about ?? "").trim() ? null : values.about,
-            for_team_plan: isForPlan,
+            for_team_plan: plan !== null,
+            team_plan_version: plan?.terms?.version,
           },
         });
         return response.data as OrgResponse;
@@ -100,7 +98,7 @@ export function useNewOrganization({
       await openOrganization(org.id);
     } catch (error) {
       const isExplained =
-        isForPlan &&
+        plan !== null &&
         isPlanRefusal(error) &&
         (await onPlanRefused(values.name, error));
       if (isExplained) return;

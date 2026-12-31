@@ -6,7 +6,7 @@ import { getInvitationHref } from "@/components/contextual/InvitationSheet/helpe
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
 
-import { needsPlan, planKey, type WaitingPlan } from "./helpers";
+import { needsPlan, type WaitingPlan } from "./helpers";
 import { useWaitingPlan } from "./useWaitingPlan";
 
 type Refusal = { kind: "no-plan"; name: string } | { kind: "changed" };
@@ -74,12 +74,12 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   const [shown, setShown] = useState<View | null>(null);
   if (view !== null && shown !== view) setShown(view);
 
-  /** Answers whether the plan explains it. If the same one still waits, or that
-   * can't be read, the server's own reason is all there is to say. */
+  /** Answers whether the dialog explains it. Otherwise the server's reason
+   * stands in the form, beside the terms the plan has by now. */
   async function handlePlanRefused(name: string) {
     const { data, isError } = await refetch();
     if (isError || !data?.isKnown) return false;
-    if (data.plan && planKey(data.plan) === planKey(plan)) return false;
+    if (data.plan && data.plan.name === plan?.name) return false;
     setRefusal(data.plan ? { kind: "changed" } : { kind: "no-plan", name });
     return true;
   }

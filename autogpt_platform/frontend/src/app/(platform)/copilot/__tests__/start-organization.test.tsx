@@ -374,6 +374,7 @@ describe("starting an organization with the plan that waits", () => {
         slug: "acme-inc",
         description: "Makes anvils.",
         for_team_plan: true,
+        team_plan_version: "as-shown",
       },
     ]);
     expect(useOrgTeamStore.getState().activeOrgID).toBe("org-new");
@@ -553,7 +554,50 @@ describe("starting an organization with the plan that waits", () => {
         "No team plan is waiting for nora@acme.com right now. If you bought one, it may be under another address: reply to the person you bought it from.",
       ),
     ).toBeDefined();
+    // Without the first, it would be created with no plan.
+    expect(sent).toMatchObject([
+      { for_team_plan: true, team_plan_version: "as-shown" },
+    ]);
     expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it("creates nothing on terms they weren't shown: shows the new ones, keeps what was typed, and starts on those", async () => {
+    const reason = "Your team plan changed while this page was open.";
+    mockCreating((body) => {
+      if (body.team_plan_version === "changed") return;
+      context = {
+        ...READY,
+        team_plan_terms: { ...TERMS, seats: 20, version: "changed" },
+      };
+      return HttpResponse.json(
+        { detail: reason, code: "team_plan_changed" },
+        { status: 409 },
+      );
+    });
+    const dialog = await openDialog("Your team plan is ready");
+    expect(within(dialog).getByText("15, one is yours")).toBeDefined();
+    await userEvent.type(nameField(dialog), "Acme");
+    await userEvent.type(
+      within(dialog).getByLabelText("About Acme (optional)"),
+      "We bake bread.",
+    );
+    await press(dialog, "Create Acme");
+
+    expect(
+      await within(dialog).findByText(`We couldn't create it. ${reason}`),
+    ).toBeDefined();
+    expect(within(dialog).getByText("20, one is yours")).toBeDefined();
+    expect(within(dialog).queryByText("15, one is yours")).toBeNull();
+    expect(router.push).not.toHaveBeenCalled();
+    expect(router.replace).not.toHaveBeenCalled();
+
+    await press(dialog, "Create Acme");
+    await waitFor(() => expect(sent).toHaveLength(2));
+    const typed = { name: "Acme", description: "We bake bread." };
+    expect(sent).toMatchObject([
+      { ...typed, for_team_plan: true, team_plan_version: "as-shown" },
+      { ...typed, for_team_plan: true, team_plan_version: "changed" },
+    ]);
   });
 
   it("asks for a reload when the plan became another one", async () => {
@@ -962,6 +1006,7 @@ describe("on a server without payments", () => {
     await press(dialog, "Create Acme");
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ for_team_plan: false, description: null });
+    expect(sent[0]).not.toHaveProperty("team_plan_version");
   });
 
   it("shows a waiting invitation first, however late the answer", async () => {

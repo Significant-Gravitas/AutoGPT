@@ -20,8 +20,8 @@ from .customer_setup_destination import Destination, owned_team_orgs, place_of
 from .model import TeamPlanRefusalCode, WaitingPlanTerms
 
 TEAM_PLAN_CHANGED = (
-    "The terms of your team plan changed since you opened this page, so nothing was "
-    "created. Reload the page to see them."
+    "Your team plan changed while this page was open. If you didn't expect that, "
+    "reply to the person you bought it from."
 )
 
 
