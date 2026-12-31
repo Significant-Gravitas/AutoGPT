@@ -32,6 +32,8 @@ from backend.data.db_accessors import review_db
 
 from .check_words import CUT_SHORT, CardWords
 from .classifier import DecidedBy, Judgement
+from .code_arguments import names_of_code
+from .code_summary import Missing, PlainWords, Summary
 from .headline import Headline, headline_for
 from .policy import DEFAULT_MODE, PARKABLE, effect_for, is_irreversible
 from .references import Reference, listed_ids, resolve_references
@@ -88,6 +90,14 @@ class WorkflowStep(BaseModel):
     name: str
 
 
+class Folded(BaseModel):
+    """What a card that says in plain words what its code does shows once it is opened."""
+
+    # Of the arguments.
+    fields: list[str]
+    lines: list[str]
+
+
 class GateReviewPayload(BaseModel):
     """What the approval card, Home and the channels render: never the raw call."""
 
@@ -110,9 +120,14 @@ class GateReviewPayload(BaseModel):
     # The judge that asks, where one does, and its code for why: for the events.
     judge: Literal["own", "tuned"] | None = None
     reason_code: str = ""
-    # The tuned judge's own words, and the lines under its reason, which quote them.
+    # The tuned judge's own words, and the lines under its reason.
     check_note: str = ""
     details: list[str] = []
+    # What the code it runs does, for who can't read it, or why nothing says so. Neither
+    # where it runs none.
+    plain_words: PlainWords | None = None
+    plain_words_missing: Missing | None = None
+    folded: Folded | None = None
     # The rules this card can set on its subject, a bare tool included.
     chat_rules_allowed: list[Literal["allow", "judge"]] = []
     # The card's main button is "Approve for this chat", and sends that rule.
@@ -173,6 +188,7 @@ def review_payload(
     references: list[Reference] | None = None,
     workflow: WorkflowStep | None = None,
     offer_rules: bool = True,
+    summary: Summary | None = None,
 ) -> dict[str, Any]:
     """The subject is kept as decided when the card opened: what the user saw,
     not a recomputation over a tree that may have moved since."""
@@ -185,6 +201,8 @@ def review_payload(
     clipped = [key for key in shown if shown[key] is not redacted[key]]
     words = _judges_words(judgement, reason)
     judge = _judge_of(judgement)
+    said = summary.words if summary else None
+    folded = names_of_code(args, subject) if said else []
     offered = (
         _rules_offered(tool_name, subject, spend, reason_kind, judge)
         if offer_rules and not _is_for_one_call(judgement, subject)
@@ -211,10 +229,17 @@ def review_payload(
         reason_code=judgement.code if judgement else "",
         check_note=words.note,
         details=[
-            *words.details,
+            *(words.unchecked if folded else words.lines()),
             *_acts_on(subject, words.reason),
             *([CUT_SHORT] if clipped and judgement and judgement.tuned else []),
         ],
+        plain_words=said,
+        plain_words_missing=summary.missing if summary else None,
+        folded=(
+            Folded(fields=folded, lines=words.beside_the_code() if folded else [])
+            if said
+            else None
+        ),
         chat_rules_allowed=offered,
         headline=headline_of(tool_name, args, subject, references),
         spend=spend,
@@ -392,6 +417,7 @@ async def open_review(
     judgement: Judgement | None = None,
     generation: str | None = None,
     repeat: dict[str, Any] | None = None,
+    summary: Summary | None = None,
 ) -> Headline | None:
     """Park the call for approval; the card's headline, or None if nothing was
     recorded. ``generation`` is stamped on a new card, as its held call has it, and so is
@@ -413,6 +439,7 @@ async def open_review(
             # How much a team's expert may do is for whoever manages it to say. And a
             # repeat asks under any rule, so none that its card could set answers it.
             offer_rules=not session.metadata.team_expert and repeat is None,
+            summary=summary,
         )
     except Exception:
         logger.warning(
