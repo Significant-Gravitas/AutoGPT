@@ -1,22 +1,46 @@
-import { getAdminListAnAccountSTeamOrganizations } from "@/app/api/__generated__/endpoints/admin/admin";
+import {
+  getAdminListAnAccountSTeamOrganizations,
+  postAdminCheckACustomerSAddress,
+} from "@/app/api/__generated__/endpoints/admin/admin";
 import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 import { okData } from "@/app/api/helpers";
 import type { AdminUser } from "../../../users/helpers";
-import { lookUpUser } from "../../../users/useAdminUserLookup";
+
+/** *email* is the address that was checked, in lowercase: the account's own
+ * may have capitals. */
+type CheckedUser = Pick<
+  AdminUser,
+  "id" | "email" | "name" | "image" | "createdAt" | "emailVerified" | "banned"
+>;
 
 export interface CheckedAccount {
-  user: AdminUser;
+  user: CheckedUser;
   organizations: OrgPlanSummary[];
+}
+
+/** Who signs in with *address*, or null when nobody does. */
+export async function findUser(address: string): Promise<CheckedUser | null> {
+  const email = normalizeAddress(address);
+  const answer = okData(await postAdminCheckACustomerSAddress({ email }));
+  if (!answer) throw new Error("The address wasn't checked");
+  const { account } = answer;
+  if (!account) return null;
+  return {
+    id: account.id,
+    email,
+    name: account.name ?? "",
+    image: null,
+    createdAt: new Date(account.created_at),
+    emailVerified: account.is_verified,
+    banned: account.is_banned,
+  };
 }
 
 /** The account that signs in with *address*, or null when none does. */
 export async function checkAddress(
   address: string,
 ): Promise<CheckedAccount | null> {
-  const user = await lookUpUser({
-    kind: "email",
-    value: normalizeAddress(address),
-  });
+  const user = await findUser(address);
   if (!user) return null;
   const organizations = okData(
     await getAdminListAnAccountSTeamOrganizations({ user_id: user.id }),
