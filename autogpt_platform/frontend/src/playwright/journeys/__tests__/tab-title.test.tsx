@@ -1,5 +1,12 @@
 import { render, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import {
   hasSettledOn,
   readTabTitle,
@@ -111,6 +118,21 @@ describe("reading the tab's title in the page", () => {
       placed: false,
       setByPage: { [location.pathname]: FILES },
     });
+  });
+
+  it("reads what the tab shows where scripts get a title without a name", () => {
+    document.head.append(
+      Object.assign(document.createElement("title"), {
+        text: "Workflows \u00b7  Acme\n – AutoGPT Platform",
+      }),
+    );
+    Object.defineProperty(document, "title", {
+      configurable: true,
+      get: () => "Workflows – AutoGPT Platform",
+    });
+    onTestFinished(() => void Reflect.deleteProperty(document, "title"));
+
+    expect(readTabTitle().title).toBe("Workflows · Acme – AutoGPT Platform");
   });
 
   // The mark is React's internal __reactMarker$ property: this fails if a

@@ -475,6 +475,16 @@ class Slugs(unittest.TestCase):
             ["faq", "faq-1", "faq-2"],
         )
 
+    def test_numbered_headings_and_duplicates_get_distinct_anchors(self) -> None:
+        self.assertEqual(
+            sync.heading_slugs([(2, "FAQ"), (2, "FAQ 1"), (2, "FAQ")]),
+            ["faq", "faq-1", "faq-2"],
+        )
+        self.assertEqual(
+            sync.heading_slugs([(2, "FAQ"), (2, "FAQ"), (2, "FAQ 1")]),
+            ["faq", "faq-1", "faq-1-1"],
+        )
+
 
 class Source(unittest.TestCase):
     def test_blob_id_is_gits(self) -> None:
