@@ -271,6 +271,27 @@ describe("SharedWithTeamsSection", () => {
     },
   );
 
+  it("keeps a workflow with an empty name, which opens like any other", async () => {
+    answerWith([{ ...RECEIVED_GRANT, graph_name: "" }]);
+    render(<SharedWithTeamsSection />);
+
+    expect(await screen.findByText("Shared workflow")).toBeDefined();
+    expect(
+      screen.getByRole("link", { name: "Run Shared workflow" }),
+    ).toBeDefined();
+  });
+
+  it("keeps the names apart from the words around them, whatever way they read", async () => {
+    seedTeams([{ ...TEAM_A, name: "עיצוב" }]);
+    answerWith([{ ...RECEIVED_GRANT, shared_by_name: "נועה" }]);
+    render(<SharedWithTeamsSection />);
+
+    const row = await screen.findByRole("listitem");
+    expect(
+      [...row.querySelectorAll("bdi")].map((name) => name.textContent),
+    ).toEqual(["Ops Copilot", "עיצוב", "נועה"]);
+  });
+
   it("offers no Run for one that starts by itself, and says so", async () => {
     answerWith([{ ...RECEIVED_GRANT, has_external_trigger: true }]);
     render(<SharedWithTeamsSection />);

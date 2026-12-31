@@ -568,7 +568,7 @@ test("the bar names whose connections a shared run uses", async () => {
 });
 
 test.each([
-  ["Elena Petrova", /To run it, ask Elena\./],
+  ["Elena Petrova", /To run it, ask Elena for run access\./],
   [null, /To run it, ask whoever shared it for run access\./],
 ])("someone who may only view is told whom to ask: %s", async (name, words) => {
   openFromTheCard([{ ...GRANT, capability: "VIEW", shared_by_name: name }]);
