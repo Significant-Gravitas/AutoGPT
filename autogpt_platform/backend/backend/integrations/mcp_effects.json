@@ -5946,16 +5946,15 @@
       "get_current_person_and_organization",
       "load_resource",
       "load_skills",
+      "productive_domain",
       "query_report",
       "query_resources",
+      "read_file_from_url",
+      "resolve_ability",
+      "search_help",
       "search_organization_data",
       "search_project_data",
-      "search_records",
-      "search_resource"
-    ],
-    "external": [
-      "productive_domain",
-      "read_file_from_url"
+      "search_records"
     ],
     "irreversible": [
       "create_resource",
