@@ -1117,7 +1117,7 @@ describe("One team's experts on the Experts page", () => {
     expect(added).toEqual([
       ["expert-maria", { library_agent_id: "library-seo" }],
     ]);
-    expect(await within(card).findByText(/1 workflow$/)).toBeDefined();
+    await waitFor(() => expect(card.textContent).toContain("1Workflows"));
   });
 
   it("leaves installing out for whoever doesn't manage the experts", async () => {
@@ -1139,11 +1139,13 @@ describe("One team's experts on the Experts page", () => {
       const card = await within(section).findByRole("article", {
         name: "Maria",
       });
-      const install = within(card).getByRole("button", {
-        name: "Install workflow",
-      });
-      await waitFor(() => expect(install.hasAttribute("disabled")).toBe(true));
-      await userEvent.hover(within(card).getByTestId("read-only-reason"));
+      const off = await within(card).findByTestId("read-only-reason");
+      expect(
+        within(off)
+          .getByRole("button", { name: "Install workflow" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      await userEvent.hover(off);
       expect((await screen.findByRole("tooltip")).textContent).toContain(
         reason,
       );

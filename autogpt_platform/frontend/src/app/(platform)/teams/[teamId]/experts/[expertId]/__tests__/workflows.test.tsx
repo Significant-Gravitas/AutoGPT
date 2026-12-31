@@ -261,7 +261,11 @@ async function askToRemove(name: string) {
 const offered = (picker: HTMLElement) =>
   within(picker)
     .queryAllByTestId("install-workflow-option")
-    .map((row) => row.querySelector("p, span")?.textContent);
+    .map(
+      (row) =>
+        row.querySelector('[data-slot="install-workflow-picker-option-title"]')
+          ?.textContent,
+    );
 
 describe("Adding a workflow to a team's expert", () => {
   it("offers what the team made itself and the expert doesn't have", async () => {
@@ -502,9 +506,13 @@ describe("Who may change a team's expert's workflows", () => {
     async (state, reason) => {
       servePlan(state);
       const tab = await openTab();
-      const add = await screen.findByRole("button", { name: "Add a workflow" });
-      await waitFor(() => expect(add.hasAttribute("disabled")).toBe(true));
-      await userEvent.hover(within(tab).getByTestId("read-only-reason"));
+      const off = await within(tab).findByTestId("read-only-reason");
+      expect(
+        within(off)
+          .getByRole("button", { name: "Add a workflow" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      await userEvent.hover(off);
       expect((await screen.findByRole("tooltip")).textContent).toContain(
         reason,
       );
@@ -531,7 +539,7 @@ describe("What a team's expert should have come with", () => {
 
   it("names what is missing, and tries again", async () => {
     server.use(
-      http.post(`${TEAM_URL}/experts`, () => {
+      http.post(`${TEAM_URL}/experts/hire`, () => {
         expert = { ...expert, setup_status: "ready", setup_failures: [] };
         return HttpResponse.json({ expert, permissions });
       }),
