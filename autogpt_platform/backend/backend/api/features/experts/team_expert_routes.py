@@ -377,10 +377,8 @@ async def preview_team_expert_routine_notice(
     """The notice that switching it on answers with, for the connections and
     instructions named, before anybody agrees to it. Changes nothing. For whoever may
     switch it on."""
-    return TeamExpertRoutineNotice(
-        notice=await team_expert_routines.team_routine_notice(
-            user_id, org_id, ws_id, expert_id, request
-        )
+    return await team_expert_routines.team_routine_notice(
+        user_id, org_id, ws_id, expert_id, request
     )
 
 

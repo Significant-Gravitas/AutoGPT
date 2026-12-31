@@ -46002,6 +46002,31 @@
         "required": ["store_listing_version_id", "is_approved", "comments"],
         "title": "ReviewSubmissionRequest"
       },
+      "RoutineNoticePart": {
+        "properties": {
+          "about": {
+            "type": "string",
+            "enum": [
+              "usage",
+              "readers",
+              "connections",
+              "crossing",
+              "workflows",
+              "addresses"
+            ],
+            "title": "About",
+            "description": "Whose usage it runs on; who can read its runs; which connections they use; with a connection, how what they read can go on; what a workflow may do, if the expert has any; and the addresses its instructions name, if any."
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "Whole sentences, to show as they are."
+          }
+        },
+        "type": "object",
+        "required": ["about", "text"],
+        "title": "RoutineNoticePart"
+      },
       "RoutineRun": {
         "properties": {
           "turn_id": { "type": "string", "title": "Turn Id" },
@@ -49940,6 +49965,17 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Notice",
             "description": "What whoever switches it on, or takes it over, should know first, in the list and for those who can."
+          },
+          "notice_parts": {
+            "anyOf": [
+              {
+                "items": { "$ref": "#/components/schemas/RoutineNoticePart" },
+                "type": "array"
+              },
+              { "type": "null" }
+            ],
+            "title": "Notice Parts",
+            "description": "The same in parts, in the order to show them."
           }
         },
         "type": "object",
@@ -49968,6 +50004,17 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Notice",
             "description": "Whose usage it runs on and who can read its runs, where the change made the caller responsible for it."
+          },
+          "notice_parts": {
+            "anyOf": [
+              {
+                "items": { "$ref": "#/components/schemas/RoutineNoticePart" },
+                "type": "array"
+              },
+              { "type": "null" }
+            ],
+            "title": "Notice Parts",
+            "description": "The same in parts, in the order to show them."
           }
         },
         "type": "object",
@@ -49995,10 +50042,16 @@
             "type": "string",
             "title": "Notice",
             "description": "What switching it on like this would tell the caller: whose usage it runs on, who can read its runs and which connections they use."
+          },
+          "parts": {
+            "items": { "$ref": "#/components/schemas/RoutineNoticePart" },
+            "type": "array",
+            "title": "Parts",
+            "description": "The same in parts, in the order to show them, each on a line of its own."
           }
         },
         "type": "object",
-        "required": ["notice"],
+        "required": ["notice", "parts"],
         "title": "TeamExpertRoutineNotice"
       },
       "TeamExpertRoutineNoticeRequest": {
@@ -50043,6 +50096,17 @@
             "type": "string",
             "title": "Notice",
             "description": "Whose usage it runs on, who can read its runs and which connections they use, to show whoever switched it on."
+          },
+          "notice_parts": {
+            "anyOf": [
+              {
+                "items": { "$ref": "#/components/schemas/RoutineNoticePart" },
+                "type": "array"
+              },
+              { "type": "null" }
+            ],
+            "title": "Notice Parts",
+            "description": "The same in parts, in the order to show them. Null for one that only got a new title and goes on as it was."
           }
         },
         "type": "object",

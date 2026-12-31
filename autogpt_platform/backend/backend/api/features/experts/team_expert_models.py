@@ -351,6 +351,17 @@ class GiveTeamExpertConnectionRequest(BaseModel):
 LATEST = timedelta(hours=6)
 
 
+class RoutineNoticePart(BaseModel):
+    about: Literal[
+        "usage", "readers", "connections", "crossing", "workflows", "addresses"
+    ] = Field(
+        description="Whose usage it runs on; who can read its runs; which connections "
+        "they use; with a connection, how what they read can go on; what a workflow "
+        "may do, if the expert has any; and the addresses its instructions name, if any."
+    )
+    text: str = Field(description="Whole sentences, to show as they are.")
+
+
 class TeamExpertRoutine(BaseModel):
     """Work a team's expert does on its own, each run in a new chat."""
 
@@ -407,6 +418,9 @@ class TeamExpertRoutine(BaseModel):
         default=None,
         description="What whoever switches it on, or takes it over, should know first, "
         "in the list and for those who can.",
+    )
+    notice_parts: list[RoutineNoticePart] | None = Field(
+        default=None, description="The same in parts, in the order to show them."
     )
 
     @staticmethod
@@ -469,6 +483,9 @@ class TeamExpertRoutineChanged(BaseModel):
         description="Whose usage it runs on and who can read its runs, where the change "
         "made the caller responsible for it."
     )
+    notice_parts: list[RoutineNoticePart] | None = Field(
+        default=None, description="The same in parts, in the order to show them."
+    )
 
 
 class TeamExpertRoutineSwitchedOn(BaseModel):
@@ -476,6 +493,11 @@ class TeamExpertRoutineSwitchedOn(BaseModel):
     notice: str = Field(
         description="Whose usage it runs on, who can read its runs and which connections "
         "they use, to show whoever switched it on."
+    )
+    notice_parts: list[RoutineNoticePart] | None = Field(
+        default=None,
+        description="The same in parts, in the order to show them. Null for one that "
+        "only got a new title and goes on as it was.",
     )
 
 
@@ -527,6 +549,10 @@ class TeamExpertRoutineNotice(BaseModel):
     notice: str = Field(
         description="What switching it on like this would tell the caller: whose usage "
         "it runs on, who can read its runs and which connections they use."
+    )
+    parts: list[RoutineNoticePart] = Field(
+        description="The same in parts, in the order to show them, each on a line of "
+        "its own."
     )
 
 
