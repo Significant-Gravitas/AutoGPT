@@ -7,22 +7,33 @@ import { useParams } from "next/navigation";
 import { retryUnlessClientError } from "../NewAgentLibraryView/helpers";
 
 const LIBRARY_TITLE = "Library – AutoGPT Platform";
-// Not the Library's: a screen reader hears of the way from there to here.
-const PLAIN_TITLE = "Workflow – AutoGPT Platform";
+
+interface Props {
+  /** Says the workflow's name to a screen reader too. Next's own announcer
+   *  reads the plain title, the same for every workflow, so it says nothing
+   *  on the way from one to another. */
+  isAnnounced?: boolean;
+}
 
 // The route's only <title>: page.tsx gives Next none, so Next's streamed
 // metadata can't overwrite this one after a full load (#17588).
-export function AgentTabTitle() {
+export function AgentTabTitle({ isAnnounced = false }: Props) {
   const { id } = useParams<{ id: string }>();
   const { data: agent } = useGetV2GetLibraryAgent(id, {
     query: { select: okData, retry: retryUnlessClientError },
   });
 
   if (!agent) return <title>{LIBRARY_TITLE}</title>;
-  const plainTitle = { [PLAIN_TITLE_ATTRIBUTE]: PLAIN_TITLE };
+  const title = `${agent.name} - Library - AutoGPT Platform`;
+  const plainTitle = { [PLAIN_TITLE_ATTRIBUTE]: LIBRARY_TITLE };
   return (
-    <title {...plainTitle}>
-      {`${agent.name} - Library - AutoGPT Platform`}
-    </title>
+    <>
+      <title {...plainTitle}>{title}</title>
+      {isAnnounced ? (
+        <span role="alert" className="sr-only">
+          {title}
+        </span>
+      ) : null}
+    </>
   );
 }

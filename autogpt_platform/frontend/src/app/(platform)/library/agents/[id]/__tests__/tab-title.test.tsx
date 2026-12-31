@@ -112,7 +112,9 @@ test("the tab is named after the workflow once it has loaded", async () => {
   expect(tabTitle()).toBe(LIBRARY_TITLE);
   await waitFor(() => expect(tabTitle()).toBe(WORKFLOW_TITLE));
   // What the analytics and ads tags read.
-  expect(document.title).toBe("Workflow – AutoGPT Platform");
+  expect(document.title).toBe(LIBRARY_TITLE);
+  // Next's announcer reads that too, so the page says its name itself.
+  expect(screen.getByRole("alert").textContent).toBe(WORKFLOW_TITLE);
 });
 
 test("the tab keeps the Library's title when the workflow can't be loaded", async () => {
@@ -132,6 +134,8 @@ test("the tab has a title while the page loads too", async () => {
 
   expect(tabTitle()).toBe(LIBRARY_TITLE);
   await waitFor(() => expect(tabTitle()).toBe(WORKFLOW_TITLE));
+  // The page says it, once.
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("Next gives the route no title that could replace the workflow's", () => {
