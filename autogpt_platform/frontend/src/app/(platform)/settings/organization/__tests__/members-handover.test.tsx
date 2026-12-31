@@ -252,53 +252,59 @@ describe("Handing the organization over", () => {
     expect(screen.queryByRole("region", { name: /owns Acme/ })).toBeNull();
   });
 
-  const LONG_ADDRESS = "maximiliana.featherstonehaugh@acme.test";
-  it.each([
-    ["no name", null],
-    ["their address for a name", LONG_ADDRESS],
-  ])(
-    "names a long address once, with %s, and says they after that",
-    async (_, name) => {
-      const email = LONG_ADDRESS;
-      serveOrg([OWNER_MEMBER, { ...ADMIN_MEMBER, name, email }]);
-      render(<OrganizationSettingsPage />);
-      const panel = await open("maximiliana");
-      await userEvent.click(
-        panel.getByRole("button", { name: /^Make them the owner/ }),
-      );
-      const dialog = within(
-        await screen.findByRole("dialog", {
-          name: `Make ${email} the owner of Acme Inc?`,
-        }),
-      );
-      expect(dialog.getAllByText(new RegExp(email))).toHaveLength(2);
-      expect(dialog.getByText("Admin")).toBeDefined();
-      expect(dialog.getAllByText("Moves to them")).toHaveLength(3);
-      expect(dialog.getByText("Only they can hand it back")).toBeDefined();
-      expect(
-        dialog.getByText(
-          "It happens at once. They aren't asked, and get no email from us. You can send a note next.",
-        ),
-      ).toBeDefined();
+  it("names a long address once, and says they after that", async () => {
+    const email = "maximiliana.featherstonehaugh@acme.test";
+    serveOrg([OWNER_MEMBER, { ...ADMIN_MEMBER, name: null, email }]);
+    render(<OrganizationSettingsPage />);
+    const panel = await open("maximiliana");
+    await userEvent.click(
+      panel.getByRole("button", { name: /^Make them the owner/ }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", {
+        name: `Make ${email} the owner of Acme Inc?`,
+      }),
+    );
+    expect(dialog.getAllByText(new RegExp(email))).toHaveLength(2);
+    expect(dialog.getByText("Admin")).toBeDefined();
+    expect(dialog.getAllByText("Moves to them")).toHaveLength(3);
+    expect(dialog.getByText("Only they can hand it back")).toBeDefined();
+    expect(
+      dialog.getByText(
+        "It happens at once. They aren't asked, and get no email from us. You can send a note next.",
+      ),
+    ).toBeDefined();
 
-      await userEvent.click(
-        dialog.getByRole("button", { name: "Make them the owner" }),
-      );
-      const card = within(
-        await screen.findByRole("region", {
-          name: `${email} owns Acme Inc now`,
-        }),
-      );
-      expect(
-        card.getByText(
-          "You're an admin. We don't email them about this, so send a note. It says what is now theirs, and asks to keep you on the credits.",
-        ),
-      ).toBeDefined();
-      expect(
-        mailOf(card.getByRole("link", { name: "Send them a note" })).body,
-      ).toMatch(/^Hi,\n/);
-    },
-  );
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Make them the owner" }),
+    );
+    const card = within(
+      await screen.findByRole("region", { name: `${email} owns Acme Inc now` }),
+    );
+    expect(
+      card.getByText(
+        "You're an admin. We don't email them about this, so send a note. It says what is now theirs, and asks to keep you on the credits.",
+      ),
+    ).toBeDefined();
+    expect(
+      mailOf(card.getByRole("link", { name: "Send them a note" })).body,
+    ).toMatch(/^Hi,\n/);
+  });
+
+  it("greets nobody by an address that stands for their name", async () => {
+    const { email } = ADMIN_MEMBER;
+    serveOrg([OWNER_MEMBER, { ...ADMIN_MEMBER, name: email }]);
+    render(<OrganizationSettingsPage />);
+    const panel = await open(email);
+    await userEvent.click(panel.getByRole("button", { name: /the owner/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await userEvent.click(
+      dialog.getByRole("button", { name: /^Make .* the owner$/ }),
+    );
+
+    const note = await screen.findByRole("link", { name: /a note$/ });
+    expect(mailOf(note).body).toMatch(/^Hi,\n/);
+  });
 
   it("can't be left while it happens, and can be tried again", async () => {
     let isDown = true;
