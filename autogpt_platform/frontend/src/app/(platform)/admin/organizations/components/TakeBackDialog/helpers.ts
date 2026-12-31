@@ -1,50 +1,52 @@
 import type { OrgAccessStatus } from "@/app/api/__generated__/models/orgAccessStatus";
-import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
-import { normalizeAddress } from "../AddressCheck/checkAddress";
+import type { OrgAccessTakenBack } from "@/app/api/__generated__/models/orgAccessTakenBack";
+import { OrgAccessTakenBackKeptBecauseItem as KeptBecause } from "@/app/api/__generated__/models/orgAccessTakenBackKeptBecauseItem";
+import { OrgAccessTakenBackOutcome } from "@/app/api/__generated__/models/orgAccessTakenBackOutcome";
+import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 
-// What the server notes on access that a customer's setup gave
-// (ACCESS_NOTE in org_customer_setup.py).
-export const ACCESS_FROM_SETUP = "Set up as a customer";
+/** Whether organizations are off for the owner of *org* too, now that they are
+ * off for *org*, and why not if they aren't. */
+export function describeOwner(answer: OrgAccessTakenBack, org: OrgPlanSummary) {
+  const { outcome, kept_because: reasons, status } = answer;
+  if (outcome === OrgAccessTakenBackOutcome.kept) {
+    const why = reasons.map((reason) => describeReason(reason, status, org));
+    return `${describeOff(org)} ${status.email} keeps organizations: ${why.join(", and ")}.`;
+  }
+  if (outcome === OrgAccessTakenBackOutcome.was_off && !status.has_access) {
+    return `${describeOff(org)} They were off for ${status.email} already.`;
+  }
+  return describeOwnerOff(status, org);
+}
 
-/** Whether the owner's own access goes too when a setup is taken back.
- *
- * That switch turns off every organization the account owns, and stops a setup
- * that waits for it, so it is used only when the setup gave the access and the
- * account has nothing else. Otherwise *why* says what else it has. */
-export function getOwnerAccess(
+/** For an owner whose own access is off. */
+export function describeOwnerOff(status: OrgAccessStatus, org: OrgPlanSummary) {
+  const others = status.inherited_from.map(({ org_name }) => org_name);
+  return others.length > 0
+    ? `${describeOff(org)} ${status.email} still has them through ${others.join(", ")}.`
+    : `Organizations are off for ${org.name} and for ${status.email}.`;
+}
+
+export function describeOff({ name }: OrgPlanSummary) {
+  return `Organizations are off for ${name}.`;
+}
+
+function describeReason(
+  reason: KeptBecause,
   status: OrgAccessStatus,
-  orgID: string,
-  setups: PendingCustomerSetup[] | undefined,
-): { goesToo: boolean; why?: string } {
-  if (!status.grant) return { goesToo: false };
-  const keeps = `${status.email} keeps organizations`;
-  if (status.grant.note !== ACCESS_FROM_SETUP) {
-    return {
-      goesToo: false,
-      why: `${keeps}: they had them before this setup.`,
-    };
+  org: OrgPlanSummary,
+) {
+  switch (reason) {
+    case KeptBecause.other_organization: {
+      const names = status.owned_organizations
+        .filter(({ org_id }) => org_id !== org.org_id)
+        .map(({ org_name }) => org_name);
+      return `they own ${names.join(", ") || "another organization"} too`;
+    }
+    case KeptBecause.setup_waiting:
+      return "another setup is waiting for them";
+    case KeptBecause.turned_on_by_admin:
+      return "staff turned them on, not this setup";
+    default:
+      return "something else needs them";
   }
-  const others = status.owned_organizations.filter(
-    (owned) => owned.org_id !== orgID,
-  );
-  if (others.length > 0) {
-    return {
-      goesToo: false,
-      why: `${keeps}: they own ${others.map((owned) => owned.org_name).join(", ")} too.`,
-    };
-  }
-  if (!setups) {
-    return {
-      goesToo: false,
-      why: `${keeps}: another setup may be waiting for them, as the list didn't load.`,
-    };
-  }
-  const address = normalizeAddress(status.email);
-  if (setups.some((setup) => normalizeAddress(setup.email) === address)) {
-    return {
-      goesToo: false,
-      why: `${keeps}: another setup is waiting for them.`,
-    };
-  }
-  return { goesToo: true };
 }
