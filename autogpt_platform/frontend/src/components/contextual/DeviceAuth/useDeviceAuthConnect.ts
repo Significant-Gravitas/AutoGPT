@@ -9,6 +9,10 @@ import {
   postV1PollDeviceCodeOauthFlowForCompletion,
 } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
+import {
+  useConnectingFor,
+  useHoldWhile,
+} from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsProviderName } from "@/lib/autogpt-server-api/types";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
@@ -43,6 +47,9 @@ export function useDeviceAuthConnect({
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
   const [phase, setPhase] = useState<Phase>("idle");
+  // Whoever gives it on says what became of it.
+  const { isForOthers, hold } = useConnectingFor();
+  useHoldWhile(phase === "awaiting_user" || phase === "polling");
   const [userCode, setUserCode] = useState("");
   const [verificationUrl, setVerificationUrl] = useState("");
 
@@ -94,9 +101,11 @@ export function useDeviceAuthConnect({
         const { status, credentials } = response.data;
 
         if (status === "approved") {
+          const release = hold();
           setPhase("done");
           stopPolling();
-          toast({ title: "Connected via device auth", variant: "success" });
+          if (!isForOthers)
+            toast({ title: "Connected via device auth", variant: "success" });
           await invalidateConnectionQueries(queryClient);
           // Seed the credentials store directly. Invalidating the query keys
           // does not reach it — it is separate state filled by loadCredentials
@@ -104,13 +113,14 @@ export function useDeviceAuthConnect({
           // seen, and `useCredentialsInput` reports the brand-new credential
           // as removed and deselects it. The OAuth path gets this for free
           // via `oAuthCallback`.
-          if (credentials) {
+          if (credentials && !isForOthers) {
             credentialsActions?.upsert(
               provider as CredentialsProviderName,
               credentials,
             );
           }
           onSuccess(credentials ?? undefined);
+          release();
           return;
         }
 
@@ -192,6 +202,7 @@ export function useDeviceAuthConnect({
       stopPolling,
       credentialsActions,
       onError,
+      isForOthers,
     ],
   );
 

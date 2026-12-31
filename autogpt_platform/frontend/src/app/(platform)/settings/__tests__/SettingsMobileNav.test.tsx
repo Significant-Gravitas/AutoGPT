@@ -8,6 +8,8 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -243,6 +245,37 @@ describe("SettingsMobileNav", () => {
         vi.advanceTimersByTime(60_000);
       });
       expect(list.getByText("2")).toBeDefined();
+    });
+
+    it("says that the plan has ended when it does", async () => {
+      const endsAt = new Date("2026-12-23T15:00:30Z");
+      vi.useRealTimers();
+      vi.useFakeTimers({
+        toFake: [
+          "Date",
+          "setTimeout",
+          "clearTimeout",
+          "setInterval",
+          "clearInterval",
+        ],
+        now: new Date("2026-12-23T15:00:00Z"),
+        shouldAdvanceTime: true,
+      });
+      mockOrg({ members: membersViewedAs(ADMIN_MEMBER) });
+      server.use(
+        getGetV2GetOrganizationPlanMockHandler(() => ({
+          ...TEAM_PLAN,
+          state: Date.now() < endsAt.getTime() ? "active" : "ended",
+          ends_at: endsAt,
+        })),
+      );
+      render(<SettingsMobileNav />);
+      fireEvent.click(
+        screen.getByRole("button", { name: /^Settings navigation, current:/ }),
+      );
+      expect(await screen.findByText("Team plan")).toBeDefined();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(await screen.findByText("Plan ended")).toBeDefined();
     });
 
     it("answers for somebody else's personal organization too", async () => {
