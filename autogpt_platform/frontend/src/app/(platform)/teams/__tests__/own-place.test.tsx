@@ -17,7 +17,11 @@ import type { UserInvitationResponse } from "@/app/api/__generated__/models/user
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
-import { type Org, useOrgTeamStore } from "@/services/org-team/store";
+import {
+  type Org,
+  type Team,
+  useOrgTeamStore,
+} from "@/services/org-team/store";
 import { act, render, screen, within } from "@/tests/integrations/test-utils";
 import { toast as sonner } from "sonner";
 
@@ -144,8 +148,10 @@ function asksAgainAtOnce() {
 }
 
 // What the provider does once the page that was asked for is there.
-function arrive() {
-  act(() => useOrgTeamStore.setState({ isLoaded: true, leavingPath: null }));
+function arrive(teams: Team[] = []) {
+  act(() =>
+    useOrgTeamStore.setState({ teams, isLoaded: true, leavingPath: null }),
+  );
 }
 
 beforeEach(() => {
@@ -443,7 +449,17 @@ describe("A team's address in your own place", () => {
     expect(route.replace).toHaveBeenCalledWith(`/teams/${DESIGN.id}`);
     expect(route.replace).not.toHaveBeenCalledWith("/home");
     expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.id);
-    arrive();
+    // With a team there, a switch to Home would say where new work goes.
+    arrive([
+      {
+        id: DESIGN.id,
+        name: DESIGN.name,
+        slug: DESIGN.slug,
+        isDefault: false,
+        joinPolicy: DESIGN.join_policy,
+        orgId: ACME.id,
+      },
+    ]);
     expect(await screen.findByText("You're in Acme now")).toBeDefined();
     expect(screen.queryByText(/New work belongs/)).toBeNull();
   });

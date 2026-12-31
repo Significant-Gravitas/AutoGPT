@@ -12,7 +12,7 @@ const NONE: UserInvitationResponse[] = [];
  */
 export function useWaitingInvitations() {
   const { enabled, ready } = useFlagStatus(Flag.SHOW_ORG_SETTINGS);
-  const { data, isLoading, refetch } =
+  const { data, isLoading } =
     useGetV2ListPendingInvitationsForCurrentUser({
       query: {
         enabled: enabled === true,
@@ -24,7 +24,6 @@ export function useWaitingInvitations() {
   return {
     invitations: (enabled && data) || NONE,
     isLoading: !ready || isLoading,
-    refetch,
   };
 }
 
