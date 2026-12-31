@@ -38,12 +38,13 @@ export function useHomeTeamChip({
   const isMobile = useIsMobile();
   const [isComposerChipOpen, setIsComposerChipOpen] = useState(false);
   const { ref, isOffScreen } = useIsOffScreen(isComposerChipOpen);
+  const team = places?.place?.team;
   const pickable =
-    canChange && places?.place ? { ...places, selected: places.place } : null;
+    canChange && places && team ? { ...places, selected: team } : null;
   const isInComposer = !hasSentence || (isMobile && isOffScreen);
 
   return {
-    organization: places?.organization ?? null,
+    isInOrganization: places !== null,
     place: places?.place ?? null,
     canChange: pickable !== null,
     sentenceChipRef: ref,
