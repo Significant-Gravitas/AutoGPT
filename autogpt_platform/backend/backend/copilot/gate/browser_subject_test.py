@@ -486,6 +486,8 @@ def test_a_mark_stands_for_the_page_and_the_thing_on_it():
     # The same number on another page, or for another thing, is not.
     others = [
         _PAGE.model_copy(update={"url": "https://pay.example/"}),
+        # Nor is it on the same page opened again.
+        _PAGE.model_copy(update={"opened": "later"}),
         _PAGE.model_copy(
             update={"controls": {"e2": Control(role="button", label="Pagar")}}
         ),

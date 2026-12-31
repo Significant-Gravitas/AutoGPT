@@ -559,6 +559,29 @@ def test_a_nested_run_whose_sub_graph_is_missing_is_unreadable():
 
 
 @pytest.mark.parametrize(
+    "runs, linked, effect",
+    [
+        ({"graph_id": "sub", "graph_version": 1}, None, BlockEffect.READ),
+        # The one that is there is another version than this step runs.
+        ({"graph_id": "sub", "graph_version": 2}, None, None),
+        # Which one it runs shows only then.
+        ({"graph_id": "sub", "graph_version": 1}, "graph_id", None),
+        ({"graph_id": "sub", "graph_version": 1}, "graph_version", None),
+    ],
+)
+def test_a_nested_run_is_read_only_in_the_version_that_it_names(runs, linked, effect):
+    sub = _sub("sub", [_node("read", GetWikipediaSummaryBlock(), {})])
+    nodes = [
+        _node("in", StoreValueBlock(), {}),
+        _node("first", AgentExecutorBlock(), {"graph_id": "sub", "graph_version": 1}),
+        _node("nested", AgentExecutorBlock(), runs),
+    ]
+    links = [_link("in", "output", "nested", linked)] if linked else []
+
+    assert graph_effect(_graph(nodes, links, [sub])).effect is effect
+
+
+@pytest.mark.parametrize(
     "linked, effect", [(False, Effect.READ), (True, Effect.EXTERNAL)]
 )
 def test_a_linked_method_makes_a_web_request_unreadable(linked, effect):

@@ -12,7 +12,7 @@ from pydantic_core import to_jsonable_python
 
 from backend.blocks._base import BlockEffect
 from backend.copilot.constants import AUTOPILOT_NAME
-from backend.copilot.sharing.redaction import _REDACTED, _redact_secret_keys
+from backend.copilot.sharing.redaction import _redact_secret_keys
 
 from .arms.facts import EFFECT_TEXT, OUTSIDE
 from .arms.table import TIERS, Tier
@@ -182,12 +182,11 @@ def _inputs(step: Step) -> tuple[str, bool]:
 
 
 def _without_secrets(inputs: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """What is set but for its secrets, also those in a text that holds JSON, and whether
-    a text is withheld whole, as the secret in it could not be told from the rest."""
+    """What is set but for its secrets, and whether a text held one: more than the secret
+    can have been taken out with it."""
     given = to_jsonable_python(inputs)
-    by_name = _redact_secret_keys(given)
     shown = _redact_secret_keys(given, strings=True)
-    return shown, any(shown[key] == _REDACTED != by_name[key] for key in shown)
+    return shown, shown != _redact_secret_keys(given)
 
 
 def _short(value: Any) -> tuple[Any, bool]:

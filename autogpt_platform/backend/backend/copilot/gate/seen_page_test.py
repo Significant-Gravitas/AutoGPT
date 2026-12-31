@@ -167,6 +167,16 @@ async def test_typing_counts_before_it_is_noted(redis):
     assert (await _page()).holds_typed_text
 
 
+async def test_a_page_is_the_same_one_only_where_it_is_said_to_be(redis):
+    await seen_page.keep("chat:1", _SHOP, _REFS)
+    first = (await _page()).opened
+    await seen_page.keep("chat:1", _SHOP, _REFS, opened=first)
+    assert (await _page()).opened == first != ""
+
+    await seen_page.keep("chat:1", _SHOP, _REFS)
+    assert (await _page()).opened != first
+
+
 async def test_a_page_that_cannot_be_kept_leaves_no_older_one(redis):
     await seen_page.keep("chat:1", _SHOP, _REFS, typed_at=(_SHOP,))
     with patch.object(redis, "setex", side_effect=OSError):
@@ -186,7 +196,7 @@ async def test_typing_that_could_not_be_noted_is_noted_with_the_next_page(redis,
     with patch.object(redis, "pipeline", side_effect=OSError):
         # Nor does this one get through.
         await seen_page.keep("chat:1", _SHOP, _REFS)
-        assert await seen_page.last("chat:1") is None
+        assert (await _page()).holds_typed_text
 
     await seen_page.keep("chat:2", _SHOP, _REFS)
     await seen_page.keep("chat:1", _SHOP, _REFS)

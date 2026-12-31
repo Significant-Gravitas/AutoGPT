@@ -97,20 +97,30 @@ def browser_subject(tool_name: str, acts: list[Act], page: SeenPage | None) -> S
 
 
 def mark_of(act: Act, page: SeenPage | None) -> str:
-    """Stands for the page and the thing on it that the act is about, whose number can be
-    another thing's a moment later. Empty where nobody can say what it is."""
+    """Stands for the page, as it was opened, and the thing on it that the act is about,
+    whose number can be another thing's a moment later. Empty where nobody can say what it
+    is."""
     if page is None:
         return ""
     control = page.focus if is_enter(act) and not act.target else _control(act, page)
     if control is None and (act.target or is_enter(act)):
         return ""
-    return digest([page.address, control and [control.role, control.label]])[:16]
+    thing = control and [control.role, control.label]
+    return digest([page.address, page.opened, thing])[:16]
+
+
+def still_open(acts: list[Act], before: SeenPage | None, url: str) -> bool:
+    """Whether ``url``, which the browser shows once ``acts`` were done, is the page from
+    ``before`` with all that was done on it, and not one that was opened anew."""
+    if before is None or any(map(leaves_the_page, acts)):
+        return False
+    return before.address == SeenPage(url=url).address
 
 
 def focus_after(acts: list[Act], before: SeenPage | None, url: str) -> Control | None:
     """What has the focus once ``acts`` were done and the browser shows ``url``. Another
     page starts with none that anybody can name."""
-    if before is None or before.address != SeenPage(url=url).address:
+    if before is None or not still_open(acts, before, url):
         return None
     focus = before.focus
     for act in acts:

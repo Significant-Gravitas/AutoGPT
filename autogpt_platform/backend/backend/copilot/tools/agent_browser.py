@@ -48,6 +48,7 @@ from backend.copilot.gate.browser_subject import (
     browser_subject,
     focus_after,
     mark_of,
+    still_open,
 )
 from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
@@ -258,16 +259,17 @@ async def _keep_page(
     and return its address. No *refs* where a call failed, so nobody looked again: it may
     have typed something, moved the focus or gone to another page all the same."""
     _, url_out, _ = await _run(session_name, "get", "url", timeout=10)
-    url = url_out.strip()
-    focus = focus_after([act] if act else [], before, url)
+    url, acts = url_out.strip(), [act] if act else []
+    focus = focus_after(acts, before, url)
     if refs is None and before and focus != before.focus:
         focus = None
     await seen_page.keep(
         seen_page.chat_key(session_name),
         url,
         refs,
-        typed_at=(before.url if before else "", url) if act and act.types else (),
+        typed_at=(url,) if act and act.types else (),
         focus=focus,
+        opened=before.opened if before and still_open(acts, before, url) else "",
     )
     return url
 
@@ -1080,6 +1082,9 @@ class BrowserActTool(BaseTool):
             changed = await _changed_since(session_name, act, kwargs[MARK], before)
             if changed is not None:
                 return changed
+        if act.types:
+            where = before.url if before else ""
+            await seen_page.note_typing(seen_page.chat_key(session_name), where)
         rc, _, stderr = await _run(session_name, *cmd_args)
         if rc != 0:
             logger.warning("[browser_act] %s failed: %s", action, stderr[:300])

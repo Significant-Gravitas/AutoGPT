@@ -234,6 +234,10 @@ class DesktopBrowserTool(BaseTool):
                 return self._blocked(session, actions, dialog)
         page_key = seen_page.desktop_key(sandbox.sandbox_id)
         before = await seen_page.last(page_key)
+        acts = acts_of([{"action": a.name, **a.params} for a in actions])
+        types = any(act.types for act in acts)
+        if types:
+            await seen_page.note_typing(page_key, before.url if before else "")
         receipts, acted = await self._act(sandbox, session_name, actions, groups)
         stamp = driver.new_doc_stamp()
         observation, observed = await self._observe(
@@ -259,18 +263,13 @@ class DesktopBrowserTool(BaseTool):
             # is refused until a snapshot issues one.
             logger.warning("[desktop_browser] could not issue a scope", exc_info=True)
             token = None
-        acts = acts_of([{"action": a.name, **a.params} for a in actions])
         did_all = all(receipt.status == "completed" for receipt in receipts)
         url = observation.url if observation else ""
         await seen_page.keep(
             page_key,
             url,
             observation.named if observation else {},
-            typed_at=(
-                (before.url if before else "", url)
-                if any(act.types for act in acts)
-                else ()
-            ),
+            typed_at=(url,) if types else (),
             focus=focus_after(acts, before, url) if did_all else None,
             scope=token or "",
         )

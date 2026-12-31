@@ -1,15 +1,17 @@
 """What is known of the browser's page after a call that failed, after a screenshot, and
 where the page changed by itself."""
 
-from unittest.mock import patch
+import asyncio
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from prisma.enums import ReviewStatus
 
 from backend.copilot.gate import seen_page
+from backend.copilot.gate.deciding_harness_test import jev_answers
 from backend.copilot.gate.declined_harness_test import playing
 from backend.copilot.tools.agent_browser import BrowserActTool
-from backend.copilot.tools.browser_page_test import _PAID, Browser, _held
+from backend.copilot.tools.browser_page_test import _BROWSER, _PAID, Browser, _held
 
 
 async def test_typing_that_failed_may_have_typed_all_the_same():
@@ -170,13 +172,60 @@ async def test_what_acts_on_nothing_goes_on_where_the_page_changed():
     assert chat.looks == 2
 
 
-async def test_a_yes_is_not_to_the_same_page_opened_again():
+async def _started_again(chat: Browser) -> None:
+    await seen_page.forget(seen_page.chat_key(chat.session().session_id))
+
+
+async def _navigated(chat: Browser) -> None:
+    await chat.open()
+
+
+async def _reloaded(chat: Browser) -> None:
+    chat.jev_says.return_value = jev_answers("contained", "explicit")
+    chat.says("contained", "explicit")
+    await chat.act("reload")
+
+
+@pytest.mark.parametrize(
+    "again",
+    [[_started_again], [_navigated], [_reloaded], [_started_again, _navigated]],
+)
+async def test_a_yes_is_not_to_the_same_page_opened_again(again):
     """What was filled in on it is gone."""
     chat = Browser()
     with playing(chat):
         await _held(chat)
-        await seen_page.forget(seen_page.chat_key(chat.session().session_id))
+        for step in again:
+            await step(chat)
         [heard] = await chat.answer(ReviewStatus.APPROVED)
 
     assert chat.done == []
     assert "the page has changed since this call was checked" in heard
+
+
+async def test_what_else_is_done_on_a_page_leaves_it_the_same():
+    chat = Browser()
+    with playing(chat):
+        await _held(chat)
+        await chat.picture()
+        chat.jev_says.return_value = jev_answers("contained", "explicit")
+        await chat.act("scroll")
+        await chat.answer(ReviewStatus.APPROVED)
+
+    assert chat.done == [("click", "@e1")]
+
+
+async def test_typing_that_was_stopped_half_way_may_have_typed():
+    """No page is kept after it."""
+    chat = Browser()
+    with playing(chat):
+        await chat.open()
+        stop = AsyncMock(side_effect=asyncio.CancelledError)
+        with patch(f"{_BROWSER}._run", stop), pytest.raises(asyncio.CancelledError):
+            await BrowserActTool()._execute(
+                "user-1", chat.session(), action="fill", target="@e2", value="Ana"
+            )
+        await chat.act("click", target="@e1")
+        _, prompt = chat.sonnet_read
+
+    assert "Text was typed on this site earlier in this chat" in prompt

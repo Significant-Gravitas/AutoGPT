@@ -494,6 +494,16 @@ async def test_typing_on_the_desktop_is_remembered(redis):
     assert subject.told is not None and not subject.told.light
 
 
+async def test_typing_that_was_stopped_before_the_next_look_counts(redis):
+    await _desktop(_CLICK, [_ok()], _SETTLED)
+    with pytest.raises(asyncio.CancelledError):
+        await _desktop(_FILL, [_ok()], asyncio.CancelledError())
+    await _desktop(_CLICK, [_ok()], _SETTLED)
+
+    subject = await _subject(_CLICK)
+    assert subject.told is not None and not subject.told.light
+
+
 async def test_a_page_that_could_not_be_read_names_nothing_and_typing_still_counts(
     redis,
 ):

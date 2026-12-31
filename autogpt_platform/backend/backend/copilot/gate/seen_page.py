@@ -7,6 +7,7 @@ that is gets kept here, so that a judge and the person on a card can be told.
 
 import contextlib
 import logging
+from secrets import token_hex
 from typing import Any
 from urllib.parse import urldefrag, urlsplit
 
@@ -27,8 +28,8 @@ _TYPED_SECONDS = 30 * 24 * 60 * 60
 _ANYWHERE = "?"
 _MOST_CONTROLS = 600
 _LABEL_CHARS = 200
-# By browser, the sites on which something was typed that isn't noted yet. What a write that
-# failed has left here goes with the next one.
+# By browser, the sites on which something was typed that isn't noted yet. It counts all the
+# same, and what a write that failed has left here goes with the next one.
 _not_noted: dict[str, set[str]] = {}
 
 
@@ -53,6 +54,8 @@ class SeenPage(BaseModel):
     focus: Control | None = None
     # The sites on which something was typed or picked in this chat.
     typed_on: frozenset[str] = frozenset()
+    # Another one each time the page is opened: nothing that was done on it is left then.
+    opened: str = ""
 
     @property
     def address(self) -> str:
@@ -81,37 +84,56 @@ async def keep(
     typed_at: tuple[str, ...] = (),
     focus: Control | None = None,
     scope: str = "",
+    opened: str = "",
 ) -> None:
     """The page as the browser shows it now, with no address where it could not be read.
     ``refs`` is the browser tool's own map of what has a number, never read from the
     snapshot's text, which a page can write lines into. None where nobody looked again:
     a number still stands for what the last look gave it to. ``typed_at``: the pages on
     which the call that led here may have typed or picked something, empty for an unknown
-    one.
+    one. ``opened`` is the page's own from before, where it is still open.
     """
     if refs is None:
         before = await last(key)
         controls = before.controls if before else {}
     else:
         controls = _controls(refs)
-    page = SeenPage(url=url, controls=controls, scope=scope, focus=focus)
+    page = SeenPage(
+        url=url,
+        controls=controls,
+        scope=scope,
+        focus=focus,
+        opened=opened or token_hex(8),
+    )
+    await note_typing(key, *typed_at)
     kept = page.model_dump_json(exclude={"typed_on"})
-    for typed in typed_at:
-        _not_noted.setdefault(key, set()).add(_site(typed) or _ANYWHERE)
     try:
-        redis = await get_redis_async()
-        if sites := _not_noted.get(key):
-            async with redis.pipeline(transaction=True) as pipe:
-                for site in sites:
-                    pipe.hset(_TYPED + key, site, "1")
-                pipe.expire(_TYPED + key, _TYPED_SECONDS)
-                await pipe.execute()
-            _not_noted.pop(key, None)
-        await redis.setex(_PAGE + key, _PAGE_SECONDS, kept)
+        await (await get_redis_async()).setex(_PAGE + key, _PAGE_SECONDS, kept)
     except Exception:
         logger.warning(f"Gate could not keep the page of {key}", exc_info=True)
         # The older page would lend its names to this one's buttons.
         await forget(key)
+
+
+async def note_typing(key: str, *urls: str) -> None:
+    """Something may be typed or picked on these pages from now on, an empty one being an
+    unknown one. Said before it is done, it holds also where the call is stopped half way.
+    """
+    for url in urls:
+        _not_noted.setdefault(key, set()).add(_site(url) or _ANYWHERE)
+    if not (sites := _not_noted.get(key)):
+        return
+    try:
+        redis = await get_redis_async()
+        async with redis.pipeline(transaction=True) as pipe:
+            for site in sites:
+                pipe.hset(_TYPED + key, site, "1")
+            pipe.expire(_TYPED + key, _TYPED_SECONDS)
+            await pipe.execute()
+    except Exception:
+        logger.warning(f"Gate could not note the typing of {key}", exc_info=True)
+        return
+    _not_noted.pop(key, None)
 
 
 async def forget(key: str) -> None:

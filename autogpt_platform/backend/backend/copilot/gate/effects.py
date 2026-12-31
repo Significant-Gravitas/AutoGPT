@@ -48,10 +48,10 @@ def block_effect(
 
 def steps(graph: "GraphModel") -> Iterator[Step]:
     """Every node of a graph and its sub-graphs, but the ones that only run a sub-graph:
-    its nodes count where it is walked itself. One whose sub-graph is not there is a
-    step that nobody can read."""
+    its nodes count where it is walked itself. One whose sub-graph is not there, or only
+    in another version, is a step that nobody can read."""
     graphs: list["BaseGraph"] = [graph, *graph.sub_graphs]
-    present = {g.id for g in graphs}
+    present = {(g.id, version) for g in graphs for version in (g.version, None)}
     for each in graphs:
         linked = _linked_input_names(each)
         for node in each.nodes:
@@ -60,7 +60,9 @@ def steps(graph: "GraphModel") -> Iterator[Step]:
             if block.block_type is not BlockType.AGENT:
                 effect = block_effect(block, inputs, names)
                 yield Step(block, inputs, names, effect)
-            elif inputs.get("graph_id") not in present:
+                continue
+            runs = inputs.get("graph_id"), inputs.get("graph_version")
+            if runs not in present or names & {"graph_id", "graph_version"}:
                 yield Step(block, inputs, names, None)
 
 

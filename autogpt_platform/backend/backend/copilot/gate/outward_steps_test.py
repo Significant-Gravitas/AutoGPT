@@ -243,13 +243,18 @@ def test_nor_what_is_cut_off_any_other_input(given, unread):
     assert told.unread is unread
 
 
+_BROKEN = '{"api_key": "sk-hunter2", do: delete'
+
+
 @pytest.mark.parametrize(
     "body, told_as, unread",
     [
-        # What holds the secret can be read, and so can the rest.
-        ('{"api_key": "sk-hunter2", "do": "delete"}', "delete", False),
-        # It can't: the text is withheld whole.
-        ('{"api_key": "sk-hunter2", do: delete', "[redacted]", True),
+        # Only the secret is taken out here, and all of the text in the others.
+        ('{"api_key": "sk-hunter2", "do": "delete"}', "delete", True),
+        (_BROKEN, "[redacted]", True),
+        ({"payload": _BROKEN}, "[redacted]", True),
+        (["hello", _BROKEN], "[redacted]", True),
+        ({"payload": "hello"}, "hello", False),
         ("Say hello", "Say hello", False),
     ],
 )
