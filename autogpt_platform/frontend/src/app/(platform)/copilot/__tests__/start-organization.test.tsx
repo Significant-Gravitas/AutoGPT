@@ -58,6 +58,20 @@ vi.mock("../components/FileDropZone/FileDropZone", () => ({
     <div>{children}</div>
   ),
 }));
+// Its two retries take their time; a test about their end says it itself.
+const payment = vi.hoisted(() => ({
+  current: null as null | Record<string, boolean>,
+}));
+vi.mock("@/hooks/usePlatformPayment", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/usePlatformPayment")>();
+  return {
+    usePlatformPayment: () => {
+      const answer = actual.usePlatformPayment();
+      return payment.current ?? answer;
+    },
+  };
+});
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({
     user: {
@@ -152,6 +166,10 @@ function openHome(href = "/home", queryClient?: QueryClient) {
   );
 }
 
+function retriesAtOnce() {
+  return new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
+}
+
 async function openDialog(name: string) {
   openHome(START_ORGANIZATION_HREF);
   return screen.findByRole("dialog", { name });
@@ -178,6 +196,7 @@ beforeEach(() => {
   context = READY;
   invitations = [];
   sent = [];
+  payment.current = null;
   useOrgTeamStore.setState({
     ...useOrgTeamStore.getInitialState(),
     activeOrgID: NOTHING.id,
@@ -251,7 +270,7 @@ describe("Home's bar for a team plan", () => {
 
     context = { ...READY, team_plan_terms: { ...TERMS, seats: 20 } };
     openHome();
-    expect(await screen.findByText(/Your team plan is ready/)).toBeDefined();
+    expect(await screen.findByText(/^Your team plan is ready/)).toBeDefined();
   });
 
   it.each([[false], [null]])(
@@ -263,6 +282,20 @@ describe("Home's bar for a team plan", () => {
       expect(await screen.findByText("Turn on notifications")).toBeDefined();
     },
   );
+
+  it("leaves the usual bar when the plan can't be read, after one question", async () => {
+    let asked = 0;
+    server.use(
+      http.get("/api/proxy/api/orgs/default", () => {
+        asked += 1;
+        return refusal(500, "Down");
+      }),
+    );
+    openHome();
+
+    expect(await screen.findByText("Turn on notifications")).toBeDefined();
+    expect(asked).toBe(1);
+  });
 });
 
 describe("starting an organization with the plan that waits", () => {
@@ -353,6 +386,23 @@ describe("starting an organization with the plan that waits", () => {
 
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
     expect(sent.map(({ slug }) => slug)).toEqual(["acme", "acme-2", "acme-3"]);
+  });
+
+  it("never names the address, not even when every one is taken", async () => {
+    mockCreating(({ slug }) =>
+      refusal(400, `Slug '${slug}' is already in use`),
+    );
+    const dialog = await openDialog("Your team plan is ready");
+    await userEvent.type(nameField(dialog), "Acme");
+    await press(dialog, "Create Acme");
+
+    expect(
+      await within(dialog).findByText(
+        "We couldn't create it. Check your connection and try again.",
+      ),
+    ).toBeDefined();
+    expect(sent).toHaveLength(6);
+    expect(normalizeWhitespace(dialog)).not.toMatch(/slug|acme-/i);
   });
 
   it("makes an address for a name with no Latin letter", async () => {
@@ -473,11 +523,7 @@ describe("starting an organization with the plan that waits", () => {
     await press(dialog, "Create Acme");
 
     expect(
-      await within(dialog).findByText(
-        "We couldn't create it. Not now.",
-        undefined,
-        { timeout: 5_000 },
-      ),
+      await within(dialog).findByText("We couldn't create it. Not now."),
     ).toBeDefined();
   });
 
@@ -523,12 +569,10 @@ describe("starting an organization with the plan that waits", () => {
       ),
     );
     mockCreating();
-    openHome(START_ORGANIZATION_HREF);
-    const dialog = await screen.findByRole(
-      "dialog",
-      { name: "Your team plan is ready" },
-      { timeout: 8_000 },
-    );
+    openHome(START_ORGANIZATION_HREF, retriesAtOnce());
+    const dialog = await screen.findByRole("dialog", {
+      name: "Your team plan is ready",
+    });
     await userEvent.type(nameField(dialog), "Acme");
     await press(dialog, "Create Acme");
     await waitFor(() => expect(sent).toHaveLength(1));
@@ -557,6 +601,9 @@ describe("starting an organization with the plan that waits", () => {
     await waitFor(() => expect(view.hasAttribute("disabled")).toBe(true));
     fireEvent.click(view);
     expect(router.push).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Escape}");
+    expect(dialog.isConnected).toBe(true);
+    expect(nameField(dialog).value).toBe("Acme");
 
     finish();
     await waitFor(() => expect(view.hasAttribute("disabled")).toBe(false));
@@ -598,16 +645,17 @@ describe("starting an organization with the plan that waits", () => {
   });
 
   it("keeps to the plan when the payment setting can't be read", async () => {
-    server.use(
-      http.get("/api/proxy/api/platform-config", () => refusal(500, "Down")),
-    );
+    payment.current = {
+      isPaymentEnabled: false,
+      isResolved: true,
+      isPending: false,
+      isError: true,
+    };
     mockCreating();
-    openHome(START_ORGANIZATION_HREF);
-    const dialog = await screen.findByRole(
-      "dialog",
-      { name: "Your team plan is ready" },
-      { timeout: 8_000 },
-    );
+    openHome(START_ORGANIZATION_HREF, retriesAtOnce());
+    const dialog = await screen.findByRole("dialog", {
+      name: "Your team plan is ready",
+    });
     await userEvent.type(nameField(dialog), "Acme");
     await press(dialog, "Create Acme");
 
@@ -631,7 +679,9 @@ describe("without a plan", () => {
     context = NOTHING;
     const user = userEvent.setup();
     const dialog = await openDialog("No team plan is set up for you yet");
-    expect(within(dialog).queryByRole("button", { name: /Create/ })).toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: /^Create/ }),
+    ).toBeNull();
     expect(within(dialog).queryByText(/No team plan is waiting/)).toBeNull();
 
     await user.type(within(dialog).getByLabelText("Company name"), "Acme");
@@ -661,6 +711,24 @@ describe("without a plan", () => {
     expect(await navigator.clipboard.readText()).toBe(message);
   });
 
+  it.each(["", "0", "-3", "2.5"])(
+    "says nothing of people for '%s'",
+    async (count) => {
+      context = NOTHING;
+      const dialog = await openDialog("No team plan is set up for you yet");
+      fireEvent.change(within(dialog).getByLabelText("How many people?"), {
+        target: { value: count },
+      });
+
+      const href = within(dialog)
+        .getByRole("link", { name: "Email AutoGPT" })
+        .getAttribute("href");
+      expect(new URL(href ?? "").searchParams.get("body")).toBe(
+        "Hello, I'd like a team plan on AutoGPT. My account: nora@acme.com.",
+      );
+    },
+  );
+
   it.each([
     ["the server says it couldn't read it", () => (context = UNREAD)],
     [
@@ -673,11 +741,9 @@ describe("without a plan", () => {
   ])("never says there is none when %s, and tries again", async (_, fail) => {
     fail();
     openHome(START_ORGANIZATION_HREF);
-    const dialog = await screen.findByRole(
-      "dialog",
-      { name: "We couldn't check your team plan" },
-      { timeout: 8_000 },
-    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "We couldn't check your team plan",
+    });
     expect(
       within(dialog).queryByText(/An organization starts with/),
     ).toBeNull();

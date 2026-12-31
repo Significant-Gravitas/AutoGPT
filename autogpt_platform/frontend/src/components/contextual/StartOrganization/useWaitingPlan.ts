@@ -23,7 +23,7 @@ export function useWaitingPlan() {
   const { enabled, ready } = useFlagStatus(Flag.SHOW_ORG_SETTINGS);
   const { data, isLoading, isFetching, isError, refetch } =
     useGetV2GetPersonalOrganizationContext({
-      query: { enabled: enabled === true, retry: 1, select: readPlan },
+      query: { enabled: enabled === true, retry: false, select: readPlan },
     });
   const isKnown = data?.isKnown === true;
   const plan = useLastKnown(data?.plan ?? null, isKnown);
