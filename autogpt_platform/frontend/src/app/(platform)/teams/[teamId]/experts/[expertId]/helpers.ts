@@ -1,7 +1,9 @@
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { CREDITS_PER_USD } from "@/lib/credits";
+import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
 
 const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -115,4 +117,12 @@ export function describeOutside({
     title: `You're not in ${team}, so you can pause or fire its experts and nothing more.`,
     detail: managers ? `${state} ${managers} can resume ${name}.` : state,
   };
+}
+
+/** Experts, or the team for somebody from outside it: they don't see its experts
+ *  there. */
+export function getWayBack(team: TeamResponse | null, isInTeam: boolean) {
+  return team !== null && !isInTeam
+    ? { team, href: getTeamExpertsHref(team.id) }
+    : { team: null, href: "/experts" };
 }
