@@ -12,6 +12,7 @@ import {
 } from "@/tests/integrations/test-utils";
 import type { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
+import { useState } from "react";
 import { ShareAgentDialog } from "../ShareAgentDialog";
 
 export const NOW = new Date(2026, 11, 22, 12);
@@ -274,13 +275,21 @@ export async function openTerms(name: string) {
   return trigger;
 }
 
+/** The box as its callers hold it: open until it closes itself. */
+function Box({ agent }: { agent: LibraryAgent }) {
+  const [isOpen, setIsOpen] = useState(true);
+  return (
+    <ShareAgentDialog agent={agent} isOpen={isOpen} setIsOpen={setIsOpen} />
+  );
+}
+
 export function openBox(
   agent: LibraryAgent = WORKFLOW,
   queryClient?: QueryClient,
 ) {
   return render(
     <>
-      <ShareAgentDialog agent={agent} isOpen setIsOpen={() => {}} />
+      <Box agent={agent} />
       <Toaster />
     </>,
     { queryClient },

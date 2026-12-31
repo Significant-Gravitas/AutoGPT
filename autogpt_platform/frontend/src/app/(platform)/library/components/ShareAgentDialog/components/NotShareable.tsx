@@ -1,4 +1,5 @@
 import { getTeamInitial } from "@/components/atoms/TeamTile/helpers";
+import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
 import { PlainNote } from "./PlainNote";
@@ -34,10 +35,14 @@ export function EveryonesWorkflow({ organizationName }: EveryonesProps) {
 interface MarketplacesProps {
   /** The team whose entry it is, or null for the person's own. */
   teamName: string | null;
+  onDuplicate: () => void;
 }
 
 /** An entry for somebody else's workflow, which only its maker could share. */
-export function MarketplacesWorkflow({ teamName }: MarketplacesProps) {
+export function MarketplacesWorkflow({
+  teamName,
+  onDuplicate,
+}: MarketplacesProps) {
   return (
     <div className="flex flex-col gap-5">
       <Text variant="small" tone="muted">
@@ -45,9 +50,17 @@ export function MarketplacesWorkflow({ teamName }: MarketplacesProps) {
       </Text>
       <PlainNote>
         {teamName
-          ? `It's ${teamName}'s copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace.`
-          : "It's your own copy of a Marketplace workflow, so it can't be shared. To give one of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace."}
+          ? `It's ${teamName}'s copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, duplicate it. A duplicate doesn't get updates from the Marketplace.`
+          : "It's your own copy of a Marketplace workflow, so it can't be shared. To give one of your teams its own copy, duplicate it. A duplicate doesn't get updates from the Marketplace."}
       </PlainNote>
+      <Button
+        variant="secondary"
+        size="small"
+        onClick={onDuplicate}
+        className="self-end max-md:w-full"
+      >
+        Duplicate workflow
+      </Button>
     </div>
   );
 }

@@ -7,10 +7,13 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { server } from "@/mocks/mock-server";
 import { QueryClient } from "@tanstack/react-query";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   day,
+  DESIGN,
   GENERAL,
   grant,
   inTeam,
@@ -241,8 +244,6 @@ describe("an owner or admin outside the workflow's team", () => {
 
   it("sees who has it, may stop a share, and joins to make one", async () => {
     let hasJoined = false;
-    const { server } = await import("@/mocks/mock-server");
-    const { http, HttpResponse } = await import("msw");
     server.use(
       http.post("*/workspaces/platform/join", () => {
         hasJoined = true;
@@ -280,8 +281,6 @@ describe("an owner or admin outside the workflow's team", () => {
   });
 
   it("keeps the way to join when joining fails", async () => {
-    const { server } = await import("@/mocks/mock-server");
-    const { http, HttpResponse } = await import("msw");
     server.use(
       http.post("*/workspaces/platform/join", () =>
         HttpResponse.json({ detail: "error" }, { status: 400 }),
@@ -379,12 +378,12 @@ describe("a workflow nobody can share", () => {
     [
       "the person's own",
       FROM_MARKETPLACE,
-      "It's your own copy of a Marketplace workflow, so it can't be shared. To give one of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace.",
+      "It's your own copy of a Marketplace workflow, so it can't be shared. To give one of your teams its own copy, duplicate it. A duplicate doesn't get updates from the Marketplace.",
     ],
     [
       "one a team keeps",
       { ...FROM_MARKETPLACE, owner_type: "TEAM" } as LibraryAgent,
-      "It's Platform's copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace.",
+      "It's Platform's copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, duplicate it. A duplicate doesn't get updates from the Marketplace.",
     ],
   ])("says it came from the Marketplace: %s", async (_whose, agent, words) => {
     acme.listing = { failsWith: 404 };
@@ -394,6 +393,56 @@ describe("a workflow nobody can share", () => {
     expect(await screen.findByText(words)).toBeDefined();
     expect(screen.getByText("From the Marketplace")).toBeDefined();
     offersNoSharing();
+  });
+
+  it("opens the card's dialog to duplicate one from the Marketplace, in place of the box", async () => {
+    acme.listing = { failsWith: 404 };
+    acme.versions = { failsWith: 404 };
+    const teams = [GENERAL, DESIGN].map(({ id, name, is_default }) => ({
+      id,
+      name,
+      slug: id,
+      isDefault: is_default,
+      joinPolicy: "OPEN",
+      orgId: "org-1",
+    }));
+    useOrgTeamStore.setState({ teams });
+    const sentTo: (string | null)[] = [];
+    let answer = 500;
+    server.use(
+      http.post("*/api/library/agents/library-1/fork", ({ request }) => {
+        sentTo.push(request.headers.get("X-Team-Id"));
+        return HttpResponse.json(
+          { ...FROM_MARKETPLACE, owner_type: "TEAM", team_id: GENERAL.id },
+          { status: answer },
+        );
+      }),
+    );
+    openBox(FROM_MARKETPLACE);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Duplicate workflow" }),
+    );
+    const duplicate = await screen.findByRole("button", {
+      name: "Duplicate to General",
+    });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.queryByText("From the Marketplace")).toBeNull();
+    expect(sentTo).toEqual([]);
+
+    fireEvent.click(duplicate);
+    expect(
+      await screen.findByText("Failed to duplicate workflow"),
+    ).toBeDefined();
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+
+    answer = 200;
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Duplicate to General" }),
+    );
+    expect(await screen.findByText("Duplicated to General")).toBeDefined();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sentTo).toEqual([GENERAL.id, GENERAL.id]);
   });
 
   it("doesn't call a deleted workflow of the organization a Marketplace one", async () => {

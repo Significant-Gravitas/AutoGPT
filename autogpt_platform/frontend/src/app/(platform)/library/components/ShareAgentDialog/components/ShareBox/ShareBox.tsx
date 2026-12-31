@@ -29,11 +29,13 @@ import { useShareBox } from "./useShareBox";
 interface Props {
   agent: LibraryAgent;
   orgId: string;
+  /** For one that can't be shared: a copy for one of their teams instead. */
+  onDuplicate: () => void;
 }
 
 /** Who has the workflow, and adding a team. What was just done stays said
  *  until the dialog closes, which unmounts this. */
-export function ShareBox({ agent, orgId }: Props) {
+export function ShareBox({ agent, orgId, onDuplicate }: Props) {
   const box = useShareBox(orgId, agent);
   const actions = useShareActions({
     orgId,
@@ -63,6 +65,7 @@ export function ShareBox({ agent, orgId }: Props) {
           (isTeams && teams.find(({ id }) => id === agent.team_id)?.name) ||
           null
         }
+        onDuplicate={onDuplicate}
       />
     );
   }
