@@ -11,7 +11,9 @@ interface Props {
   billing: ReturnType<typeof useOrgBilling>;
 }
 
-// The viewer's own use: all of the page for a member.
+// The viewer's own use: all of the page for a member. Also for someone who
+// manages teams while the month's spend can't be read, which would say so: the
+// charges are then as the server sends them, their teams' among them.
 export function OwnSide({ billing }: Props) {
   const { plan, orgName, looksAfterPlan, managedTeams, isPlanLoading } =
     billing;

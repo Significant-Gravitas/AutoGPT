@@ -16,7 +16,7 @@ export function TeamSide({ billing, teams }: Props) {
   return (
     <div className="flex flex-col gap-5">
       <YourUseCard
-        hasAllowance={!plan || hasAllowance(plan)}
+        hasAllowance={isPlanLoading || hasAllowance(plan)}
         onOpen={() => setSide("you")}
       />
       <SpendCard orgName={orgName} />
