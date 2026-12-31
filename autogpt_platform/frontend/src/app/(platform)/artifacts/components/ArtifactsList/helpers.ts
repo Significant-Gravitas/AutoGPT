@@ -14,6 +14,7 @@ import { fetchArtifactResource } from "@/app/(platform)/copilot/components/Artif
 import { getBuilderHref, getCopilotHref } from "@/services/org-team/builder";
 import {
   getGetWorkspaceStorageUsageQueryKey,
+  getListWorkspaceFilesQueryKey,
   getListWorkspaceFoldersQueryKey,
 } from "@/app/api/__generated__/endpoints/workspace/workspace";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
@@ -560,11 +561,13 @@ export function getEmptyState(opts: {
 }
 
 /**
- * Refetches everything a file deletion touches: the listing, the folder rows
- * (which show file counts) and the storage footer.
+ * Refetches everything an added or deleted file touches: the listing, the
+ * folder rows (which show file counts), the storage footer and every other list
+ * of files, such as the one a team's page counts.
  */
 export function invalidateWorkspaceFileQueries(queryClient: QueryClient) {
   queryClient.invalidateQueries({ queryKey: ARTIFACTS_LIST_QUERY_KEY });
+  queryClient.invalidateQueries({ queryKey: getListWorkspaceFilesQueryKey() });
   queryClient.invalidateQueries({
     queryKey: getListWorkspaceFoldersQueryKey(),
   });

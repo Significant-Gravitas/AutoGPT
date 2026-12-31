@@ -1,8 +1,8 @@
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { useNowMinute } from "@/hooks/useNowMinute";
+import { hasStopped } from "@/services/org-team/plan-status";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 
-import { hasStopped } from "../../../PlanContact/owner-message";
 import { teamTabLabel } from "../../helpers";
 import { memberNotice } from "../../member-words";
 import type { useOrgBilling } from "../../useOrgBilling";
