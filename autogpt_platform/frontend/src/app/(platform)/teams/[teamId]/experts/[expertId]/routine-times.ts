@@ -62,17 +62,18 @@ function describeCron(cron: string) {
         : `${days}, ${steps}`;
     }
   }
-  if (!isOpen) return safeHumanizeCronExpression(cron);
-  const words = safeHumanizeCronExpression(cron.replace(/^H /, "0 "));
-  // Never with the 0, which nobody chose.
-  return words.startsWith("Cron Expression")
-    ? `Cron Expression: ${cron}`
-    : words.replace(AT_FULL_HOURS, sayWindows);
+  const words = safeHumanizeCronExpression(cron.trim().replace(/^H /, "0 "));
+  // Neither the app's own fallbacks nor the 0, which nobody chose.
+  if (/^(Cron Expression|Scheduled$)/.test(words)) {
+    return `On its own schedule (${cron})`;
+  }
+  return isOpen ? words.replace(AT_FULL_HOURS, sayWindows) : words;
 }
 
 // "every 2 hours from 9:00 AM to 5:00 PM", for hours that follow each other at
-// the same distance. Without a minute any one of the hour may be picked, so the
-// last run is over an hour later at most.
+// the same distance. "To" is the last run. "Between" is a stretch: without a
+// minute any one of the hour may be picked, so the last run may start until an
+// hour later.
 function describeSteps(field: string, minute: number | null) {
   const hours = expandCronHours(field);
   if (!hours || hours.length < 3) return null;
@@ -83,8 +84,8 @@ function describeSteps(field: string, minute: number | null) {
   const isAllDay = first === 0 && last + step === 24;
   if (isAllDay) return minute ? null : every;
   return minute === null
-    ? `${every} between ${sayHour(first)} and ${sayHour(last + 1)}`
-    : `${every} from ${sayHour(first, true, minute)} to ${sayHour(last, true, minute)}`;
+    ? `${every} between ${saySpan(first, "and", last + 1)}`
+    : `${every} from ${saySpan(first, "to", last, minute)}`;
 }
 
 // " at 09:00", " at 09:00 and 15:00", as the app says a schedule.
@@ -97,10 +98,14 @@ function sayWindows(times: string) {
 
 // "H": any minute of that hour, picked when the routine is switched on.
 function sayWindow(hour: number) {
-  // The half of the day is said once, unless the window goes over noon or
-  // midnight.
-  const isOverHalf = hour % 12 === 11;
-  return `between ${sayHour(hour, isOverHalf)} and ${sayHour(hour + 1)}`;
+  return `between ${saySpan(hour, "and", hour + 1)}`;
+}
+
+// "9:00 and 10:00 AM", "11:00 AM to 5:00 PM": the half of the day once, when
+// both share it.
+function saySpan(from: number, word: "and" | "to", to: number, minute = 0) {
+  const isOverHalf = Math.floor(from / 12) !== Math.floor(to / 12);
+  return `${sayHour(from, isOverHalf, minute)} ${word} ${sayHour(to, true, minute)}`;
 }
 
 function describeDays(field: string | undefined) {
