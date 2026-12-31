@@ -31,7 +31,11 @@ export function useHomePlan({
 }: Args) {
   const queryClient = useQueryClient();
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
-  const { status, refetch: refetchStatus } = useOrgPlanStatus(organizationId);
+  const {
+    status,
+    isLoading: isStatusLoading,
+    refetch: refetchStatus,
+  } = useOrgPlanStatus(organizationId);
   const {
     plan,
     orgName,
@@ -88,7 +92,9 @@ export function useHomePlan({
 
   // Without a plan the usage says whether the chat needs one.
   const isCardUnknown =
-    isPlanLoading || (!!plan && hasNoPlan(plan) && isUsageLoading);
+    isStatusLoading ||
+    isPlanLoading ||
+    (!!plan && hasNoPlan(plan) && isUsageLoading);
   const isCardShown = notice !== null || (isCardUnknown ? null : false);
   useEffect(() => {
     usePlanCardStore.setState({ isShown: isCardShown });

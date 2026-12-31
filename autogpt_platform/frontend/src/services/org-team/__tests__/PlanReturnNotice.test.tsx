@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -14,6 +15,7 @@ import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 
 import { useOrgTeamStore } from "../store";
 import { PlanReturnNotice } from "../PlanReturnNotice";
+import { usePlanReturn } from "../usePlanReturn";
 
 // Any page: only the frame's part of it is here. The clock is on Jan 5, 2027.
 
@@ -23,6 +25,7 @@ const MINUTE = 60_000;
 
 let plan: { state: State; ends_at: string | null };
 let asked: string[];
+let rendered: ReturnType<typeof render>;
 
 beforeEach(() => {
   asked = [];
@@ -47,11 +50,17 @@ afterEach(() => {
 
 async function openPage(state: State, ends_at: string | null = null) {
   plan = { state, ends_at };
-  render(
+  rendered = render(
     <>
       <PlanReturnNotice />
       <Toaster />
     </>,
+    // Its own, which a second render keeps.
+    {
+      queryClient: new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      }),
+    },
   );
   await waitFor(() => expect(asked).toEqual([ACME.id]));
 }
@@ -79,7 +88,7 @@ describe("a plan that is back while a page is open", () => {
       expect(screen.getByText(description)).toBeDefined();
       expect(asked).toHaveLength(3);
 
-      await pass(60 * MINUTE);
+      await pass(59 * MINUTE);
       expect(asked).toHaveLength(3);
       expect(screen.queryAllByText(title).length).toBeLessThan(2);
     },
@@ -97,20 +106,66 @@ describe("a plan that is back while a page is open", () => {
   });
 });
 
+it("tells of one return once, though Home watched that company too", async () => {
+  function HomeInAcme() {
+    usePlanReturn(ACME.id);
+    return null;
+  }
+  await openPage("ended");
+  const globex = { ...ACME, id: "org-globex", name: "Globex" };
+  act(() =>
+    useOrgTeamStore.setState({
+      activeOrgID: globex.id,
+      orgs: [PERSONAL, ACME, globex],
+    }),
+  );
+  // Home asks as it opens, and tells of it.
+  plan = { state: "active", ends_at: null };
+  rendered.rerender(
+    <>
+      <PlanReturnNotice />
+      <HomeInAcme />
+      <Toaster />
+    </>,
+  );
+  expect(await screen.findByText("Acme's plan was renewed")).toBeDefined();
+  await pass(MINUTE);
+  await waitFor(() =>
+    expect(screen.queryByText("Acme's plan was renewed")).toBeNull(),
+  );
+
+  act(() => useOrgTeamStore.setState({ activeOrgID: ACME.id }));
+  // Shorter than a message stays.
+  await pass(1_000);
+  expect(screen.queryByText("Acme's plan was renewed")).toBeNull();
+});
+
 describe("what it asks for", () => {
-  it("is nothing more while a plan runs without an end", async () => {
-    await openPage("active");
-    await pass(24 * 60 * MINUTE);
-
-    expect(asked).toHaveLength(1);
-    expect(screen.queryByText(/plan was renewed|has a plan/)).toBeNull();
-  });
-
   it("is the plan once a day while its last day is far away", async () => {
     await openPage("active", "2027-07-01T00:00:00Z");
     await pass(23 * 60 * MINUTE);
     expect(asked).toHaveLength(1);
     await pass(2 * 60 * MINUTE);
+    expect(asked).toHaveLength(2);
+    expect(screen.queryByText(/plan was renewed|has a plan/)).toBeNull();
+  });
+
+  it("is the plan every hour while it says no last day, as to a member", async () => {
+    await openPage("active");
+    await pass(59 * MINUTE);
+    expect(asked).toHaveLength(1);
+    plan = { state: "ended", ends_at: null };
+    await pass(MINUTE);
+    expect(asked).toHaveLength(2);
+
+    plan = { state: "active", ends_at: null };
+    await pass(5 * MINUTE);
+    expect(await screen.findByText("Acme's plan was renewed")).toBeDefined();
+  });
+
+  it("is the plan every five minutes when it runs past its last day here", async () => {
+    await openPage("active", "2027-01-05T11:59:00Z");
+    await pass(5 * MINUTE + 1_000);
     expect(asked).toHaveLength(2);
   });
 

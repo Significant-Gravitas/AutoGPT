@@ -72,21 +72,26 @@ export function msUntilPlanStatusChanges(
   return Math.min(PLAN_STATUS_POLL_MS, ...boundaries);
 }
 
-const DAY_MS = 24 * 60 * 60_000;
+const HOUR_MS = 60 * 60_000;
+const DAY_MS = 24 * HOUR_MS;
 
 // How long until a plan should be asked again to see it come back. One that has
 // stopped can be back at any time. One in force is asked just after it can stop,
-// and once a day until then, since a timer can't wait for months.
+// and once a day until then, since a timer can't wait for months. A member isn't
+// told a last day that is far off, so a plan without one is asked every hour.
+// One that runs past its last day by this computer's clock is about to stop.
 export function msUntilPlanReturns(
   plan: OrgPlanResponse | undefined,
   now = Date.now(),
 ) {
   if (!plan || hasStopped(plan)) return PLAN_STATUS_POLL_MS;
-  const until = [plan.ends_at, plan.full_access_until]
+  const boundaries = [plan.ends_at, plan.full_access_until]
     .filter((at): at is Date => at != null)
-    .map((at) => new Date(at).getTime() + BOUNDARY_GRACE_MS - now)
-    .filter((untilAsked) => untilAsked > 0);
-  return until.length > 0 && Math.min(DAY_MS, ...until);
+    .map((at) => new Date(at).getTime() + BOUNDARY_GRACE_MS - now);
+  if (boundaries.length === 0) return HOUR_MS;
+  const ahead = boundaries.filter((untilAsked) => untilAsked > 0);
+  if (ahead.length === 0) return PLAN_STATUS_POLL_MS;
+  return Math.min(DAY_MS, ...ahead);
 }
 
 // Why Run, Schedule and Otto's chat are off while the organization is

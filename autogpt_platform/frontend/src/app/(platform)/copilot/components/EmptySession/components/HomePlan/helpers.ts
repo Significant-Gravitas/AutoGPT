@@ -13,7 +13,8 @@ export interface PlanNotice {
   kind: PlanNoticeKind;
   organizationId: string;
   orgName: string;
-  /** The owner's name, or their address when they have none. */
+  /** The owner's name, or their address when they have none, which is never
+   *  shown. */
   ownerName: string | null;
   canRenew: boolean;
   endsAt: Date | string | null;
@@ -25,7 +26,7 @@ const LAST_DAYS = 3;
 
 function asSubject(ownerName: string | null) {
   const owner = ownerName?.trim().split(/\s+/)[0];
-  return owner ? `${owner}, its owner,` : "Its owner";
+  return owner && !owner.includes("@") ? `${owner}, its owner,` : "Its owner";
 }
 
 const STILL_OFF: Record<PlanNoticeKind, string> = {

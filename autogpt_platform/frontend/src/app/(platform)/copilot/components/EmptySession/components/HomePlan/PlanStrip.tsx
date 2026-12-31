@@ -33,7 +33,8 @@ export function PlanStrip({
         className="mt-0.5 shrink-0"
       />
       <div className="flex min-w-0 flex-1 flex-col items-start gap-x-6 gap-y-1 md:flex-row md:justify-between">
-        <Text variant="body" className="min-w-0 break-words">
+        {/* Its days pass, and its plan ends, while Home is open. */}
+        <Text variant="body" aria-live="polite" className="min-w-0 break-words">
           {message}
         </Text>
         {canRenew ? (

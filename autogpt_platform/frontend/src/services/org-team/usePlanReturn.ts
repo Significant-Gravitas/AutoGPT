@@ -1,5 +1,5 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 
 import { getGetV2GetCopilotUsageQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
 import {
@@ -17,6 +17,19 @@ import {
   type StoppedPlan,
 } from "./plan-status";
 import { useOrgTeamStore } from "./store";
+
+// The plans this page has seen stopped, by organization: one record for the
+// frame's watch and Home's, so that a return is told once.
+const stoppedPlans = new WeakMap<
+  QueryClient,
+  Map<string, StoppedPlan["state"]>
+>();
+
+function getStoppedPlans(queryClient: QueryClient) {
+  const known = stoppedPlans.get(queryClient) ?? new Map();
+  stoppedPlans.set(queryClient, known);
+  return known;
+}
 
 // Tells the person once that a company's plan is back, whatever page is open:
 // it had stopped when they looked, and work can start again. Everything that
@@ -39,17 +52,17 @@ export function usePlanReturn(organizationID: string | null) {
     },
   });
   const orgName = organization?.name;
-  const stopped = useRef(new Map<string, StoppedPlan["state"]>());
 
   useEffect(() => {
     if (!plan || !orgName) return;
+    const stopped = getStoppedPlans(queryClient);
     if (hasStopped(plan)) {
-      stopped.current.set(plan.org_id, plan.state);
+      stopped.set(plan.org_id, plan.state);
       return;
     }
-    const was = stopped.current.get(plan.org_id);
+    const was = stopped.get(plan.org_id);
     if (!was) return;
-    stopped.current.delete(plan.org_id);
+    stopped.delete(plan.org_id);
     toast({ ...getReturnCopy(was, orgName), variant: "success" });
     for (const queryKey of [
       getGetV2GetCopilotUsageQueryKey(),

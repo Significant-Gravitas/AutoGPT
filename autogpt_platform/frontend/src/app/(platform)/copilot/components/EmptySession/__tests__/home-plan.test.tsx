@@ -24,9 +24,18 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
-import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { delay, http, HttpResponse } from "msw";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
+import { usePlanCardStore } from "../components/HomePlan/planCardStore";
 import { EmptySession } from "../EmptySession";
 
 // What Home says of the organization's plan: Acme's last day is Fri, Jan 15,
@@ -405,6 +414,25 @@ describe("a plan that has ended", () => {
     expect(screen.queryByText(/Only you see this chat/)).toBeNull();
   });
 
+  it("doesn't say that it has no card before it knows whether the plan ended", async () => {
+    const said: (boolean | null)[] = [];
+    onTestFinished(
+      usePlanCardStore.subscribe(({ isShown }) => said.push(isShown)),
+    );
+    workInAcme(planStatus({ state: "ended" }));
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan-status`, async () => {
+        await delay(200);
+        return HttpResponse.json(planStatus({ state: "ended" }));
+      }),
+    );
+    openHome();
+
+    await screen.findByRole("region", { name: "Acme's plan ended on Jan 15" });
+    expect(said.at(-1)).toBe(true);
+    expect(said).not.toContain(false);
+  });
+
   it("tells a member whom to ask", async () => {
     workInAcme(planStatus({ state: "ended", owner_name: "Dana Scully" }));
     openHome();
@@ -611,7 +639,7 @@ describe("an organization without a plan", () => {
 
     expect(
       await screen.findByText(
-        /dana@acme\.test, its owner, can ask AutoGPT for one\.$/,
+        /are saved\. Its owner can ask AutoGPT for one\.$/,
       ),
     ).toBeDefined();
     expect(
