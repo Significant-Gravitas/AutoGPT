@@ -58,6 +58,7 @@ function Fixture() {
         {/* The expert page's own column (experts/[expertId]/page.tsx). */}
         <main className="container min-h-screen max-w-[1180px] space-y-5 px-4 pt-6 pb-16 sm:px-8 md:px-12">
           <ExpertDetailHeader
+            isSoulWaiting={false}
             expert={expertFromQuery(new URLSearchParams(location.search))}
             onChat={() => setChats(chats + 1)}
             onEditSoul={() => setSoulEdits(soulEdits + 1)}
