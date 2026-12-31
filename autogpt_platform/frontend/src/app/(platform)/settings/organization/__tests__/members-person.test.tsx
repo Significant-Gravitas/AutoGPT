@@ -645,6 +645,40 @@ describe("Removing someone", () => {
     expect(removed).not.toHaveBeenCalled();
   });
 
+  it("names somebody in full where a team stands in the way", async () => {
+    const bob = { ...PLAIN_MEMBER, name: "Bob Smith" };
+    mockOrg({ members: [OWNER_MEMBER, bob] });
+    server.use(
+      getGetV2ListWorkspacesMockHandler([{ ...MARKETING_TEAM, admins: [bob] }]),
+      http.delete("*/api/orgs/:orgId/members/:uid", () =>
+        HttpResponse.json(
+          { detail: "They are the last admin of a workspace." },
+          { status: 400 },
+        ),
+      ),
+    );
+    render(<OrganizationSettingsPage />);
+    const panel = await open("Bob Smith");
+    await userEvent.click(
+      panel.getByRole("button", { name: "Remove Bob from Acme Inc" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: /^Remove Bob Smith\?/ }),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
+
+    expect(
+      (
+        await dialog.findByText("Bob Smith is the only team admin of Marketing")
+      ).closest("[role=alert]")?.textContent,
+    ).toBe(
+      "Bob Smith is the only team admin of MarketingGive Marketing another team admin, then come back and remove Bob Smith. Nothing has been deleted.",
+    );
+    expect(
+      dialog.getByRole("button", { name: "Keep Bob Smith" }),
+    ).toBeDefined();
+  });
+
   it("names a long address in the title of what stands in the way", async () => {
     const email = "maximiliana.featherstonehaugh@acme.test";
     const max = { ...PLAIN_MEMBER, name: null, email };

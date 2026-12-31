@@ -156,26 +156,35 @@ export function useInviteDialog({
       done.push({ email: address.email, outcome });
       if (outcome.kind === "refused" && outcome.isForAll) refusal = outcome;
     }
-    setResults(await withSeatsLeft(done));
+    setResults(done);
     setSending(null);
+    const refreshed = refreshPeople(queryClient, org.id);
+    if (done.some(({ outcome }) => outcome.kind === "failed")) {
+      await refreshed;
+      offerSeatsLeft();
+    }
   }
 
   // One that failed may have left its seat to somebody who got none.
-  async function withSeatsLeft(done: Result[]) {
-    const refreshed = refreshPeople(queryClient, org.id);
-    const kinds = done.map(({ outcome }) => outcome.kind);
-    if (!kinds.includes("no-seat") || !kinds.includes("failed")) return done;
-    await refreshed;
+  function offerSeatsLeft() {
     const now = queryClient.getQueryState<getV2GetOrganizationPlanResponse>(
       getGetV2GetOrganizationPlanQueryKey(org.id),
     );
     // Still marked as old when it couldn't be read again.
-    if (now?.isInvalidated || now?.data?.status !== 200) return done;
-    let free = seatCount(now.data.data)?.free ?? 0;
-    return done.map((result) => {
-      if (result.outcome.kind !== "no-seat" || free === 0) return result;
-      free -= 1;
-      return { ...result, outcome: failed("A seat is free again.") };
+    if (now?.isInvalidated || now?.data?.status !== 200) return;
+    const free = seatCount(now.data.data)?.free ?? 0;
+    setResults((current) => {
+      const helped = (current ?? [])
+        .filter(({ outcome }) => outcome.kind === "no-seat")
+        .slice(0, free)
+        .map(({ email }) => email);
+      return (
+        current?.map((result) =>
+          helped.includes(result.email)
+            ? { ...result, outcome: failed("A seat is free again.") }
+            : result,
+        ) ?? null
+      );
     });
   }
 
