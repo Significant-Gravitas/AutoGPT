@@ -7,12 +7,14 @@ import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 import type { PersonSpend } from "@/app/api/__generated__/models/personSpend";
 import type { TeamSpend } from "@/app/api/__generated__/models/teamSpend";
 import {
+  act,
   fireEvent,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
 
+import { showCard, SPEND_CARD_ID } from "../components/OrgBilling/helpers";
 import {
   closeOrgBilling,
   findCharges,
@@ -305,6 +307,22 @@ describe("Where an organization's credits went", () => {
     expect(await screen.findByRole("dialog", { name: /Sales/ })).toBeDefined();
   });
 
+  it("gives the focus back to the row that opened the panel", async () => {
+    const { user } = await openAsOwner();
+    const region = await card();
+    const sales = region.getByRole("button", { name: /Sales/ });
+    await user.click(sales);
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: /Sam Okafor/,
+      }),
+    );
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(sales));
+  });
+
   it.each([
     [
       "a team",
@@ -519,6 +537,56 @@ describe("Where an organization's credits went", () => {
     expect(screen.getByRole("heading", { name: "Team plan" })).toBeDefined();
   });
 
+  it.each([
+    ["nothing was ever used", () => HttpResponse.json(NOTHING)],
+    [
+      "it can't be read",
+      () => HttpResponse.json({ detail: "down" }, { status: 503 }),
+    ],
+  ])("can be gone to when %s", async (_when, answer) => {
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      handlers: [http.get("*/api/orgs/:orgId/spend", answer)],
+    });
+    const region = await screen.findByRole("region", {
+      name: "Where the credits went",
+    });
+    act(() => showCard(SPEND_CARD_ID));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("region", { name: "Where the credits went" }),
+      ),
+    );
+    expect(region).toBeDefined();
+  });
+
+  it("marks a private team by the row's own word when the teams can't be read", async () => {
+    const { handler } = spendByDays({
+      month: spendOf("org", [
+        Object.assign(
+          spentIn("team-finance", "Finance", [used(PRIYA, 8_000)]),
+          {
+            team_is_private: true,
+          },
+        ),
+      ]),
+    });
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      handlers: [
+        handler,
+        http.get("*/api/orgs/:orgId/workspaces", () =>
+          HttpResponse.json({ detail: "down" }, { status: 503 }),
+        ),
+      ],
+    });
+    expect(rowsOf(await card())).toEqual([
+      "FFinancePrivate1 person used credits$80.00",
+    ]);
+  });
+
   it("is where Used this month leads", async () => {
     const { user } = await openAsOwner();
     await card();
@@ -659,6 +727,71 @@ describe("The spend of someone who doesn't look after the plan", () => {
     expect(rowsOf(await card("What your work used"))).toEqual([
       "PPlatform$160.00",
       "GGrowth$50.00",
+    ]);
+  });
+
+  it("keeps a team's admin their card when the teams can't be read", async () => {
+    const { handler } = spendByDays({ month: PLATFORM_AND_ELSEWHERE });
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      handlers: [
+        handler,
+        http.get("*/api/orgs/:orgId/workspaces", () =>
+          HttpResponse.json({ detail: "down" }, { status: 503 }),
+        ),
+      ],
+    });
+
+    expect(rowsOf(await card("Where Platform's credits went"))).toEqual([
+      "Sam Okafor (you)$160.00",
+      "Nadia Rahman$40.00",
+    ]);
+  });
+
+  it("brings a team's admin their card with the retry of a month that couldn't be read", async () => {
+    let isDown = true;
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      handlers: [
+        http.get("*/api/orgs/:orgId/spend", () =>
+          isDown
+            ? HttpResponse.json({ detail: "down" }, { status: 503 })
+            : HttpResponse.json(PLATFORM_AND_ELSEWHERE),
+        ),
+      ],
+    });
+    const failed = within(
+      await screen.findByRole("region", { name: "What your work used" }),
+    );
+    const retry = await failed.findByRole("button", { name: "Try Again" });
+
+    isDown = false;
+    await userEvent.setup().click(retry);
+    expect(await card("Where Platform's credits went")).toBeDefined();
+  });
+
+  it("names both teams of an admin of one and billing manager of another", async () => {
+    const { handler } = spendByDays({
+      month: spendOf("teams", [
+        spentIn("team-platform", "Platform", [used(NADIA, 20_000)]),
+        spentIn("team-growth", "Growth", [used(NADIA, 10_000)]),
+      ]),
+    });
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      teams: [
+        teamOf("team-platform", "Platform", { is_team_admin: true }),
+        teamOf("team-growth", "Growth"),
+      ],
+      handlers: [handler],
+    });
+
+    expect(rowsOf(await card("Where your teams' credits went"))).toEqual([
+      "PPlatform1 person used credits$200.00",
+      "GGrowth1 person used credits$100.00",
     ]);
   });
 

@@ -11,6 +11,10 @@ import {
   buildVoicePreferences,
   type VoicePickResult,
 } from "@/components/organisms/VoicePicker/helpers";
+import {
+  type ExpertsLabels,
+  useExpertsLabels,
+} from "@/services/experts/experts-label";
 import { trackExperts } from "@/services/experts/experts-analytics";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
 import { useQueryClient } from "@tanstack/react-query";
@@ -18,9 +22,9 @@ import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { getCopilotExpertHref } from "@/services/org-team/builder";
 
-function celebrate(result: HireResult) {
+function celebrate(result: HireResult, labels: ExpertsLabels) {
   toast({
-    title: `${result.expert.name} joined your team`,
+    title: labels.joined(result.expert.name),
     description:
       result.expert.setup_status === "installing"
         ? "Their skills and workflows are installing."
@@ -34,7 +38,7 @@ function celebrate(result: HireResult) {
         size="small"
         className="border-surface text-foreground-on-color hover:border-surface hover:bg-surface/15 hover:text-foreground-on-color"
       >
-        View team
+        {labels.seeHired}
       </Button>
     ),
   });
@@ -44,6 +48,7 @@ function celebrate(result: HireResult) {
  *  the persona ships writing samples, then celebrate and hand the user to
  *  the expert's first thread. */
 export function useHireFlow(expert: Expert | null) {
+  const labels = useExpertsLabels();
   const queryClient = useQueryClient();
   const router = useRouter();
   const [hireResult, setHireResult] = useState<HireResult | null>(null);
@@ -60,7 +65,7 @@ export function useHireFlow(expert: Expert | null) {
     setHireResult(null);
     setIsVoicePickOpen(false);
     if (completedHire) {
-      celebrate(completedHire);
+      celebrate(completedHire, labels);
       // Hiring isn't installing: hand the user straight to the expert's thread
       // with kickoff=1 so it introduces itself and starts its day-one job.
       router.push(

@@ -23,7 +23,9 @@ interface Props {
 export function SpendCard({ card, orgName, onShowCharges }: Props) {
   const { teams, cents, managedNames, describeTeam } = card;
   const onlyTeam =
-    card.seesEveryTeam === false && managedNames.length === 1
+    card.seesEveryTeam === false &&
+    managedNames.length === 1 &&
+    teams.length <= 1
       ? managedNames[0]
       : null;
   const title = onlyTeam
@@ -35,6 +37,7 @@ export function SpendCard({ card, orgName, onShowCharges }: Props) {
   if (card.isNeverUsed)
     return (
       <NothingUsedCard
+        id={SPEND_CARD_ID}
         title={title}
         message={`When a workflow runs in ${orgName}, what it used shows here, by team and person.`}
       />
