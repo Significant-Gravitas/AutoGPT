@@ -5,6 +5,7 @@ import {
 import { Button } from "@/components/atoms/Button/Button";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
+import { useDropRunLink } from "../../hooks/useDropRunLink";
 import { useGraphShare } from "../../hooks/useGraphShare";
 import { BuilderActions } from "../BuilderActions/BuilderActions";
 import { BannerShell } from "../ReadOnlyBanner/components/BannerShell";
@@ -29,6 +30,11 @@ export function ReadOnlyControls({ startsFromTrigger }: Props) {
   const organizationName = useOrgTeamStore(
     (state) => state.orgs.find((org) => org.id === organizationId)?.name ?? "",
   );
+  const canRun =
+    share?.capability === GrantCapability.Execute &&
+    coversVersion &&
+    !startsFromTrigger;
+  useDropRunLink(!isCheckingShare && !hasShareError && !canRun);
 
   if (isCheckingShare) return <BannerShell title={READ_ONLY_TITLE} />;
   if (hasShareError) {

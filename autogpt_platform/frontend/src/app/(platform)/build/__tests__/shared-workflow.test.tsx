@@ -369,6 +369,7 @@ describe("opened with Run, from the list of what was shared", () => {
       undefined,
       LOAD_WAIT,
     );
+    await linkIsUsed();
     expect(screen.queryByRole("button", { name: "Manual Run" })).toBeNull();
     expect(runs).toEqual([]);
   });
