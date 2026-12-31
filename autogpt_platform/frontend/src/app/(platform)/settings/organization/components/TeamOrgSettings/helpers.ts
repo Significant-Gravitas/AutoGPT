@@ -1,28 +1,13 @@
 // The "General" tab keeps the internal `profile` id so existing ?tab=profile
-// deep links stay valid; only the visible label changed. Spend keeps `billing`
-// for the same reason.
-export type OrgSettingsTab =
-  | "profile"
-  | "members"
-  | "invitations"
-  | "teams"
-  | "billing";
+// deep links stay valid; only the visible label changed.
+export type OrgSettingsTab = "profile" | "members" | "invitations" | "teams";
 
-interface TabAccess {
-  isAdmin: boolean;
-  hasSpendTab: boolean;
-}
+export const SPEND_TAB = "billing";
 
-// An installation without Billing keeps Spend here, for every member: the
-// server shows each their own share.
-export function getAllowedTabs({
-  isAdmin,
-  hasSpendTab,
-}: TabAccess): OrgSettingsTab[] {
+export function getAllowedTabs(isAdmin: boolean): OrgSettingsTab[] {
   const tabs: OrgSettingsTab[] = ["profile", "members"];
   if (isAdmin) tabs.push("invitations");
   tabs.push("teams");
-  if (hasSpendTab) tabs.push("billing");
   return tabs;
 }
 

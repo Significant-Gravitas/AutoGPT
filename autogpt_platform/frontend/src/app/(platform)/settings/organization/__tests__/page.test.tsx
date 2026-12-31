@@ -961,7 +961,6 @@ describe("OrganizationSettingsPage", () => {
     // Inactive tabs' sections stay unmounted until selected.
     expect(screen.queryByTestId("org-members-section")).toBeNull();
     expect(screen.queryByTestId("org-invitations-section")).toBeNull();
-    expect(screen.queryByTestId("org-team-spend-section")).toBeNull();
   });
 
   it("reveals the members roster when the Members tab is selected", async () => {

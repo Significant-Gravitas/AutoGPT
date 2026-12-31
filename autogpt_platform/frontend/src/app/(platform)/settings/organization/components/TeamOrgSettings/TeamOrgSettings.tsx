@@ -14,8 +14,8 @@ import { InvitationsSection } from "../InvitationsSection/InvitationsSection";
 import { MembersComputersSection } from "../MembersComputersSection/MembersComputersSection";
 import { MembersSection } from "../MembersSection/MembersSection";
 import { OrgProfileSection } from "../OrgProfileSection/OrgProfileSection";
-import { TeamSpendSection } from "../TeamSpendSection/TeamSpendSection";
 import { TeamsSection } from "../TeamsSection/TeamsSection";
+import { SPEND_TAB } from "./helpers";
 import { useTeamOrgSettings } from "./useTeamOrgSettings";
 
 interface Props {
@@ -51,7 +51,7 @@ export function TeamOrgSettings({
           ) : null}
           <TabsLineTrigger value="teams">Teams</TabsLineTrigger>
           {hasSpendTab ? (
-            <TabsLineTrigger value="billing">Spend</TabsLineTrigger>
+            <TabsLineTrigger value={SPEND_TAB}>Spend</TabsLineTrigger>
           ) : null}
         </TabsLineList>
       </div>
@@ -108,12 +108,6 @@ export function TeamOrgSettings({
           currentMember={currentMember}
         />
       </TabsLineContent>
-
-      {hasSpendTab ? (
-        <TabsLineContent value="billing">
-          <TeamSpendSection orgId={org.id} />
-        </TabsLineContent>
-      ) : null}
     </TabsLine>
   );
 }

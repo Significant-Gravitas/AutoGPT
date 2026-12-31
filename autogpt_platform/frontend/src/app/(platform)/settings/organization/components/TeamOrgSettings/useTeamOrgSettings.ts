@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 
 import { useBillingStatus } from "@/hooks/useIsBillingEnabled";
 
-import { getAllowedTabs, resolveTab } from "./helpers";
+import { getAllowedTabs, resolveTab, SPEND_TAB } from "./helpers";
 
 interface Args {
   isAdmin: boolean;
@@ -20,21 +20,25 @@ export function useTeamOrgSettings({ isAdmin }: Args) {
   const [requested, setRequested] = useState({ address, tab: address });
   if (requested.address !== address) setRequested({ address, tab: address });
   const { isBillingEnabled, isResolved } = useBillingStatus();
-  const allowedTabs = getAllowedTabs({
-    isAdmin,
-    hasSpendTab: isResolved && !isBillingEnabled,
-  });
+  const allowedTabs = getAllowedTabs(isAdmin);
 
+  // Spend was a tab here. It is part of Billing now, or a page of its own on an
+  // installation without Billing, where its tab leads.
   const router = useRouter();
-  const spendMoved = isBillingEnabled && address === "billing";
+  const isSpendAsked = isResolved && address === SPEND_TAB;
+  const spendPage = isBillingEnabled ? "/settings/billing" : "/settings/spend";
   useEffect(
-    function openBillingInstead() {
-      if (spendMoved) router.replace("/settings/billing");
+    function openSpendWhereItIs() {
+      if (isSpendAsked) router.replace(spendPage);
     },
-    [spendMoved, router],
+    [isSpendAsked, spendPage, router],
   );
 
   function handleTabChange(tab: string) {
+    if (tab === SPEND_TAB) {
+      router.push(spendPage);
+      return;
+    }
     setRequested({ address, tab });
     const next = new URLSearchParams(searchParams);
     next.set("tab", tab);
@@ -44,7 +48,7 @@ export function useTeamOrgSettings({ isAdmin }: Args) {
   return {
     activeTab: resolveTab(requested.tab, allowedTabs),
     canSeeInvitations: allowedTabs.includes("invitations"),
-    hasSpendTab: allowedTabs.includes("billing"),
+    hasSpendTab: isResolved && !isBillingEnabled,
     handleTabChange,
   };
 }

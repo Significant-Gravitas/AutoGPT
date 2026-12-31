@@ -69,7 +69,6 @@ describe("Personal organization settings", () => {
     expect(screen.queryByRole("tablist")).toBeNull();
     expect(screen.queryByTestId("org-members-section")).toBeNull();
     expect(screen.queryByTestId("org-invitations-section")).toBeNull();
-    expect(screen.queryByTestId("org-team-spend-section")).toBeNull();
     expect(screen.queryByText("Members")).toBeNull();
   });
 

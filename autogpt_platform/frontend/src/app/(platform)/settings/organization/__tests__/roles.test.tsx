@@ -28,13 +28,14 @@ const mockSearchParams = vi.hoisted(() => ({
   current: new URLSearchParams(),
 }));
 const routerReplace = vi.hoisted(() => vi.fn());
+const routerPush = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("next/navigation")>();
   return {
     ...actual,
     useSearchParams: () => mockSearchParams.current,
     useRouter: () => ({
-      push: vi.fn(),
+      push: routerPush,
       replace: routerReplace,
       prefetch: vi.fn(),
       back: vi.fn(),
@@ -46,7 +47,7 @@ vi.mock("next/navigation", async (importOriginal) => {
   };
 });
 
-// An installation without payments has no Billing page and keeps its Spend here.
+// An installation without payments has no Billing page, so Spend is its own.
 const billing = vi.hoisted(() => ({ isBillingEnabled: false }));
 vi.mock("@/hooks/useIsBillingEnabled", () => ({
   useIsBillingEnabled: () => billing.isBillingEnabled,
@@ -91,6 +92,7 @@ describe("Organization settings by role", () => {
     window.localStorage.clear();
     toastSpy.mockClear();
     routerReplace.mockClear();
+    routerPush.mockClear();
     billing.isBillingEnabled = false;
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
     mockSearchParams.current = new URLSearchParams();
@@ -123,17 +125,17 @@ describe("Organization settings by role", () => {
 
     expect(await tabNames()).toEqual(["General", "Members", "Teams", "Spend"]);
     await userEvent.click(screen.getByRole("tab", { name: "Spend" }));
-    expect(await screen.findByTestId("org-team-spend-section")).toBeDefined();
+    expect(routerPush).toHaveBeenCalledWith("/settings/spend");
   });
 
-  it("opens Spend from a ?tab=billing link for a plain member", async () => {
+  it("opens Spend's page from its old address for a plain member", async () => {
     mockOrg({ members: membersViewedAs(PLAIN_MEMBER) });
     mockSearchParams.current = new URLSearchParams({ tab: "billing" });
     render(<OrganizationSettingsPage />);
 
-    const spendTab = await screen.findByRole("tab", { name: "Spend" });
-    expect(spendTab.getAttribute("data-state")).toBe("active");
-    expect(await screen.findByTestId("org-team-spend-section")).toBeDefined();
+    await waitFor(() =>
+      expect(routerReplace).toHaveBeenCalledWith("/settings/spend"),
+    );
   });
 
   it("has no Spend where Billing holds it, and opens Billing from its old address", async () => {
