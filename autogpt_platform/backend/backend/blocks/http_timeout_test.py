@@ -37,8 +37,15 @@ async def slow_server(monkeypatch: pytest.MonkeyPatch):
     """A local server that answers ``/slow`` too late, and ``/moved`` with a
     redirect to it."""
 
+    # aiohttp doesn't cancel a handler when its client hangs up, so the
+    # handler is let go at teardown instead of keeping cleanup waiting.
+    released = asyncio.Event()
+
     async def slow(request: web.Request) -> web.Response:
-        await asyncio.sleep(ANSWERS_AFTER_SECONDS)
+        try:
+            await asyncio.wait_for(released.wait(), timeout=ANSWERS_AFTER_SECONDS)
+        except asyncio.TimeoutError:
+            pass
         return web.Response(text="too late")
 
     async def moved(request: web.Request) -> web.Response:
@@ -53,6 +60,7 @@ async def slow_server(monkeypatch: pytest.MonkeyPatch):
     try:
         yield base
     finally:
+        released.set()
         await runner.cleanup()
 
 
