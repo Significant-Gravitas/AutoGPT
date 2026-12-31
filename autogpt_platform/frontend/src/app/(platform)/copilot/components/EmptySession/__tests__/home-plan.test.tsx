@@ -234,7 +234,9 @@ describe("a plan that ends within two weeks", () => {
     workInAcme(planStatus({ state: "ending", can_renew: true }));
     const { unmount } = openHome();
     expect(await screen.findByText(/in 10 days/)).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: "Hide until tomorrow" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Hide until tomorrow" }),
+    );
     unmount();
 
     vi.setSystemTime(new Date("2027-01-06T01:00:00Z"));

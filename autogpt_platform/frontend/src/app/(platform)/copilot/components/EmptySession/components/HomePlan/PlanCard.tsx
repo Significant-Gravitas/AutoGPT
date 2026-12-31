@@ -7,11 +7,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { BillingLink } from "@/services/usageExperience/BillingLink";
 
-import {
-  getCardCopy,
-  PLAN_EMAIL_PATH,
-  type PlanNoticeKind,
-} from "./helpers";
+import { getCardCopy, PLAN_EMAIL_PATH, type PlanNoticeKind } from "./helpers";
 
 interface Props {
   kind: PlanNoticeKind;
