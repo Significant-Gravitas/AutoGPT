@@ -5,10 +5,17 @@ import { Text } from "@/components/atoms/Text/Text";
 interface Props {
   expert: Expert;
   isRetrying: boolean;
+  /** Setting up hires again, which the company's ended plan doesn't allow. */
+  isReadOnly: boolean;
   onRetry: () => void;
 }
 
-export function SetupStatus({ expert, isRetrying, onRetry }: Props) {
+export function SetupStatus({
+  expert,
+  isRetrying,
+  isReadOnly,
+  onRetry,
+}: Props) {
   if (expert.setup_status === "installing") {
     return (
       <div
@@ -38,6 +45,7 @@ export function SetupStatus({ expert, isRetrying, onRetry }: Props) {
           variant="secondary"
           size="small"
           loading={isRetrying}
+          disabled={isReadOnly}
           onClick={onRetry}
         >
           Retry setup

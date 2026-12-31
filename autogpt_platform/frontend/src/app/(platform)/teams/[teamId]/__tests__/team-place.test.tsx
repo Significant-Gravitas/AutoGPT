@@ -1,7 +1,15 @@
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { getGetV2ListSessionsMockHandler } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { getGetV1ListAllExecutionsMockHandler200 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
@@ -17,10 +25,12 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import BackendAPI from "@/lib/autogpt-server-api/client";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { TEAM_HEADER_NAME } from "@/services/org-team/header-names";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -86,6 +96,21 @@ const WORKFLOW = {
   organization_id: ORG_ID,
   team_id: DESIGN.id,
 };
+
+/** A run of Design's workflow. */
+function run(status: string) {
+  return {
+    id: "run-1",
+    user_id: ME,
+    graph_id: WORKFLOW.graph_id,
+    graph_version: 1,
+    organization_id: ORG_ID,
+    team_id: DESIGN.id,
+    status,
+    started_at: "2026-12-02T10:00:00Z",
+    ended_at: status === "RUNNING" ? null : "2026-12-02T10:01:00Z",
+  };
+}
 
 interface Seen {
   method: string;
@@ -231,19 +256,7 @@ describe("A member's team place", () => {
       http.get("/api/proxy/api/executions", ({ request }) =>
         HttpResponse.json(
           request.headers.get(TEAM_HEADER_NAME) === DESIGN.id
-            ? [
-                {
-                  id: "run-1",
-                  user_id: ME,
-                  graph_id: WORKFLOW.graph_id,
-                  graph_version: 1,
-                  organization_id: ORG_ID,
-                  team_id: DESIGN.id,
-                  status: "RUNNING",
-                  started_at: "2026-12-02T10:00:00Z",
-                  ended_at: null,
-                },
-              ]
+            ? [run("RUNNING")]
             : [],
         ),
       ),
@@ -255,6 +268,39 @@ describe("A member's team place", () => {
     );
 
     expect(await screen.findByText("Running")).toBeDefined();
+  });
+
+  it("doesn't leave a run that finished while the connection was lost as running", async () => {
+    const onReconnect = new Set<() => void>();
+    const listen = vi
+      .spyOn(BackendAPI.prototype, "onWebSocketReconnect")
+      .mockImplementation((handler) => {
+        onReconnect.add(handler);
+        return () => onReconnect.delete(handler);
+      });
+    onTestFinished(() => listen.mockRestore());
+    let status = "RUNNING";
+    openTeam(DESIGN);
+    server.use(
+      http.get("/api/proxy/api/executions", ({ request }) =>
+        HttpResponse.json(
+          request.headers.get(TEAM_HEADER_NAME) === DESIGN.id
+            ? [run(status)]
+            : [],
+        ),
+      ),
+    );
+
+    render(<TeamPlacePage />);
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Workflows" }),
+    );
+    expect(await screen.findByText("Running")).toBeDefined();
+
+    status = "COMPLETED";
+    act(() => onReconnect.forEach((handler) => handler()));
+
+    await waitFor(() => expect(screen.queryByText("Running")).toBeNull());
   });
 
   it("reads the team again when reading it fails for another reason", async () => {

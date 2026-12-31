@@ -66,7 +66,7 @@
   "molecules/InstallWorkflowPicker": "Use for the dialog that installs a workflow on an expert, picking either the expert or a library or marketplace workflow.",
   "molecules/IntegrationLogo": "Use for a provider's logo from its slug (e.g. github, mcp_notion), falling back to a puzzle glyph when no image exists.",
   "molecules/IntegrationsMarquee": "Use for a decorative, aria-hidden band of scrolling placeholder integration cards. Not for showing a real provider (use IntegrationLogo).",
-  "molecules/MultiSelect": "Use for picking several values from a type-to-filter list, shown as removable chips. Not for a single choice (use Select).",
+  "molecules/MultiSelect": "Use for picking several values from a type-to-filter list, shown as removable chips. variant field is for a page: ids as values, rows with tick boxes, and a list that pushes what is under it down; form, the default, is for workflow inputs. Not for a single choice (use Select).",
   "molecules/MultiToggle": "Use for a short visible set of pill buttons that each toggle on or off. Not for long or searchable lists (use MultiSelect) or switching views (use TabsLine).",
   "molecules/NotionAvatar": "Use for the generated face artwork behind expert avatars: config, seeding, SVG composing and StatusDot. To show an avatar, use ExpertAvatar.",
   "molecules/PaginationControls": "Use for Previous and Next buttons with a Page X of Y label that set the page in the URL, or call onPageChange when the page is kept in state. Not for lists that load more on scroll (use InfiniteList).",

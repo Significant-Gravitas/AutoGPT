@@ -123,9 +123,11 @@ export function useAgentStatusMap(
   const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const orgID = place?.orgID ?? activeOrgID;
   const teamID = place?.teamID ?? activeTeamID;
+  // A page that names its team knows where to ask already.
+  const isReady = place !== undefined || isTenantReady;
   const { data: executions } = useGetV1ListAllExecutions({
     query: {
-      enabled: isTenantReady,
+      enabled: isReady,
       queryKey: getTeamScopedQueryKey(
         getGetV1ListAllExecutionsQueryKey(),
         orgID,
@@ -133,7 +135,7 @@ export function useAgentStatusMap(
       ),
       select: okData,
     },
-    request: getTenantRequestInit(orgID, teamID, isTenantReady),
+    request: getTenantRequestInit(orgID, teamID, isReady),
   });
 
   return useMemo(() => {

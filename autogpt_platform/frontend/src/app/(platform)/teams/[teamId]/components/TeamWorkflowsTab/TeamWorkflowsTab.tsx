@@ -19,6 +19,7 @@ import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { teamInSentence } from "../../../helpers";
 import { newWorkflowInTeam } from "../../startInTeam";
 import { useTeamWorkflows } from "../../useTeamWorkflows";
+import { useRunsAfterReconnect } from "./useRunsAfterReconnect";
 
 interface Props {
   orgID: string;
@@ -38,6 +39,7 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
     refetch,
   } = useTeamWorkflows({ orgID, teamID });
   const statusMap = useAgentStatusMap(workflows, { orgID, teamID });
+  useRunsAfterReconnect({ orgID, teamID });
 
   return (
     <div className="flex flex-col gap-3">
