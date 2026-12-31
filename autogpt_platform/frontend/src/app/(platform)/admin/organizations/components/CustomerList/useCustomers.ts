@@ -9,7 +9,7 @@ import type { OrgPlanSearch } from "@/app/api/__generated__/models/orgPlanSearch
 import { okData } from "@/app/api/helpers";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { isRefusal } from "../../failures";
+import { describeRefusal, isRefusal } from "../../failures";
 import { checkAddress, normalizeAddress } from "../AddressCheck/checkAddress";
 import { fromListed, fromSummary, isFoundByOwner } from "./customers";
 import { ROWS_AT_A_TIME, type TabID } from "./helpers";
@@ -75,6 +75,7 @@ export function useCustomers({ tab, search: sought, isTyping }: Args) {
     queryFn: () => findOrganizations(address!),
     enabled: address !== null,
     staleTime: 0,
+    retry: (failures, error) => !isRefusal(error) && failures < 3,
   });
 
   const pages = query.data?.pages ?? [];
@@ -95,6 +96,8 @@ export function useCustomers({ tab, search: sought, isTyping }: Args) {
     pages.length > 1 &&
     isLastLoaded &&
     (totals.size > 1 || !totals.has(customers.length));
+  const lookUpRefusal =
+    ask !== undefined ? describeRefusal(accountQuery.error) : null;
   const counts = countsQuery.data;
   const isLoading =
     ask !== undefined &&
@@ -112,7 +115,11 @@ export function useCustomers({ tab, search: sought, isTyping }: Args) {
     isLoading,
     isLoadingMore: query.isFetchingNextPage,
     // The tabs without customers share what "All" has loaded, failed or not.
-    isError: ask !== undefined && (query.isError || accountQuery.isError),
+    isError:
+      ask !== undefined &&
+      (query.isError || (accountQuery.isError && !lookUpRefusal)),
+    /** Why the server doesn't look the address up. */
+    lookUpRefusal,
     didCountsFail: ask !== undefined && countsQuery.isError,
     loadMore: () => {
       if (query.hasNextPage) void query.fetchNextPage();
