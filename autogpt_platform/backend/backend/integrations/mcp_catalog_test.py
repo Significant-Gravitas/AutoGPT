@@ -1401,8 +1401,8 @@ READ_WORDS = {
 # Tools whose names sound risky but that, by the vendor's description, only
 # compute or check, edit templates, settings or drafts, bring back an archived
 # record or an earlier version, change records in bulk without notifying anyone,
-# report feedback to the vendor, or start or stop the vendor's own assistant on a
-# draft.
+# report feedback to the vendor, start, stop or test the vendor's own assistant
+# on a draft or preview, or only prepare a change that another tool applies.
 RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_activecampaign", "add_form_blocked_email_domains"),
     ("mcp_activecampaign", "bulk_import_status_list"),
