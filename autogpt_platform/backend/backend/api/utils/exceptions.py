@@ -31,6 +31,7 @@ from backend.copilot.rate_limit import UserPaywalledError
 from backend.integrations.webhooks.graph_lifecycle_hooks import GraphActivationError
 from backend.util.clients import SCHEDULER_SUSTAINED_OUTAGE_SECONDS
 from backend.util.exceptions import (
+    CodedError,
     ConflictError,
     MissingConfigError,
     NewChatUnavailableError,
@@ -203,6 +204,7 @@ def _error_handler(status_code: int, log_error: bool, server_error_detail: bool)
                     else "Internal server error"
                 ),
                 "hint": hint,
+                **({"code": exc.code} if isinstance(exc, CodedError) else {}),
             },
             status_code=status_code,
         )

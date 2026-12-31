@@ -573,6 +573,15 @@ class ExpertRunPausedError(ValueError):
         return self.message
 
 
+class CodedError(Exception):
+    """A refusal with a stable `code`, which the answer carries beside the sentence.
+    Combined with the error that decides its status."""
+
+    def __init__(self, message: str, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class ConflictError(Exception):
     """The request conflicts with the resource's current state (HTTP 409): a name
     already taken, or a lost race with a concurrent change, which a retry may win."""

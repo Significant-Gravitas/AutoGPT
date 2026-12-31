@@ -3325,8 +3325,24 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3365,6 +3381,14 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -3396,6 +3420,22 @@
           "204": { "description": "Successful Response" },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3438,8 +3478,32 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3484,8 +3548,32 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3673,6 +3761,14 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -29461,6 +29557,11 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Name"
           },
+          "image": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Image",
+            "description": "The picture of the account they signed up with."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -42170,7 +42271,13 @@
           },
           "seats_in_use": { "type": "integer", "title": "Seats In Use" },
           "balance": { "type": "integer", "title": "Balance" },
-          "access_enabled": { "type": "boolean", "title": "Access Enabled" }
+          "access_enabled": { "type": "boolean", "title": "Access Enabled" },
+          "from_setup": {
+            "type": "boolean",
+            "title": "From Setup",
+            "description": "A customer's setup was put on it, whatever was changed since.",
+            "default": false
+          }
         },
         "type": "object",
         "required": [
@@ -46586,6 +46693,42 @@
         "required": ["agent_id", "agent_name"],
         "title": "SetupInfo",
         "description": "Complete setup information."
+      },
+      "SetupRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "invoice_used",
+                  "invoice_on_a_setup",
+                  "account_changed",
+                  "several_accounts",
+                  "account_being_erased",
+                  "account_cannot_sign_in",
+                  "setup_already_waiting",
+                  "setup_has_that_address",
+                  "setup_changed",
+                  "setup_gone",
+                  "last_day_passed",
+                  "plan_not_known",
+                  "owns_that_name",
+                  "owns_one_with_a_plan",
+                  "owns_one_somebody_else_created",
+                  "organization_unavailable"
+                ]
+              },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Null for a request that is wrong in itself."
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "SetupRefusal"
       },
       "SetupRequirementsResponse": {
         "properties": {
