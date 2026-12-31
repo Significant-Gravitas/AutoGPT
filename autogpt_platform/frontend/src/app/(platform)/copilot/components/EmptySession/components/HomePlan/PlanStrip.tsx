@@ -6,23 +6,25 @@ import {
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import { BillingLink } from "@/services/usageExperience/BillingLink";
+import { AskOwner } from "@/components/contextual/PlanContact/AskOwner";
+import { EmailAutoGPT } from "@/components/contextual/PlanContact/EmailAutoGPT";
 
-import { PLAN_EMAIL_PATH } from "./helpers";
-import type { EndingStrip } from "./useEndingStrip";
+import type { PlanStripProps } from "./usePlanStrip";
 
-/** On top of Home's message box, which still works: the plan ends soon. */
-export function PlanEndingStrip({
+/** On top of Home's message box, which still works: the plan ends soon, or has
+ *  ended with its grace days still to run. */
+export function PlanStrip({
   organizationId,
   message,
   canRenew,
+  isGrace,
   onClose,
-}: EndingStrip) {
+}: PlanStripProps) {
   return (
     <section
-      aria-label="Plan ending"
+      aria-label={isGrace ? "Plan ended" : "Plan ending"}
       className="flex items-start gap-3 text-left"
-      data-testid="plan-ending-strip"
+      data-testid="plan-strip"
     >
       <Icon
         icon={InformationCircleIcon}
@@ -31,19 +33,14 @@ export function PlanEndingStrip({
         className="mt-0.5 shrink-0"
       />
       <div className="flex min-w-0 flex-1 flex-col items-start gap-x-6 gap-y-1 md:flex-row md:justify-between">
-        <Text variant="body" className="min-w-0 break-words">
+        {/* Its days pass, and its plan ends, while Home is open. */}
+        <Text variant="body" aria-live="polite" className="min-w-0 break-words">
           {message}
         </Text>
         {canRenew ? (
-          <BillingLink
-            organizationId={organizationId}
-            href={PLAN_EMAIL_PATH}
-            variant="link-quiet"
-            size="inline"
-            className="shrink-0"
-          >
-            Email AutoGPT to renew
-          </BillingLink>
+          <EmailAutoGPT organizationID={organizationId} look="strip" />
+        ) : isGrace ? (
+          <AskOwner organizationID={organizationId} look="strip" />
         ) : onClose ? (
           <Button
             type="button"

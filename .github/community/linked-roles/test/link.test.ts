@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { MINUTE } from "../src/env";
+import { DAY, HOUR, MINUTE } from "../src/env";
 import { PRIVACY_LINE } from "../src/pages";
 import { runCron } from "../src/sync";
 import {
@@ -8,6 +8,7 @@ import {
   BADGE_ROLE,
   cookieFrom,
   get,
+  insertLink,
   linkThroughWeb,
   makeWorld,
   resetDb,
@@ -232,6 +233,61 @@ describe("linking", () => {
 
     expect(world.discord.roles("d8")).toEqual(["role-opened"]);
     expect((await allLinks())[0]?.apply_due_at).toBeNull();
+  });
+
+  it("gives a member who rejoins through /link their role in the same request, and stops waiting", async () => {
+    const now = world.clock.now;
+    world.github.users.set(115, { login: "returner", opened: 3, merged: 1 });
+    await insertLink(
+      {
+        discord_id: "d12",
+        github_id: 115,
+        github_login: "returner",
+        opened_prs: 3,
+        merged_prs: 1,
+        applied_role_id: "role-merged",
+        linked_at: now - 30 * DAY,
+        synced_at: now - 3 * DAY,
+        waiting_since: now - 3 * DAY,
+        apply_due_at: now + 12 * HOUR,
+      },
+      now,
+    );
+
+    const { html } = await linkThroughWeb(world, { entry: "link", discordUserId: "d12", githubUserId: 115 });
+
+    expect(html).toContain("you've joined the AutoGPT Discord");
+    expect(world.discord.roles("d12")).toEqual(["role-merged"]);
+    expect(await allLinks()).toEqual([
+      expect.objectContaining({ discord_id: "d12", waiting_since: null, apply_due_at: null }),
+    ]);
+  });
+
+  it("stops waiting on a new sign-in even when Discord fails the role write, and retries soon", async () => {
+    const now = world.clock.now;
+    world.github.users.set(116, { login: "retrier", opened: 3, merged: 1 });
+    await insertLink(
+      {
+        discord_id: "d13",
+        github_id: 116,
+        github_login: "retrier",
+        opened_prs: 3,
+        merged_prs: 1,
+        applied_role_id: "role-merged",
+        linked_at: now - 30 * DAY,
+        synced_at: now - 3 * DAY,
+        waiting_since: now - 3 * DAY,
+        apply_due_at: now + 12 * HOUR,
+      },
+      now,
+    );
+    world.discord.roleChangeFailure = { status: 500, code: 0 };
+
+    await linkThroughWeb(world, { entry: "link", discordUserId: "d13", githubUserId: 116 });
+
+    expect(await allLinks()).toEqual([
+      expect.objectContaining({ discord_id: "d13", waiting_since: null, apply_due_at: now + 4 * MINUTE }),
+    ]);
   });
 
   it("gives no role to someone who hasn't accepted the rules yet", async () => {

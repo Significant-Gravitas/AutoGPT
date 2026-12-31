@@ -673,7 +673,7 @@ describe("An organization's plan that needs something", () => {
     });
     expect(
       (await planCard()).getByText(
-        /plan ends in 8 days\. After Sun, Jan 3, 2027, workflows and chats are read-only/,
+        /plan ends in 8 days\. After Sun, Jan 3, workflows and chats are read-only/,
       ),
     ).toBeDefined();
   });
