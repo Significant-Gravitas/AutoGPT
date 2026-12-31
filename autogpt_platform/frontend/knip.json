@@ -24,6 +24,7 @@
     "playwright.journeys.config.ts",
     "vite.tooltip.config.ts",
     "src/playwright/tooltip/main.tsx",
+    "src/playwright/messages/main.tsx",
     "src/playwright/expert-header/main.tsx",
     "src/playwright/library-phone/main.tsx",
     "src/playwright/phone-onboarding/main.tsx",
