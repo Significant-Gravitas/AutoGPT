@@ -400,6 +400,80 @@ describe("AddToLibraryButton", () => {
     },
   );
 
+  it.each([
+    { has: "no team", inLibrary: [] },
+    { has: "every team", inLibrary: [GENERAL.id, TEAM_A.id] },
+  ])(
+    "asks again whether the viewer may add company-wide when that can't be read and $has has the workflow",
+    async ({ inLibrary }) => {
+      useAuthStore.setState({ user: { id: "me" } as User });
+      let status = 500;
+      server.use(
+        http.get("*/api/orgs/org-1/members", () =>
+          HttpResponse.json(
+            [{ id: "m-1", user_id: "me", is_owner: true, is_admin: false }],
+            { status },
+          ),
+        ),
+        getGetV2ListLibraryAgentsMockHandler(
+          getGetV2ListLibraryAgentsResponseMock({
+            agents: inLibrary.map((team_id) => ({
+              ...LIB_AGENT,
+              id: `lib-${team_id}`,
+              team_id,
+            })),
+          }),
+        ),
+      );
+      seedTeams([GENERAL, TEAM_A]);
+      renderButton();
+
+      const retry = await screen.findByRole("button", {
+        name: "We couldn't check whether you can add it company-wide. Try again",
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      const add = screen.getByRole("button", {
+        name: inLibrary.length
+          ? "Add Test Agent to library"
+          : "Add Test Agent to General",
+      });
+      expect(add).toHaveProperty("disabled", inLibrary.length > 0);
+
+      status = 200;
+      await userEvent.click(retry);
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: /Try again$/ })).toBeNull(),
+      );
+      expect(
+        screen.getByRole("button", {
+          name: inLibrary.length
+            ? "Add Test Agent to Acme"
+            : "Add Test Agent to General",
+        }),
+      ).toHaveProperty("disabled", false);
+    },
+  );
+
+  it("adds nowhere while General is missing, as the teams then didn't load", async () => {
+    seedTeams([TEAM_A, TEAM_B]);
+    renderButton();
+
+    await screen.findByRole("button", { name: /Try again$/ });
+    await waitFor(() =>
+      expect(
+        queryClient.isFetching({
+          queryKey: getGetV2ListLibraryAgentsQueryKey(),
+        }),
+      ).toBe(0),
+    );
+    expect(
+      screen.getByRole("button", { name: "Add Test Agent to library" }),
+    ).toHaveProperty("disabled", true);
+    expect(
+      screen.queryByRole("button", { name: "Choose where to add Test Agent" }),
+    ).toBeNull();
+  });
+
   it("offers only destinations that do not already contain the graph", async () => {
     seedTeams([GENERAL, TEAM_A, TEAM_B], TEAM_A.id);
     server.use(

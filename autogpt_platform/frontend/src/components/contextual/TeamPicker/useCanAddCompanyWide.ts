@@ -10,7 +10,11 @@ export function useCanAddCompanyWide(enabled = true) {
   const viewerId = useAuthStore((state) => state.user?.id);
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const isTeamOrg = useOrgTeamStore(isTeamOrgActive);
-  const { data: members } = useGetV2ListOrganizationMembers(activeOrgID ?? "", {
+  const {
+    data: members,
+    isError,
+    refetch,
+  } = useGetV2ListOrganizationMembers(activeOrgID ?? "", {
     request: getTenantRequestInit(activeOrgID, null),
     query: {
       enabled: enabled && isTeamOrg && Boolean(viewerId),
@@ -18,7 +22,12 @@ export function useCanAddCompanyWide(enabled = true) {
       staleTime: 60_000,
     },
   });
-  if (!enabled || !isTeamOrg) return false;
+  const isAsked = enabled && isTeamOrg;
   const viewer = members?.find((member) => member.user_id === viewerId);
-  return Boolean(viewer?.is_owner || viewer?.is_admin);
+  return {
+    canAddCompanyWide: isAsked && Boolean(viewer?.is_owner || viewer?.is_admin),
+    // Not a no: the viewer's role could not be read.
+    hasFailed: isAsked && isError && members === undefined,
+    retry: () => void refetch(),
+  };
 }

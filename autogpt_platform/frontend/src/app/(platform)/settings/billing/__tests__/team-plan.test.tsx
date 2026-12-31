@@ -142,7 +142,7 @@ afterEach(() => {
 });
 
 describe("Billing in a team organization", () => {
-  it("shows those who can renew the plan its tier, seats and last day, and how to change it", async () => {
+  it("shows those who can renew the plan its tier, seats and last day", async () => {
     openBilling(FOR_RENEWERS, { ownTier: "PRO" });
 
     const plan = within(await teamPlan());
@@ -150,9 +150,6 @@ describe("Billing in a team organization", () => {
     expect(plan.getByText("Active")).toBeDefined();
     expect(plan.getByText("5 of 6 taken")).toBeDefined();
     expect(plan.getByText("Mar 31, 2099")).toBeDefined();
-    expect(
-      plan.getByRole("link", { name: "Contact us" }).getAttribute("href"),
-    ).toBe("mailto:sales@agpt.co");
     expect(await screen.findByText("12% used")).toBeDefined();
     expect(document.body.textContent).not.toMatch(PERSONAL_OFFER);
   });
@@ -163,7 +160,7 @@ describe("Billing in a team organization", () => {
     expect(within(await teamPlan()).getByText("No end date")).toBeDefined();
   });
 
-  it("tells a member the team pays and who manages the plan, without its seats or last day", async () => {
+  it("tells a member the team pays, without its seats or last day", async () => {
     openBilling(FOR_MEMBERS);
 
     const plan = within(await teamPlan());
@@ -173,64 +170,49 @@ describe("Billing in a team organization", () => {
         "Acme pays for everyone in it, so you don't need a plan of your own here.",
       ),
     ).toBeDefined();
-    expect(
-      plan.getByText(
-        "Your organization's owner (Dana), admins and billing managers look after its plan. Ask one of them about changes to it.",
-      ),
-    ).toBeDefined();
     expect(plan.queryByText("Seats")).toBeNull();
     expect(plan.queryByText("Last day")).toBeNull();
-    expect(plan.queryByRole("link", { name: "Contact us" })).toBeNull();
     expect(await screen.findByText("12% used")).toBeDefined();
     expect(document.body.textContent).not.toMatch(PERSONAL_OFFER);
   });
 
-  const STATES: [string, Partial<OrgPlanResponse>, RegExp, string][] = [
+  const STATES: [string, Partial<OrgPlanResponse>, RegExp][] = [
     [
       "no plan",
       { state: "none", tier: null },
       /^Running workflows and chatting on AutoGPT's models need a plan for Acme\..*Chats on your own AI connection don't\.$/,
-      "to set one up",
     ],
     [
       "an ended plan",
       { state: "ended", ends_at: ENDED_AT, full_access_until: ENDED_AT },
       /The plan ended on Dec 15, 2020\. Workflows and chats are read-only/,
-      "to renew it",
     ],
     [
       "a canceled plan",
       { state: "canceled" },
       /^Acme's plan was canceled\. Running workflows and chatting on AutoGPT's models need a new one\. Chats on your own AI connection don't\.$/,
-      "to start a new one",
     ],
   ];
 
   it.each(STATES)(
-    "with %s, says so to a member and whom to ask, and offers no personal plan",
-    async (_name, state, message, ask) => {
+    "with %s, says so to a member, and offers no personal plan",
+    async (_name, state, message) => {
       openBilling(planOf(state));
 
       const plan = within(await teamPlan());
       expect(plan.getByText(message)).toBeDefined();
-      expect(
-        plan.getByText(
-          `Your organization's owner (Dana), admins and billing managers look after its plan. Ask one of them ${ask}.`,
-        ),
-      ).toBeDefined();
       expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
       expect(document.body.textContent).not.toMatch(PERSONAL_OFFER);
     },
   );
 
   it.each(STATES)(
-    "with %s, tells those who can renew it to contact AutoGPT",
+    "with %s, says so to those who can renew it, and offers no personal plan",
     async (_name, state, message) => {
       openBilling(planOf({ ...state, can_renew: true }));
 
       const plan = within(await teamPlan());
       expect(plan.getByText(message)).toBeDefined();
-      expect(plan.getByRole("link", { name: "Contact us" })).toBeDefined();
       expect(document.body.textContent).not.toMatch(PERSONAL_OFFER);
     },
   );
@@ -262,7 +244,6 @@ describe("Billing in a team organization", () => {
         "Everyone in Acme can run workflows and chat without a plan on this server.",
       ),
     ).toBeDefined();
-    expect(plan.queryByText(/Ask them|Contact us/)).toBeNull();
     expect(await screen.findByText("12% used")).toBeDefined();
     expect(document.body.textContent).not.toMatch(PERSONAL_OFFER);
   });

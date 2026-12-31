@@ -220,6 +220,22 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
           >
             Duplicate workflow
           </DropdownMenuItem>
+          {newWork.teamsFailed && !agent.team_id && (
+            <DropdownMenuItem
+              onClick={(e) => e.stopPropagation()}
+              onSelect={(e) => {
+                e.preventDefault();
+                newWork.retryTeams();
+              }}
+            >
+              <span className="flex flex-col">
+                <Text as="span" variant="small" tone="secondary">
+                  We couldn&apos;t load your teams.
+                </Text>
+                Try again
+              </span>
+            </DropdownMenuItem>
+          )}
           {showOrgSettings && canShare && (
             <>
               <DropdownMenuSeparator />
