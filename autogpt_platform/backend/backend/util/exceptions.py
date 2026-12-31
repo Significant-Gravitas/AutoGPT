@@ -150,6 +150,15 @@ class RoutineChangedError(ValueError):
     """The routine isn't any more what the caller agreed to."""
 
 
+class RoutineTimePassedError(ValueError):
+    """The single time given for the routine, or the one it has, has passed."""
+
+    def __init__(
+        self, message: str = "That time has already passed. Give a future one."
+    ) -> None:
+        super().__init__(message)
+
+
 class RoutineUnansweredAsksError(ValueError):
     """The routine still has questions nobody answered.
 

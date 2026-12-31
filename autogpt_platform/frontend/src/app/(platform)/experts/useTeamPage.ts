@@ -59,7 +59,9 @@ export function useTeamPage() {
     setSoulExpertId(null);
   }
 
+  // An open one stays as it is: a new panel would lose what was typed.
   function openSoul(expertId: string) {
+    if (soulExpertId === expertId) return;
     setChatTarget(null);
     setSoulExpertId(expertId);
     setSoulDrawerKey((current) => current + 1);

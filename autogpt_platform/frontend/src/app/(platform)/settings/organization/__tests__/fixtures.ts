@@ -114,6 +114,14 @@ export const ENGINEERING_TEAM: TeamResponse = {
   is_default: false,
 };
 
+// The teams of an invitation, as the server names them to whoever may list it.
+export function invitedTo(...teams: Pick<TeamResponse, "id" | "name">[]) {
+  return {
+    team_ids: teams.map(({ id }) => id),
+    teams: teams.map(({ id, name }) => ({ id, name, is_private: false })),
+  };
+}
+
 // As the server answers the owner, an admin or a billing manager. A member's
 // answer has no seats.
 export const TEAM_PLAN: OrgPlanResponse = {
