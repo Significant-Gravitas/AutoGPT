@@ -9,7 +9,15 @@ import {
 } from "@/tests/integrations/test-utils";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 // These cover the hosted billing UI, which self-hosted builds hide.
 vi.mock("@/hooks/useIsBillingEnabled", () => ({
@@ -88,7 +96,14 @@ describe("SettingsMobileNav", () => {
     expect(trigger.textContent).toContain("Billing");
   });
 
-  it("names the section on a page its list leaves out", async () => {
+  // The organization's page has no item with organizations off, nor while
+  // nobody knows whether they are on.
+  it.each([
+    ["are off", "false"],
+    ["aren't known to be on", ""],
+  ])("names the section on the organization's page while they %s", async (_, flag) => {
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", flag);
+    onTestFinished(() => void vi.unstubAllEnvs());
     usePathnameMock.mockReturnValue("/settings/organization");
     render(<SettingsMobileNav />);
 
