@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -871,11 +872,6 @@ describe("Taking a setup back", () => {
       `Organizations were turned off for Acme and for ${EMAIL}, but somebody turned them on again meanwhile. Its record shows how it is now.`,
     ],
     [
-      "is on again by their own switch alone",
-      decided("turned_off", [], status(["Acme"], { hasGrant: true })),
-      `${OFF} Organizations were turned off for ${EMAIL}, but somebody turned them on again meanwhile. Admin > Users shows how it is now.`,
-    ],
-    [
       "is kept, and the organization is on again",
       decided(
         "kept",
@@ -918,6 +914,28 @@ describe("Taking a setup back", () => {
       );
     },
   );
+
+  it("links to the owner's account when only their own access is on again", async () => {
+    serveSteps(
+      {},
+      decided("turned_off", [], status(["Acme"], { hasGrant: true })),
+    );
+    await takeBack(await openTakeBack());
+    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    const { description, duration } = mockToast.mock.lastCall?.[0];
+    const message = render(<p>{description}</p>).container;
+
+    expect(message.textContent).toBe(
+      `Its plan is canceled. ${OFF} Organizations were turned off for ${EMAIL}, but somebody turned them on again meanwhile. Admin > Users shows how it is now. $2,174.40 of credits are still in its balance.`,
+    );
+    // By the account's id, and long enough to be pressed.
+    expect(
+      within(message)
+        .getByRole("link", { name: "Admin > Users" })
+        .getAttribute("href"),
+    ).toBe("/admin/users?user=user-1");
+    expect(duration).toBe(10_000);
+  });
 
   it("asks nothing about an owner when there is none", async () => {
     const { steps } = serveSteps();
