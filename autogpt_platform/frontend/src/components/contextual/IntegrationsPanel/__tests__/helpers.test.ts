@@ -296,6 +296,62 @@ describe("filterProviders", () => {
   test("returns empty list when nothing matches", () => {
     expect(filterProviders(providers, "no-such-thing")).toEqual([]);
   });
+
+  test("matches common search aliases and punctuation-free service names", () => {
+    const live: ProviderGroupView[] = [
+      {
+        id: "microsoft",
+        name: "Microsoft",
+        credentials: [
+          makeView({ id: "m1", provider: "microsoft", title: "Work" }),
+        ],
+      },
+      {
+        id: "highlevel",
+        name: "HighLevel",
+        credentials: [makeView({ id: "h1", provider: "mcp", title: "Agency" })],
+      },
+      {
+        id: "quickbooks",
+        name: "QuickBooks",
+        credentials: [
+          makeView({ id: "q1", provider: "quickbooks", title: "Acme" }),
+        ],
+      },
+      {
+        id: "sam_gov",
+        name: "SAM.gov",
+        credentials: [
+          makeView({ id: "s1", provider: "sam_gov", title: "Gov" }),
+        ],
+      },
+    ];
+
+    expect(filterProviders(live, "outlook").map((p) => p.id)).toEqual([
+      "microsoft",
+    ]);
+    expect(filterProviders(live, "gohighlevel").map((p) => p.id)).toEqual([
+      "highlevel",
+    ]);
+    expect(filterProviders(live, "go high level").map((p) => p.id)).toEqual([
+      "highlevel",
+    ]);
+    expect(filterProviders(live, "leadconnector").map((p) => p.id)).toEqual([
+      "highlevel",
+    ]);
+    expect(filterProviders(live, "qbo").map((p) => p.id)).toEqual([
+      "quickbooks",
+    ]);
+    expect(filterProviders(live, "intuit").map((p) => p.id)).toEqual([
+      "quickbooks",
+    ]);
+    expect(filterProviders(live, "quickbooks online").map((p) => p.id)).toEqual(
+      ["quickbooks"],
+    );
+    expect(filterProviders(live, "samgov").map((p) => p.id)).toEqual([
+      "sam_gov",
+    ]);
+  });
 });
 
 describe("getWebhooksLeftNotice", () => {

@@ -2,6 +2,11 @@ import type { ProviderMetadata } from "@/app/api/__generated__/models/providerMe
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { CredentialsMetaResponseType } from "@/app/api/__generated__/models/credentialsMetaResponseType";
 import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpers";
+import {
+  matchesSearchTerms,
+  normalizeSearchText,
+  serviceSearchAliases,
+} from "./service-search";
 
 export type CredentialType = CredentialsMetaResponseType;
 
@@ -257,10 +262,6 @@ export function groupCredentialsByProvider(
   return groups;
 }
 
-function normalizeSearchText(value: string): string {
-  return value.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
-}
-
 export function filterProviders(
   providers: ProviderGroupView[],
   query: string,
@@ -270,7 +271,12 @@ export function filterProviders(
 
   const result: ProviderGroupView[] = [];
   for (const provider of providers) {
-    if (normalizeSearchText(provider.name).includes(q)) {
+    if (
+      matchesSearchTerms(
+        [provider.name, provider.id, ...serviceSearchAliases(provider.id)],
+        query,
+      )
+    ) {
       result.push(provider);
       continue;
     }
