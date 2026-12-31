@@ -29,6 +29,7 @@ import {
 } from "@/components/molecules/TabsLine/TabsLine";
 import { cn } from "@/lib/utils";
 
+import { TeamElsewhere } from "../../../../components/TeamElsewhere/TeamElsewhere";
 import { getWayBack } from "../../helpers";
 import {
   TEAM_EXPERT_TABS,
@@ -59,12 +60,37 @@ interface Props {
   orgName: string;
   teamID: string;
   expertID: string;
+  /** Its own address, after its team's. */
+  within: string;
 }
 
 /** A team's expert: what stands on every tab, and the open tab. */
-export function TeamExpertView({ orgID, orgName, teamID, expertID }: Props) {
-  const { expert, permissions, team, isHidden, isError, refetch } =
-    useTeamExpertView({ orgID, teamID, expertID });
+export function TeamExpertView({
+  orgID,
+  orgName,
+  teamID,
+  expertID,
+  within,
+}: Props) {
+  const {
+    expert,
+    permissions,
+    team,
+    isTeamHidden,
+    isHidden,
+    isError,
+    refetch,
+  } = useTeamExpertView({ orgID, teamID, expertID });
+  // The team may be in another organization of the person's.
+  if (isTeamHidden) {
+    return (
+      <TeamElsewhere
+        teamID={teamID}
+        within={within}
+        otherwise={<ExpertNotFound />}
+      />
+    );
+  }
   if (isHidden) notFound();
   if (expert && permissions && team) {
     return (
@@ -89,6 +115,10 @@ export function TeamExpertView({ orgID, orgName, teamID, expertID }: Props) {
     );
   }
   return <TeamExpertSkeleton />;
+}
+
+function ExpertNotFound(): never {
+  notFound();
 }
 
 export function TeamExpertSkeleton() {
