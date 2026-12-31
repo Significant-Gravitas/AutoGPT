@@ -149,6 +149,16 @@ describe("The tab No plan", () => {
     expect(asked).toEqual(["?without_plan=true&page=1&page_size=200"]);
   });
 
+  it("keeps the focus on the tab when its count arrives", async () => {
+    serve(() => [KAI]);
+    await openNoPlan();
+    const tab = screen.getByRole("tab", { name: "No plan" });
+    tab.focus();
+
+    await screen.findByRole("tab", { name: "No plan 1" });
+    expect(document.activeElement).toBe(tab);
+  });
+
   it("asks for no account before it is opened", async () => {
     const asked = serve(() => [KAI]);
     render(<TeamCustomers />);
