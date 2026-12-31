@@ -64,7 +64,12 @@ export function Fact({
         <>
           <Text variant="body" weight="medium" as="dd" tabular>
             {onOpen ? (
-              <Button variant="link-quiet" size="inline" onClick={onOpen}>
+              <Button
+                variant="link-quiet"
+                size="inline"
+                aria-label={`${value}, see where it went`}
+                onClick={onOpen}
+              >
                 {value}
               </Button>
             ) : (

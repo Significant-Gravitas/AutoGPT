@@ -1,7 +1,16 @@
+import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -269,6 +278,23 @@ describe("New team", () => {
     await goToPeople(dialog, "Solo");
     await userEvent.click(dialog.getByRole("button", { name: "Create team" }));
     expect(await screen.findByText("Solo is ready")).toBeDefined();
+  });
+
+  it("drops from the ticked ones somebody who has left the organization", async () => {
+    onTestFinished(() => focusManager.setFocused(undefined));
+    const dialog = await openNewTeam();
+    await goToPeople(dialog);
+    await tick(dialog, "Grace Kim", "Lee Chen");
+
+    serveAcme(EVERYONE.filter((person) => person !== LEE));
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Create team with 2 members" }),
+    );
+    expect(await screen.findByText("Grace can open it now.")).toBeDefined();
+    expect(sent.slice(1)).toEqual([GRACE.id]);
   });
 
   it("goes back with everything kept", async () => {

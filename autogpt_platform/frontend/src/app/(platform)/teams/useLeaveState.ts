@@ -17,7 +17,13 @@ export function useLeaveState({ orgID, team }: Args) {
   const { data: members, isLoading } = useGetV2ListWorkspaceMembers(
     orgID,
     team.id,
-    { query: { select: okData } },
+    {
+      query: {
+        select: okData,
+        // Only a team admin may have to stay for somebody else's sake.
+        enabled: team.is_team_admin && !team.is_default,
+      },
+    },
   );
 
   function readState(): LeaveState {
@@ -32,5 +38,9 @@ export function useLeaveState({ orgID, team }: Args) {
       : "free";
   }
 
-  return { state: readState(), members: members ?? [] };
+  return {
+    state: readState(),
+    members: members ?? [],
+    isAlone: (members?.length ?? team.member_count) === 1,
+  };
 }

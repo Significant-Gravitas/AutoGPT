@@ -45,7 +45,7 @@ export const FieldTrigger = forwardRef<
     setOpen(true);
   }
 
-  function handleShowAll() {
+  function showAll() {
     const input = chipsRef.current?.querySelector("input");
     if (!input) return;
     setOpen(true);
@@ -81,10 +81,18 @@ export const FieldTrigger = forwardRef<
         {shown < chosen.length && (
           <button
             type="button"
+            data-count
             data-slot="multi-select-more"
-            aria-label={`and ${chosen.length - shown} more`}
+            aria-label={`Show ${chosen.length - shown} more`}
+            // On the press, not the click: the list it opens can move the field
+            // before the finger lifts.
+            onMouseDown={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              showAll();
+            }}
             onKeyDown={keepKey}
-            onClick={handleShowAll}
+            onClick={showAll}
             className="h-8 min-w-8 rounded-pill px-1 text-foreground-secondary outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus max-md:h-9 max-md:min-w-9"
           >
             <Text as="span" variant="small" weight="medium" tone="inherit">

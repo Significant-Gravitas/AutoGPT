@@ -135,38 +135,31 @@ describe("EmptySession team picker", () => {
 
   it.each([
     [
-      "no team",
-      null,
-      "Acme",
-      "Only you see this chat. Workflows Otto makes belong to all of Acme: anyone here can run and change them.",
-      "What should Acme work on?",
-    ],
-    [
       "the team everyone is in",
       "general",
       "General",
-      "Only you see this chat. Workflows Otto makes belong to General, the team everyone at Acme is in.",
-      "What should General work on?",
+      "Workflows go to General. Only you see this chat.",
+      "What should we work on?",
     ],
     [
       "a team",
       "design",
       "Design",
-      "Only you see this chat. Workflows Otto makes belong to Design.",
+      "Workflows go to Design. Only you see this chat.",
       "What should Design work on?",
     ],
     [
       "a private team",
       "finance",
       "Finance",
-      "Only you see this chat. Workflows Otto makes belong to Finance, a private team.",
+      "Workflows go to Finance. Only you see this chat.",
       "What should Finance work on?",
     ],
     [
       "a team with a long name",
       "success",
       LONG_NAME,
-      `Only you see this chat. Workflows Otto makes belong to ${LONG_NAME}.`,
+      `Workflows go to ${LONG_NAME}. Only you see this chat.`,
       "What should we work on?",
     ],
   ])(
@@ -192,7 +185,7 @@ describe("EmptySession team picker", () => {
     const composer = await screen.findByRole("textbox", { name: "Message" });
     expect(screen.queryByRole("button", { name: TEAM_CHIP })).toBeNull();
     expect(ownerLine(composer)).toBe(
-      "Only you see this chat. Workflows Otto makes belong to all of Acme: anyone here can run and change them.",
+      "Workflows go to Acme. Only you see this chat.",
     );
     expect(composer.getAttribute("placeholder")).toBe(
       "What should we work on?",

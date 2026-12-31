@@ -72,7 +72,7 @@ export function NextTeamAdmin({
       await refreshTeams(team.id);
     } catch (error) {
       toast({
-        title: "Failed to update role",
+        title: `Couldn't make ${firstName(picked)} a team admin`,
         description:
           error instanceof Error ? error.message : "Please try again.",
         variant: "destructive",

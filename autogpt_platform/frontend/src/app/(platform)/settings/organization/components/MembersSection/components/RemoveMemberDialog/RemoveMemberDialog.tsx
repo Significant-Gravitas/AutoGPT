@@ -13,7 +13,7 @@ import {
 } from "@/components/molecules/Alert/Alert";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
-import { firstName, joinNames, memberRowId, personName } from "../../helpers";
+import { joinNames, memberRowId, personName, wordsFor } from "../../helpers";
 import { seatCount } from "../../plan";
 import { Outcomes } from "../Outcomes";
 import { ReturnFocusTo } from "../ReturnFocusTo";
@@ -40,13 +40,13 @@ export function RemoveMemberDialog({
 }: Props) {
   const { isRemoving, refusal, teamsToHandOver, handleRemove } =
     useRemoveMemberDialog({ org, member, onRemoved: onClose });
-  const name = firstName(member);
+  const { They, them, verb } = wordsFor(member);
   const countsSeats = seatCount(plan) !== null;
 
   return (
     <Dialog
       title={
-        <span className="flex flex-col gap-2 pr-10">
+        <span className="flex flex-col gap-2 pr-10 [overflow-wrap:anywhere]">
           <span>Remove {personName(member)}?</span>
           {member.name ? (
             <Text variant="small" as="span" tone="muted" className="break-all">
@@ -66,18 +66,18 @@ export function RemoveMemberDialog({
       <Dialog.Content>
         <ReturnFocusTo elementId={memberRowId(member)} />
         {teamsToHandOver.length > 0 ? (
-          <OnlyTeamAdmin name={name} teams={teamsToHandOver} />
+          <OnlyTeamAdmin member={member} teams={teamsToHandOver} />
         ) : (
           <div className="flex flex-col gap-3">
             <Text variant="body" tone="secondary">
-              {name} loses access to {org.name} right away. This can&apos;t be
-              undone.
+              {They} {verb("loses", "lose")} access to {org.name} right away.
+              This can&apos;t be undone.
             </Text>
             <Outcomes outcomes={removalOutcomes(member, ownerForReader)} />
             <Text variant="small" tone="muted">
               {countsSeats ? `${seatsFreed(member)} ` : null}
-              {name} keeps their own AutoGPT account and isn&apos;t told by
-              email.
+              {They} {verb("keeps", "keep")} their own AutoGPT account and{" "}
+              {verb("isn't", "aren't")} told by email.
             </Text>
             {refusal ? (
               <Alert variant="error">
@@ -88,10 +88,10 @@ export function RemoveMemberDialog({
         )}
         <div className="flex flex-col-reverse gap-2 pt-6 lg:flex-row lg:justify-end">
           <Button variant="secondary" disabled={isRemoving} onClick={onClose}>
-            Keep {name}
+            Keep {them}
           </Button>
           {teamsToHandOver.length > 0 ? (
-            // Where a team's admins are changed until its own page can.
+            // Where a team's admins are changed.
             <Button as="NextLink" href="/settings/organization?tab=teams">
               Go to Teams
             </Button>
@@ -101,7 +101,7 @@ export function RemoveMemberDialog({
               loading={isRemoving}
               onClick={handleRemove}
             >
-              Remove {name}
+              Remove {them}
             </Button>
           )}
         </div>
@@ -111,21 +111,22 @@ export function RemoveMemberDialog({
 }
 
 function OnlyTeamAdmin({
-  name,
+  member,
   teams,
 }: {
-  name: string;
+  member: OrgMemberResponse;
   teams: TeamResponse[];
 }) {
+  const { They, them, verb } = wordsFor(member);
   const teamNames = joinNames(teams.map((team) => team.name));
   return (
     <Alert variant="warning">
       <AlertTitle>
-        {name} is the only team admin of {teamNames}
+        {They} {verb("is", "are")} the only team admin of {teamNames}
       </AlertTitle>
       <AlertDescription>
         Give {teams.length === 1 ? teamNames : "them"} another team admin, then
-        come back and remove {name}. Nothing has been deleted.
+        come back and remove {them}. Nothing has been deleted.
       </AlertDescription>
     </Alert>
   );
