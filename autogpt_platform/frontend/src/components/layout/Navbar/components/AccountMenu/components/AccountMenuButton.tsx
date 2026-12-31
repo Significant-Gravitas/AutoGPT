@@ -84,7 +84,7 @@ export const AccountMenuButton = forwardRef<HTMLButtonElement, Props>(
             />
           )}
           {news ? (
-            <WaitingDot className="-top-0.5 -right-0.5 ring-shell" />
+            <WaitingDot on="shell" className="-top-0.5 -right-0.5" />
           ) : null}
         </span>
         {place ? (

@@ -27,7 +27,7 @@ export function InvitationRows({ onPick }: Props) {
     >
       <span className="relative inline-flex shrink-0">
         <OrgTile name={invitation.org_name} size="medium" />
-        <WaitingDot className="-top-1 -right-1 ring-surface" />
+        <WaitingDot on="surface" className="-top-1 -right-1" />
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <Text

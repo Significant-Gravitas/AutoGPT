@@ -104,7 +104,7 @@ function Chip({ pathname }: { pathname: string }) {
             aria-hidden
           />
           {news ? (
-            <WaitingDot className="-top-0.5 -right-0.5 ring-canvas" />
+            <WaitingDot on="canvas" className="-top-0.5 -right-0.5" />
           ) : null}
         </button>
       ) : null}

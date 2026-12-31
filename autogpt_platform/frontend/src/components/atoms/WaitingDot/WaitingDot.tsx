@@ -1,19 +1,28 @@
 import { cn } from "@/lib/utils";
 
+const RINGS = {
+  canvas: "ring-canvas",
+  shell: "ring-shell",
+  surface: "ring-surface",
+};
+
 interface Props {
-  /** Where it sits, and the ring in the colour behind it. */
+  /** What lies behind it, which its ring sets it off from. */
+  on: keyof typeof RINGS;
+  /** Where it sits. */
   className: string;
 }
 
-/** Something waits for the person's answer. What it sits on says so in words
- *  for those who can't see it. */
-export function WaitingDot({ className }: Props) {
+/** Something waits for the person. What it sits on says so in words for those
+ *  who can't see it. */
+export function WaitingDot({ on, className }: Props) {
   return (
     <span
       aria-hidden
       data-slot="waiting-dot"
       className={cn(
         "absolute size-2.5 rounded-full bg-orange ring-2",
+        RINGS[on],
         className,
       )}
     />

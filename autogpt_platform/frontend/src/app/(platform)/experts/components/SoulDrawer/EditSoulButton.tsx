@@ -38,7 +38,7 @@ export function EditSoulButton({ isWaiting, isOnCard, onClick }: Props) {
           onClick={onClick}
         />
         {isWaiting ? (
-          <WaitingDot className="top-0 -right-0.5 ring-surface" />
+          <WaitingDot on="surface" className="top-0 -right-0.5" />
         ) : null}
       </span>
     );
@@ -63,7 +63,7 @@ export function EditSoulButton({ isWaiting, isOnCard, onClick }: Props) {
             Edit Soul
           </Button>
           {isWaiting ? (
-            <WaitingDot className="top-0 right-1 ring-canvas" />
+            <WaitingDot on="canvas" className="top-0 right-1" />
           ) : null}
         </span>
       </TooltipTrigger>
