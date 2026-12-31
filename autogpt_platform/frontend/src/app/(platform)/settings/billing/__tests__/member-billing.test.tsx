@@ -523,7 +523,6 @@ describe("A team admin's Billing", () => {
   });
 
   it("keeps its tabs while the month is read again, and when that fails", async () => {
-    onTestFinished(() => focusManager.setFocused(undefined));
     let answer: OrgSpend | null = spendOf(PLATFORM, ELSEWHERE);
     const refused = vi.fn();
     openOrgBilling({

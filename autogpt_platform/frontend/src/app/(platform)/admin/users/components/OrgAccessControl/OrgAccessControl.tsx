@@ -52,7 +52,7 @@ export function OrgAccessControl({ userId }: Props) {
           {describeAccess(status)}
         </Text>
         <Link
-          href={getTeamCustomersHref(status.email)}
+          href={getTeamCustomersHref(userId)}
           variant="secondary"
           className="w-fit"
         >

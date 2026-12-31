@@ -13,7 +13,8 @@ interface Args {
   refreshTeams: () => void;
 }
 
-/** One send's own record of what the team had. */
+/** One send's own record of what the team had: a token, compared by identity
+ *  and not by its version, which two sends can share. */
 interface BeforeSend {
   version: number;
 }

@@ -4482,6 +4482,8 @@ model OrgAccessGrant {
   // The admin who granted it; kept when that account goes away.
   grantedByUserId String
   note            String?
+  // A customer's setup gave it, and no admin has turned it on by hand since.
+  fromSetup       Boolean  @default(false)
   createdAt       DateTime @default(now())
 }
 

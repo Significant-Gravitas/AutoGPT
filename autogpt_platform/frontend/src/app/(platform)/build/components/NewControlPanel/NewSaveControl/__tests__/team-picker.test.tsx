@@ -49,6 +49,7 @@ describe("NewSaveControl's team choice, through its real hook", () => {
       teams: [
         team("team-home", "Acme", true),
         { ...team("team-a", "Growth"), memberCount: 5 },
+        { ...team("team-b", "Research"), memberCount: 1 },
       ],
       isLoaded: true,
     });
@@ -85,6 +86,12 @@ describe("NewSaveControl's team choice, through its real hook", () => {
       line: "In Growth. Its 5 members can run and change it.",
     },
     {
+      whose: "a team of one",
+      owner_type: "TEAM",
+      team_id: "team-b",
+      line: "In Research. You're the only one in it so far.",
+    },
+    {
       whose: "the company",
       owner_type: "ORG",
       team_id: null,
@@ -112,7 +119,7 @@ describe("NewSaveControl's team choice, through its real hook", () => {
       await waitFor(() =>
         expect(screen.getByLabelText("Name")).toHaveProperty("value", "Digest"),
       );
-      const shown = screen.queryByText(/can run and change it\.$/);
+      const shown = screen.queryByText(/^(In|For all of) .*\.$/);
       expect(shown?.textContent ?? null).toBe(line);
     },
   );
