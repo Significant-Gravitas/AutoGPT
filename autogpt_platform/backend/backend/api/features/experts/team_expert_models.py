@@ -376,6 +376,9 @@ def _version(row: prisma.models.ExpertRoutine) -> str:
         sorted(row.connectionIds),
         row.responsibleUserId,
     ]
+    if row.firedAt is not None:
+        # It has run its single time, so a new one would have it run again.
+        shown.append("done")
     return hashlib.sha256(json.dumps(shown).encode()).hexdigest()
 
 

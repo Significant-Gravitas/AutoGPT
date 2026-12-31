@@ -9,10 +9,13 @@ import pytest
 
 from backend.api.features.experts import spend_approval
 from backend.api.features.experts.scheduling import WEEKLY_PAUSE_REASON_PREFIX
+from backend.api.features.experts.team_expert_models import TeamExpertRoutine
 from backend.api.features.experts.team_routine_runs import (
     ROUTINE_GOES_ON,
     ROUTINE_STOPPED,
     claim_due_team_routines,
+    start_team_routine_once,
+    team_routine_not_started,
     team_routine_to_run,
 )
 from backend.api.request_path.conftest import Account
@@ -246,6 +249,44 @@ async def test_one_whose_time_has_passed_is_taken_over_with_a_new_one(
     assert after.runAt == after.nextRunAt == datetime.fromisoformat(later)
     assert after.responsibleUserId == second.user_id
     assert await _needs(api, scene, second) == []
+
+
+async def test_a_new_time_is_not_lost_to_a_run_of_the_old_one(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    routine = await _on(api, scene)
+    path = scene.experts(f"/{routine.expertId}/routines/{routine.id}/enable")
+    now = datetime.now(UTC).replace(microsecond=0)
+    later = now + timedelta(days=1)
+    passed = now - timedelta(minutes=9)
+    once = await db.expertroutine.update(
+        where={"id": routine.id},
+        data={"crons": [], "timezone": None, "runAt": passed, "nextRunAt": passed},
+    )
+    assert once is not None
+    seen = TeamExpertRoutine.of(once).version
+
+    async def takes_over(version: str) -> httpx.Response:
+        asked = {"run_at": later.isoformat(), "version": version}
+        return await api.post(path, json=asked, headers=scene.headers(scene.lead))
+
+    async def row() -> Any:
+        return await db.expertroutine.find_unique_or_raise(where={"id": routine.id})
+
+    # It ran while somebody looked at it: they see that first.
+    assert await start_team_routine_once(routine.id)
+    assert (await takes_over(seen)).status_code == 409
+    done = await row()
+    assert (done.firedAt is None, done.runAt) == (False, passed)
+    # Knowing that, they may have it run again.
+    assert (await takes_over(TeamExpertRoutine.of(done).version)).status_code == 200
+
+    # A run of the old time, on its way as the new one is set, doesn't use it up.
+    waits = await row()
+    assert (waits.firedAt, waits.runAt, waits.nextRunAt) == (None, later, later)
+    assert not await start_team_routine_once(routine.id)
+    await team_routine_not_started(routine.id)
+    assert await row() == waits
 
 
 async def test_the_teams_experts_say_which_waits_for_someone_as_home_does(

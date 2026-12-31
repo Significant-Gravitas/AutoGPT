@@ -203,7 +203,8 @@ def _time_of(row: prisma.models.ExpertRoutine, was_due: datetime) -> datetime:
 async def start_team_routine_once(routine_id: str) -> bool:
     """Just before a run of it is queued: whether it may be. One that runs a single
     time is done with it, so that nothing starts it again, also when it can't be said
-    whether the run was queued."""
+    whether the run was queued. One that got a new time since it was claimed waits for
+    that one."""
     now = datetime.now(UTC)
     row = await prisma.models.ExpertRoutine.prisma().find_unique(
         where={"id": routine_id}
@@ -211,7 +212,7 @@ async def start_team_routine_once(routine_id: str) -> bool:
     if row is None or row.runAt is None:
         return row is not None
     done = await prisma.models.ExpertRoutine.prisma().update_many(
-        where={"id": routine_id, "firedAt": None},
+        where={"id": routine_id, "firedAt": None, "runAt": {"lte": now}},
         data={"firedAt": now, "nextRunAt": None},
     )
     return done > 0
@@ -219,10 +220,11 @@ async def start_team_routine_once(routine_id: str) -> bool:
 
 async def team_routine_not_started(routine_id: str) -> None:
     """Its run was refused as it was to be queued: one that runs a single time is
-    tried again."""
+    tried again, unless it got a new time meanwhile."""
+    now = datetime.now(UTC)
     await prisma.models.ExpertRoutine.prisma().update_many(
-        where={"id": routine_id, "NOT": [{"runAt": None}, {"enabledAt": None}]},
-        data={"firedAt": None, "nextRunAt": datetime.now(UTC) + TRY_AGAIN},
+        where={"id": routine_id, "runAt": {"lte": now}, "NOT": [{"enabledAt": None}]},
+        data={"firedAt": None, "nextRunAt": now + TRY_AGAIN},
     )
 
 
