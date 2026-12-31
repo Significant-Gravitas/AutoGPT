@@ -383,6 +383,8 @@ _COUNT_RELABEL = """
      WHERE p."userId" = $1 AND la."userId" <> $1
 """
 _TRANSACTION_TIMEOUT = timedelta(minutes=2)
+# The second is for whoever takes over once the one chosen first can't any more.
+HAND_OVER_TRIES = 2
 PEOPLE_CHANGED = (
     "Somebody else's place here changed at the same moment, so this didn't finish. Try "
     "again in a moment."
@@ -542,14 +544,12 @@ async def hand_over_in_org(
             when `assert_somebody_takes_over` asked. Nothing went over.
         ConflictError: whoever takes it changed twice meanwhile. Nothing went over.
     """
-    try:
-        return await _hand_over_in_org(user_id, organization_id, team_id)
-    except _TakerWithoutProfileError:
-        logger.info(f"Somebody else takes over from {user_id}; handing over again")
-    try:
-        return await _hand_over_in_org(user_id, organization_id, team_id)
-    except _TakerWithoutProfileError as e:
-        raise ConflictError(PEOPLE_CHANGED) from e
+    for _ in range(HAND_OVER_TRIES):
+        try:
+            return await _hand_over_in_org(user_id, organization_id, team_id)
+        except _TakerWithoutProfileError:
+            logger.info(f"Whoever takes over from user {user_id} changed meanwhile")
+    raise ConflictError(PEOPLE_CHANGED)
 
 
 async def _hand_over_in_org(
@@ -581,11 +581,23 @@ async def _hand_over_in_org(
         if plan.graph_ids:
             heirs = await _hand_over_in_orgs(tx, user_id, plan.graph_ids)
             await _transfer_listings(
-                tx, user_id, plan.listing_ids, heirs, others_to=None
+                tx,
+                user_id,
+                plan.listing_ids,
+                heirs,
+                others_to=None,
+                takers_may_change=True,
             )
         if kept:
             owner = await _heir(tx, user_id, organization_id, None, len(kept))
-            await _transfer_listings(tx, user_id, kept, {}, others_to=owner.user_id)
+            await _transfer_listings(
+                tx,
+                user_id,
+                kept,
+                {},
+                others_to=owner.user_id,
+                takers_may_change=True,
+            )
     clear_store_caches_quietly()
     return plan
 
@@ -662,12 +674,14 @@ async def _transfer_listings(
     others_to: str | None,
     rehome: dict[str, str] | None = None,
     withdraw_pending: bool = True,
+    takers_may_change: bool = False,
 ) -> None:
     """Each listing to whoever took its agent, else to *others_to* (or kept,
     when None), under a slug free both among their listings and in the org it
     ends up in; one in an org *rehome* names moves, with its versions, to the
     org it maps that one to. A submission still waiting for review is
-    withdrawn, unless *withdraw_pending* is False."""
+    withdrawn, unless *withdraw_pending* is False. With *takers_may_change*, raises
+    `_TakerWithoutProfileError` for the caller to choose again."""
     await query_raw_with_schema(_LOCK_KEPT_LISTINGS, listing_ids, user_id, client=tx)
     listings = await StoreListing.prisma(tx).find_many(
         where={"id": {"in": listing_ids}, "owningUserId": user_id}
@@ -677,8 +691,11 @@ async def _transfer_listings(
         for listing in listings
         if (taker := heirs.get(listing.agentGraphId, others_to))
     }
-    if takers and len(takers) > await Profile.prisma(tx).count(
-        where={"userId": {"in": list(takers)}}
+    if (
+        takers_may_change
+        and takers
+        and len(takers)
+        > await Profile.prisma(tx).count(where={"userId": {"in": list(takers)}})
     ):
         raise _TakerWithoutProfileError()
     moved: dict[str, list[str]] = {}

@@ -82,8 +82,9 @@ async def hire_for_team(
     failed = 0
     if how == "created" or await claim_setup(expert.id):
         failed = await _set_up(user_id, organization_id, team_id, expert.id, template)
-    # As for a person's own hire: once its setup is done, and not for one that the team
-    # had already. Without the name the team gave it.
+    # As for a person's own hire: not for one that the team had already, and after the
+    # setup, for how much of it failed. One whose setup raises isn't counted. Without
+    # the name the team gave it.
     if how != "existing":
         emit_funnel_event(
             user_id,

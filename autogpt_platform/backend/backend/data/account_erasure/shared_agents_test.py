@@ -49,13 +49,13 @@ def db(monkeypatch):
     profiles.prisma.return_value.find_unique = AsyncMock(
         return_value=SimpleNamespace(id="profile-of-user")
     )
+    # Whoever takes a listing over has none, which never stops an erasure.
+    profiles.prisma.return_value.count = AsyncMock(return_value=0)
     execute = AsyncMock(return_value=3)
     hand_over = AsyncMock(return_value=3)
     leave = AsyncMock(return_value=2)
     ensure = AsyncMock(return_value="profile-of-placeholder")
     clear = MagicMock()
-    # The placeholder has a profile.
-    profiles.prisma.return_value.count = AsyncMock(return_value=1)
     monkeypatch.setattr(shared_agents, "transaction", transaction)
     monkeypatch.setattr(shared_agents, "StoreListing", listings)
     monkeypatch.setattr(shared_agents, "Profile", profiles)

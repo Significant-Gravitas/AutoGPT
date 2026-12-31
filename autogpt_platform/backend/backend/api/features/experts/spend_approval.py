@@ -35,6 +35,7 @@ from backend.data.expert_spend import (
     SpendWindow,
     get_spend,
     spend_approved,
+    spend_now,
     window_start,
 )
 from backend.util.settings import Settings
@@ -148,7 +149,8 @@ async def approval_needed_by_team(
     """What an expert a team owns has spent and its threshold, while its paid work is
     refused until someone who manages the team's experts approves more. *spent* is what
     the caller read of the window *now* falls in."""
-    past = await _past(expert.id, threshold_of(expert), spent, now)
+    now = now or spend_now()
+    past = await _past(expert.id, threshold_of(expert), spent=spent, now=now)
     if past is None or await spend_approved(expert.id, approval_window(), now):
         return None
     return past
@@ -169,6 +171,7 @@ def threshold_of(expert: prisma.models.Expert | None) -> int | None:
 async def _past(
     expert_id: str,
     threshold: int | None,
+    *,
     spent: int | None = None,
     now: datetime | None = None,
 ) -> tuple[int, int] | None:

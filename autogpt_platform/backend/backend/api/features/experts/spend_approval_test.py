@@ -52,14 +52,20 @@ def _arm(
 
 
 @pytest.mark.asyncio
-async def test_a_teams_expert_is_read_as_of_one_moment(mocker) -> None:
-    """Its spend and its approval, both of the window that moment falls in."""
+@pytest.mark.parametrize("given", [True, False])
+async def test_a_teams_expert_is_read_as_of_one_moment(mocker, given) -> None:
+    """Its spend and its approval, both of the window that moment falls in: the
+    caller's, or else one moment for both."""
     get_spend, _ = _arm(mocker, spent=250)
     approved = mocker.patch.object(sa, "spend_approved", AsyncMock(return_value=False))
     moment = datetime(2026, 12, 6, 23, 59, tzinfo=UTC)
     expert = MagicMock(id="e-1", ownerType="TEAM", spendApprovalThreshold=100)
 
-    assert await sa.approval_needed_by_team(expert, now=moment) == (250, 100)
+    clock = mocker.patch.object(sa, "spend_now", return_value=moment)
+
+    now = moment if given else None
+    assert await sa.approval_needed_by_team(expert, now=now) == (250, 100)
+    assert clock.call_count == (0 if given else 1)
 
     get_spend.assert_awaited_once_with("e-1", "week", moment)
     approved.assert_awaited_once_with("e-1", "week", moment)

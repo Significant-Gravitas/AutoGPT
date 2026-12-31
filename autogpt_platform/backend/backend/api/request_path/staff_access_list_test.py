@@ -1,7 +1,7 @@
 """Which accounts have organizations without a plan, as staff list them: through the
 real app, Postgres and the setups' own routes."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -124,6 +124,12 @@ async def test_the_pages_follow_each_other_newest_first(shop: Shop) -> None:
     for account in accounts:
         await shop.sign_in(account)
         await shop.switch_access(account, True)
+    # A minute apart, as two made in one millisecond have no order.
+    now = datetime.now(UTC)
+    for age, account in enumerate(reversed(accounts)):
+        await prisma.orgaccessgrant.update(
+            where={"userId": account}, data={"createdAt": now - timedelta(minutes=age)}
+        )
     shared = f"pages-{accounts[0][-8:]}"
     await prisma.user.update_many(where={"id": {"in": accounts}}, data={"name": shared})
 

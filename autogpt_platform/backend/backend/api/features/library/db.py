@@ -999,10 +999,10 @@ def _as_its_reader_has_it(
             "is_favorite": False,
             "is_hidden": False,
             "last_run_at": None,
+            "name": (workflow and workflow.name) or "",
+            "description": (workflow and workflow.description) or "",
             **(
                 {
-                    "name": workflow.name or "",
-                    "description": workflow.description or "",
                     "created_at": workflow.createdAt,
                     "updated_at": workflow.updatedAt or workflow.createdAt,
                 }
