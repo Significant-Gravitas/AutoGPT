@@ -15,12 +15,23 @@ interface HeadingProps {
   person: PersonSpend;
   teams: TeamSpend[];
   when: string;
+  // The teams of a reader who sees only those, and so can't say in how many
+  // the person works.
+  managedNames: string[] | null;
 }
 
-export function PersonHeading({ person, teams, when }: HeadingProps) {
+export function PersonHeading({
+  person,
+  teams,
+  when,
+  managedNames,
+}: HeadingProps) {
   const theirs = teamsOf(teams, ({ user_id }) => user_id === person.user_id);
   const teamCount = theirs.filter(({ team }) => team.team_id).length;
-  const where = teamCount > 0 ? `, in ${plural(teamCount, "team")}` : "";
+  const inTeams = teamCount > 0 ? `, in ${plural(teamCount, "team")}` : "";
+  const where = managedNames
+    ? ` in ${managedNames.length === 1 ? managedNames[0] : "your teams"}`
+    : inTeams;
   return (
     <PanelHeading
       tile={<PersonFace person={person} size="large" />}
