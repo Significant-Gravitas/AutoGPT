@@ -18,13 +18,31 @@ export function firstName(member: OrgMemberResponse) {
   return personName(member).split(/\s+/)[0];
 }
 
-const LONGEST_NAME_ON_A_BUTTON = 24;
+const LONGEST_NAME_SAID = 24;
 
-// The first name, or "them" where it is too long for a button, as the address
-// of somebody without a name can be.
-export function nameOnButton(member: OrgMemberResponse) {
+// How a button, and what stands under a title with the full name, speaks of
+// somebody: by their first name, or as "they" where that is a long address.
+export function wordsFor(member: OrgMemberResponse) {
   const name = firstName(member);
-  return name.length > LONGEST_NAME_ON_A_BUTTON ? "them" : name;
+  if (name.length > LONGEST_NAME_SAID)
+    return {
+      They: "They",
+      they: "they",
+      them: "them",
+      Their: "Their",
+      their: "their",
+      theirs: "theirs",
+      verb: (_: string, plural: string) => plural,
+    };
+  return {
+    They: name,
+    they: name,
+    them: name,
+    Their: `${name}'s`,
+    their: `${name}'s`,
+    theirs: `${name}'s`,
+    verb: (singular: string) => singular,
+  };
 }
 
 export function memberRoleLabel(member: OrgMemberResponse) {
