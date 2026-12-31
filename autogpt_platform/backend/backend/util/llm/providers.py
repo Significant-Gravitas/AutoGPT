@@ -1260,7 +1260,7 @@ def _read_chat_config_base_url() -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# OpenAI-compatible chat completions (OpenRouter, Llama API, AI/ML, v0)
+# OpenAI-compatible chat completions (OpenRouter, Llama API, AI/ML, v0, xAI)
 # ---------------------------------------------------------------------------
 
 

@@ -2270,6 +2270,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="xai",
                 creator="xai",
                 context_window=1000000,
+                # xAI charges double from 200k prompt tokens.
                 max_input_tokens=200000,
                 price_tier=2,
                 supports_tools=True,

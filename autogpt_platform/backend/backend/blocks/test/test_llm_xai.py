@@ -41,6 +41,11 @@ def test_openrouter_grok_models_stay_on_openrouter():
     assert llm.LLMModel("x-ai/grok-4.7").metadata.provider == "open_router"
 
 
+def test_an_openrouter_spelling_never_picks_a_direct_model():
+    with pytest.raises(ValueError):
+        llm.LLMModel("x-ai/grok-4.3")
+
+
 @pytest.mark.parametrize("slug", DIRECT_MODELS)
 def test_prompts_stop_below_xais_long_prompt_price(slug):
     assert llm.LLMModel(slug).max_input_tokens == 200_000
