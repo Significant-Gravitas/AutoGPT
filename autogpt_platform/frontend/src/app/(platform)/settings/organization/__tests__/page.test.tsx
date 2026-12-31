@@ -3,9 +3,7 @@ import { render, screen } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  getGetV2ListOrganizationMembersMockHandler401,
-} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2ListOrganizationMembersMockHandler401 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 
 import OrganizationSettingsPage from "../page";
 import {
