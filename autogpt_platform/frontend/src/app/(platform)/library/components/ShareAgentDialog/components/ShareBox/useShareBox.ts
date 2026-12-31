@@ -27,9 +27,9 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { normalizeTeam } from "@/services/org-team/normalize";
+import { useForgetWhenRefused } from "@/services/org-team/useForgetWhenRefused";
 import { useQueryClient } from "@tanstack/react-query";
 
-import { useForgetWhenRefused } from "../../../../hooks/useForgetWhenRefused";
 import { describeOwner, shareView } from "../../helpers";
 import { currentVersion } from "../../keptVersion";
 

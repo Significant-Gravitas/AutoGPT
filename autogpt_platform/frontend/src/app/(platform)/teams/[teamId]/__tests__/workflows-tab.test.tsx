@@ -1,10 +1,17 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getGetV2ListGrantsSharedWithMyTeamsQueryKey } from "@/app/api/__generated__/endpoints/grants/grants";
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
 import { server } from "@/mocks/mock-server";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL, ORG_ID } from "../../__tests__/fixtures";
 import TeamPlacePage from "../page";
@@ -54,10 +61,39 @@ function answerReceived(...grants: ReceivedGrantResponse[]) {
   server.use(http.get(RECEIVED_URL, () => HttpResponse.json(grants)));
 }
 
-async function openWorkflows(name = "Made in Design") {
-  render(<TeamPlacePage />);
+/** Answers once the test, or its end, lets go. */
+let letGo = () => {};
+function holdReceived(...grants: ReceivedGrantResponse[]) {
+  const held = new Promise<void>((resolve) => (letGo = resolve));
+  server.use(
+    http.get(RECEIVED_URL, async () => {
+      await held;
+      return HttpResponse.json(grants);
+    }),
+  );
+}
+
+const noRetries = () =>
+  new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+/** Once the server has answered for what was shared with the person's teams. */
+const sharesAre = (status: "success" | "error", queryClient: QueryClient) =>
+  waitFor(() =>
+    expect(
+      queryClient.getQueryState(
+        getGetV2ListGrantsSharedWithMyTeamsQueryKey(ORG_ID),
+      )?.status,
+    ).toBe(status),
+  );
+
+async function openWorkflows(
+  name = "Made in Design",
+  queryClient?: QueryClient,
+) {
+  render(<TeamPlacePage />, { queryClient });
   await userEvent.click(await screen.findByRole("tab", { name: "Workflows" }));
-  return screen.findByRole("region", { name });
+  // Longer than the wait for what was shared.
+  return screen.findByRole("region", { name }, { timeout: 5000 });
 }
 
 function sharedSection() {
@@ -83,6 +119,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  letGo();
   vi.useRealTimers();
   signOut();
 });
@@ -160,7 +197,9 @@ describe("a team's Workflows tab", () => {
 
   it("counts what was made in the team, and leaves out an empty shared list", async () => {
     answerReceived(shared("For General", { principal_id: GENERAL.id }));
-    const made = await openWorkflows();
+    const queryClient = noRetries();
+    const made = await openWorkflows("Made in Design", queryClient);
+    await sharesAre("success", queryClient);
 
     expect(await within(made).findByText("Launch page checker")).toBeDefined();
     expect(made.textContent).toContain("Made in Design7");
@@ -171,6 +210,33 @@ describe("a team's Workflows tab", () => {
       within(made).getByRole("button", { name: "New workflow" }),
     ).toBeDefined();
     expect(screen.queryByText(/^Shared with/)).toBeNull();
+  });
+
+  it("shows the team's own workflows only once it knows what goes above them", async () => {
+    holdReceived(shared("Release notes draft"));
+    const queryClient = noRetries();
+    render(<TeamPlacePage />, { queryClient });
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Workflows" }),
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+    expect(screen.queryByText("Launch page checker")).toBeNull();
+
+    letGo();
+    expect(await screen.findByText("Launch page checker")).toBeDefined();
+    expect(screen.getByText("Release notes draft")).toBeDefined();
+  });
+
+  it("shows them after a second when that takes longer", async () => {
+    holdReceived(shared("Release notes draft"));
+    await openWorkflows();
+
+    expect(await screen.findByText("Launch page checker")).toBeDefined();
+    expect(screen.queryByText("Release notes draft")).toBeNull();
+
+    letGo();
+    expect(await screen.findByText("Release notes draft")).toBeDefined();
+    expect(screen.getByText("Launch page checker")).toBeDefined();
   });
 
   it("leaves out a share that opens nothing any more", async () => {
@@ -229,10 +295,19 @@ describe("a team's Workflows tab", () => {
     );
     expect(await screen.findByText("Launch page checker")).toBeDefined();
 
-    answerReceived(shared("Release notes draft"));
+    holdReceived(shared("Release notes draft"));
     await userEvent.click(
       within(section).getByRole("button", { name: "Try again" }),
     );
+    // Asking again takes nothing off the page.
+    await waitFor(() =>
+      expect(
+        within(section).getByRole("button", { name: "Try again" }),
+      ).toHaveProperty("disabled", true),
+    );
+    expect(within(section).getByRole("alert")).toBeDefined();
+    expect(screen.getByText("Launch page checker")).toBeDefined();
+    letGo();
     expect(
       await within(section).findByText("Release notes draft"),
     ).toBeDefined();
@@ -246,11 +321,13 @@ describe("a team's Workflows tab", () => {
         return HttpResponse.json({}, { status: 403 });
       }),
     );
-    const made = await openWorkflows();
+    const queryClient = noRetries();
+    const made = await openWorkflows("Made in Design", queryClient);
+    await sharesAre("error", queryClient);
 
     expect(await within(made).findByText("Launch page checker")).toBeDefined();
-    expect(asked).toBeGreaterThan(0);
     expect(screen.queryByText(/^Shared with/)).toBeNull();
     expect(screen.queryByText(/couldn't load/)).toBeNull();
+    expect(asked).toBe(1);
   });
 });
