@@ -29,6 +29,7 @@ import BackendAPI from "@/lib/autogpt-server-api/client";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { TEAM_HEADER_NAME } from "@/services/org-team/header-names";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   act,
   render,

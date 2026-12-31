@@ -109,8 +109,7 @@ async function rows() {
 
 async function openPerson(name: string) {
   await userEvent.click(
-    // Their initials come first.
-    await screen.findByRole("button", { name: new RegExp(`^[A-Z]+${name}`) }),
+    await screen.findByRole("button", { name: new RegExp(`^${name}`) }),
   );
   return within(await screen.findByRole("dialog", { name }));
 }
