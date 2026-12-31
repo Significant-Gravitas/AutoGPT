@@ -48,8 +48,11 @@ export function useNotAddedStrip({ orgID, teamID, members }: Args) {
     setIsTrying(true);
     const left = await addPeople({ orgID, teamID, people: missing });
     await refreshTeams(teamID);
-    setNotAdded(teamID, { people: left, total });
-    setHasFailedAgain(left.length > 0);
+    // Meanwhile the note may have been put away, on this page or a later visit.
+    const noted = useNotAddedStore.getState().notAdded[teamID]?.people ?? [];
+    const still = left.filter((person) => isAmong(noted, person.user_id));
+    setNotAdded(teamID, { people: still, total });
+    setHasFailedAgain(still.length > 0);
     setIsTrying(false);
   }
 

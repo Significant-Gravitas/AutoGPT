@@ -55,10 +55,11 @@ export function NewTeamDialog({ orgID, orgName, onClose }: Props) {
       }
       variant="compact"
       styling={{ maxWidth: "28rem" }}
+      forceOpen={isCreating}
       controlled={{
         isOpen: true,
         set: (open) => {
-          if (!open && !isCreating) onClose();
+          if (!open) onClose();
         },
       }}
     >

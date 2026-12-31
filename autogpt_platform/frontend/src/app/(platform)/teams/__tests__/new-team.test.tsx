@@ -568,6 +568,75 @@ describe("New team", () => {
     );
   });
 
+  it("lists the new team even when the teams can't be read again", async () => {
+    const dialog = await openNewTeam();
+    await goToPeople(dialog);
+    await dialog.findByRole("checkbox", { name: "Lee Chen" });
+    server.use(
+      http.get(TEAMS_PATH, () =>
+        HttpResponse.json({ detail: "no" }, { status: 500 }),
+      ),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Create team" }));
+
+    await waitFor(() => expect(route.push).toHaveBeenCalled());
+    expect(useOrgTeamStore.getState().teams.map((team) => team.name)).toEqual([
+      "Hiring",
+    ]);
+  });
+
+  it("can't be closed while the team is being made", async () => {
+    const made = Promise.withResolvers<void>();
+    onTestFinished(() => made.resolve());
+    server.use(
+      http.post(TEAMS_PATH, async () => {
+        await made.promise;
+        return HttpResponse.json({ detail: "no" }, { status: 503 });
+      }),
+    );
+    const dialog = await openNewTeam();
+    expect(dialog.getByRole("button", { name: "Close" })).toBeDefined();
+    await goToPeople(dialog);
+    await dialog.findByRole("checkbox", { name: "Lee Chen" });
+    await userEvent.click(dialog.getByRole("button", { name: "Create team" }));
+
+    expect(dialog.queryByRole("button", { name: "Close" })).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("dialog")).toBeDefined();
+
+    made.resolve();
+    expect(await dialog.findByRole("button", { name: "Close" })).toBeDefined();
+  });
+
+  it("stays put away when an earlier retry ends after it", async () => {
+    await makeTeamWithoutLee();
+    const answer = Promise.withResolvers<void>();
+    onTestFinished(() => answer.resolve());
+    let retries = 0;
+    server.use(
+      http.post(`${TEAMS_PATH}/:wsId/members`, async () => {
+        retries += 1;
+        await answer.promise;
+        return HttpResponse.json({ detail: "no" }, { status: 500 });
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(retries).toBe(1));
+
+    // Away from the members and back, where nothing says a retry is under way.
+    await userEvent.click(screen.getByRole("tab", { name: "Chats" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Members" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Dismiss" }),
+    );
+    const ended = vi.fn();
+    onTestFinished(useNotAddedStore.subscribe(ended));
+    answer.resolve();
+
+    await waitFor(() => expect(ended).toHaveBeenCalled());
+    expect(screen.queryByText(/couldn't be added/)).toBeNull();
+  });
+
   it("puts the note away when asked", async () => {
     await makeTeamWithoutLee();
 

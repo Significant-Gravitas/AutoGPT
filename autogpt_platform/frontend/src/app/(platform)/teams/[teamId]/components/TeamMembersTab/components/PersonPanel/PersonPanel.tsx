@@ -62,7 +62,11 @@ export function PersonPanel(props: Props) {
     );
   }
   return (
-    <Dialog title={title} controlled={{ isOpen: true, set: handleOpenChange }}>
+    <Dialog
+      title={title}
+      forceOpen={panel.isSaving}
+      controlled={{ isOpen: true, set: handleOpenChange }}
+    >
       <Dialog.Content>
         <PersonBody {...props} panel={panel} />
       </Dialog.Content>

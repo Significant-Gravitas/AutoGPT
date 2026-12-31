@@ -13,6 +13,7 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { addMemberTeam } from "@/services/org-team/member-teams";
 
 import { getTeamHref, teamNameProblem } from "../../helpers";
 import { useNotAddedStore } from "../../notAddedStore";
@@ -107,6 +108,8 @@ export function useNewTeam({ orgID, onClose }: Args) {
       setIsCreating(false);
       return;
     }
+    // In the sidebar and the pickers even if the teams can't be read again.
+    addMemberTeam(orgID, team);
     const picked = people.filter((person) => ticked.includes(person.user_id));
     const left = await addPeople({ orgID, teamID: team.id, people: picked });
     setNotAdded(team.id, { people: left, total: picked.length + 1 });
