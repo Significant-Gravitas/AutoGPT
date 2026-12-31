@@ -1,10 +1,10 @@
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { getGetTeamExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
 import {
   getListExpertSetupItemsMockHandler,
   getListExpertsMockHandler,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import {
-  getGetV2GetOrganizationPlanStatusMockHandler,
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspaceMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -841,16 +841,7 @@ describe("One team's experts on the Experts page", () => {
       }),
       teamExpert("Jules", { paused_at: new Date("2026-12-29T00:00:00Z") }),
     ];
-    server.use(
-      getGetPlatformConfigMockHandler({ payment_enabled: true }),
-      getGetV2GetOrganizationPlanStatusMockHandler({
-        org_id: "org-acme",
-        org_name: "Acme",
-        owner_name: "Nadia Rahman",
-        state: "ended",
-        can_renew: false,
-      }),
-    );
+    servePlan("ended");
     renderPage();
     const section = await findSection("Design");
     await waitFor(() =>
@@ -882,7 +873,7 @@ describe("One team's experts on the Experts page", () => {
       ["Fire Maria", true],
     ]);
     expect(await listActions("Jules")).toEqual([
-      ["Resume", false],
+      ["ResumeRead-only until Acme's plan is renewed", false],
       ["Edit budget", true],
       ["Fire Jules", true],
     ]);

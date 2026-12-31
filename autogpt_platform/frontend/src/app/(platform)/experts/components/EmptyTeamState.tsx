@@ -6,11 +6,11 @@ import { PlanLinkButton } from "./PlanLinkButton";
 
 interface Props {
   companyName: string | null;
-  /** The company's plan has ended: nobody can be hired or created. */
-  isReadOnly: boolean;
+  /** Why nobody can be hired or created. */
+  offReason: string | null;
 }
 
-export function EmptyTeamState({ companyName, isReadOnly }: Props) {
+export function EmptyTeamState({ companyName, offReason }: Props) {
   const { createExpert } = useExpertsLabels();
 
   return (
@@ -32,14 +32,14 @@ export function EmptyTeamState({ companyName, isReadOnly }: Props) {
         <PlanLinkButton
           href="/marketplace"
           variant="primary"
-          isReadOnly={isReadOnly}
+          offReason={offReason}
         >
           {companyName ? "Browse the Marketplace" : "Browse the marketplace"}
         </PlanLinkButton>
         <PlanLinkButton
           href="/raise"
           variant="secondary"
-          isReadOnly={isReadOnly}
+          offReason={offReason}
         >
           {createExpert}
         </PlanLinkButton>

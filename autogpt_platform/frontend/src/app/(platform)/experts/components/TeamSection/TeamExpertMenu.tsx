@@ -1,3 +1,4 @@
+import { OffMenuItem } from "@/app/(platform)/components/PlanLine/OffMenuItem";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -23,7 +24,7 @@ interface Props {
   isPaused: boolean;
   permissions: TeamExpertPermissions;
   actions: TeamExpertActions;
-  isReadOnly: boolean;
+  offReason: string | null;
   isQuiet?: boolean;
   /** Opens what the expert may use, where the page can show it. */
   onConnections?: () => void;
@@ -35,7 +36,7 @@ export function TeamExpertMenu({
   isPaused,
   permissions,
   actions,
-  isReadOnly,
+  offReason,
   isQuiet = false,
   onConnections,
 }: Props) {
@@ -76,9 +77,11 @@ export function TeamExpertMenu({
             </span>
           </DropdownMenuItem>
         )}
-        {canResume ? (
+        {canResume && offReason ? (
+          <OffMenuItem label="Resume" reason={offReason} icon={PlayIcon} />
+        ) : canResume ? (
           <DropdownMenuItem
-            disabled={actions.isChanging || isReadOnly}
+            disabled={actions.isChanging}
             onSelect={actions.resume}
           >
             <span className="flex items-center gap-2">

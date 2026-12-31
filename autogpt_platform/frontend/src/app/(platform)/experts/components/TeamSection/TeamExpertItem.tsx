@@ -22,7 +22,7 @@ interface Props {
   expert: TeamExpert;
   team: Team;
   permissions: TeamExpertPermissions;
-  isReadOnly: boolean;
+  offReason: string | null;
   onEditSoul: (expert: TeamExpert) => void;
   /** A row on a phone, a card on a computer. */
   isRow: boolean;
@@ -33,7 +33,7 @@ export function TeamExpertItem({
   expert,
   team,
   permissions,
-  isReadOnly,
+  offReason,
   onEditSoul,
   isRow,
 }: Props) {
@@ -48,7 +48,7 @@ export function TeamExpertItem({
       isPaused={isPaused}
       permissions={permissions}
       actions={actions}
-      isReadOnly={isReadOnly}
+      offReason={offReason}
       isQuiet={isRow}
     />
   );
@@ -57,7 +57,7 @@ export function TeamExpertItem({
       <SetupStatus
         expert={expert}
         isRetrying={actions.isRetryingSetup}
-        isReadOnly={isReadOnly}
+        offReason={offReason}
         onRetry={permissions.can_manage ? actions.retrySetup : undefined}
       />
       <TeamExpertDialogs

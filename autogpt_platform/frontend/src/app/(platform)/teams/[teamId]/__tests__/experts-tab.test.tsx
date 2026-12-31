@@ -169,6 +169,10 @@ describe("A team's Experts tab", () => {
         screen.getByRole("button", { name: "Hire expert" }),
       ).toHaveProperty("disabled", true),
     );
+    // One line, by the button that is off.
+    expect(
+      await screen.findByText(/^Acme's plan ended on .+\. It's read-only/),
+    ).toBeDefined();
   });
 
   it("says that General can't have one", async () => {
