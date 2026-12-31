@@ -2,10 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import {
-  ArrowDown01Icon,
-  ArrowLeft02Icon,
-} from "@hugeicons/core-free-icons";
+import { ArrowDown01Icon, ArrowLeft02Icon } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { Icon as UIIcon } from "@/components/atoms/Icon/Icon";
 import {
