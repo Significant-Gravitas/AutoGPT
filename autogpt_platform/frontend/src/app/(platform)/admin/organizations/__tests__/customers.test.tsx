@@ -347,29 +347,49 @@ describe("Every customer in the list", () => {
     expect(checked).toEqual(["mia@acme.test"]);
   });
 
-  it("gives the server's own reason when it doesn't look an address up", async () => {
-    const detail =
-      "More than one account signs in with this address, in different capitals, so nothing says which one is the customer's.";
-    waiting(() => []);
-    customers(() => ALL);
-    server.use(
-      http.post(`${SETUPS}/check-address`, () =>
-        HttpResponse.json(
-          { detail, code: "several_accounts" },
-          { status: 409 },
+  it.each([
+    [
+      409,
+      {
+        detail: "More than one account signs in with this address.",
+        code: "several_accounts",
+      },
+      "More than one account signs in with this address.",
+    ],
+    [
+      422,
+      {
+        detail: [
+          {
+            type: "character_in_address",
+            loc: ["body", "email"],
+            msg: "Value error, email has a character that isn't a plain letter.",
+          },
+        ],
+      },
+      "Email has a character that isn't a plain letter.",
+    ],
+  ])(
+    "gives the server's own reason when it doesn't look an address up (%i)",
+    async (status, body, why) => {
+      waiting(() => []);
+      customers(() => ALL);
+      server.use(
+        http.post(`${SETUPS}/check-address`, () =>
+          HttpResponse.json(body, { status }),
         ),
-      ),
-    );
-    render(<TeamCustomers />);
-    await findRow("Acme");
-    search("mia@acme.test");
+      );
+      render(<TeamCustomers />);
+      await findRow("Acme");
+      search("mia@acme.test");
 
-    expect(await screen.findByText(detail)).toBeDefined();
-    expect(screen.queryByText("Couldn't load the customers.")).toBeNull();
-    expect(screen.queryByText("No company matches that.")).toBeNull();
-    // Asking again would get the same answer.
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-  });
+      expect(await screen.findByText(why)).toBeDefined();
+      expect(screen.queryByText("Couldn't load the customers.")).toBeNull();
+      expect(screen.queryByText("No company matches that.")).toBeNull();
+      // Asking again would get the same answer.
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    },
+  );
 
   it.each([
     ["typed", ["juni"], "juni", ["Juniper Travel"]],
