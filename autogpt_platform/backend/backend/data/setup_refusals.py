@@ -56,16 +56,21 @@ class PrivateSetupConflictError(SetupConflictError, PrivateConflictError):
 
 
 class SetupGoneError(CodedError, NotFoundError):
-    def __init__(self) -> None:
-        super().__init__(
-            "This setup isn't waiting any more: it was applied or canceled.",
-            "setup_gone",
-        )
+    def __init__(
+        self,
+        message: str = "This setup isn't waiting any more: it was applied or canceled.",
+        code: SetupRefusalCode = "setup_gone",
+    ) -> None:
+        super().__init__(message, code)
 
 
 class LastDayPassedError(CodedError, ValueError):
-    def __init__(self) -> None:
-        super().__init__("The plan's last day has already passed", "last_day_passed")
+    def __init__(
+        self,
+        message: str = "The plan's last day has already passed",
+        code: SetupRefusalCode = "last_day_passed",
+    ) -> None:
+        super().__init__(message, code)
 
 
 def refused_with(*statuses: int) -> dict[int | str, dict[str, Any]]:

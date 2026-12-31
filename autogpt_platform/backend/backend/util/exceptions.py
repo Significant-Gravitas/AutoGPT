@@ -579,7 +579,14 @@ class CodedError(Exception):
 
     def __init__(self, message: str, code: str) -> None:
         super().__init__(message)
+        # Both, as a caller in another service rebuilds the error from its args: one
+        # made of it takes them too, whatever else it says by itself.
+        self.args = (message, code)
+        self.message = message
         self.code = code
+
+    def __str__(self) -> str:
+        return self.message
 
 
 class ConflictError(Exception):
