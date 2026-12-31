@@ -1,4 +1,8 @@
 import {
+  STOPPED,
+  servePlan,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import {
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspaceMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -936,5 +940,44 @@ describe("A team's expert's page", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Maria" }),
     ).toBeDefined();
+  });
+});
+
+describe("A team's expert's page once the plan has stopped", () => {
+  beforeEach(() => {
+    expert = { ...MARIA, paused_at: new Date("2026-12-20T00:00:00Z") };
+  });
+
+  it.each(STOPPED)(
+    "resumes nobody (%s), says why, and still fires",
+    async (state, reason) => {
+      servePlan(state);
+      renderPage();
+
+      expect(
+        await screen.findByRole("button", { name: /^Ask / }),
+      ).toBeDefined();
+      const resume = screen.getByRole("button", { name: "Resume" });
+      expect(resume).toHaveProperty("disabled", true);
+      await userEvent.hover(screen.getByTestId("read-only-reason"));
+      expect((await screen.findAllByText(reason)).length).toBeGreaterThan(0);
+      for (const name of ["Edit Soul", "Fire Maria"]) {
+        expect(screen.getByRole("button", { name })).toHaveProperty(
+          "disabled",
+          false,
+        );
+      }
+    },
+  );
+
+  it("says nothing of the plan to somebody who could do nothing here anyway", async () => {
+    permissions = { ...MANAGER, access: "member", can_manage: false, can_stop: false };
+    servePlan("ended");
+    renderPage();
+
+    await screen.findByRole("heading", { level: 1, name: "Maria" });
+    await screen.findByRole("tab", { name: "Overview" });
+    expect(screen.queryByRole("button", { name: /^Ask / })).toBeNull();
+    expect(screen.queryByTestId("read-only-reason")).toBeNull();
   });
 });
