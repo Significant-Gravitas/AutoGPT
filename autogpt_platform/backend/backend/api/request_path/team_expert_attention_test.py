@@ -215,8 +215,9 @@ async def test_one_whose_time_has_passed_is_taken_over_with_a_new_one(
         return await db.expertroutine.find_unique_or_raise(where={"id": routine.id})
 
     # One that repeats has no single time to give.
+    as_it_was = await row()
     repeats = await takes_over(run_at=later)
-    assert (repeats.status_code, (await row()).crons) == (400, routine.crons)
+    assert (repeats.status_code, await row()) == (400, as_it_was)
     assert "repeats" in repeats.json()["detail"]
 
     passed = {"crons": [], "timezone": None, "runAt": now - timedelta(minutes=9)}
@@ -287,6 +288,32 @@ async def test_a_new_time_is_not_lost_to_a_run_of_the_old_one(
     assert not await start_team_routine_once(routine.id)
     await team_routine_not_started(routine.id)
     assert await row() == waits
+
+
+async def test_one_that_is_off_and_never_had_a_time_is_given_its_first(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    routine = await _on(api, scene)
+    path = scene.experts(f"/{routine.expertId}/routines/{routine.id}/enable")
+    await db.expertroutine.update(
+        where={"id": routine.id},
+        data={"crons": [], "timezone": None, "enabledAt": None, "nextRunAt": None},
+    )
+    later = datetime.now(UTC).replace(microsecond=0) + timedelta(days=1)
+
+    async def switches_on(**asked: Any) -> httpx.Response:
+        return await api.post(path, json=asked, headers=scene.headers(scene.lead))
+
+    untimed = await switches_on()
+    assert (untimed.status_code, untimed.json()["detail"]) == (
+        400,
+        "Say when it runs first.",
+    )
+    timed = await switches_on(run_at=later.isoformat())
+    assert timed.status_code == 200, timed.text
+    row = await db.expertroutine.find_unique_or_raise(where={"id": routine.id})
+    assert row.enabledAt is not None
+    assert row.runAt == row.nextRunAt == later
 
 
 async def test_the_teams_experts_say_which_waits_for_someone_as_home_does(

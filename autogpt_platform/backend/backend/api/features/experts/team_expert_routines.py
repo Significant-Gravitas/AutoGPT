@@ -319,7 +319,7 @@ async def switch_team_routine_on(
         if version not in (None, TeamExpertRoutine.of(row).version):
             raise RoutineChangedError(CHANGED)
         if run_at is not None:
-            if row.runAt is None:
+            if row.crons:
                 raise ValueError(IT_REPEATS)
             wanted = ChangeTeamExpertRoutineRequest(run_at=run_at)
         before = row
