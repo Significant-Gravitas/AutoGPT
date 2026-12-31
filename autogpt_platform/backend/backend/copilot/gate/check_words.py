@@ -11,13 +11,12 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.constants import AUTOPILOT_NAME
-from backend.copilot.local_pc_name import end_of_path
+from backend.copilot.local_pc_name import path_on_one_line
 from backend.copilot.stopped_call import Stopped
 
 from .executed_files import RunFiles
 from .file_finder import MAX_SHOWN, shortened
 from .outward_count import MOST_RUNS, MOST_USES
-from .told import plain
 
 # Why a card asks.
 Asks = Literal[
@@ -234,7 +233,7 @@ def _naming(before: str, names: list[str], after: str) -> str:
     stand in quotation marks, which they cannot end: anyone can have written them."""
     room = _LINE_CHARS - len(before) - len(after)
     each = max(_NAME_CHARS, room // len(names) - len("“…”, "))
-    ends = [f"“{end_of_path(_plain(plain(name)), each)}”" for name in names]
+    ends = [f"“{path_on_one_line(_plain(name), each)}”" for name in names]
     lines = (
         f"{before}{', '.join(shortened(ends, most))}{after}"
         for most in range(MAX_SHOWN, 0, -1)

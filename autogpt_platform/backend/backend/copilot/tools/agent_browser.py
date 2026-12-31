@@ -881,16 +881,24 @@ def _act(args: dict[str, Any]) -> Act:
     )
 
 
-def _lacks(act: Act) -> tuple[str, str] | None:
-    """What it needs and doesn't have, for the assistant, and the code for that. The gate
-    lets such a call pass with no card, as the tool goes by this too and does nothing.
-    """
-    if act.verb == "press" and not act.text:
+def _lacks(args: dict[str, Any]) -> tuple[str, str] | None:
+    """What a call needs and doesn't have, for the assistant, and the code for that. The
+    gate lets one pass with no card, as the tool goes by this too and does nothing."""
+    action, target, value = (
+        str(args.get(name) or "").strip() for name in ("action", "target", "value")
+    )
+    if action == "press" and not value:
         return "'press' requires a 'value' (key name, e.g. 'Enter').", "missing_value"
-    if act.verb in _TARGET_ONLY_ACTIONS and not act.target:
-        return f"'{act.verb}' requires a 'target' element.", "missing_target"
-    if act.verb in _TARGET_VALUE_ACTIONS and not (act.target and act.text):
-        return f"'{act.verb}' requires both 'target' and 'value'.", "missing_params"
+    if action in _TARGET_ONLY_ACTIONS and not target:
+        return f"'{action}' requires a 'target' element.", "missing_target"
+    if action in _TARGET_VALUE_ACTIONS and not (target and value):
+        return f"'{action}' requires both 'target' and 'value'.", "missing_params"
+    if action in _WAIT_ACTIONS and not target:
+        return (
+            "'wait' requires a 'target': a CSS selector to wait for, or milliseconds "
+            "as a string (e.g. '1000').",
+            "missing_target",
+        )
     return None
 
 
@@ -978,7 +986,7 @@ class BrowserActTool(BaseTool):
     ) -> Subject | None:
         """The page, and what it calls the thing that this clicks or types into."""
         act = _act(args)
-        if presses_keys(act) or _lacks(act):
+        if presses_keys(act) or _lacks(args):
             return NO_OP  # refused as it runs, with what to do instead
         page = await seen_page.last(seen_page.chat_key(session.session_id))
         return browser_subject(self.name, [act], page)
@@ -1021,7 +1029,8 @@ class BrowserActTool(BaseTool):
                 session_id=session_name,
             ).from_outside()
 
-        act = _act({"action": action, "target": target, "value": value})
+        given = {"action": action, "target": target, "value": value}
+        act = _act(given)
         if presses_keys(act):
             return ErrorResponse(
                 message=(
@@ -1031,7 +1040,7 @@ class BrowserActTool(BaseTool):
                 error="type_presses_keys",
                 session_id=session_name,
             ).from_outside()
-        if lacking := _lacks(act):
+        if lacking := _lacks(given):
             message, error = lacking
             return ErrorResponse(
                 message=message, error=error, session_id=session_name
@@ -1054,15 +1063,6 @@ class BrowserActTool(BaseTool):
             cmd_args = [action, target, value]
 
         elif action in _WAIT_ACTIONS:
-            if not target:
-                return ErrorResponse(
-                    message=(
-                        "'wait' requires a 'target': a CSS selector to wait for, "
-                        "or milliseconds as a string (e.g. '1000')."
-                    ),
-                    error="missing_target",
-                    session_id=session_name,
-                ).from_outside()
             cmd_args = ["wait", target]
 
         else:
