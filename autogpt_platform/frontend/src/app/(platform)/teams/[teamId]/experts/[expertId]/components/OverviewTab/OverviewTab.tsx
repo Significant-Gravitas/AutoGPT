@@ -47,11 +47,6 @@ export function OverviewTab({ expert, team, canManage, onReadSoul }: Props) {
           </Button>
         )}
       </div>
-      {line ? (
-        <Text variant="small" tone="muted">
-          {line}
-        </Text>
-      ) : null}
       {hasFailed ? (
         <div role="alert" className="flex flex-wrap items-center gap-3">
           <Text variant="small" tone="muted">
