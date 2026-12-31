@@ -5,6 +5,7 @@ import {
   hasNoPlan,
   hasPlanEnded,
 } from "@/services/org-team/plan-status";
+import { whoCanRenew } from "@/services/org-team/who-can-renew";
 
 import { BLANK_LINE, firstName, signOff, type Message } from "./message";
 
@@ -17,17 +18,12 @@ interface Args {
   sender: OrgMemberResponse | null;
 }
 
-// The owner first, then the billing managers; without a plan, the owner alone.
+// Without a plan, the owner alone.
 export function whoToAsk(plan: OrgPlanResponse, members: OrgMemberResponse[]) {
   const reachable = members.filter((member) => member.email);
-  const owner = reachable.filter((member) => member.is_owner);
-  if (hasNoPlan(plan)) return owner;
-  return [
-    ...owner,
-    ...reachable.filter(
-      (member) => member.is_billing_manager && !member.is_owner,
-    ),
-  ];
+  return hasNoPlan(plan)
+    ? reachable.filter((member) => member.is_owner)
+    : whoCanRenew(reachable);
 }
 
 export function displayName(member: OrgMemberResponse) {
@@ -35,7 +31,17 @@ export function displayName(member: OrgMemberResponse) {
 }
 
 export function recipientLabel(member: OrgMemberResponse) {
-  return `${displayName(member)}, ${member.is_owner ? "owner" : "billing manager"}`;
+  return `${displayName(member)}, ${roleOf(member)}`;
+}
+
+// In the list of the others, where two can have the same first name.
+export function listedLabel(member: OrgMemberResponse) {
+  return `${member.name?.trim() || member.email}, ${roleOf(member)}`;
+}
+
+function roleOf(member: OrgMemberResponse) {
+  if (member.is_owner) return "owner";
+  return member.is_billing_manager ? "billing manager" : "admin";
 }
 
 export function askTitle(

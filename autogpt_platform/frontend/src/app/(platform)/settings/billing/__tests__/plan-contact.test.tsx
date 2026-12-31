@@ -24,6 +24,7 @@ import {
   NICHOLAS,
   openOrgBilling,
   PEOPLE,
+  person,
   planForMember,
   planOf,
   PRIYA,
@@ -99,6 +100,10 @@ describe("Emailing AutoGPT about an organization's plan", () => {
       subject: "Acme: 5 more seats on our Team plan",
       body: "Hi, I'm Nicholas, the owner of Acme on AutoGPT.\n\nWe're on the Team plan: 15 seats, 14 taken, last day Jun 30, 2027.\n\nWe'd like 5 more seats, 20 in all.\n\nThanks,\nNicholas",
     });
+
+    expect(
+      dialog.getByText(/^Nothing is bought here\./).textContent,
+    ).toMatch(/This page then shows the new numbers\.$/);
 
     const seats = dialog.getByRole<HTMLInputElement>("textbox", {
       name: "Seats",
@@ -450,7 +455,7 @@ describe("Emailing AutoGPT about an organization's plan", () => {
 });
 
 describe("Asking the owner about the plan", () => {
-  it("once it has ended, asks the owner, or a billing manager, to renew it", async () => {
+  it("once it has ended, asks the owner, or another who can, to renew it", async () => {
     openOrgBilling({ viewer: SAM, plan: planForMember(ENDED) });
     const user = userEvent.setup();
     await user.click(
@@ -469,13 +474,100 @@ describe("Asking the owner about the plan", () => {
     expect(
       screen.getByRole("radio", { name: "Jonas, billing manager" }),
     ).toBeDefined();
-    expect(screen.queryByRole("radio", { name: /Nadia/ })).toBeNull();
+    expect(screen.getByRole("radio", { name: "Nadia, admin" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^and / })).toBeNull();
 
     await user.click(
       screen.getByRole("radio", { name: "Priya, billing manager" }),
     );
     expect(sentEmail().to).toBe("priya@acme.com");
     expect(sentEmail().body).toMatch(/^Hi Priya,/);
+  });
+
+  const MORE_ADMINS = [
+    person("Elena Rossi", { is_admin: true }),
+    person("Tom Ashby", { is_admin: true }),
+    person("Mei Tanaka", { is_admin: true }),
+  ];
+
+  async function askAmong(people: OrgMemberResponse[]) {
+    openOrgBilling({ viewer: SAM, plan: planForMember(ENDED), people });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Ask Nicholas to renew" }),
+    );
+    await screen.findByRole("dialog");
+    return user;
+  }
+
+  function pills() {
+    return screen
+      .getAllByRole("radio")
+      .map((pill) => pill.closest("label")?.textContent);
+  }
+
+  const FIRST_FIVE = [
+    "Nicholas, owner",
+    "Priya, billing manager",
+    "Jonas, billing manager",
+    "Nadia, admin",
+    "Elena, admin",
+  ];
+
+  it("offers five people, and the others in a menu, where one chosen gets a pill", async () => {
+    const user = await askAmong([...PEOPLE, ...MORE_ADMINS]);
+    expect(pills()).toEqual(FIRST_FIVE);
+
+    await user.click(screen.getByRole("button", { name: "and 2 others" }));
+    const menu = within(await screen.findByRole("menu"));
+    expect(menu.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(
+      ["Tom Ashby, admin", "Mei Tanaka, admin"],
+    );
+    await user.click(menu.getByRole("menuitem", { name: "Mei Tanaka, admin" }));
+
+    const mei = await screen.findByRole("radio", { name: "Mei, admin" });
+    expect(mei).toHaveProperty("checked", true);
+    await waitFor(() => expect(document.activeElement).toBe(mei));
+    expect(pills()).toEqual([...FIRST_FIVE, "Mei, admin"]);
+    expect(sentEmail().to).toBe("mei@acme.com");
+    expect(
+      screen.getByRole("dialog", { name: "Ask Mei to renew" }),
+    ).toBeDefined();
+
+    // Her pill stays when another is chosen, until the menu puts one there.
+    await user.click(screen.getByRole("radio", { name: "Nicholas, owner" }));
+    expect(pills()).toEqual([...FIRST_FIVE, "Mei, admin"]);
+    await user.click(screen.getByRole("button", { name: "and 1 other" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Tom Ashby, admin" }),
+    );
+    expect(pills()).toEqual([...FIRST_FIVE, "Tom, admin"]);
+    expect(screen.getByRole("button", { name: "and 1 other" })).toBeDefined();
+  });
+
+  it("keeps the focus in the dialog when the last of the others is chosen", async () => {
+    const user = await askAmong([...PEOPLE, ...MORE_ADMINS.slice(0, 2)]);
+    screen.getByRole("button", { name: "and 1 other" }).focus();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("menuitem", { name: "Tom Ashby, admin" });
+    await user.keyboard("{Enter}");
+
+    const tom = await screen.findByRole("radio", { name: "Tom, admin" });
+    await waitFor(() => expect(document.activeElement).toBe(tom));
+    expect(screen.queryByRole("button", { name: /^and / })).toBeNull();
+  });
+
+  it("leaves the choice as it was when the menu closes without one", async () => {
+    const user = await askAmong([...PEOPLE, ...MORE_ADMINS]);
+    const others = screen.getByRole("button", { name: "and 2 others" });
+    await user.click(others);
+    await screen.findByRole("menu");
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(others));
+    expect(pills()).toEqual(FIRST_FIVE);
+    expect(sentEmail().to).toBe("nicholas@acme.com");
   });
 
   it("doesn't call anything read-only in the grace days", async () => {

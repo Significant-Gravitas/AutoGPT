@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
@@ -10,6 +10,10 @@ import { askTitle, recipientLabel, writeToOwner } from "../owner-message";
 import { ChoicePills } from "./ChoicePills";
 import { MessageActions } from "./MessageActions";
 import { MessagePreview } from "./MessagePreview";
+import { OtherRecipients } from "./OtherRecipients";
+
+// More pills than these would push the message off a phone.
+const PILLS = 5;
 
 interface Props {
   isOpen: boolean;
@@ -34,6 +38,32 @@ export function AskOwnerDialog({
     recipients[0];
   const message = writeToOwner({ plan, orgName, recipient, sender });
 
+  // One chosen among the others gets a pill, which stays for the way back.
+  const [addedID, setAddedID] = useState<string | null>(null);
+  const added = recipients
+    .slice(PILLS)
+    .filter((member) => member.user_id === addedID);
+  const shown = [...recipients.slice(0, PILLS), ...added];
+  const others = recipients.filter((member) => !shown.includes(member));
+
+  const pills = useRef<HTMLDivElement>(null);
+  const hasJustChosen = useRef(false);
+
+  function chooseAnother(userID: string) {
+    hasJustChosen.current = true;
+    setAddedID(userID);
+    setRecipientID(userID);
+  }
+
+  // The new pill takes the focus: the menu it was chosen in lists them no more,
+  // and is gone after the last.
+  function focusNewPill(event: Event) {
+    if (!hasJustChosen.current) return;
+    hasJustChosen.current = false;
+    event.preventDefault();
+    pills.current?.querySelector<HTMLInputElement>("input:checked")?.focus();
+  }
+
   return (
     <Dialog
       title={askTitle(plan, orgName, recipient)}
@@ -48,16 +78,26 @@ export function AskOwnerDialog({
       <Dialog.Content>
         <div className="flex flex-col gap-4">
           {recipients.length > 1 ? (
-            <ChoicePills
-              label="Send it to"
-              name="ask-recipient"
-              options={recipients.map((member) => ({
-                value: member.user_id,
-                label: recipientLabel(member),
-              }))}
-              value={recipient.user_id}
-              onChange={setRecipientID}
-            />
+            <div ref={pills}>
+              <ChoicePills
+                label="Send it to"
+                name="ask-recipient"
+                options={shown.map((member) => ({
+                  value: member.user_id,
+                  label: recipientLabel(member),
+                }))}
+                value={recipient.user_id}
+                onChange={setRecipientID}
+              >
+                {others.length > 0 ? (
+                  <OtherRecipients
+                    people={others}
+                    onChoose={chooseAnother}
+                    onCloseAutoFocus={focusNewPill}
+                  />
+                ) : null}
+              </ChoicePills>
+            </div>
           ) : null}
           <MessagePreview message={message} />
           {hasNoPlan(plan) || hasPlanEnded(plan) ? null : (

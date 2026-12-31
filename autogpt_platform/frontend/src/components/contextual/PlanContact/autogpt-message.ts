@@ -65,12 +65,32 @@ export function emailTitle(topic: EmailTopic, orgName: string) {
     : `Email AutoGPT about ${orgName}'s plan`;
 }
 
-export function emailNote(topic: EmailTopic) {
-  if (topic === "delete")
+interface NoteArgs {
+  topic: EmailTopic;
+  plan: OrgPlanResponse;
+  orgName: string;
+  isOnBilling: boolean;
+}
+
+export function emailNote(args: NoteArgs) {
+  if (args.topic === "delete")
     return "A person at AutoGPT replies by email. Nothing is deleted until they do.";
-  return topic === "other"
-    ? "Add your question before you send it."
-    : "Nothing is bought here. A person at AutoGPT replies by email and sets it up. This page then shows the new numbers.";
+  if (args.topic === "other") return "Add your question before you send it.";
+  return [
+    "Nothing is bought here. A person at AutoGPT replies by email and sets it up.",
+    whatFollows(args),
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function whatFollows({ topic, plan, orgName, isOnBilling }: NoteArgs) {
+  if (isOnBilling) return "This page then shows the new numbers.";
+  if (topic === "setup") return `${orgName} then switches on by itself.`;
+  // Until a plan has stopped, everything is still on.
+  return topic === "time" && plan.state === "ended"
+    ? `${orgName} then switches back on by itself.`
+    : null;
 }
 
 export function writeToAutoGPT(args: Args): Message {

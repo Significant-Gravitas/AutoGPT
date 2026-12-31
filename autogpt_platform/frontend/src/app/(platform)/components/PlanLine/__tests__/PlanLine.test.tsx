@@ -62,6 +62,13 @@ afterEach(() => {
   useCopilotUIStore.setState({ copilotLlmAuth: null });
 });
 
+const NOTHING_BOUGHT =
+  "Nothing is bought here. A person at AutoGPT replies by email and sets it up.";
+
+function emailNote() {
+  return screen.getByText(/^Nothing is bought here\./).textContent;
+}
+
 function Chats() {
   const { offReason } = useChatWork(ACME.id);
   return <p>{offReason ?? "On"}</p>;
@@ -218,6 +225,9 @@ describe("The line of a plan that has stopped", () => {
           name: "Email AutoGPT about Acme's plan",
         }),
       ).toBeDefined();
+      expect(emailNote()).toBe(
+        `${NOTHING_BOUGHT} Acme then switches on by itself.`,
+      );
     },
   );
 
@@ -294,6 +304,15 @@ describe("The line of a plan that has stopped", () => {
       "checked",
       true,
     );
+    expect(emailNote()).toBe(
+      `${NOTHING_BOUGHT} Acme then switches back on by itself.`,
+    );
+
+    // This page shows no numbers, and more seats switch nothing on.
+    await userEvent
+      .setup()
+      .click(screen.getByRole("radio", { name: "More seats" }));
+    expect(emailNote()).toBe(NOTHING_BOUGHT);
   });
 
   it.each([
