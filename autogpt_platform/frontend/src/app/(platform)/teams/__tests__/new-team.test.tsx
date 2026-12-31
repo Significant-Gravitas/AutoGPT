@@ -637,6 +637,35 @@ describe("New team", () => {
     expect(screen.queryByText(/couldn't be added/)).toBeNull();
   });
 
+  it("counts three people, names two, and keeps how the team was made", async () => {
+    refused = [LEE.id, GRACE.id, NADIA.id];
+    const dialog = await openNewTeam();
+    await goToPeople(dialog);
+    await tick(
+      dialog,
+      "Lee Chen",
+      "Grace Kim",
+      "Nadia Rahman",
+      "Elena Petrova",
+    );
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Create team with 5 members" }),
+    );
+    await waitFor(() => expect(route.push).toHaveBeenCalled());
+    openMembers();
+    expect(await screen.findByText("3 people couldn't be added")).toBeDefined();
+
+    refused = [LEE.id, GRACE.id];
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(
+      await screen.findByText(/^(Lee and Grace|Grace and Lee) still couldn't/),
+    ).toBeDefined();
+    expect(
+      screen.getByText(/Hiring was made with 2 of its 5 members/),
+    ).toBeDefined();
+  });
+
   it("puts the note away when asked", async () => {
     await makeTeamWithoutLee();
 

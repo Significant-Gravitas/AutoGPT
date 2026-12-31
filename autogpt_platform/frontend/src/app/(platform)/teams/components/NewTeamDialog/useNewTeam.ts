@@ -112,7 +112,11 @@ export function useNewTeam({ orgID, onClose }: Args) {
     addMemberTeam(orgID, team);
     const picked = people.filter((person) => ticked.includes(person.user_id));
     const left = await addPeople({ orgID, teamID: team.id, people: picked });
-    setNotAdded(team.id, { people: left, total: picked.length + 1 });
+    setNotAdded(team.id, {
+      people: left,
+      added: picked.length - left.length + 1,
+      total: picked.length + 1,
+    });
     if (!left.length) {
       toast({
         title: `${team.name} is ready`,

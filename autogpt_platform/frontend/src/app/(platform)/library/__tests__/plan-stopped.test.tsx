@@ -153,9 +153,17 @@ describe("Workflows once the plan has stopped", () => {
       } else {
         expect(row.getByRole("link", { name: "Run Ops report" })).toBeDefined();
       }
-      expect(
-        row.getAllByRole("link", { name: "Look inside Ops report" }).length,
-      ).toBeGreaterThan(0);
+      // The button, and on a phone the row itself.
+      const inside = row.getAllByRole("link", {
+        name: "Look inside Ops report",
+      });
+      expect(inside).toHaveLength(2);
+      expect(inside.some((link) => link.className.includes("md:hidden"))).toBe(
+        true,
+      );
+      for (const link of inside) {
+        expect(link.getAttribute("href")).toContain("flowID=graph-ops");
+      }
     },
   );
 

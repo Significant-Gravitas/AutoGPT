@@ -12,7 +12,6 @@ import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
-  render,
   screen,
   waitFor,
   within,
@@ -20,6 +19,7 @@ import {
 import { expectTypingKept } from "@/tests/integrations/typing";
 
 import { DESIGN, GENERAL, OPS } from "../../__tests__/fixtures";
+import { renderPage } from "../../__tests__/render-page";
 import TeamPlacePage from "../page";
 import { GRACE, NADIA, NICHOLAS, serveTeam, signInAs, signOut } from "./place";
 
@@ -62,7 +62,7 @@ function openPage(
       return team;
     }),
   );
-  render(
+  renderPage(
     <>
       <TeamPlacePage />
       <Toaster />

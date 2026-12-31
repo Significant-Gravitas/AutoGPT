@@ -25,8 +25,12 @@ interface Props {
 /** Over the members of a team that was just made: who was picked for it and
  *  couldn't be added. */
 export function NotAddedStrip({ orgID, team, members }: Props) {
-  const { missing, total, isTrying, hasFailedAgain, tryAgain, dismiss } =
+  const { missing, added, total, isTrying, hasFailedAgain, tryAgain, dismiss } =
     useNotAddedStrip({ orgID, teamID: team.id, members });
+  const who =
+    missing.length > 2
+      ? `${missing.length} people`
+      : joinNames(missing.map(firstName));
 
   if (!missing.length) return null;
 
@@ -35,12 +39,11 @@ export function NotAddedStrip({ orgID, team, members }: Props) {
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1 break-words">
           <AlertTitle>
-            {joinNames(missing.map(firstName))}{" "}
-            {hasFailedAgain ? "still couldn't" : "couldn't"} be added
+            {who} {hasFailedAgain ? "still couldn't" : "couldn't"} be added
           </AlertTitle>
           <AlertDescription>
-            {teamAtStart(team.name)} was made with {total - missing.length} of
-            its {total} members.{" "}
+            {teamAtStart(team.name)} was made with {added} of its {total}{" "}
+            members.{" "}
             <Button
               variant="link"
               size="inline"

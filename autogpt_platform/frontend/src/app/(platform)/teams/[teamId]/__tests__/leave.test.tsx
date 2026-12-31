@@ -12,13 +12,13 @@ import { TEAM_HEADER_NAME } from "@/services/org-team/header-names";
 import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
-  render,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL, ORG_ID } from "../../__tests__/fixtures";
+import { renderPage } from "../../__tests__/render-page";
 import TeamPlacePage from "../page";
 import {
   DESIGN_MEMBERS,
@@ -81,7 +81,7 @@ function openPage(place: Place = {}) {
     }),
     getGetV2ListWorkspacesMockHandler(() => [GENERAL, team]),
   );
-  render(
+  renderPage(
     <>
       <TeamPlacePage />
       <Toaster />
@@ -103,9 +103,9 @@ async function lines(dialog: Awaited<ReturnType<typeof openLeave>>) {
 function serveKeysAsMember(keys: ReturnType<typeof apiKey>[]) {
   server.use(
     http.get("/api/proxy/api/api-keys", ({ request }) =>
-      request.headers.get(TEAM_HEADER_NAME) === ORG_HOME_TEAM_SENTINEL
-        ? HttpResponse.json(keys)
-        : HttpResponse.json({ detail: "no" }, { status: 403 }),
+      request.headers.has(TEAM_HEADER_NAME)
+        ? HttpResponse.json({ detail: "no" }, { status: 403 })
+        : HttpResponse.json(keys),
     ),
   );
 }
@@ -178,7 +178,7 @@ describe("Leaving a team", () => {
     expect(await screen.findByText("You're not in Design")).toBeDefined();
   });
 
-  it("names a member's keys for this team, suspended ones too, whatever team is open", async () => {
+  it("names the keys of a plain member who made them as a team admin, whatever team is open", async () => {
     useOrgTeamStore.setState({ activeTeamID: GENERAL.id });
     openPage();
     serveKeysAsMember([
@@ -191,6 +191,7 @@ describe("Leaving a team", () => {
   });
 
   it("names no keys to a member who has none", async () => {
+    useOrgTeamStore.setState({ activeTeamID: GENERAL.id });
     openPage();
     serveKeysAsMember([apiKey({ team_id_restriction: GENERAL.id })]);
 

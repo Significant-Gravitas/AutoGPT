@@ -4,9 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
 import { server } from "@/mocks/mock-server";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import { screen, within } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL, ORG_ID } from "../../__tests__/fixtures";
+import { renderPage } from "../../__tests__/render-page";
 import TeamPlacePage from "../page";
 import { GRACE, serveTeam, signInAs, signOut, workflow } from "./place";
 
@@ -55,7 +56,7 @@ function answerReceived(...grants: ReceivedGrantResponse[]) {
 }
 
 async function openWorkflows(name = "Made in Design") {
-  render(<TeamPlacePage />);
+  renderPage(<TeamPlacePage />);
   await userEvent.click(await screen.findByRole("tab", { name: "Workflows" }));
   return screen.findByRole("region", { name });
 }
