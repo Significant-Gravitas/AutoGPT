@@ -2,11 +2,9 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 
-import {
-  flagsToRole,
-  roleLabel,
-  type OrgRole,
-} from "../OrgRoleSelect/roleAccess";
+import { daysStillOpen } from "@/services/org-team/invitation-words";
+
+import { flagsToRole, roleLabel, type OrgRole } from "../../roleAccess";
 
 export function personName(member: OrgMemberResponse) {
   return member.name?.trim() || member.email;
@@ -18,6 +16,33 @@ export function memberRowId(member: OrgMemberResponse) {
 
 export function firstName(member: OrgMemberResponse) {
   return personName(member).split(/\s+/)[0];
+}
+
+const LONGEST_NAME_SAID = 24;
+
+// How a button, and what stands under a title with the full name, speaks of
+// somebody: by their first name, or as "they" where that is a long address.
+export function wordsFor(member: OrgMemberResponse) {
+  const name = firstName(member);
+  if (name.length > LONGEST_NAME_SAID)
+    return {
+      They: "They",
+      they: "they",
+      them: "them",
+      Their: "Their",
+      their: "their",
+      theirs: "theirs",
+      verb: (_: string, plural: string) => plural,
+    };
+  return {
+    They: name,
+    they: name,
+    them: name,
+    Their: `${name}'s`,
+    their: `${name}'s`,
+    theirs: `${name}'s`,
+    verb: (singular: string) => singular,
+  };
 }
 
 export function memberRoleLabel(member: OrgMemberResponse) {
@@ -84,13 +109,13 @@ export function isExpired(invitation: InvitationResponse, now = new Date()) {
 }
 
 export function endsSoon(invitation: InvitationResponse) {
-  return !isExpired(invitation) && daysUntil(invitation.expires_at) <= 1;
+  return !isExpired(invitation) && daysStillOpen(invitation.expires_at) <= 1;
 }
 
 export function timeLeft(invitation: InvitationResponse) {
   if (isExpired(invitation))
     return `Expired ${formatDay(invitation.expires_at)}`;
-  const days = daysUntil(invitation.expires_at);
+  const days = daysStillOpen(invitation.expires_at);
   if (days <= 0) return "Ends today";
   if (days === 1) return "Ends tomorrow";
   return `${days} days left`;

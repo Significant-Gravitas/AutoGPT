@@ -11,6 +11,11 @@ export type PlanLinePlace =
   // Under the switches for what an expert may use.
   | "switches";
 
+// Whether the line there says that chats are off.
+export function speaksOfChats(place: PlanLinePlace) {
+  return place !== "connect" && place !== "switches";
+}
+
 interface Args {
   plan: OrgPlanResponse;
   orgName: string;

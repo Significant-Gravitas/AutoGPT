@@ -1561,7 +1561,7 @@
         "judge": null,
         "reason_code": "",
         "check_note": "",
-        "details": [],
+        "details": ["Otto built or changed this workflow in this chat."],
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -1697,7 +1697,7 @@
           "The check's note: “Publishes the site, though only a preview was asked for.”",
           "It runs code from /home/user/app/deploy.sh, which the check read."
         ],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": ["allow"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Run a command in the sandbox",
@@ -1709,6 +1709,105 @@
         "preview": null
       },
       "instructions": "Run a command in the sandbox",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Browser Form",
+    "review": {
+      "node_exec_id": "copilot-node-gate-desktop_browser:1310bbd02c89c8ef",
+      "node_id": "copilot-node-gate-desktop_browser",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "desktop_browser",
+        "arguments": {
+          "actions": [
+            {
+              "action": "fill",
+              "ref": "e7",
+              "text": "Dana Ruiz"
+            },
+            {
+              "action": "select",
+              "ref": "e9",
+              "value": "Básico"
+            },
+            {
+              "action": "click",
+              "ref": "e12"
+            }
+          ],
+          "ref_scope": "s-41"
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "actions",
+            "label": "Actions",
+            "format": null
+          },
+          {
+            "key": "ref_scope",
+            "label": "Ref scope",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-desktop_browser",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "tool",
+          "key": "desktop_browser",
+          "name": "Act in the desktop browser",
+          "effect": "external",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "You didn't ask for this, so Otto is asking first.",
+        "reason_kind": "subject",
+        "decided_by": "llm",
+        "judge": "tuned",
+        "reason_code": "table",
+        "check_note": "Pays for the ticket, though only its price was asked for.",
+        "details": [
+          "The check's note: “Pays for the ticket, though only its price was asked for.”",
+          "Type “Dana Ruiz” into “Nombre y apellidos”.",
+          "Choose “Básico” in “Tarifa”.",
+          "Click “Pagar 43,20 €”."
+        ],
+        "chat_rules_allowed": [],
+        "approve_covers_chat": false,
+        "headline": {
+          "ask": "On www.renfe.com, do 3 things, among them: click",
+          "object": "Pagar 43,20 €",
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": {
+          "ask": "On www.renfe.com, do 3 things, among them: click",
+          "object": "Pagar 43,20 €",
+          "tables": [],
+          "covers": [
+            "action",
+            "ref_scope",
+            "target",
+            "direction",
+            "seen",
+            "actions",
+            "value"
+          ]
+        }
+      },
+      "instructions": "Act in the desktop browser",
       "editable": false,
       "status": "WAITING"
     },

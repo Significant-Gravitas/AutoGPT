@@ -42505,6 +42505,45 @@
         "required": ["total_items", "total_pages", "current_page", "page_size"],
         "title": "Pagination"
       },
+      "PauseOfTeamExpert": {
+        "properties": {
+          "why": {
+            "type": "string",
+            "enum": ["weekly_budget", "by_hand"],
+            "title": "Why"
+          },
+          "used": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Used",
+            "description": "Credits used this week, for one its weekly budget paused."
+          },
+          "weekly_budget": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Weekly Budget",
+            "description": "In credits, for one its weekly budget paused."
+          },
+          "paused_by_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Paused By User Id",
+            "description": "For one paused by hand, if that is on record."
+          },
+          "paused_by_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Paused By Name",
+            "description": "Null for somebody who gave no name, and once their account is gone."
+          },
+          "from_outside_the_team": {
+            "type": "boolean",
+            "title": "From Outside The Team",
+            "description": "The organization's owner or an admin paused it without being in the team.",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": ["why"],
+        "title": "PauseOfTeamExpert",
+        "description": "Why the expert is paused, and who paused it. `paused_at` says since when."
+      },
       "PausedScheduledChat": {
         "properties": {
           "schedule_key": { "type": "string", "title": "Schedule Key" },
@@ -49084,6 +49123,13 @@
               { "type": "null" }
             ],
             "title": "Paused At"
+          },
+          "pause": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/PauseOfTeamExpert" },
+              { "type": "null" }
+            ],
+            "description": "Why, and by whom, while it is paused. Null for someone who only looks at the team."
           },
           "setup_status": {
             "type": "string",

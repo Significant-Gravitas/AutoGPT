@@ -10,7 +10,7 @@ import {
 
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 
-import { firstName } from "../../helpers";
+import { wordsFor } from "../../helpers";
 import type { Outcome } from "../Outcomes";
 
 // What the server deletes and keeps when it removes someone (the backend's
@@ -19,32 +19,32 @@ export function removalOutcomes(
   member: OrgMemberResponse,
   ownerForReader: string,
 ): Outcome[] {
-  const name = firstName(member);
+  const { they, Their } = wordsFor(member);
   const deleted = { badge: "Deleted", isLost: true };
   const invitations: Outcome = {
     icon: Mail01Icon,
-    title: `Any invitations ${name} sent that nobody has accepted`,
+    title: `Any invitations ${they} sent that nobody has accepted`,
     detail: "Taken back. Invite those people again if they should still join.",
     ...deleted,
   };
   return [
-    { icon: BubbleChatIcon, title: `${name}'s chats and files`, ...deleted },
+    { icon: BubbleChatIcon, title: `${Their} chats and files`, ...deleted },
     {
       icon: PlayCircleIcon,
-      title: `${name}'s runs, schedules, triggers and templates`,
+      title: `${Their} runs, schedules, triggers and templates`,
       ...deleted,
     },
-    { icon: UserMultiple02Icon, title: `${name}'s own experts`, ...deleted },
+    { icon: UserMultiple02Icon, title: `${Their} own experts`, ...deleted },
     {
       icon: Link01Icon,
-      title: `${name}'s own connections and API keys`,
+      title: `${Their} own connections and API keys`,
       detail: "Anything built on the keys stops working.",
       ...deleted,
     },
     ...(member.is_admin ? [invitations] : []),
     {
       icon: UserLock01Icon,
-      title: `Workflows only ${name} can open`,
+      title: `Workflows only ${they} can open`,
       detail: "Their Marketplace listings go too.",
       ...deleted,
     },
@@ -60,7 +60,7 @@ export function removalOutcomes(
 // The invitations they sent are taken back too, and each gives a seat back. An
 // invitation doesn't say who sent it, so no number of seats is known here.
 export function seatsFreed(member: OrgMemberResponse) {
-  const seat = `This frees ${firstName(member)}'s seat`;
+  const seat = `This frees ${wordsFor(member).their} seat`;
   return member.is_admin
     ? `${seat}, and one more for each invitation taken back.`
     : `${seat}.`;
