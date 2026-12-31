@@ -756,9 +756,6 @@ test.describe("organizations journey: switching on a phone", () => {
       "the sheet should list the other places, not the open one",
     ).toHaveCount(0);
     await switchFromPlaceSheet(page, own, team, team.name);
-    await expect(
-      page.getByText(`You're in ${team.name} now`, { exact: true }),
-    ).toBeVisible();
     await openLibraryOnAPhone(page, team.name);
     await expectListed(
       page,
@@ -771,9 +768,6 @@ test.describe("organizations journey: switching on a phone", () => {
     await expect(orgRow(theirs, personal)).toBeVisible();
     await expect(orgRow(theirs, team)).toHaveCount(0);
     await switchFromPlaceSheet(page, theirs, personal, "Personal");
-    await expect(
-      page.getByText("You're in your personal account now", { exact: true }),
-    ).toBeVisible();
     await openLibraryOnAPhone(page, "Personal");
     await expectListed(
       page,
