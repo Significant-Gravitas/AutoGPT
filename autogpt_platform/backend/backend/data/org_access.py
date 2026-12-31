@@ -217,27 +217,15 @@ async def list_org_access_grants(
     Raises:
         ValueError: if *search* holds a NUL character (the API answers 400).
     """
-    term = escape_like((search or "").strip())
-    where: prisma.types.OrgAccessGrantWhereInput = {}
-    if term:
-        where["User"] = {
-            "is": {
-                "OR": [
-                    {"email": {"contains": term, "mode": "insensitive"}},
-                    {"name": {"contains": term, "mode": "insensitive"}},
-                ]
-            }
-        }
-    if without_plan:
-        planned = await query_raw_with_schema(_GRANTS_WITH_A_PLAN)
-        where["userId"] = {"not_in": [row["user_id"] for row in planned]}
-    total = await OrgAccessGrant.prisma().count(where=where)
+    asked = (f"%{escape_like((search or '').strip())}%", without_plan)
+    [counted] = await query_raw_with_schema(_COUNT_LISTED, *asked)
+    listed = await query_raw_with_schema(
+        _LISTED_PAGE, *asked, page_size, (page - 1) * page_size
+    )
     rows = await OrgAccessGrant.prisma().find_many(
-        where=where,
+        where={"userId": {"in": [row["user_id"] for row in listed]}},
         include={"User": True},
-        order=[{"createdAt": "desc"}, {"userId": "asc"}],
-        skip=(page - 1) * page_size,
-        take=page_size,
+        order=_NEWEST_FIRST,
     )
     grants = await _grant_infos([(row, row.User) for row in rows if row.User])
     owned = await _owned_with_plans([grant.user_id for grant in grants])
@@ -248,7 +236,7 @@ async def list_org_access_grants(
             )
             for grant in grants
         ],
-        total=total,
+        total=counted["total"],
         page=page,
         page_size=page_size,
     )
@@ -494,22 +482,35 @@ _OWNED_WITH_PLANS = (
     _OWNED_PLANS
     + 'AND owner."userId" = ANY($1::text[]) ORDER BY lower(o."name"), o."id"'
 )
+# The grants that a search ($1, a pattern) finds, and with $2 only those without a plan.
 # A setup counts for the account that claimed it, or that signs in with its address,
 # proved or not: staff see it among the setups that wait.
-_GRANTS_WITH_A_PLAN = f"""
-    SELECT g."userId" AS user_id
+_LISTED = f"""
     FROM {{schema_prefix}}"OrgAccessGrant" g
-    WHERE g."userId" IN (
-        SELECT owned.owner_id FROM ({_OWNED_PLANS}) owned WHERE owned.has_plan
-    )
-    OR EXISTS (
-        SELECT 1
-        FROM {{schema_prefix}}"OrgCustomerSetup" setup
-        LEFT JOIN {{schema_prefix}}"UserAuthIdentity" sign_in
-            ON lower(sign_in."email") = setup."email"
-        WHERE COALESCE(setup."claimedByUserId", sign_in."id") = g."userId"
-    )
+    JOIN {{schema_prefix}}"User" u ON u."id" = g."userId"
+    WHERE (u."email" ILIKE $1 OR u."name" ILIKE $1)
+      AND (NOT $2::boolean OR (
+        g."userId" NOT IN (
+            SELECT owned.owner_id FROM ({_OWNED_PLANS}) owned WHERE owned.has_plan
+        )
+        AND NOT EXISTS (
+            SELECT 1
+            FROM {{schema_prefix}}"OrgCustomerSetup" setup
+            LEFT JOIN {{schema_prefix}}"UserAuthIdentity" sign_in
+                ON lower(sign_in."email") = setup."email"
+            WHERE COALESCE(setup."claimedByUserId", sign_in."id") = g."userId"
+        )
+      ))
 """
+_COUNT_LISTED = f"SELECT COUNT(*)::int AS total {_LISTED}"
+_LISTED_PAGE = f"""
+    SELECT g."userId" AS user_id {_LISTED}
+    ORDER BY g."createdAt" DESC, g."userId" LIMIT $3 OFFSET $4
+"""
+_NEWEST_FIRST: list[prisma.types.OrgAccessGrantOrderByInput] = [
+    {"createdAt": "desc"},
+    {"userId": "asc"},
+]
 
 _SETUP_FOR_UNPROVED_ADDRESS = (
     'SELECT 1 FROM {schema_prefix}"OrgCustomerSetup" WHERE '

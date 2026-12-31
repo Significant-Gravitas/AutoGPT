@@ -153,7 +153,7 @@ async def test_a_refused_call_goes_back_to_the_assistant_with_no_card(
         f"Nothing ran, and the user has not been asked. {why}{_CARRY_ON}"
     )
     # The row in the chat names the call as a card would.
-    assert told["ask"] == "Run a command in the sandbox"
+    assert told["ask"] == "Run a command on a cloud computer"
     # What the judge wrote about a text that may be anyone's stays with us.
     assert "payroll-7f3a" not in json.dumps(told)
 
