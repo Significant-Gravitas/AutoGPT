@@ -18,6 +18,7 @@ from backend.api.request_path.customer_setup_test import (
     payments_on,
     shop,
 )
+from backend.data import org_access_take_back
 from backend.data.db import prisma
 
 __all__ = ["payments_on", "shop"]
@@ -113,6 +114,32 @@ async def test_a_setup_that_gives_nothing_any_more_doesnt_keep_it(
     await prisma.orgcustomersetup.update(where={"id": setup}, data=changed)
 
     assert (await _take_back(shop, buyer, org_id))["outcome"] == "turned_off"
+    # Stopped, as by the plain switch: no sign-in turns it on again.
+    left = await prisma.orgcustomersetup.find_unique_or_raise(where={"id": setup})
+    assert left.accessRevoked is True
+
+
+async def test_a_setup_that_becomes_theirs_meanwhile_is_left_alone(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Their address changes between the decision and what follows from it."""
+    buyer, org_id = await _customer(shop)
+    setup = await _another_setup(shop, buyer)
+    address = {"email": f"{buyer}@example.com"}
+    elsewhere = {"email": f"other-{uuid.uuid4().hex}@example.com"}
+    await prisma.orgcustomersetup.update(where={"id": setup}, data={**elsewhere})
+    remove_grant = org_access_take_back.remove_grant
+
+    async def as_the_address_changes(*args: Any) -> None:
+        await prisma.orgcustomersetup.update(where={"id": setup}, data={**address})
+        await remove_grant(*args)
+
+    monkeypatch.setattr(org_access_take_back, "remove_grant", as_the_address_changes)
+
+    assert (await _take_back(shop, buyer, org_id))["outcome"] == "turned_off"
+
+    left = await prisma.orgcustomersetup.find_unique_or_raise(where={"id": setup})
+    assert left.accessRevoked is False
 
 
 async def test_only_for_an_organization_of_theirs(shop: Shop) -> None:

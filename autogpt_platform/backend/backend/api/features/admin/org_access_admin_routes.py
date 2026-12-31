@@ -8,12 +8,14 @@ from pydantic import BaseModel, Field
 from backend.data.org_access import (
     OrgAccessGrantPage,
     OrgAccessStatus,
-    OrgAccessTakenBack,
     find_user_id_by_email,
     get_org_access_status,
     grant_org_access,
     list_org_access_grants,
     revoke_org_access,
+)
+from backend.data.org_access_take_back import (
+    OrgAccessTakenBack,
     take_back_org_access,
 )
 from backend.data.organization_access import (
