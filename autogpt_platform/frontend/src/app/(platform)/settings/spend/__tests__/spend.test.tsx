@@ -218,6 +218,8 @@ describe("Spend, on an installation without Billing", () => {
       ],
     });
     const retry = await screen.findByRole("button", { name: "Try Again" });
+    const title = screen.getByRole("heading", { name: "Spend" });
+    expect(title.parentElement?.children).toHaveLength(1);
 
     isDown = false;
     await userEvent.setup().click(retry);

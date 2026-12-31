@@ -28,7 +28,7 @@ export function OrgSpend() {
 
   if (spend.isLoading)
     return (
-      <Page sentence={null}>
+      <Page sentence={null} isSentenceLoading>
         <Skeleton className="h-72 w-full rounded-2xl" />
         <Skeleton className="h-72 w-full rounded-2xl" />
       </Page>
@@ -77,10 +77,11 @@ export function OrgSpend() {
 
 interface PageProps {
   sentence: string | null;
+  isSentenceLoading?: boolean;
   children: ReactNode;
 }
 
-function Page({ sentence, children }: PageProps) {
+function Page({ sentence, isSentenceLoading = false, children }: PageProps) {
   return (
     <div className="mx-auto flex w-full max-w-[900px] flex-col gap-5 pb-8 sm:px-6">
       <header className="flex min-w-0 flex-col gap-1">
@@ -91,9 +92,10 @@ function Page({ sentence, children }: PageProps) {
           <Text variant="body" tone="secondary" className="break-words">
             {sentence}
           </Text>
-        ) : (
+        ) : null}
+        {isSentenceLoading ? (
           <Skeleton className="h-5 w-72 max-w-full" />
-        )}
+        ) : null}
       </header>
       {children}
     </div>
