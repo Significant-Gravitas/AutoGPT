@@ -11,8 +11,6 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 
-import { SPEND_TAB_URL } from "../../organization/components/TeamOrgSettings/helpers";
-
 interface SettingsNavItem {
   label: string;
   href: string;
@@ -28,7 +26,7 @@ export const BILLING: SettingsNavItem = {
 // Where a team organization has no Billing, as payments are off.
 export const SPEND: SettingsNavItem = {
   label: "Spend",
-  href: SPEND_TAB_URL,
+  href: "/settings/spend",
   Icon: CreditCardIcon,
 };
 
