@@ -4649,6 +4649,25 @@ def test_llm_block_union_is_left_intact_without_model():
     assert required is True
 
 
+def test_an_openai_or_xai_field_does_not_take_the_openai_fields_name():
+    from backend.data.model import CredentialsFieldInfo
+
+    def field(*providers: str) -> CredentialsFieldInfo:
+        return CredentialsFieldInfo(
+            credentials_provider=frozenset(providers),
+            credentials_types=frozenset({"api_key"}),
+        )
+
+    combined = CredentialsFieldInfo.combine(
+        (field("openai"), "one"), (field("openai", "xai"), "either")
+    )
+
+    assert set(combined) == {
+        "openai_api_key_credentials",
+        "openai-xai_api_key_credentials",
+    }
+
+
 def test_a_fixed_xai_model_gets_its_own_slot():
     from backend.blocks.llm import AITextGeneratorBlock
 
