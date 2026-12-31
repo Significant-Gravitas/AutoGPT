@@ -22,6 +22,7 @@ from backend.data.organization_access import (
     set_organization_access,
 )
 from backend.util.models import MAX_PAGE
+from backend.util.text_limits import MAX_ID_LENGTH
 
 router = APIRouter(
     prefix="/admin/org-access",
@@ -53,8 +54,9 @@ class EnableOrganizationAccessRequest(BaseModel):
 
 class TakeBackOrgAccessRequest(BaseModel):
     org_id: str = Field(
+        max_length=MAX_ID_LENGTH,
         description="The organization whose setup is taken back: the one that doesn't "
-        "keep the access on."
+        "keep the access on.",
     )
 
 

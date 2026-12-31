@@ -383,10 +383,13 @@ and converting a personal organization, drop the cached copy at once.
 - Taking back a setup that reached the wrong account
   (`POST /api/admin/org-access/users/{user_id}/take-back` with the organization's
   id) turns the owner off in the same way, but only when nothing else needs it: they
-  own no other team organization, no setup waits for them, and no admin turned them
-  on by hand. Otherwise nothing changes and the answer says why (`kept_because`:
+  own no other team organization, no setup waits for them that can still be applied,
+  and no admin turned them on by hand. Otherwise nothing changes and the answer says
+  why (`kept_because`:
   `other_organization`, `setup_waiting`, `turned_on_by_admin`). It is decided under
   the account's lock, so an organization or a setup saved at the same moment counts.
+  With `was_off` the account had no grant and nothing changes either: an organization
+  that was turned on by itself stays on, and has its own switch (below).
   Whether an admin turned on by hand an account a setup had given it is recorded from
   2026-12-31 on; before that it counts as the setup's. While the release with
   that column deploys, a server from before it doesn't record it: staff don't turn

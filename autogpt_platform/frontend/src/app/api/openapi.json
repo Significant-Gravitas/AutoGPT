@@ -49083,6 +49083,7 @@
         "properties": {
           "org_id": {
             "type": "string",
+            "maxLength": 100,
             "title": "Org Id",
             "description": "The organization whose setup is taken back: the one that doesn't keep the access on."
           }

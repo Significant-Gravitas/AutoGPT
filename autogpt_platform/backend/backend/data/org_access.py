@@ -35,6 +35,7 @@ from backend.data.db import (
     transaction,
 )
 from backend.data.db_accessors import org_access_db
+from backend.data.org_plan import end_has_passed
 from backend.util.cache import cached
 from backend.util.exceptions import NotFoundError
 from backend.util.json import SafeJson
@@ -114,10 +115,10 @@ class OrgAccessStatus(BaseModel):
 
 
 KeptBecause = Literal[
-    # They own another team organization, archived ones included.
+    # They own another team organization. An archived one counts, a deleted one doesn't.
     "other_organization",
     # A customer's setup waits for them, whatever became of its address, or for the
-    # address they sign in with.
+    # address they sign in with. Not one that was stopped or whose last day has passed.
     "setup_waiting",
     # An admin turned it on by hand, also when a setup had given it before.
     "turned_on_by_admin",
@@ -341,11 +342,18 @@ async def take_back_org_access(
     """:func:`revoke_org_access` for an account that had organizations for the sake of
     *org_id* alone. With anything else that needs them, nothing changes, *org_id*
     included. Decided under the account's lock, which starting an organization, saving
-    a setup for the account and turning it on take too."""
+    a setup for the account and turning it on take too.
+
+    Raises:
+        NotFoundError: there is no such account, or *org_id* isn't theirs. One that
+            was deleted meanwhile may have been anybody's.
+    """
     if await User.prisma().find_unique(where={"id": user_id}) is None:
         raise NotFoundError(f"User #{user_id} not found")
     async with transaction() as tx:
         await organization_access.lock_account_orgs(tx, user_id)
+        if not await organization_access.is_owned_or_deleted(tx, user_id, org_id):
+            raise NotFoundError(f"User #{user_id} owns no organization #{org_id}")
         grant = await OrgAccessGrant.prisma(tx).find_unique(where={"userId": user_id})
         needed = await _still_needed(tx, grant, org_id) if grant else []
         switched = (
@@ -373,11 +381,22 @@ async def _still_needed(
     needed: list[KeptBecause] = []
     if await organization_access.owns_another_org(tx, grant.userId, org_id):
         needed.append("other_organization")
-    if await query_raw_with_schema(_WAITING_SETUP, grant.userId, client=tx):
+    if await _waits_for_a_setup(tx, grant.userId):
         needed.append("setup_waiting")
     if not grant.fromSetup:
         needed.append("turned_on_by_admin")
     return needed
+
+
+async def _waits_for_a_setup(tx: Prisma, user_id: str) -> bool:
+    """Whether a setup of theirs may still be applied: one that was stopped, or whose
+    last day has passed, gives nothing until staff save it again, which gives the
+    access again too."""
+    rows = await query_raw_with_schema(_WAITING_SETUPS, user_id, client=tx)
+    setups = await OrgCustomerSetup.prisma(tx).find_many(
+        where={"id": {"in": [row["id"] for row in rows]}, "accessRevoked": False}
+    )
+    return any(not end_has_passed(setup.endsAt) for setup in setups)
 
 
 async def _switch_off(tx: Prisma, user_id: str, admin_user_id: str) -> list[str]:
@@ -591,10 +610,9 @@ _SETUP_FOR_UNPROVED_ADDRESS = (
     'SELECT 1 FROM {schema_prefix}"OrgCustomerSetup" WHERE '
     + IS_SETUP_FOR_UNPROVED_ADDRESS
 )
-_WAITING_SETUP = f"""
-    SELECT 1 FROM {{schema_prefix}}"OrgCustomerSetup"
+_WAITING_SETUPS = f"""
+    SELECT "id" FROM {{schema_prefix}}"OrgCustomerSetup"
     WHERE {IS_SETUP_OF_ACCOUNT} OR {IS_SETUP_FOR_UNPROVED_ADDRESS}
-    LIMIT 1
 """
 _STOP_CUSTOMER_SETUP = f"""
     UPDATE {{schema_prefix}}"OrgCustomerSetup"

@@ -4,7 +4,7 @@ app and Postgres."""
 
 import asyncio
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -94,6 +94,47 @@ async def test_a_setup_they_claimed_keeps_it_whatever_its_address(shop: Shop) ->
     # Claimed by somebody else, it is none of theirs.
     await prisma.orgcustomersetup.update(
         where={"id": setup}, data={"claimedByUserId": shop.buyer()}
+    )
+    assert (await _take_back(shop, buyer, org_id))["outcome"] == "turned_off"
+
+
+@pytest.mark.parametrize("why", ["it was stopped", "its last day has passed"])
+async def test_a_setup_that_gives_nothing_any_more_doesnt_keep_it(
+    shop: Shop, why: str
+) -> None:
+    buyer, org_id = await _customer(shop)
+    setup = await _another_setup(shop, buyer)
+    await _is_kept(shop, buyer, org_id, "setup_waiting")
+    long_ago = datetime.now(UTC) - timedelta(days=400)
+    stopped = {"accessRevoked": True}
+    ended = {"endsAt": long_ago}
+    changed: Any = stopped if why == "it was stopped" else ended
+
+    await prisma.orgcustomersetup.update(where={"id": setup}, data=changed)
+
+    assert (await _take_back(shop, buyer, org_id))["outcome"] == "turned_off"
+
+
+async def test_only_for_an_organization_of_theirs(shop: Shop) -> None:
+    buyer, org_id = await _customer(shop)
+    other = await _team_owner(shop, "Theirs")
+    [others_org] = await shop.orgs(other)
+    personal = await prisma.orgmember.find_first_or_raise(
+        where={"userId": buyer, "Org": {"is": {"isPersonal": True}}}
+    )
+    member: Any = {"orgId": others_org["org_id"], "userId": buyer, "status": "ACTIVE"}
+    await prisma.orgmember.create(data=member)
+
+    for wrong in (others_org["org_id"], personal.orgId, "none"):
+        refused = await _asks(shop, shop.staff, buyer, wrong)
+        assert refused.status_code == 404, refused.text
+    too_long = await _asks(shop, shop.staff, buyer, "x" * 1000)
+    assert too_long.status_code == 422
+    assert await _recorded(buyer) == ["org_access.grant"]
+
+    # Deleted meanwhile, it is taken back as well.
+    await prisma.organization.update(
+        where={"id": org_id}, data={"deletedAt": datetime.now(UTC)}
     )
     assert (await _take_back(shop, buyer, org_id))["outcome"] == "turned_off"
 
