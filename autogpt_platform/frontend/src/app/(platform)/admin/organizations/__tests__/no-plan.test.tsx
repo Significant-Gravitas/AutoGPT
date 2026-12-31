@@ -78,9 +78,6 @@ function serve(grants: () => (typeof KAI)[], setups: (typeof SETUP)[] = []) {
   const asked: string[] = [];
   waiting(() => setups);
   server.use(
-    http.get("*/api/auth/admin/list-users", () =>
-      HttpResponse.json({ users: [], total: 0 }),
-    ),
     http.get(ACCESS, ({ request }) => {
       const { search, searchParams } = new URL(request.url);
       asked.push(search);
@@ -114,6 +111,7 @@ function status(owned: { name: string; enabled: boolean }[] = [], rest = {}) {
 }
 
 async function openNoPlan() {
+  accounts();
   render(<TeamCustomers />);
   await screen.findByRole("tab", { name: /^All \d/ });
   fireEvent.mouseDown(screen.getByRole("tab", { name: "No plan" }), {
@@ -584,17 +582,7 @@ describe("Coming from Admin > Users to set an account up", () => {
   }
 
   it("opens the panel for the account with that id", async () => {
-    server.use(
-      http.get("*/api/auth/admin/get-user", () =>
-        HttpResponse.json({
-          id: "kai",
-          email: KAI.email,
-          name: "Kai Moreno",
-          emailVerified: true,
-          createdAt: "2026-12-01T10:00:00Z",
-        }),
-      ),
-    );
+    accounts({ email: KAI.email, id: "kai" });
     open("kai");
     const panel = await findDialog("Set up a customer");
 
