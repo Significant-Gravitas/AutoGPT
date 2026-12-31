@@ -30,6 +30,9 @@ import { useState } from "react";
 import { CreateTemplateModal } from "../../../selected-views/SelectedRunView/components/CreateTemplateModal/CreateTemplateModal";
 import { MoreVerticalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
+
+import { OffMenuItem } from "@/app/(platform)/components/PlanLine/OffMenuItem";
 
 interface Props {
   agent: LibraryAgent;
@@ -45,6 +48,7 @@ export function TaskActionsDropdown({ agent, run, onDeleted }: Props) {
     useState(false);
   const organizationId = agent.organization_id ?? null;
   const teamId = agent.team_id ?? null;
+  const { offReason } = useOrgWork(organizationId);
 
   const { mutateAsync: deleteRun, isPending: isDeletingRun } =
     useDeleteV1DeleteGraphExecution({
@@ -133,14 +137,18 @@ export function TaskActionsDropdown({ agent, run, onDeleted }: Props) {
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem
-            onClick={(e) => {
-              e.stopPropagation();
-              setIsCreateTemplateModalOpen(true);
-            }}
-          >
-            Save as template
-          </DropdownMenuItem>
+          {offReason ? (
+            <OffMenuItem label="Save as template" reason={offReason} />
+          ) : (
+            <DropdownMenuItem
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsCreateTemplateModalOpen(true);
+              }}
+            >
+              Save as template
+            </DropdownMenuItem>
+          )}
           <DropdownMenuSeparator />
           <DropdownMenuItem
             onClick={(e) => {

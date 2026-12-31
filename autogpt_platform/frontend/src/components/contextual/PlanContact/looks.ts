@@ -36,6 +36,13 @@ export const LOOKS = {
     className: "whitespace-nowrap",
     hasIcon: false,
   },
+  // Beside a sentence, not at its end, so not underlined.
+  "quiet-link": {
+    variant: "link-quiet",
+    size: "inline-xs",
+    className: "whitespace-nowrap",
+    hasIcon: false,
+  },
 } as const;
 
 export type PlanContactLook = keyof typeof LOOKS;

@@ -1,5 +1,6 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
@@ -11,9 +12,8 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
-import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useEffect, useRef, useState } from "react";
 import { ScheduleAgentModal } from "../ScheduleAgentModal/ScheduleAgentModal";
 import { AIAgentSafetyPopup } from "./components/AIAgentSafetyPopup/AIAgentSafetyPopup";
@@ -129,8 +129,9 @@ export function RunAgentModal({
     keepsSkippedCredentials,
   });
 
-  const { readOnlyReason } = useOrgPlanStatus(agent.organization_id ?? null);
-  const isBlocked = readOnlyReason !== null;
+  const organizationID = agent.organization_id ?? null;
+  const { offReason } = useOrgWork(organizationID);
+  const isBlocked = offReason !== null;
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
   const [hasOverflow, setHasOverflow] = useState(false);
   const [isSafetyPopupOpen, setIsSafetyPopupOpen] = useState(false);
@@ -297,17 +298,18 @@ export function RunAgentModal({
                   : ""
               }`}
             >
-              <div className="flex w-full flex-col items-end gap-3">
-                {readOnlyReason ? (
-                  <Text
-                    variant="small"
-                    tone="secondary"
-                    className="w-full"
-                    data-testid="run-blocked-reason"
-                  >
-                    {readOnlyReason}
-                  </Text>
-                ) : null}
+              <div
+                className={
+                  isBlocked
+                    ? "w-full overflow-hidden rounded-2xl border border-border-base [&>*:last-child]:p-3"
+                    : "w-full"
+                }
+              >
+                <PlanLine
+                  organizationID={organizationID}
+                  place="run"
+                  isJoined
+                />
                 <RunActions
                   defaultRunType={defaultRunType}
                   onRun={handleRunWithSafetyCheck}
@@ -317,7 +319,8 @@ export function RunAgentModal({
                   isRunReady={allRequiredInputsAreSet}
                   isBlocked={isBlocked}
                   scheduleButton={
-                    isTriggerRunType ? undefined : !allRequiredInputsAreSet ? (
+                    isTriggerRunType ? undefined : !allRequiredInputsAreSet &&
+                      !isBlocked ? (
                       <TooltipProvider>
                         <Tooltip>
                           <TooltipTrigger asChild>

@@ -126,7 +126,63 @@ function prepare({
   );
 }
 
+// The sentence and its link.
+function lineWords() {
+  const link = screen.queryByRole("button", { name: /^(Ask|Email) / });
+  return link?.parentElement?.textContent ?? null;
+}
+
 describe("The line of a plan that has stopped", () => {
+  it.each<[PlanLinePlace, boolean]>([
+    ["page", true],
+    ["chat", true],
+    ["run", false],
+    ["schedule", false],
+    ["connect", false],
+    ["switches", false],
+  ])("on a %s is read aloud by itself: %s", async (place, isRead) => {
+    open({ plan: planForMember(ENDED), place });
+    await screen.findByRole("button", { name: "Ask Nicholas to renew" });
+    expect(screen.queryByRole("status") !== null).toBe(isRead);
+  });
+
+  it("stays, with the owner the plan names, when the members can't be read", async () => {
+    const refused = vi.fn();
+    open({ plan: planForMember(ENDED) });
+    server.use(
+      http.get("*/api/orgs/:orgId/members", () => {
+        refused();
+        return HttpResponse.json({ detail: "down" }, { status: 503 });
+      }),
+    );
+    await screen.findByRole("button", { name: "Ask Nicholas to renew" });
+    const asked = refused.mock.calls.length;
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    expect(lineWords()).toMatch(/^Acme's plan ended.*Ask Nicholas to renew$/);
+    expect(refused.mock.calls.length - asked).toBeLessThan(2);
+  });
+
+  it("shows its sentence together with the link", async () => {
+    const arrival = Promise.withResolvers<void>();
+    const asked = vi.fn();
+    open({ plan: planForMember(ENDED) });
+    server.use(
+      http.get("*/api/orgs/:orgId/members", async () => {
+        asked();
+        await arrival.promise;
+        return HttpResponse.json(PEOPLE);
+      }),
+    );
+    try {
+      await waitFor(() => expect(asked).toHaveBeenCalled());
+      expect(screen.queryByText(/^Acme's plan ended/)).toBeNull();
+    } finally {
+      arrival.resolve();
+    }
+    expect(await screen.findByText(/^Acme's plan ended/)).toBeDefined();
+    expect(lineWords()).toMatch(/Ask Nicholas to renew$/);
+  });
+
   it.each<[PlanLinePlace, string]>([
     [
       "page",
@@ -152,9 +208,7 @@ describe("The line of a plan that has stopped", () => {
   ])("says on a %s that it has ended", async (place, sentence) => {
     open({ plan: planForMember(ENDED), place });
     await screen.findByRole("button", { name: "Ask Nicholas to renew" });
-    expect(screen.getByRole("status").textContent).toBe(
-      `${sentence} Ask Nicholas to renew`,
-    );
+    expect(lineWords()).toBe(`${sentence} Ask Nicholas to renew`);
     expect(
       screen.getByText("Read-only until Acme's plan is renewed"),
     ).toBeDefined();
@@ -179,11 +233,7 @@ describe("The line of a plan that has stopped", () => {
         place: "connect",
         hasOwnConnection: true,
       });
-      await waitFor(() =>
-        expect(screen.getByRole("status").textContent).toBe(
-          `${sentence} Ask Nicholas`,
-        ),
-      );
+      await waitFor(() => expect(lineWords()).toBe(`${sentence} Ask Nicholas`));
     },
   );
 
@@ -205,9 +255,7 @@ describe("The line of a plan that has stopped", () => {
     async (_, state, sentence, emailLabel) => {
       open({ plan: planForMember(state), place: "run" });
       await screen.findByRole("button", { name: "Ask Nicholas" });
-      expect(screen.getByRole("status").textContent).toBe(
-        `${sentence} Ask Nicholas`,
-      );
+      expect(lineWords()).toBe(`${sentence} Ask Nicholas`);
       expect(screen.getByText("Starts when Acme has a plan")).toBeDefined();
       cleanup();
 
@@ -233,11 +281,7 @@ describe("The line of a plan that has stopped", () => {
     "leaves chats out while it is %s, for someone whose chats run on their own AI connection",
     async (_, state, sentence) => {
       open({ plan: planForMember(state), hasOwnConnection: true });
-      await waitFor(() =>
-        expect(screen.getByRole("status").textContent).toBe(
-          `${sentence} Ask Nicholas`,
-        ),
-      );
+      await waitFor(() => expect(lineWords()).toBe(`${sentence} Ask Nicholas`));
     },
   );
 
