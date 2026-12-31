@@ -2,6 +2,7 @@
 
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { useState } from "react";
+import { describeFailure } from "../../failures";
 import { normalizeAddress } from "./checkAddress";
 import { useCheckedAccount } from "./useCheckedAccount";
 
@@ -46,6 +47,8 @@ export function useAddressCheck(
     waiting,
     isChecking: query.isFetching,
     isFailed: query.isError && !query.isFetching,
+    /** The server's own reason, if it gave one. */
+    failure: describeFailure(query.error, "Couldn't check this address."),
     isKnown: query.isSuccess && !query.isFetching,
     isConfirmed,
     confirm: () => setConfirmedID(account?.user.id ?? null),

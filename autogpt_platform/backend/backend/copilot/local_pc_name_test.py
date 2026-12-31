@@ -1,6 +1,6 @@
 import pytest
 
-from backend.copilot.local_pc_name import one_line
+from backend.copilot.local_pc_name import one_line, path_on_one_line
 
 
 @pytest.mark.parametrize(
@@ -30,3 +30,15 @@ from backend.copilot.local_pc_name import one_line
 )
 def test_a_name_stands_between_quotation_marks_as_one_line(name: str, shown: str):
     assert one_line(name) == shown
+
+
+def test_a_path_is_told_so_too_and_a_long_one_by_its_end():
+    """That says which folder or file it is."""
+    long_one = "/home/user/" + "projects/" * 20 + "shop/build.py"
+
+    assert path_on_one_line('/home/a"b`c\nd/x.py') == "/home/a b c d/x.py"
+    shown = path_on_one_line(long_one)
+    assert shown.startswith("…/projects/") and shown.endswith("/shop/build.py")
+    assert len(shown) <= 121
+    # In one long name there is nowhere to cut.
+    assert path_on_one_line("x" * 200) == "…" + "x" * 120

@@ -9,6 +9,7 @@ import type { OrgPlanSearch } from "@/app/api/__generated__/models/orgPlanSearch
 import { okData } from "@/app/api/helpers";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { isRefusal } from "../../failures";
 import { checkAddress, normalizeAddress } from "../AddressCheck/checkAddress";
 import { fromListed, fromSummary } from "./customers";
 import { ROWS_AT_A_TIME, type TabID } from "./helpers";
@@ -68,7 +69,7 @@ export function useCustomers({ tab, search }: Args) {
     tab === "all" && ADDRESS.test(sought) ? normalizeAddress(sought) : null;
   const accountQuery = useQuery({
     queryKey: [PATH, "of-account", address],
-    queryFn: () => checkAddress(address!),
+    queryFn: () => findOrganizations(address!),
     enabled: address !== null,
     staleTime: 0,
   });
@@ -77,7 +78,7 @@ export function useCustomers({ tab, search }: Args) {
   const listed = pages.flatMap((page) => page.plans).map(fromListed);
   // By id: one that was added meanwhile moves the last of a page onto the next.
   const customers = [...new Map(listed.map((one) => [one.id, one])).values()];
-  const others = (accountQuery.data?.organizations ?? [])
+  const others = (accountQuery.data ?? [])
     .filter((org) => !customers.some(({ id }) => id === org.org_id))
     .map((org) => fromSummary(org, address ?? ""));
   const counts = countsQuery.data;
@@ -117,4 +118,14 @@ async function load(ask: OrgPlanSearch) {
   const answer = okData(await postAdminListTeamOrganizationsWithAPlan(ask));
   if (!answer) throw new Error("The customers didn't load");
   return answer;
+}
+
+async function findOrganizations(address: string) {
+  try {
+    return (await checkAddress(address))?.organizations ?? [];
+  } catch (error) {
+    // Not an address that an account can have.
+    if (isRefusal(error) && error.status === 422) return [];
+    throw error;
+  }
 }

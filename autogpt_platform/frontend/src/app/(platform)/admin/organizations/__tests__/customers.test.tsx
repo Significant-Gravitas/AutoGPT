@@ -18,6 +18,7 @@ import {
   ORGANIZATION,
   press,
   SETUP,
+  SETUPS,
   waiting,
 } from "./setups";
 
@@ -260,7 +261,7 @@ describe("Every customer in the list", () => {
     window.history.replaceState(
       null,
       "",
-      "/admin/organizations?account=mia%40acme.test",
+      "/admin/organizations?account=user-1",
     );
     render(<TeamCustomers />);
 
@@ -278,6 +279,66 @@ describe("Every customer in the list", () => {
     expect(
       screen.getByRole("searchbox", { name: "Find a company" }),
     ).toHaveProperty("value", "mia@acme.test");
+  });
+
+  it("finds nobody by an address that no account can have", async () => {
+    waiting(() => []);
+    customers(() => ALL);
+    server.use(
+      http.post(`${SETUPS}/check-address`, () =>
+        HttpResponse.json({ detail: "No" }, { status: 422 }),
+      ),
+    );
+    render(<TeamCustomers />);
+    await findRow("Acme");
+    search("j\u200b@acme.test");
+
+    expect(await screen.findByText("No company matches that.")).toBeDefined();
+    expect(screen.queryByText(/^Couldn't load/)).toBeNull();
+  });
+
+  it("keeps what staff typed while the account of a link was loading", async () => {
+    let answer = () => {};
+    const isHeld = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    waiting(() => []);
+    customers(() => ALL);
+    accounts({ email: "mia@acme.test" });
+    let isAsked = false;
+    let isAnswered = false;
+    server.use(
+      http.get("*/api/auth/admin/get-user", async () => {
+        isAsked = true;
+        await isHeld;
+        isAnswered = true;
+        return HttpResponse.json({
+          id: "user-1",
+          email: "mia@acme.test",
+          name: "",
+          emailVerified: true,
+          createdAt: "2025-03-04T10:00:00Z",
+        });
+      }),
+    );
+    window.history.replaceState(
+      null,
+      "",
+      "/admin/organizations?account=user-1",
+    );
+    render(<TeamCustomers />);
+    try {
+      await waitFor(() => expect(isAsked).toBe(true));
+      search("juni");
+    } finally {
+      answer();
+    }
+
+    await waitFor(() => expect(isAnswered).toBe(true));
+    await waitFor(() => expect(rowNames()).toEqual(["Juniper Travel"]));
+    expect(
+      screen.getByRole("searchbox", { name: "Find a company" }),
+    ).toHaveProperty("value", "juni");
   });
 
   it("shows 25 at a time, and never a setup before customers that come first", async () => {
