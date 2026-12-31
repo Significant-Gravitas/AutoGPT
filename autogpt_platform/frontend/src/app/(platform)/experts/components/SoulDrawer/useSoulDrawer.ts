@@ -58,7 +58,7 @@ export function useSoulDrawer({ expert, onClose }: Args) {
         title: "Couldn't save Soul",
         description: isCurrent.current
           ? "Your edits are still here. Please try again."
-          : "Please try again.",
+          : `Your changes weren't saved. Open ${expert.name}'s Soul to try again.`,
         variant: "destructive",
       });
     }
