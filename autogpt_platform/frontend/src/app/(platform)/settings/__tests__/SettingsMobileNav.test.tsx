@@ -88,6 +88,17 @@ describe("SettingsMobileNav", () => {
     expect(trigger.textContent).toContain("Billing");
   });
 
+  it("names the section on a page its list leaves out", async () => {
+    usePathnameMock.mockReturnValue("/settings/organization");
+    render(<SettingsMobileNav />);
+
+    const trigger = screen.getByRole("button", { name: "Settings navigation" });
+    expect(trigger.textContent).toBe("Settings");
+    fireEvent.click(trigger);
+    expect(await screen.findByRole("link", { name: "Profile" })).toBeDefined();
+    expect(document.querySelector('[aria-current="page"]')).toBeNull();
+  });
+
   it("opens popover listing all 6 sections on click", async () => {
     render(<SettingsMobileNav />);
 

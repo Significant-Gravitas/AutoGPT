@@ -46,7 +46,7 @@ export function OrganizationsOff({ page }: Props) {
         <Button
           as="NextLink"
           href="/home"
-          leftIcon={<Icon icon={Home03Icon} size={18} className="mr-1" />}
+          leftIcon={<Icon icon={Home03Icon} size={18} />}
         >
           Go to Home
         </Button>
