@@ -15,6 +15,33 @@ export const START_ORGANIZATION = "new";
 /** Home with the dialog open that starts an organization, or asks for a plan. */
 export const START_ORGANIZATION_HREF = `/home?${START_ORGANIZATION_PARAM}=${START_ORGANIZATION}`;
 
+/** Whether an organization starts only with a team plan. Not known counts as
+ *  yes: nothing is then created without its plan, and one can be asked for. */
+export function needsPlan(payment: {
+  isPaymentEnabled: boolean;
+  isError: boolean;
+}) {
+  return payment.isPaymentEnabled || payment.isError;
+}
+
+export const PLAN_READY = "Your team plan is ready.";
+
+export interface StartOffer {
+  kind: "plain" | "plan" | "ask";
+  name: string;
+  line?: string;
+}
+
+export const START_OFFERS: Record<StartOffer["kind"], StartOffer> = {
+  plain: { kind: "plain", name: "Create organization" },
+  plan: { kind: "plan", name: "Create organization", line: PLAN_READY },
+  ask: {
+    kind: "ask",
+    name: "Ask for a team plan",
+    line: "To work with other people. We set it up with you.",
+  },
+};
+
 export const newOrganizationSchema = z.object({
   name: z
     .string()
