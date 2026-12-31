@@ -144,11 +144,17 @@ async def create_graph(
     # the credential edits activation makes must be.
     if graph.is_active:
         graph = await before_graph_activate(
-            graph, user_id=auth.user_id, organization_id=auth.organization_id
+            graph,
+            user_id=auth.user_id,
+            organization_id=auth.organization_id,
+            made_from={},
         )
     else:
         await clear_unowned_auto_credentials(
-            graph, auth.user_id, organization_id=auth.organization_id
+            graph,
+            auth.user_id,
+            organization_id=auth.organization_id,
+            made_from={},
         )
 
     saved = await graph_db.create_graph(
@@ -211,16 +217,22 @@ async def update_graph(
 
     current_active_version = next((v for v in existing_versions if v.is_active), None)
     graph = graph_db.make_graph_model(internal_graph, auth.user_id)
-    graph.reassign_ids(user_id=auth.user_id, reassign_graph_id=False)
+    made_from = graph.reassign_ids(user_id=auth.user_id, reassign_graph_id=False)
     graph.validate_graph(for_run=False)
     # Before the write, for the same reason as in create_graph.
     if graph.is_active:
         graph = await before_graph_activate(
-            graph, user_id=auth.user_id, organization_id=auth.organization_id
+            graph,
+            user_id=auth.user_id,
+            organization_id=auth.organization_id,
+            made_from=made_from,
         )
     else:
         await clear_unowned_auto_credentials(
-            graph, auth.user_id, organization_id=auth.organization_id
+            graph,
+            auth.user_id,
+            organization_id=auth.organization_id,
+            made_from=made_from,
         )
 
     new_graph_version = await graph_db.create_graph(
@@ -387,6 +399,7 @@ async def set_active_version(
         new_active_graph,
         user_id=auth.user_id,
         organization_id=new_active_graph.organization_id,
+        made_from={},
     )
     # Before the flag flips, as in update_graph: this can refuse (409), and
     # would leave the graph active on a version its library entry isn't on.
@@ -650,4 +663,4 @@ async def _shared_if_not_owner(
         user_id, graph.owner_type, graph.user_id, graph.organization_id, graph.team_id
     ):
         return graph
-    return graph.shared_copy(stripped_sub_graphs)
+    return graph.shared_copy(stripped_sub_graphs, keep_picked_files=True)

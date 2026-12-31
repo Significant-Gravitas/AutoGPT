@@ -344,7 +344,7 @@ async def _as_read_by(
         user_id, graph.owner_type, graph.user_id, graph.organization_id, graph.team_id
     ):
         return graph
-    return graph.shared_copy(stripped_sub_graphs)
+    return graph.shared_copy(stripped_sub_graphs, keep_picked_files=True)
 
 
 @router.post(
@@ -392,7 +392,7 @@ async def create_new_graph(
         # half-saved. before_graph_activate may also mutate input_default; those
         # edits need to be persisted, so it must run before create_graph.
         graph = await before_graph_activate(
-            graph, user_id=user_id, organization_id=ctx.org_id
+            graph, user_id=user_id, organization_id=ctx.org_id, made_from={}
         )
 
         saved = await graph_db.create_graph(
@@ -651,10 +651,15 @@ async def update_graph(
     # those edits must be persisted, hence the pre-save call.
     if graph.is_active:
         graph = await before_graph_activate(
-            graph, user_id=user_id, organization_id=ctx.org_id
+            graph,
+            user_id=user_id,
+            organization_id=ctx.org_id,
+            made_from=submitted_node_ids,
         )
     else:
-        await clear_unowned_auto_credentials(graph, user_id, organization_id=ctx.org_id)
+        await clear_unowned_auto_credentials(
+            graph, user_id, organization_id=ctx.org_id, made_from=submitted_node_ids
+        )
 
     new_graph_version = await graph_db.create_graph(
         graph,
@@ -764,6 +769,7 @@ async def set_graph_active_version(
         new_active_graph,
         user_id=user_id,
         organization_id=new_active_graph.organization_id,
+        made_from={},
     )
     # Ensure new version is the only active version
     await graph_db.set_graph_active_version(

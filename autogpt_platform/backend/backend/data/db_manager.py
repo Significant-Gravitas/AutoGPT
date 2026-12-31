@@ -282,6 +282,7 @@ from backend.data.subscription_trial import (
     list_trials_ending_unrenewed,
     record_subscription_trial_cost,
 )
+from backend.data.team_expert_call import TeamExpertCallMiddleware, team_expert_headers
 from backend.data.tenancy import has_live_resource_access, has_live_tenancy
 from backend.data.top_up_reconciliation import run_top_up_reconciliation
 from backend.data.understanding import (
@@ -560,7 +561,7 @@ class DatabaseManager(AppService):
     def get_port(cls) -> int:
         return config.database_api_port
 
-    call_middleware = (ActingForMiddleware,)
+    call_middleware = (ActingForMiddleware, TeamExpertCallMiddleware)
 
     @classmethod
     def _register_exception_handlers(cls, app: "FastAPI") -> None:
@@ -685,6 +686,7 @@ class DatabaseManager(AppService):
     )
     # A run's lookup of a team's or the organization's connection its starter
     # may use (backend.executor.run_credentials).
+    usable_credential_ids = _(shared_credential_access.usable_credential_ids)
     get_usable_shared_credential = _(
         shared_credential_access.get_usable_shared_credential
     )
@@ -1263,7 +1265,7 @@ class DatabaseManagerClient(AppServiceClient):
 
     @classmethod
     def call_headers(cls) -> dict[str, str]:
-        return acting_for_headers()
+        return {**acting_for_headers(), **team_expert_headers()}
 
     # Executions
     get_graph_executions = _(d.get_graph_executions)
@@ -1374,7 +1376,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     @classmethod
     def call_headers(cls) -> dict[str, str]:
-        return acting_for_headers()
+        return {**acting_for_headers(), **team_expert_headers()}
 
     # ============ Graph Executions ============ #
     create_graph_execution = d.create_graph_execution
@@ -1445,6 +1447,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_near_expiry_shared_oauth_credentials = (
         d.get_near_expiry_shared_oauth_credentials
     )
+    usable_credential_ids = d.usable_credential_ids
     get_usable_shared_credential = d.get_usable_shared_credential
     is_team_expert = d.is_team_expert
     team_expert_actor = d.team_expert_actor

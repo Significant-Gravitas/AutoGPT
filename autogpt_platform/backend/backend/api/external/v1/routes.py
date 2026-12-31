@@ -286,6 +286,7 @@ async def create_graph(
                 graph_model,
                 user_id=auth.user_id,
                 organization_id=auth.organization_id,
+                made_from={},
             )
 
             # Dual-write org/team tenancy to BOTH the graph and the library entry,

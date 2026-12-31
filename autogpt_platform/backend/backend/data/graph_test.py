@@ -539,8 +539,8 @@ async def test_access_store_listing_graph(
     # credential, so the save keeps it.
     create_graph = CreateGraph(graph=graph)
     with patch(
-        "backend.integrations.webhooks.graph_lifecycle_hooks.credentials_manager.store.get_all_creds",
-        new=AsyncMock(return_value=[MagicMock(id="publisher-cred")]),
+        "backend.integrations.webhooks.graph_lifecycle_hooks.usable_sign_ins",
+        new=AsyncMock(return_value=frozenset({"publisher-cred"})),
     ):
         created_graph = await server.agent_server.test_create_graph(
             create_graph, DEFAULT_USER_ID
@@ -1200,8 +1200,8 @@ async def test_fork_graph_clears_picked_files(
         nodes=[_sheets_node("sheets_node", _picked_file("owner-cred"))],
     )
     with patch(
-        "backend.integrations.webhooks.graph_lifecycle_hooks.credentials_manager.store.get_all_creds",
-        new=AsyncMock(return_value=[MagicMock(id="owner-cred")]),
+        "backend.integrations.webhooks.graph_lifecycle_hooks.usable_sign_ins",
+        new=AsyncMock(return_value=frozenset({"owner-cred"})),
     ):
         created = await server.agent_server.test_create_graph(
             CreateGraph(graph=graph), DEFAULT_USER_ID

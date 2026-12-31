@@ -98,6 +98,7 @@ from ._add_to_library import (
     resolve_store_version_for_library,
     restore_existing_library_agent,
 )
+from ._picked_files import usable_by_place
 from ._schedule_info import _fetch_schedule_info
 from .embeddings import schedule_library_agent_embedding
 from .shared_entries import SHARED_ENTRY_IN_FOLDER
@@ -447,6 +448,8 @@ async def list_library_agents(
 
     logger.debug(f"Retrieved {len(library_agents)} library agents for user #{user_id}")
 
+    sign_ins = await usable_by_place(user_id, [(agent, ()) for agent in library_agents])
+
     # Only pass valid agents to the response
     valid_library_agents: list[library_model.LibraryAgent] = []
 
@@ -454,6 +457,8 @@ async def list_library_agents(
         try:
             library_agent = library_model.LibraryAgent.from_db(
                 agent,
+                reader_id=user_id,
+                usable_sign_ins=sign_ins[agent.organizationId],
                 execution_count_override=execution_counts.get(
                     _library_agent_scope_key(agent)
                 ),
@@ -659,12 +664,16 @@ async def _get_checked_library_agent(
         settings_if_archived(library_agent, user_id),
     )
 
+    sign_ins = await usable_by_place(user_id, [(library_agent, sub_graphs)])
+
     def with_schedules(
         schedule_info: library_model.ScheduleInfo,
     ) -> library_model.LibraryAgent:
         shown = library_model.LibraryAgent.from_db(
             library_agent,
             sub_graphs=sub_graphs,
+            reader_id=user_id,
+            usable_sign_ins=sign_ins[library_agent.organizationId],
             store_listing=store_listing,
             schedule_info=schedule_info,
             store_listing_version_id=store_version_ids.get(
@@ -754,7 +763,13 @@ async def get_library_agent_by_store_version_id(
     schedule_info = await _fetch_schedule_info(
         user_id, graph_id=agent.agentGraphId, exact_scope=True
     )
-    return library_model.LibraryAgent.from_db(agent, schedule_info=schedule_info)
+    sign_ins = await usable_by_place(user_id, [(agent, ())])
+    return library_model.LibraryAgent.from_db(
+        agent,
+        schedule_info=schedule_info,
+        reader_id=user_id,
+        usable_sign_ins=sign_ins[agent.organizationId],
+    )
 
 
 async def get_library_agent_scopes(
@@ -1144,8 +1159,13 @@ async def get_library_agent_by_graph_id(
         graph_db.get_sub_graphs(agent.AgentGraph),
         _fetch_schedule_info(user_id, graph_id=agent.agentGraphId, exact_scope=True),
     )
+    sign_ins = await usable_by_place(user_id, [(agent, sub_graphs)])
     result = library_model.LibraryAgent.from_db(
-        agent, sub_graphs=sub_graphs, schedule_info=schedule_info
+        agent,
+        sub_graphs=sub_graphs,
+        schedule_info=schedule_info,
+        reader_id=user_id,
+        usable_sign_ins=sign_ins[agent.organizationId],
     )
     if resolved_via_grant:
         assert organization_id is not None
@@ -1637,8 +1657,13 @@ async def update_agent_version_in_library(
     schedule_info = await _fetch_schedule_info(
         user_id, graph_id=agent_graph_id, exact_scope=True
     )
+    sign_ins = await usable_by_place(user_id, [(lib, sub_graphs or [])])
     library_agent = library_model.LibraryAgent.from_db(
-        lib, sub_graphs=sub_graphs, schedule_info=schedule_info
+        lib,
+        sub_graphs=sub_graphs,
+        schedule_info=schedule_info,
+        reader_id=user_id,
+        usable_sign_ins=sign_ins[lib.organizationId],
     )
 
     # Re-embed so name/description/instructions changes are reflected in
@@ -1819,21 +1844,30 @@ async def _new_graph_model(
     graph_model.reassign_ids(
         user_id=user_id, reassign_graph_id=True, new_graph_id=new_graph_id
     )
-    return await _with_credentials_checked(graph_model, user_id, organization_id)
+    return await _with_credentials_checked(
+        graph_model, user_id, organization_id, made_from={}
+    )
 
 
 async def _with_credentials_checked(
-    graph_model: graph_db.GraphModel, user_id: str, organization_id: str | None
+    graph_model: graph_db.GraphModel,
+    user_id: str,
+    organization_id: str | None,
+    made_from: Mapping[str, str],
 ) -> graph_db.GraphModel:
     """*graph_model* with its credentials validated, and stale optional ones
     cleaned, as a save persists it: for an active graph, by the activation
-    hook, which can refresh a token with its provider."""
+    hook, which can refresh a token with its provider. *made_from* is what
+    `reassign_ids` answered for a new version, and empty for a new graph."""
     if graph_model.is_active:
         return await before_graph_activate(
-            graph_model, user_id=user_id, organization_id=organization_id
+            graph_model,
+            user_id=user_id,
+            organization_id=organization_id,
+            made_from=made_from,
         )
     await clear_unowned_auto_credentials(
-        graph_model, user_id, organization_id=organization_id
+        graph_model, user_id, organization_id=organization_id, made_from=made_from
     )
     return graph_model
 
@@ -1972,9 +2006,9 @@ async def update_graph_in_library(
     else:
         await refuse_without_access(user_id, organization_id, team_id, "create")
         graph_model = graph_db.make_graph_model(graph, user_id)
-        graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
+        made_from = graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
         graph_model = await _with_credentials_checked(
-            graph_model, user_id, organization_id
+            graph_model, user_id, organization_id, made_from
         )
 
     async def save(
@@ -5575,7 +5609,7 @@ async def _fork_checked_library_agent(
             ) from error
         raise
     new_graph = await before_graph_activate(
-        new_graph, user_id=user_id, organization_id=organization_id
+        new_graph, user_id=user_id, organization_id=organization_id, made_from={}
     )
 
     return (

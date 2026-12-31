@@ -8,11 +8,11 @@ from pydantic import BaseModel
 
 import backend.api.features.library.model as library_model
 import backend.data.graph as graph_db
-from backend.data import ownership
 from backend.data.includes import library_agent_include
 from backend.data.tenancy import places_open_to
 from backend.util.exceptions import SubGraphsTooLargeError
 
+from ._picked_files import seen_as, usable_by_place
 from ._schedule_info import _fetch_schedule_info
 from .db import (
     _fetch_execution_counts,
@@ -81,13 +81,18 @@ async def get_library_agents_by_ids(
         deletable_entries(rows, user_id),
     )
 
+    sign_ins = await usable_by_place(
+        user_id, [(d.row, d.sub_graphs) for d in details if d is not None]
+    )
+
     by_id: dict[str, library_model.LibraryAgent] = {}
     # A sub-graph several cards share is converted once for all of them, and once
-    # more for the shared entries: each shows what its owner may see in it, and
-    # theirs is no person.
+    # more for the shared entries, whose owner is no person: those show a picked file
+    # only to whoever may use its sign-in.
     converted_sub_graphs: dict[
-        str | None, dict[tuple[str, int, str | None], graph_db.GraphModel]
-    ] = {user_id: {}, None: {}}
+        tuple[str | None, str | None],
+        dict[tuple[str, int, str | None], graph_db.GraphModel],
+    ] = {}
     for detail in details:
         if detail is None:
             continue
@@ -96,15 +101,20 @@ async def get_library_agents_by_ids(
             # raise, and a card whose workflow row is gone needs saying.
             logger.error(f"Error loading LibraryAgent #{detail.row.id}: no AgentGraph")
             continue
-        viewer = None if ownership.is_shared(detail.row.ownerType) else user_id
+        viewer = seen_as(detail.row, user_id)
+        # By place, where a sign-in given to a team there may be used.
+        converted = converted_sub_graphs.setdefault(
+            (viewer, detail.row.organizationId), {}
+        )
         try:
             shown = library_model.LibraryAgent.from_db(
                 detail.row,
                 graph=graph_db.graph_model_reusing_sub_graph_models(
                     detail.row.AgentGraph,
                     detail.sub_graphs,
-                    converted_sub_graphs[viewer],
+                    converted,
                     viewer,
+                    keep_ids=sign_ins[detail.row.organizationId],
                 ),
                 store_listing=detail.store_listing,
                 schedule_info=schedule_info,

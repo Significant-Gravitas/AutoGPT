@@ -1,5 +1,6 @@
 import datetime
 import logging
+from collections.abc import Container
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -7,6 +8,7 @@ import prisma.enums
 import prisma.models
 import pydantic
 
+from backend.data import ownership
 from backend.data.graph import (
     NODE_INPUT_MASK_PREFIX,
     GraphModel,
@@ -402,13 +404,17 @@ class LibraryAgent(pydantic.BaseModel):
         store_listing_version_id: Optional[str] = None,
         graph: Optional[GraphModel] = None,
         can_delete: Optional[bool] = None,
+        reader_id: Optional[str] = None,
+        usable_sign_ins: Container[str] = frozenset(),
     ) -> "LibraryAgent":
         """
         Factory method that constructs a LibraryAgent from a Prisma LibraryAgent
         model instance. A caller reading several agents passes `graph`, built by
         `graph_model_reusing_sub_graph_models`, instead of `sub_graphs`. That graph
         must already be this reader's view of it: the picked files are cleared
-        while it is built, not here.
+        while it is built, not here. Without it, `reader_id`, the entry's own
+        person unless given, sees the files of their own workflow and those picked
+        with one of their `usable_sign_ins`; in an entry no person owns, only these.
         """
         if not agent.AgentGraph:
             raise ValueError("Associated Agent record is required.")
@@ -422,7 +428,15 @@ class LibraryAgent(pydantic.BaseModel):
             # embedded in them. That is the case for someone else's agent in
             # this user's library, e.g. one from the marketplace.
             graph = graph_model_reusing_sub_graph_models(
-                agent.AgentGraph, sub_graphs or [], {}, agent.userId
+                agent.AgentGraph,
+                sub_graphs or [],
+                {},
+                (
+                    None
+                    if ownership.is_shared(agent.ownerType)
+                    else reader_id or agent.userId
+                ),
+                keep_ids=usable_sign_ins,
             )
         elif (graph.id, graph.version) != (
             agent.agentGraphId,

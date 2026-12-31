@@ -510,6 +510,21 @@ class OrganizationBusyError(Exception):
         super().__init__(message)
 
 
+PICKED_FILES_UNAVAILABLE_MESSAGE = (
+    "The files picked in this workflow can't be checked right now. Try again in a "
+    "moment."
+)
+
+
+class PickedFilesUnavailableError(Exception):
+    """Whether somebody may use the sign-ins of a workflow's picked files can't be read
+    now. Nothing was changed, so asking again shortly is safe (HTTP 503). Its message is
+    written for the person who opens or saves the workflow."""
+
+    def __init__(self, message: str = PICKED_FILES_UNAVAILABLE_MESSAGE):
+        super().__init__(message)
+
+
 REMOVAL_UNFINISHED_MESSAGE = (
     "This removal didn't finish. Contact support to restore the membership."
 )
