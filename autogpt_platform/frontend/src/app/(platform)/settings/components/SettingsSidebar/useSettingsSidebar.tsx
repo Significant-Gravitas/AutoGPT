@@ -1,18 +1,15 @@
 import { usePathname } from "next/navigation";
 
-import { useGetV2GetUserProfile } from "@/app/api/__generated__/endpoints/store/store";
-import { okData } from "@/app/api/helpers";
 import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
 import type {
   SectionNavGroup,
   SectionNavLink,
 } from "@/components/layout/SectionNav/SectionNavItem";
 import { InitialAvatar } from "@/components/layout/Navbar/components/AccountMenu/components/InitialAvatar";
+import { useOrganizationPlaces } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOrganizationPlaces";
+import { useOwnProfile } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOwnProfile";
 import { useBillingStatus } from "@/hooks/useIsBillingEnabled";
-import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { matchesRoute } from "@/lib/utils";
-import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
-import { useOrgTeamStore } from "@/services/org-team/store";
 
 import { BILLING, MEMBERS, SPEND, yourNavItems } from "./helpers";
 
@@ -25,24 +22,11 @@ export interface OrgAnswers {
 // your own place there is one list.
 export function useSettingsSidebar(answers: OrgAnswers = {}) {
   const pathname = usePathname();
-  const { user } = useAuth();
-  const isOrgSettingsEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const { isBillingEnabled, isResolved } = useBillingStatus();
   const hasSpend = isResolved && !isBillingEnabled;
-  const activeOrg = useOrgTeamStore(({ orgs, activeOrgID }) =>
-    orgs.find((org) => org.id === activeOrgID),
-  );
-  const org =
-    isOrgSettingsEnabled && activeOrg && !activeOrg.isPersonal
-      ? activeOrg
-      : null;
-  const { data: profile } = useGetV2GetUserProfile({
-    query: {
-      select: okData,
-      enabled: Boolean(user && org),
-      queryKey: ["/api/store/profile", user?.id],
-    },
-  });
+  const { active, isInOrganization } = useOrganizationPlaces();
+  const org = isInOrganization ? active : null;
+  const { data: profile } = useOwnProfile();
 
   function withActive(items: SectionNavLink[]) {
     return items
@@ -57,6 +41,7 @@ export function useSettingsSidebar(answers: OrgAnswers = {}) {
     ? [
         {
           owner: {
+            id: "you",
             name: "You",
             picture: (
               <InitialAvatar
@@ -71,6 +56,7 @@ export function useSettingsSidebar(answers: OrgAnswers = {}) {
         },
         {
           owner: {
+            id: org.id,
             name: org.name,
             picture: (
               <OrgTile name={org.name} avatarUrl={org.avatarUrl} size="small" />

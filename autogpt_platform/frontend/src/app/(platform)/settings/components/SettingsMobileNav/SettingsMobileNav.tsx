@@ -9,7 +9,7 @@ export function SettingsMobileNav() {
   return (
     <SectionMobileNav
       groups={groups}
-      namedOwner={org?.name}
+      namedOwnerID={org?.id}
       sectionName="Settings"
     />
   );

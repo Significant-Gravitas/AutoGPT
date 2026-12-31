@@ -4,10 +4,10 @@ import {
   useGetV2ListOrganizationMembers,
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
+import { useOrganizationPlaces } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOrganizationPlaces";
+import { useNowMinute } from "@/hooks/useNowMinute";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
-import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
-import { useOrgTeamStore } from "@/services/org-team/store";
 
 import { splitInvitations } from "../../organization/components/MembersSection/helpers";
 import { flagsToRole } from "../../organization/roleAccess";
@@ -18,13 +18,13 @@ import { billingAnswer } from "./helpers";
 // the ones those pages make.
 export function useOrgAnswers(): OrgAnswers {
   const { user } = useAuth();
-  const isEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const isPhone = !isLargeScreen(useBreakpoint());
-  const org = useOrgTeamStore(({ orgs, activeOrgID }) =>
-    orgs.find((org) => org.id === activeOrgID && !org.isPersonal),
-  );
+  const { active, isInOrganization } = useOrganizationPlaces();
+  const org = isInOrganization ? active : null;
   const orgId = org?.id ?? "";
-  const isShown = Boolean(isEnabled && isPhone && org);
+  const isShown = isPhone && isInOrganization;
+  // An invitation runs out while the page is open.
+  useNowMinute(isShown);
 
   const { data: members } = useGetV2ListOrganizationMembers(orgId, {
     query: { enabled: isShown, select: okData },

@@ -20,14 +20,14 @@ import { SectionNavOwner, type SectionNavGroup } from "./SectionNavItem";
 interface Props {
   groups: SectionNavGroup[];
   /** The button names the owner of these pages too: "Acme / Members". */
-  namedOwner?: string;
+  namedOwnerID?: string;
   sectionName: string;
   showBackLink?: boolean;
 }
 
 export function SectionMobileNav({
   groups,
-  namedOwner,
+  namedOwnerID,
   sectionName,
   showBackLink,
 }: Props) {
@@ -38,7 +38,7 @@ export function SectionMobileNav({
   const current =
     currentGroup.items.find((item) => item.isActive) ?? currentGroup.items[0];
   const owner =
-    currentGroup.owner?.name === namedOwner ? currentGroup.owner : undefined;
+    currentGroup.owner?.id === namedOwnerID ? currentGroup.owner : undefined;
 
   return (
     <div
@@ -106,7 +106,7 @@ export function SectionMobileNav({
           <nav className="flex flex-col gap-3">
             {groups.map((group) => (
               <div
-                key={group.owner?.name ?? ""}
+                key={group.owner?.id ?? ""}
                 role={group.owner ? "group" : undefined}
                 aria-label={group.owner?.name}
                 className="flex flex-col gap-1"
