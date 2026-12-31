@@ -2,6 +2,11 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 
+import {
+  formatOpenEnd,
+  openDaysLeft,
+} from "@/services/org-team/invitation-words";
+
 import { formatDay } from "../../../helpers";
 import { firstName, joinNames, personName } from "../../../people";
 
@@ -11,7 +16,6 @@ export const ROWS_SHOWN = 20;
 export const GENERAL_ROWS_SHOWN = 5;
 
 const MINUTE = 60_000;
-const DAY_MINUTES = 24 * 60;
 
 /** You first, then the team admins, then by name. */
 export function sortMembers(
@@ -101,13 +105,12 @@ export function describeInvitation(
   teamName: string,
   now: number,
 ) {
-  // Whole minutes, as `now` is up to one behind: a new one has 7 days, not 8.
-  const minutes = Math.floor(
-    (new Date(invitation.expires_at).getTime() - now) / MINUTE,
-  );
-  const left = Math.max(1, Math.ceil(minutes / DAY_MINUTES));
-  const days = `${left} ${left === 1 ? "day" : "days"}`;
-  return `${invitation.email} is invited, with ${days} left. They join ${teamName} when they accept.`;
+  const days = openDaysLeft(invitation.expires_at, new Date(now));
+  const stands =
+    days === null
+      ? `is invited until ${formatOpenEnd(invitation.expires_at)}`
+      : `is invited, with ${days} ${days === 1 ? "day" : "days"} left`;
+  return `${invitation.email} ${stands}. They join ${teamName} when they accept.`;
 }
 
 export function orgRole(member: OrgMemberResponse) {
