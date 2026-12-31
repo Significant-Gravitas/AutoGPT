@@ -24,7 +24,7 @@ import { CustomerPanel } from "../CustomerPanel";
 import { FactLine } from "../FactLine";
 import { StateWord } from "../StateWord";
 
-export type SetupAction = "change" | "cancel";
+export type SetupAction = "change" | "fix-address" | "cancel";
 
 interface Props {
   setup: PendingCustomerSetup;
@@ -81,14 +81,27 @@ export function SetupRecord({ setup, onFix, onAction, onClose }: Props) {
               Change
             </Button>
           )}
-          <Button
-            variant="ghost"
-            size="small"
-            tone="quiet"
-            onClick={() => onAction("cancel")}
-          >
-            Cancel setup
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {/* A tier that this page doesn't know can't be shown in the receipt. */}
+            {setup.tier ? (
+              <Button
+                variant="ghost"
+                size="small"
+                tone="quiet"
+                onClick={() => onAction("fix-address")}
+              >
+                Fix the address
+              </Button>
+            ) : null}
+            <Button
+              variant="ghost"
+              size="small"
+              tone="quiet"
+              onClick={() => onAction("cancel")}
+            >
+              Cancel setup
+            </Button>
+          </div>
         </div>
       </div>
       <dl className="flex flex-col divide-y divide-separator border-y border-separator">

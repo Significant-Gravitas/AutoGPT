@@ -51,18 +51,47 @@ export function formatOpenUntil(expiresAt: Date | string, now = new Date()) {
       );
 }
 
-/** How many days off the day `formatOpenUntil` names is: 0 is today. */
-export function daysStillOpen(expiresAt: Date | string, now = new Date()) {
-  const { end, lastDay, isOver } = openUntil(expiresAt, now);
-  const day = isOver
-    ? Date.UTC(end.getFullYear(), end.getMonth(), end.getDate())
-    : Date.UTC(
-        lastDay.getUTCFullYear(),
-        lastDay.getUTCMonth(),
-        lastDay.getUTCDate(),
-      );
+/**
+ * The days an invitation is still open, today counted: 1 on the day
+ * `formatOpenUntil` names. Null once that day is over.
+ */
+export function openDaysLeft(expiresAt: Date | string, now = new Date()) {
+  const { lastDay, isOver } = openUntil(expiresAt, now);
+  if (isOver) return null;
+  const last = Date.UTC(
+    lastDay.getUTCFullYear(),
+    lastDay.getUTCMonth(),
+    lastDay.getUTCDate(),
+  );
   const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-  return Math.round((day - today) / (24 * HOUR_MS));
+  return Math.round((last - today) / (24 * HOUR_MS)) + 1;
+}
+
+/** On the last day and the one before: "Ends today", "Ends tomorrow". Null on
+ *  any other day. */
+export function endsShortly(expiresAt: Date | string, now = new Date()) {
+  const days = openDaysLeft(expiresAt, now);
+  if (days === 1) return "Ends today";
+  return days === 2 ? "Ends tomorrow" : null;
+}
+
+/** In a list: "7 days left", "Ends tomorrow", "Ends today". Once the last day is
+ *  over, the end itself: "Ends Thu, 5:00 AM". */
+export function openTimeLeft(expiresAt: Date | string, now = new Date()) {
+  const days = openDaysLeft(expiresAt, now);
+  if (days === null) return `Ends ${formatOpenEnd(expiresAt)}`;
+  return endsShortly(expiresAt, now) ?? `${days} days left`;
+}
+
+/** The end of an invitation whose last day is over: "Thu, 5:00 AM". */
+export function formatOpenEnd(expiresAt: Date | string) {
+  const end = new Date(expiresAt);
+  const day = end.toLocaleDateString("en-US", { weekday: "short" });
+  const time = end.toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  return onOneLine(`${day}, ${time}`);
 }
 
 function openUntil(expiresAt: Date | string, now: Date) {

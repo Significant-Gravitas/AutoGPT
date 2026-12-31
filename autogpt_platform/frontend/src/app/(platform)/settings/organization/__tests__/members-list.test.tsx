@@ -179,7 +179,7 @@ describe("The members list", () => {
     ).toBeDefined();
     expect(rowsOf(section, "Invited")).toEqual([
       "leo@acme.testInvited Thu, Dec 17, to join General, Marketing and EngineeringMemberEnds today",
-      "mei@acme.testInvited today, to join GeneralMember4 days left",
+      "mei@acme.testInvited today, to join GeneralMember5 days left",
     ]);
     expect(rowsOf(section, "Expired")).toEqual([
       "books@acme.testInvited Thu, Dec 17, to join GeneralBilling managerExpired Mon, Dec 21",
@@ -651,7 +651,7 @@ describe("Who sees what", () => {
     await section.findByText("Invited today, to join General and Marketing");
     expect(rowsOf(section, "Invited")).toEqual([
       "leo@acme.testInvited Thu, Dec 17, to join General, Marketing and BoardMemberEnds today",
-      "mei@acme.testInvited today, to join General and MarketingMember4 days left",
+      "mei@acme.testInvited today, to join General and MarketingMember5 days left",
     ]);
     expect(rowsOf(section, "Expired")).toHaveLength(1);
     const more = section.getByRole("link", { name: "Ask for more seats" });
@@ -683,6 +683,28 @@ describe("Who sees what", () => {
       ).toBeDefined();
     },
   );
+
+  it.each([
+    ["the moment it is sent", "2026-12-23T15:00:00Z", "7 days left"],
+    ["a minute before midnight", "2026-12-23T23:59:00Z", "7 days left"],
+    ["a minute after midnight", "2026-12-24T00:01:00Z", "6 days left"],
+    ["the day before the last", "2026-12-28T12:00:00Z", "Ends tomorrow"],
+    ["on its last day", "2026-12-29T23:59:00Z", "Ends today"],
+    ["after its last day", "2026-12-30T00:01:00Z", "Ends Wed, 3:00 PM"],
+  ])("counts today in the days that are left: %s", async (_, now, left) => {
+    vi.setSystemTime(new Date(now));
+    mockOrg({
+      orgInvitations: [
+        invitation("hana@acme.test", "2026-12-30T15:00:00Z", {
+          created_at: new Date("2026-12-23T15:00:00Z"),
+        }),
+      ],
+    });
+    const section = await openMembers();
+    expect(rowsOf(section, "Invited")[0]?.replaceAll("\u00a0", " ")).toMatch(
+      new RegExp(`${left}$`),
+    );
+  });
 
   it("an admin sees the invitations and may invite", async () => {
     mockOrg({ members: membersViewedAs(ADMIN_MEMBER) });

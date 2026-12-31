@@ -45,6 +45,7 @@ export function ApprovalQueue({ sessionID, isBusy, recipientName, onTurnFollows,
             ) : null}
           </View>
           <PendingCard
+            key={current.key}
             item={current}
             status={queue.statusOf(current.key)}
             failed={queue.hasFailed(current.key)}

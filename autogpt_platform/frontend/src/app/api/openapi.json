@@ -13021,9 +13021,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -13134,9 +13132,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -15224,9 +15220,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -15304,9 +15298,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -30377,6 +30369,97 @@
         "title": "ConfirmedProfile",
         "description": "The profile's five rows as the person confirmed them on the ending\nscreen, each cut to :data:`MAX_PROFILE_ROW_CHARS`: shown back to them,\nand read by the plan's jobs as the person's checked word\n(``plan_context.confirmed_rows``). A row not sent is left out, and a\nkey that names no row is dropped."
       },
+      "ConnectedResponse": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "provider": { "type": "string", "title": "Provider" },
+          "type": {
+            "type": "string",
+            "enum": [
+              "api_key",
+              "oauth2",
+              "user_password",
+              "host_scoped",
+              "device_code"
+            ],
+            "title": "Type"
+          },
+          "title": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Title"
+          },
+          "scopes": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Scopes"
+          },
+          "username": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Username"
+          },
+          "host": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Host",
+            "description": "Host pattern for host-scoped or MCP server URL for MCP credentials"
+          },
+          "scope": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Scope",
+            "description": "What a user/password login may be used for, e.g. smtp://host[:port]; null for a login saved before scopes existed"
+          },
+          "mcp_auth_scheme": {
+            "anyOf": [
+              { "type": "string", "enum": ["basic", "bearer"] },
+              { "type": "null" }
+            ],
+            "title": "Mcp Auth Scheme",
+            "description": "Manual authorization scheme for MCP credentials"
+          },
+          "is_managed": {
+            "type": "boolean",
+            "title": "Is Managed",
+            "default": false
+          },
+          "is_system": {
+            "type": "boolean",
+            "title": "Is System",
+            "description": "One of the platform's own keys, billed in credits, rather than a credential the user connected",
+            "default": false
+          },
+          "service": { "type": "string", "title": "Service", "default": "" },
+          "service_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Name"
+          },
+          "service_icon": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Icon"
+          },
+          "mcp_catalog_entry": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Mcp Catalog Entry",
+            "description": "The MCP catalog entry (e.g. mcp_linear) whose server this sign-in connects; null for other credentials and uncatalogued servers"
+          },
+          "microsoft_identity": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/MicrosoftIdentity" },
+              { "type": "null" }
+            ]
+          },
+          "made_new": {
+            "type": "boolean",
+            "title": "Made New",
+            "description": "True only when this created a new connection, rather than renewing or replacing one the person had. False when that isn't known; left out, it means false.",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": ["id", "provider", "type", "title", "scopes", "username"],
+        "title": "ConnectedResponse",
+        "description": "Returned when connecting an account is done."
+      },
       "ConnectionTier": {
         "properties": {
           "tier": {
@@ -32474,7 +32557,7 @@
           },
           "credentials": {
             "anyOf": [
-              { "$ref": "#/components/schemas/CredentialsMetaResponse" },
+              { "$ref": "#/components/schemas/ConnectedResponse" },
               { "type": "null" }
             ]
           }

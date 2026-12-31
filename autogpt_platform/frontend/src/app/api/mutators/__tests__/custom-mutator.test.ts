@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/impersonation", () => ({
+vi.mock("@/lib/impersonation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/impersonation")>()),
   getSystemHeaders: vi.fn(),
 }));
 
