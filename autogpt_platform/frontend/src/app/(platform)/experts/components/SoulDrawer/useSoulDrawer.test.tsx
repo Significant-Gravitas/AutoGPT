@@ -127,4 +127,6 @@ test("stays open with what was typed while it saved", async () => {
 
   expect(onClose).not.toHaveBeenCalled();
   expect(result.current.soul.voice_preferences).toBe("Friendly.");
+  // It can be saved in turn.
+  expect(result.current).toMatchObject({ isPending: false, canSave: true });
 });
