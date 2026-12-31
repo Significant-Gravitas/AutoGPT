@@ -123,8 +123,7 @@ function RunInputForm({
                     </Text>
                     {place ? (
                       <Text variant="body" tone="secondary">
-                        {purpose === "schedule" ? "Each run" : "This run"} uses
-                        these connections.
+                        It runs with these connections.
                       </Text>
                     ) : null}
                   </div>

@@ -139,7 +139,7 @@ test("a run of a team's workflow starts on the team's connection, and says whose
       name: "Stripe: Design's, Acme payments",
     }),
   ).toBeDefined();
-  expect(screen.getByText("This run uses these connections.")).toBeDefined();
+  expect(screen.getByText("It runs with these connections.")).toBeDefined();
   expect(sharedAskedFor).toEqual([DESIGN.id]);
 
   await userEvent.click(screen.getByRole("button", { name: "Manual Run" }));
@@ -170,10 +170,10 @@ test("a run of a team's workflow can change from the person's own connection to 
   expect(started[0].credentials_inputs?.[FIELD].id).toBe(STRIPE.id);
 });
 
-test("a schedule says that each run uses the connections", async () => {
+test("a schedule offers the same connections", async () => {
   openRunDialog({ ...IN_DESIGN, purpose: "schedule" });
   expect(
-    await screen.findByText("Each run uses these connections."),
+    await screen.findByText("It runs with these connections."),
   ).toBeDefined();
   await waitFor(() => expect(isOff("Schedule Run")).toBe(false));
 });
@@ -212,6 +212,6 @@ test("a run of the person's own workflow keeps to their own credentials", async 
 
   expect(await screen.findByText("Grace's test key")).toBeDefined();
   expect(screen.getByText("Credentials")).toBeDefined();
-  expect(screen.queryByText("This run uses these connections.")).toBeNull();
+  expect(screen.queryByText("It runs with these connections.")).toBeNull();
   expect(sharedAskedFor).toEqual([]);
 });
