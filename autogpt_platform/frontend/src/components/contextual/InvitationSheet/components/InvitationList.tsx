@@ -9,12 +9,14 @@ interface Props {
   onPick: (invitation: UserInvitationResponse) => void;
   /** Where joining isn't what the list is for. */
   isAside?: boolean;
+  isDisabled?: boolean;
 }
 
 export function InvitationList({
   invitations,
   onPick,
   isAside = false,
+  isDisabled = false,
 }: Props) {
   return (
     <ul className="flex flex-col divide-y divide-separator rounded-lg border border-border-base">
@@ -39,6 +41,7 @@ export function InvitationList({
           <Button
             // Inside a form, Enter would press it instead of sending that.
             type="button"
+            disabled={isDisabled}
             size="small"
             variant={isAside ? "secondary" : "primary"}
             aria-label={

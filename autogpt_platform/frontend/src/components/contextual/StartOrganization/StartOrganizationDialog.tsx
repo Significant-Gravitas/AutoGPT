@@ -58,6 +58,13 @@ export function StartOrganizationDialog({ open, onOpenChange }: Props) {
           />
         ) : null}
         {view === "changed" ? <PlanChanged /> : null}
+        {view === "unknown" ? (
+          <PlanUnknown
+            isChecking={dialog.isCheckingAgain}
+            onCheckAgain={dialog.handleCheckAgain}
+            onNotNow={dialog.handleClose}
+          />
+        ) : null}
       </Dialog.Content>
     </Dialog>
   );
@@ -71,6 +78,31 @@ function PlanChanged() {
       </Text>
       <Dialog.Footer>
         <Button onClick={() => window.location.reload()}>Reload</Button>
+      </Dialog.Footer>
+    </>
+  );
+}
+
+interface PlanUnknownProps {
+  isChecking: boolean;
+  onCheckAgain: () => void;
+  onNotNow: () => void;
+}
+
+function PlanUnknown({ isChecking, onCheckAgain, onNotNow }: PlanUnknownProps) {
+  return (
+    <>
+      <Text variant="body" tone="secondary">
+        A plan may still be waiting for you. Check your connection and try
+        again.
+      </Text>
+      <Dialog.Footer>
+        <Button variant="secondary" onClick={onNotNow}>
+          Not now
+        </Button>
+        <Button loading={isChecking} onClick={onCheckAgain}>
+          Try again
+        </Button>
       </Dialog.Footer>
     </>
   );
@@ -93,5 +125,7 @@ function titleFor(
       return "No team plan is set up for you yet";
     case "changed":
       return "Your team plan changed";
+    case "unknown":
+      return "We couldn't check your team plan";
   }
 }

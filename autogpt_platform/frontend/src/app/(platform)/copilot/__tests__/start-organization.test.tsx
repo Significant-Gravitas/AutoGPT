@@ -3,7 +3,15 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { getGetV2GetPersonalOrganizationContextMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -14,6 +22,7 @@ import { START_ORGANIZATION_HREF } from "@/components/contextual/StartOrganizati
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  fireEvent,
   normalizeWhitespace,
   render,
   screen,
@@ -92,6 +101,8 @@ const READY: DefaultOrgResponse = {
   team_plan_terms: TERMS,
 };
 
+const UNREAD: DefaultOrgResponse = { ...NOTHING, team_plan_ready: null };
+
 const NORTHWIND: UserInvitationResponse = {
   id: "inv-northwind",
   org_id: "org-northwind",
@@ -155,6 +166,11 @@ function nameField(dialog: HTMLElement) {
 }
 
 beforeEach(() => {
+  // A plan's day leaves out the year while it is this one.
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date("2026-12-22T17:00:00Z"),
+  });
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
   window.localStorage.clear();
   router.push.mockClear();
@@ -176,6 +192,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
 });
 
@@ -474,6 +491,101 @@ describe("starting an organization with the plan that waits", () => {
     expect(router.push).toHaveBeenCalledWith("/home?invitation=inv-northwind");
   });
 
+  it("waits to know of a waiting invitation, however late the answer", async () => {
+    context = { ...READY, team_plan_organization_name: "Acme" };
+    let answer = (_: UserInvitationResponse[]) => {};
+    const late = new Promise<UserInvitationResponse[]>((resolve) => {
+      answer = resolve;
+    });
+    onTestFinished(() => answer([]));
+    server.use(
+      getGetV2ListPendingInvitationsForCurrentUserMockHandler(() => late),
+    );
+    const queryClient = new QueryClient();
+    openHome(START_ORGANIZATION_HREF, queryClient);
+    // Everything but the invitations has answered.
+    await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create Acme" })).toBeNull();
+
+    answer([NORTHWIND]);
+    expect(
+      await screen.findByRole("dialog", {
+        name: "One invitation is waiting for you",
+      }),
+    ).toBeDefined();
+  });
+
+  it("lets them create it when the invitations can't be read", async () => {
+    server.use(
+      http.get("/api/proxy/api/invitations/pending", () =>
+        refusal(500, "Down"),
+      ),
+    );
+    mockCreating();
+    openHome(START_ORGANIZATION_HREF);
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name: "Your team plan is ready" },
+      { timeout: 8_000 },
+    );
+    await userEvent.type(nameField(dialog), "Acme");
+    await press(dialog, "Create Acme");
+    await waitFor(() => expect(sent).toHaveLength(1));
+  });
+
+  it("stays with the organization that is being created", async () => {
+    invitations = [NORTHWIND];
+    let finish = () => {};
+    const creating = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    onTestFinished(() => finish());
+    server.use(
+      http.post("/api/proxy/api/orgs", async () => {
+        await creating;
+        return refusal(500, "Down");
+      }),
+    );
+    const dialog = await openDialog("One invitation is waiting for you");
+    await userEvent.type(nameField(dialog), "Acme");
+    await press(dialog, "Create Acme");
+
+    const view = within(dialog).getByRole("button", {
+      name: "View the invitation to Northwind",
+    });
+    await waitFor(() => expect(view.hasAttribute("disabled")).toBe(true));
+    fireEvent.click(view);
+    expect(router.push).not.toHaveBeenCalled();
+
+    finish();
+    await waitFor(() => expect(view.hasAttribute("disabled")).toBe(false));
+  });
+
+  it("ties each field to what is wrong with it", async () => {
+    const dialog = await openDialog("Your team plan is ready");
+    expect(nameField(dialog).required).toBe(true);
+    const about = within(dialog).getByLabelText(/^About the company/);
+    fireEvent.change(about, { target: { value: "a".repeat(2_001) } });
+    await press(dialog, "Create organization");
+
+    await waitFor(() =>
+      expect(about.getAttribute("aria-invalid")).toBe("true"),
+    );
+    expect(about).toBe(
+      within(dialog).getByRole("textbox", {
+        name: /^About the company/,
+        description: /^Must be 2,000 characters or less/,
+      }),
+    );
+    expect(
+      within(dialog).getByRole("textbox", {
+        name: "Organization name",
+        description: "Enter a name.",
+      }),
+    ).toBeDefined();
+  });
+
   it("creates it on Enter, also with an invitation above the form", async () => {
     invitations = [NORTHWIND];
     mockCreating();
@@ -547,6 +659,55 @@ describe("without a plan", () => {
       await within(dialog).findByText("Copied. Send it to sales@agpt.co."),
     ).toBeDefined();
     expect(await navigator.clipboard.readText()).toBe(message);
+  });
+
+  it.each([
+    ["the server says it couldn't read it", () => (context = UNREAD)],
+    [
+      "the question fails",
+      () =>
+        server.use(
+          http.get("/api/proxy/api/orgs/default", () => refusal(500, "Down")),
+        ),
+    ],
+  ])("never says there is none when %s, and tries again", async (_, fail) => {
+    fail();
+    openHome(START_ORGANIZATION_HREF);
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name: "We couldn't check your team plan" },
+      { timeout: 8_000 },
+    );
+    expect(
+      within(dialog).queryByText(/An organization starts with/),
+    ).toBeNull();
+
+    context = READY;
+    server.use(
+      getGetV2GetPersonalOrganizationContextMockHandler(() => context),
+    );
+    await press(dialog, "Try again");
+    expect(
+      await screen.findByRole("dialog", { name: "Your team plan is ready" }),
+    ).toBeDefined();
+  });
+
+  it("keeps the plan it knows when a later look can't be read", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { staleTime: Infinity } },
+    });
+    const home = openHome("/home", queryClient);
+    await screen.findByText(/^Your team plan is ready/);
+    context = UNREAD;
+    await userEvent.click(
+      screen.getByRole("button", { name: "Create organization" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Your team plan is ready",
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(nameField(dialog)).toBeDefined();
+    home.unmount();
   });
 
   it("asks the server once more before it says there is none", async () => {

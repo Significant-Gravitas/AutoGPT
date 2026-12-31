@@ -18,8 +18,9 @@ interface Args {
 export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   const router = useRouter();
   const payment = usePlatformPayment();
-  const { plan, refetch, isOn } = useWaitingPlan();
-  const { invitations } = useWaitingInvitations();
+  const { plan, isUnknown, isFetching, refetch, isOn } = useWaitingPlan();
+  const { invitations, isLoading: areInvitationsLoading } =
+    useWaitingInvitations();
   const [isAsked, setIsAsked] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
@@ -46,8 +47,11 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     if (!payment.isResolved) return null;
     // Not known counts as on: nothing is then created without its plan.
     if (!payment.isPaymentEnabled && !payment.isError) return "plain";
-    if (plan) return "ready";
-    return isAsked ? "ask" : null;
+    // A waiting invitation comes first, so it has to be known. One that can't
+    // be read holds nobody up.
+    if (plan) return areInvitationsLoading ? null : "ready";
+    if (!isAsked) return null;
+    return isUnknown ? "unknown" : "ask";
   }
 
   // Closing, the dialog keeps what it last showed.
@@ -59,8 +63,9 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
    * can't be read, the server's own reason is all there is to say. */
   async function handlePlanRefused(name: string) {
     const { data, isError } = await refetch();
-    if (isError || (data && isSamePlan(data, plan))) return false;
-    setRefusal(data ? { kind: "changed" } : { kind: "no-plan", name });
+    if (isError || !data?.isKnown) return false;
+    if (data.plan && isSamePlan(data.plan, plan)) return false;
+    setRefusal(data.plan ? { kind: "changed" } : { kind: "no-plan", name });
     return true;
   }
 
@@ -69,6 +74,7 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   }
 
   function handleViewInvitation(invitation: UserInvitationResponse) {
+    if (isBusy) return;
     onOpenChange(false);
     router.push(getInvitationHref(invitation.id));
   }
@@ -81,7 +87,9 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     invitations,
     isRefused: refusal?.kind === "no-plan",
     typedName: refusal?.kind === "no-plan" ? refusal.name : "",
+    isCheckingAgain: isFetching,
     setIsBusy,
+    handleCheckAgain: () => void refetch(),
     handlePlanRefused,
     handleClose,
     handleViewInvitation,

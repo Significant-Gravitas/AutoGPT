@@ -13,6 +13,8 @@ interface Props {
   disabled?: boolean;
   labelVariant?: "body" | "large";
   placeholder?: string;
+  /** The element that says what is wrong with it, while something is. */
+  errorID?: string;
 }
 
 export function CompanyAboutField({
@@ -25,6 +27,7 @@ export function CompanyAboutField({
   disabled,
   labelVariant,
   placeholder = "What you do, who your customers are, the tools you use",
+  errorID,
 }: Props) {
   const noteID = `${id}-note`;
 
@@ -43,7 +46,8 @@ export function CompanyAboutField({
           <span className="whitespace-nowrap">{countCharacters(value)}</span>
         }
         placeholder={placeholder}
-        aria-describedby={noteID}
+        aria-invalid={errorID ? true : undefined}
+        aria-describedby={errorID ? `${errorID} ${noteID}` : noteID}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         wrapperClassName="!mb-0"
