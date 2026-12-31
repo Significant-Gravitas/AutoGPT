@@ -1,5 +1,6 @@
 import { server } from "@/mocks/mock-server";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -19,6 +20,7 @@ import {
   ORGANIZATION,
   press,
   SETUP,
+  SETUPS,
   waiting,
 } from "./setups";
 
@@ -283,7 +285,7 @@ describe("Every customer in the list", () => {
     window.history.replaceState(
       null,
       "",
-      "/admin/organizations?account=mia%40acme.test",
+      "/admin/organizations?account=user-1",
     );
     render(<TeamCustomers />);
 
@@ -304,6 +306,184 @@ describe("Every customer in the list", () => {
     expect(
       screen.getByRole("searchbox", { name: "Find a company" }),
     ).toHaveProperty("value", "mia@acme.test");
+  });
+
+  it("finds nobody by an address that no account can have", async () => {
+    waiting(() => []);
+    customers(() => ALL);
+    server.use(
+      http.post(`${SETUPS}/check-address`, () =>
+        HttpResponse.json({ detail: "No" }, { status: 422 }),
+      ),
+    );
+    render(<TeamCustomers />);
+    await findRow("Acme");
+    search("j;@acme.test");
+
+    expect(
+      await screen.findByText("No account signs in with j;@acme.test."),
+    ).toBeDefined();
+    expect(screen.queryByText(/^Couldn't load/)).toBeNull();
+  });
+
+  it("looks an address up once it is whole, not at each pause before", async () => {
+    waiting(() => []);
+    customers(() => ALL);
+    const checked = accounts();
+    render(<TeamCustomers />);
+    await findRow("Acme");
+    // No real time from here on: a slow machine can't make a pause longer.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    for (const typed of ["mia@", "mia@acme.t", "mia@acme.te"]) {
+      search(typed);
+      // Longer than the list waits, and shorter than a whole address does.
+      await act(() => vi.advanceTimersByTimeAsync(500));
+    }
+    search("mia@acme.test");
+
+    const nobody = "No account signs in with mia@acme.test.";
+    while (!screen.queryByText(nobody)) {
+      await act(async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(10);
+      });
+    }
+    expect(checked).toEqual(["mia@acme.test"]);
+  });
+
+  it.each([
+    [
+      409,
+      {
+        detail: "More than one account signs in with this address.",
+        code: "several_accounts",
+      },
+      "More than one account signs in with this address.",
+    ],
+    [
+      422,
+      {
+        detail: [
+          {
+            type: "character_in_address",
+            loc: ["body", "email"],
+            msg: "Value error, email has a character that isn't a plain letter.",
+          },
+        ],
+      },
+      "Email has a character that isn't a plain letter.",
+    ],
+  ])(
+    "gives the server's own reason when it doesn't look an address up (%i)",
+    async (status, body, why) => {
+      waiting(() => []);
+      customers(() => ALL);
+      server.use(
+        http.post(`${SETUPS}/check-address`, () =>
+          HttpResponse.json(body, { status }),
+        ),
+      );
+      render(<TeamCustomers />);
+      await findRow("Acme");
+      search("mia@acme.test");
+
+      expect(await screen.findByText(why)).toBeDefined();
+      expect(screen.queryByText("Couldn't load the customers.")).toBeNull();
+      expect(screen.queryByText("No company matches that.")).toBeNull();
+      // Asking again would get the same answer.
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    },
+  );
+
+  it.each([
+    ["typed", ["juni"], "juni", ["Juniper Travel"]],
+    ["cleared", ["juni", ""], "", [...ALL].map(({ name }) => name)],
+  ])(
+    "keeps what staff %s while the account of a link was loading",
+    async (_, typed, value, names) => {
+      let answer = () => {};
+      const isHeld = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      waiting(() => []);
+      customers(() => ALL);
+      accounts({ email: "mia@acme.test" });
+      let isAsked = false;
+      let isAnswered = false;
+      server.use(
+        http.get("*/api/auth/admin/get-user", async () => {
+          isAsked = true;
+          await isHeld;
+          isAnswered = true;
+          return HttpResponse.json({
+            id: "user-1",
+            email: "mia@acme.test",
+            name: "",
+            emailVerified: true,
+            createdAt: "2025-03-04T10:00:00Z",
+          });
+        }),
+      );
+      window.history.replaceState(
+        null,
+        "",
+        "/admin/organizations?account=user-1",
+      );
+      render(<TeamCustomers />);
+      try {
+        await waitFor(() => expect(isAsked).toBe(true));
+        typed.forEach(search);
+      } finally {
+        answer();
+      }
+
+      await waitFor(() => expect(isAnswered).toBe(true));
+      await waitFor(() =>
+        expect(rowNames().toSorted()).toEqual(names.toSorted()),
+      );
+      // Nor once a later request has its answer too.
+      openTab("Ending soon 1");
+      await screen.findByText(/^Renew adds one year/);
+      expect(
+        screen.getByRole("searchbox", { name: "Find a company" }),
+      ).toHaveProperty("value", value);
+    },
+  );
+
+  it("searches for the address of an older link, and asks for no account by it", async () => {
+    waiting(() => []);
+    customers(() => ALL);
+    const checked = accounts();
+    window.history.replaceState(
+      null,
+      "",
+      "/admin/organizations?account=owner%40acme.test",
+    );
+    render(<TeamCustomers />);
+
+    await waitFor(() => expect(checked).toEqual(["owner@acme.test"]));
+    expect(rowNames()).toEqual(["Acme"]);
+    expect(window.location.search).toBe("");
+    expect(
+      screen.getByRole("searchbox", { name: "Find a company" }),
+    ).toHaveProperty("value", "owner@acme.test");
+  });
+
+  it("isn't loading once an address is cleared", async () => {
+    waiting(() => []);
+    customers(() => ALL);
+    accounts();
+    render(<TeamCustomers />);
+    await findRow("Acme");
+    search("mia@acme.test");
+    await screen.findByText("No account signs in with mia@acme.test.");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    search("");
+    // The list's own wait, and not the one for an address.
+    await act(() => vi.advanceTimersByTimeAsync(310));
+
+    expect(rowNames()).toHaveLength(6);
+    expect(document.querySelector('[data-slot="skeleton"]')).toBeNull();
   });
 
   it("shows 25 at a time, and never a setup before customers that come first", async () => {
