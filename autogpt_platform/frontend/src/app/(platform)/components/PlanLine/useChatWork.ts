@@ -12,7 +12,8 @@ import { useCopilotUIStore } from "../../copilot/store";
 
 // Whether a chat can start in an organization, for a button that starts one.
 // As useOrgWork, but for one case: the server lets a chat on the person's own
-// AI connection through without a plan, though not once the plan has ended.
+// AI connection through without a plan, though not once the plan has ended. With
+// `enabled` off it doesn't ask for the connection, and answers as useOrgWork.
 export function useChatWork(
   organizationID?: string | null,
   { enabled = true } = {},
