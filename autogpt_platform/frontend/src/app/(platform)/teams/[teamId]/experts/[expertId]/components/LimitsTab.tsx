@@ -1,5 +1,7 @@
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { SpendMeter } from "@/app/(platform)/experts/components/ExpertTeamCard/components/SpendMeter";
 import { Text } from "@/components/atoms/Text/Text";
 
 import { describeLimits, describeSharedLimits } from "../helpers";
@@ -8,26 +10,45 @@ import { TabHeading } from "./TabHeading";
 interface Props {
   expert: TeamExpert;
   team: TeamResponse;
+  /** Null when it isn't known. */
+  used: TeamExpertLimitsUsed | null;
 }
 
 /** What the expert may spend. */
-export function LimitsTab({ expert, team }: Props) {
+export function LimitsTab({ expert, team, used }: Props) {
   return (
     <section aria-label="Limits" className="flex max-w-[46rem] flex-col gap-2">
       <TabHeading title="Limits" line={`What ${expert.name} may spend`} />
       {expert.budgets ? (
         <>
           <dl className="divide-y divide-separator rounded-2xl bg-surface smooth-shadow-ring-sm">
-            {describeLimits(expert.budgets).map(({ name, value }) => (
-              <div key={name} className="flex flex-col gap-0.5 px-4 py-3">
-                <Text as="dt" variant="body" weight="medium" tone="primary">
-                  {name}
-                </Text>
-                <Text as="dd" variant="small" tone="secondary" tabular>
-                  {value}
-                </Text>
-              </div>
-            ))}
+            {describeLimits(expert.budgets, used).map(
+              ({ name, value, meter }) => (
+                <div key={name} className="flex flex-col gap-0.5 px-4 py-3">
+                  <Text as="dt" variant="body" weight="medium" tone="primary">
+                    {name}
+                  </Text>
+                  <dd className="flex flex-col gap-2">
+                    <Text as="span" variant="small" tone="secondary" tabular>
+                      {value}
+                      {meter && meter.used >= meter.limit ? (
+                        <Text as="span" variant="small" tone="warning">
+                          {" · Reached"}
+                        </Text>
+                      ) : null}
+                    </Text>
+                    {meter ? (
+                      <SpendMeter
+                        spent={meter.used}
+                        budget={meter.limit}
+                        span={{ label: name, period: meter.period }}
+                        marksReached
+                      />
+                    ) : null}
+                  </dd>
+                </div>
+              ),
+            )}
           </dl>
           <Text variant="small" tone="muted" className="mx-1.5 mt-1">
             {describeSharedLimits(team.name, team.member_count)}

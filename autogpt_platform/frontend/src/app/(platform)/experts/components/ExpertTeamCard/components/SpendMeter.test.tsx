@@ -23,4 +23,19 @@ describe("SpendMeter", () => {
       "$80.25 of $50 spent this week (over budget)",
     );
   });
+
+  test.each([
+    [4999, false],
+    [5000, true],
+    [8025, true],
+  ])(
+    "marks a limit as reached from its last dollar: %s",
+    (spent, isReached) => {
+      render(<SpendMeter spent={spent} budget={5000} marksReached />);
+
+      const meter = screen.getByRole("progressbar", { name: "Weekly spend" });
+      expect(meter.className.includes("bg-warning-foreground")).toBe(isReached);
+      expect(meter.className).not.toContain("bg-error");
+    },
+  );
 });

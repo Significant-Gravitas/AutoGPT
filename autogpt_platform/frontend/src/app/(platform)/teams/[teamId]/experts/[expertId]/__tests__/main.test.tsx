@@ -3,6 +3,7 @@ import {
   getGetV2ListWorkspaceMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
@@ -120,7 +121,22 @@ const MANAGER: TeamExpertPermissions = {
 
 let expert: TeamExpert;
 let permissions: TeamExpertPermissions;
+let limitsUsed: TeamExpertLimitsUsed | null;
 let status: number;
+
+/** What was used in the week, the day and the last 5 hours, in credits. */
+function usedOf(
+  weekly: number | null,
+  daily: number | null = 0,
+  fiveHour: number | null = 0,
+): TeamExpertLimitsUsed {
+  const from_zero_at = new Date("2026-12-28T00:00:00Z");
+  return {
+    weekly: { used: weekly, from_zero_at },
+    daily: { used: daily, from_zero_at },
+    five_hour: { used: fiveHour, from_zero_at },
+  };
+}
 
 function member(id: string, name: string, isAdmin: boolean) {
   return {
@@ -168,6 +184,7 @@ beforeEach(() => {
   replace.mockClear();
   expert = MARIA;
   permissions = MANAGER;
+  limitsUsed = null;
   status = 200;
   server.use(
     getGetV2ListOrganizationMembersMockHandler([
@@ -183,7 +200,7 @@ beforeEach(() => {
     ]),
     http.get(EXPERT_URL, () =>
       status === 200
-        ? HttpResponse.json({ expert, permissions })
+        ? HttpResponse.json({ expert, permissions, limits_used: limitsUsed })
         : HttpResponse.json({ detail: "Expert not found" }, { status }),
     ),
     http.get(`${EXPERT_URL}/routines`, () =>
@@ -401,6 +418,86 @@ describe("A team's expert's page", () => {
       ),
     ).toBeDefined();
   });
+
+  it("shows how much of each limit is used", async () => {
+    limitsUsed = usedOf(640, 500, 120);
+    search.value = "?tab=limits";
+    renderPage();
+    const limits = await screen.findByRole("region", { name: "Limits" });
+    expect(
+      within(limits)
+        .getAllByRole("definition")
+        .map((value) => value.textContent),
+    ).toEqual([
+      "$6.40 of $20.00",
+      "$5.00 of $5.00 · Reached",
+      // One that isn't set has nothing to fill, whatever was spent.
+      "No limit",
+      "Past $10.50 in a week",
+    ]);
+    expect(
+      within(limits)
+        .getAllByRole("progressbar")
+        .map((bar) => [
+          bar.getAttribute("aria-label"),
+          bar.getAttribute("aria-valuetext"),
+        ]),
+    ).toEqual([
+      ["Weekly budget", "$6.40 of $20 spent this week"],
+      ["Daily limit", "$5 of $5 spent today"],
+    ]);
+
+    const card = screen.getByRole("region", { name: "Maria budget" });
+    expect(within(card).getByText("$6.40 / $20")).toBeDefined();
+    expect(within(card).getByRole("progressbar")).toBeDefined();
+  });
+
+  it("shows a limit alone while what is used can't be read", async () => {
+    limitsUsed = usedOf(null, 120, null);
+    search.value = "?tab=limits";
+    renderPage();
+    const limits = await screen.findByRole("region", { name: "Limits" });
+    expect(
+      within(limits)
+        .getAllByRole("definition")
+        .map((value) => value.textContent),
+    ).toEqual([
+      "$20.00 a week",
+      "$1.20 of $5.00",
+      "No limit",
+      "Past $10.50 in a week",
+    ]);
+    const card = screen.getByRole("region", { name: "Maria budget" });
+    expect(within(card).getByText("$20 a week")).toBeDefined();
+    expect(within(card).queryByRole("progressbar")).toBeNull();
+  });
+
+  it.each([
+    ["some of it", 640, 2000, "$6.40Of a weekly budget of $20.00"],
+    ["nothing yet", 0, 2000, "$0.00Of a weekly budget of $20.00"],
+    ["all of it", 2000, 2000, "$20.00The whole weekly budget"],
+    ["more than it", 2130, 2000, "$21.30The whole weekly budget"],
+    ["some, without a budget", 640, null, "$6.40No weekly budget"],
+    ["what can't be read", null, 2000, "—Unavailable"],
+  ])(
+    "says on the Overview what was spent this week: %s",
+    async (_, used, weekly, words) => {
+      if (MARIA.budgets) {
+        expert = { ...MARIA, budgets: { ...MARIA.budgets, weekly } };
+      }
+      limitsUsed = usedOf(used);
+      renderPage();
+      const tile = await screen.findByRole("button", {
+        name: /^Spent this week/,
+      });
+      expect(tile.textContent).toBe(`Spent this week${words}`);
+
+      await userEvent.click(tile);
+      expect(
+        await screen.findByRole("region", { name: "Limits" }),
+      ).toBeDefined();
+    },
+  );
 
   it("doesn't take limits it wasn't sent for none", async () => {
     expert = { ...MARIA, budgets: null };

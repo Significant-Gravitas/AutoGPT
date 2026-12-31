@@ -37,6 +37,7 @@ export function useTeamExpertView({ orgID, teamID, expertID }: Args) {
   return {
     expert: expertQuery.data?.expert ?? null,
     permissions: expertQuery.data?.permissions ?? null,
+    limitsUsed: expertQuery.data?.limits_used ?? null,
     team: teamQuery.data ?? null,
     isTeamHidden,
     isHidden: isExpertHidden,
