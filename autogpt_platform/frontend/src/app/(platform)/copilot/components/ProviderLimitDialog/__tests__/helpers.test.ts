@@ -234,3 +234,15 @@ describe("a chat on the user's own xAI key", () => {
     expect(spendsPlatformBudget("platform")).toBe(true);
   });
 });
+
+describe("a Local PC chat", () => {
+  it("is not offered Grok, which can't reach the computer", () => {
+    const found = alternativeConnection(
+      [offer(), grok()],
+      limitOn("platform"),
+      { onLocalPC: true },
+    );
+
+    expect(found).toBeNull();
+  });
+});

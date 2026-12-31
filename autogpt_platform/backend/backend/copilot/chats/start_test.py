@@ -329,3 +329,31 @@ async def test_a_first_message_the_chat_refuses_leaves_the_chat_for_a_retry(
 
     assert refused.value.status_code == 429
     world.adopt.assert_awaited_once()
+
+
+async def test_a_local_pc_chat_leaves_a_default_xai_key_for_the_platform(
+    world: _World,
+) -> None:
+    """Grok has no engine bound to the user's computer."""
+    world.transports.return_value = [
+        _transport("platform", None, default=False),
+        _transport("xai", "cred-xai", default=True),
+    ]
+
+    route = await start.prepare_new_chat(CALLER, None, None, local=True)
+
+    assert route.auth_provider == "platform"
+
+
+async def test_a_local_pc_chat_refuses_a_picked_xai_key(world: _World) -> None:
+    world.transports.return_value = [_transport("xai", "cred-xai", default=False)]
+
+    with pytest.raises(HTTPException) as refused:
+        await start.prepare_new_chat(
+            CALLER,
+            None,
+            ChatRoute(auth_provider="xai", credential_id="cred-xai"),
+            local=True,
+        )
+
+    assert refused.value.detail == "xai_local_pc_unsupported"

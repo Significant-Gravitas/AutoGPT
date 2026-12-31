@@ -104,6 +104,11 @@ async def prepare_new_chat(
             await refuse_looser_mode(user_id, team_expert.expert_id, autopilot_mode)
     if isinstance(resolved, BaseException):
         raise resolved
+    if local and resolved.auth_provider == "xai":
+        # Grok runs on the baseline engine, which can't reach the computer.
+        if route is not None:
+            raise HTTPException(status_code=422, detail="xai_local_pc_unsupported")
+        resolved = await resolve_chat_route(user_id, ChatRoute())
     # A private expert's chat runs in the organization the expert was hired
     # into, so that one's plan decides, as for every message after it,
     # whichever organization the request names.

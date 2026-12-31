@@ -1285,27 +1285,19 @@ class CoPilotProcessor:
                     raise RuntimeError("xai_user_required")
                 if entry.llm_credential_id is None:
                     raise RuntimeError("xai_credential_required")
+                # Read, not leased: nothing rotates an API key, and a lease
+                # would hold up every other chat and run that uses it.
                 try:
-                    credential_lease = (
-                        await IntegrationCredentialsManager().acquire_lease(
-                            entry.user_id,
-                            entry.llm_credential_id,
-                        )
+                    xai_key = await IntegrationCredentialsManager().get(
+                        entry.user_id, entry.llm_credential_id
                     )
-                    if not is_usable_xai_credential(credential_lease.credentials):
-                        raise ValueError("invalid xAI credential")
-                except asyncio.CancelledError:
-                    raise
                 except Exception as error:
-                    if credential_lease is not None:
-                        await credential_lease.release()
-                        credential_lease = None
-                    raise RuntimeError(
-                        "xai_credential_not_found"
-                        if isinstance(error, ValueError)
-                        else "xai_credential_unavailable"
-                    ) from error
-                stream_fn = stream_chat_completion_baseline
+                    raise RuntimeError("xai_credential_unavailable") from error
+                if not is_usable_xai_credential(xai_key):
+                    raise RuntimeError("xai_credential_not_found")
+                stream_fn = functools.partial(
+                    stream_chat_completion_baseline, xai_credentials=xai_key
+                )
                 engine = "baseline"
                 log.info("Using baseline service on the user's xAI key")
             else:

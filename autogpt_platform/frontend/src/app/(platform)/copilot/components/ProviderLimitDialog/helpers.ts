@@ -18,11 +18,13 @@ export interface Alternative {
  * just refused the turn, which would fail again immediately, and Microsoft
  * 365 Copilot, which answers plain messages with none of AutoPilot's tools or
  * the task so far, so it can't carry a task on. Out of AutoPilot budget, a
- * chat continues on ChatGPT or the user's xAI key.
+ * chat continues on ChatGPT or the user's xAI key. A Local PC chat can't use
+ * Grok, which can't reach the computer.
  */
 export function alternativeConnection(
   offers: AIConnectionOffer[] | undefined,
   failure: ProviderFailure | null,
+  { onLocalPC = false } = {},
 ): Alternative | null {
   if (!failure) return null;
 
@@ -31,6 +33,7 @@ export function alternativeConnection(
       offer.selectable &&
       !isTheOneThatFailed(offer, failure) &&
       offer.auth_provider !== "microsoft_365_copilot" &&
+      !(onLocalPC && offer.auth_provider === "xai") &&
       (failure.authProvider !== "platform" ||
         offer.auth_provider === "codex" ||
         offer.auth_provider === "xai") &&

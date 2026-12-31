@@ -3525,13 +3525,10 @@ def _xai_session() -> ChatSession:
 
 async def _run_xai_turn(
     credentials, refused_with: str | None = None
-) -> tuple[MagicMock, MagicMock, MagicMock]:
-    """Run one xAI turn; returns the lease and the two engines."""
-    lease = MagicMock()
-    lease.credentials = credentials
-    lease.release = AsyncMock()
+) -> tuple[MagicMock, MagicMock]:
+    """Run one xAI turn; returns the two engines."""
     manager = MagicMock()
-    manager.acquire_lease = AsyncMock(return_value=lease)
+    manager.get = AsyncMock(return_value=credentials)
     baseline_stream = MagicMock()
     sdk_stream = MagicMock()
 
@@ -3578,21 +3575,22 @@ async def _run_xai_turn(
                 _xai_entry(), threading.Event(), MagicMock(), _make_log()
             )
 
-    manager.acquire_lease.assert_awaited_once_with("user-1", "cred-xai")
-    lease.release.assert_awaited_once()
-    return lease, baseline_stream, sdk_stream
+    manager.get.assert_awaited_once_with("user-1", "cred-xai")
+    # A lease would hold up every other chat and run on the same key.
+    manager.acquire_lease.assert_not_called()
+    return baseline_stream, sdk_stream
 
 
 @pytest.mark.asyncio
-async def test_xai_route_leases_the_users_key_and_runs_the_baseline_engine():
+async def test_xai_route_reads_the_users_key_and_runs_the_baseline_engine():
     key = APIKeyCredentials(
         id="cred-xai", provider="xai", api_key=SecretStr("xai-key"), title="k"
     )
 
-    lease, baseline_stream, sdk_stream = await _run_xai_turn(key)
+    baseline_stream, sdk_stream = await _run_xai_turn(key)
 
     baseline_stream.assert_called_once()
-    assert baseline_stream.call_args.kwargs["credential_lease"] is lease
+    assert baseline_stream.call_args.kwargs["xai_credentials"] is key
     sdk_stream.assert_not_called()
 
 
@@ -3602,7 +3600,7 @@ async def test_xai_route_refuses_another_providers_key():
         id="cred-xai", provider="openai", api_key=SecretStr("sk"), title="k"
     )
 
-    _, baseline_stream, sdk_stream = await _run_xai_turn(
+    baseline_stream, sdk_stream = await _run_xai_turn(
         other, refused_with="xai_credential_not_found"
     )
 

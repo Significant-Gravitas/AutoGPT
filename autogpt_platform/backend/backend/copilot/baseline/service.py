@@ -16,6 +16,7 @@ import shutil
 import tempfile
 import uuid
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
@@ -244,7 +245,6 @@ from backend.data.db_accessors import detached_context
 from backend.data.entitlement_limits import build_budget_ctx
 from backend.data.llm_registry.llm_models import LLMModel
 from backend.data.model import APIKeyCredentials
-from backend.integrations.credential_lease import CredentialLease
 from backend.util import json as util_json
 from backend.util.exceptions import NotFoundError
 from backend.util.llm.provider_billing import (
@@ -2193,7 +2193,7 @@ async def stream_chat_completion_baseline(
     organization_id: str | None = None,
     team_id: str | None = None,
     message_metadata: dict[str, Any] | None = None,
-    credential_lease: CredentialLease | None = None,
+    xai_credentials: APIKeyCredentials | None = None,
     **_kwargs: Any,
 ) -> AsyncGenerator[StreamBaseResponse, None]:
     """Baseline LLM with tool calling via OpenAI-compatible API.
@@ -2228,8 +2228,7 @@ async def stream_chat_completion_baseline(
     # platform pays for.
     xai_key: APIKeyCredentials | None = None
     if session.metadata.llm_auth_provider == "xai":
-        leased = credential_lease.credentials if credential_lease else None
-        if not is_usable_xai_credential(leased):
+        if not is_usable_xai_credential(xai_credentials):
             yield StreamError(
                 errorText=(
                     "This chat runs on your xAI API key, which isn't available. "
@@ -2238,7 +2237,7 @@ async def stream_chat_completion_baseline(
                 code="xai_credential_required",
             )
             return
-        xai_key = leased
+        xai_key = xai_credentials
 
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
@@ -2353,8 +2352,7 @@ async def stream_chat_completion_baseline(
         # An onboarding interview runs on its own route, whatever tier the turn
         # carries: one fast model, picked in the catalog.
         interview = is_onboarding_interview(session)
-        xai = xai_client(xai_key) if xai_key else None
-        if xai:
+        if xai_key:
             # The user's own key runs xAI's models, whatever the deployment
             # routes its tiers to.
             active_model = XAI_CHAT_MODELS[model or "standard"]
@@ -2581,11 +2579,13 @@ async def stream_chat_completion_baseline(
         prior_context = await extract_context_messages(
             transcript_download, session.messages, session_id=session.session_id
         )
-        messages_for_context = await _compress_session_messages(
-            prior_context + without_stored_first_turn_memory(session.messages[-1:]),
-            model=active_model,
-            xai=xai,
-        )
+        # Its own client: setup can end the turn before the reply's cleanup.
+        async with xai_client(xai_key) if xai_key else nullcontext() as summarizer:
+            messages_for_context = await _compress_session_messages(
+                prior_context + without_stored_first_turn_memory(session.messages[-1:]),
+                model=active_model,
+                xai=summarizer,
+            )
 
         # Build OpenAI message list from session history.
         # Include tool_calls on assistant messages and tool-role results so the
@@ -3135,7 +3135,8 @@ async def stream_chat_completion_baseline(
     state = _BaselineStreamState(
         model=active_model,
         routing_source=routing_source,
-        xai=xai,
+        # Opens no connection until the reply, whose cleanup closes it.
+        xai=xai_client(xai_key) if xai_key else None,
         llm_auth_provider=(
             session.metadata.llm_auth_provider if session is not None else None
         ),
@@ -3717,6 +3718,9 @@ async def stream_chat_completion_baseline(
             - state.turn_cache_read_tokens
             - state.turn_cache_creation_tokens,
         )
+        # Before the writes below, any of which can fail.
+        if state.xai:
+            await state.xai.close()
         await persist_and_record_usage(
             session=session,
             user_id=user_id,
@@ -3742,8 +3746,6 @@ async def stream_chat_completion_baseline(
             # turn on the user's own xAI key.
             charge_plan=not (interview or state.xai),
         )
-        if state.xai:
-            await state.xai.close()
 
         # Persist structured tool-call history (assistant + tool messages)
         # collected by the conversation updater, then the final text response.

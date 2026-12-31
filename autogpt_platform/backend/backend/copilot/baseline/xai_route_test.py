@@ -94,12 +94,10 @@ def turn_io(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, MagicMock]]:
         set_execution_context(None, None)
 
 
-def _lease() -> MagicMock:
-    lease = MagicMock()
-    lease.credentials = APIKeyCredentials(
+def _key() -> APIKeyCredentials:
+    return APIKeyCredentials(
         id="cred-xai", provider="xai", api_key=SecretStr("xai-key"), title="k"
     )
-    return lease
 
 
 async def _run_turn(**kwargs: object) -> list[object]:
@@ -129,12 +127,14 @@ async def _run_turn(**kwargs: object) -> list[object]:
 async def test_the_turn_goes_to_xai_on_the_users_key(
     turn_io: dict[str, MagicMock], tier: str | None, model: str
 ) -> None:
-    lease = _lease()
+    key = _key()
 
-    events = await _run_turn(credential_lease=lease, model=tier)
+    events = await _run_turn(xai_credentials=key, model=tier)
 
     assert not [e for e in events if isinstance(e, StreamError)]
-    turn_io["xai_client"].assert_called_once_with(lease.credentials)
+    # One for the history summary and one for the reply, both on this key.
+    assert [c.args for c in turn_io["xai_client"].call_args_list] == [(key,), (key,)]
+    turn_io["xai_client"].return_value.__aexit__.assert_awaited_once()
     turn_io["platform_client"].assert_not_called()
     sent = turn_io["call"].await_args.kwargs
     assert sent["client"] is turn_io["xai_client"].return_value
@@ -149,7 +149,7 @@ async def test_the_turn_goes_to_xai_on_the_users_key(
 async def test_usage_is_logged_as_the_users_and_charged_to_no_plan(
     turn_io: dict[str, MagicMock],
 ) -> None:
-    await _run_turn(credential_lease=_lease())
+    await _run_turn(xai_credentials=_key())
 
     logged = turn_io["usage"].await_args.kwargs
     assert logged["provider"] == "xai"

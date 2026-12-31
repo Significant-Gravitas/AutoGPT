@@ -218,10 +218,10 @@ describe("ConnectStep", () => {
     expect(screen.getByRole("button", { name: "Next" })).toBeDefined();
     // Upcoming providers are shown, not clickable: each needs its own
     // adapter and approval before it can become a real box.
-    expect(screen.getByText("Grok")).toBeDefined();
     expect(screen.getByText("GitHub Copilot")).toBeDefined();
-    expect(screen.getAllByText("Coming soon")).toHaveLength(2);
-    expect(screen.queryByRole("button", { name: /Grok/ })).toBeNull();
+    expect(screen.getAllByText("Coming soon")).toHaveLength(1);
+    // Grok takes an API key, which this step promises not to ask for.
+    expect(screen.queryByText("Grok")).toBeNull();
   });
 
   it("starts the ChatGPT sign-in from its box", async () => {

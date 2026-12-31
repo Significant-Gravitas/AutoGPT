@@ -2192,8 +2192,11 @@ def require_guide_read(session: ChatSession, tool_name: str):
     if session_read_building_guide(session):
         return None
     if session.has_tool_been_called(_ENTER_BUILDING_MODE_TOOL_NAME):
-        if not chat_config.transport.supports_sdk:
-            # SDK-less deployment: the enter tool served the guide inline.
+        if (
+            not chat_config.transport.supports_sdk
+            or session.metadata.llm_auth_provider == "xai"
+        ):
+            # No SDK engine for this chat: the enter tool served the guide inline.
             return None
         return ErrorResponse(
             message=(

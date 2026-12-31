@@ -9,6 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   getGetV2GetSessionQueryKey,
   getGetV2ListChatConnectionsQueryKey,
+  type getV2GetSessionResponse,
   useGetV2ListChatConnections,
   usePutV2ChangeTheConnectionAnExistingChatRunsOn,
 } from "@/app/api/__generated__/endpoints/chat/chat";
@@ -60,9 +61,19 @@ export function useProviderLimitDialog({
     connectionsQuery.isError ||
     (connectionsQuery.data !== undefined &&
       connectionsQuery.data.status !== 200);
+  const onLocalPC = queryClient
+    .getQueriesData<getV2GetSessionResponse>({
+      queryKey: getGetV2GetSessionQueryKey(sessionId ?? ""),
+    })
+    .some(
+      ([, response]) =>
+        response?.status === 200 &&
+        response.data.metadata?.execution_target?.kind === "local",
+    );
   const alternative = alternativeConnection(
     eligible ? offers?.filter(eligible) : offers,
     failure,
+    { onLocalPC },
   );
 
   const { mutateAsync: changeConnection, isPending: isSwitching } =
