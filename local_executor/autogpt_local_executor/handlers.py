@@ -820,12 +820,15 @@ class CommandHandler:
         *,
         received_at: float | None = None,
         in_slot: InSlot | None = None,
+        starting: Callable[[], None] | None = None,
     ) -> CommandResultMessage | ErrorMessage:
         """Run a command, once it has a place among those running. It waits for
         one from when the daemon got it (`received_at`, loop time), for
         `command_wait_seconds` at most, and takes a slot (`in_slot`) after
         that, so that a command in the line holds none. The wait takes
-        nothing off the time it may run: whoever sent it waits for both."""
+        nothing off the time it may run: whoever sent it waits for both.
+        `starting` is called just before its process is: a cancel up to then
+        leaves nothing that ran."""
         if not self.config.enable_shell:
             return make_error(
                 msg.id,
@@ -865,14 +868,21 @@ class CommandHandler:
         try:
             if in_slot is None:
                 return await self._execute(msg)
-            return await in_slot(lambda let_go: self._execute(msg, let_go), wait_until)
+            return await in_slot(
+                lambda let_go: self._execute(msg, starting=starting, started=let_go), wait_until
+            )
         finally:
             self._concurrency.release()
 
     async def _execute(
-        self, msg: ExecuteCommandMessage, started: LetGo | None = None
+        self,
+        msg: ExecuteCommandMessage,
+        *,
+        starting: Callable[[], None] | None = None,
+        started: LetGo | None = None,
     ) -> CommandResultMessage | ErrorMessage:
-        """Start the command, call `started` once it runs, and wait for its end."""
+        """Start the command and wait for its end, with `starting` called just
+        before its process is created and `started` once it runs."""
         payload = msg.payload
         start = time.monotonic()
 
@@ -920,6 +930,8 @@ class CommandHandler:
 
         exit_code = -1
 
+        if starting is not None:
+            starting()
         try:
             if payload.argv is not None:
                 proc = await self._spawn_argv(

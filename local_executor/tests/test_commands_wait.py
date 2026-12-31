@@ -14,12 +14,15 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from autogpt_local_executor import daemon as daemon_module
+from autogpt_local_executor import handlers as handlers_module
 from autogpt_local_executor.audit import AuditWriter
 from autogpt_local_executor.config import ShimConfig
 from autogpt_local_executor.daemon import MachineSlots, ShimDaemon
@@ -321,16 +324,21 @@ async def test_a_command_takes_a_machine_slot_to_start(computer: Any) -> None:
     assert one.slots._taken == 0
 
 
-async def test_a_session_with_no_machine_behind_it_runs_its_commands_in_line(
+async def _direct_session(computer: _Computer) -> ShimDaemon:
+    """`start` with a session of its own (`--session-id`): no machine's
+    connection is behind it, and so none of the machine's slots."""
+    config = computer.config.model_copy(update={"session_id": "chat-0"})
+    alone = ShimDaemon(config, token_store=object(), audit=computer.audit)
+    assert alone._machine_work_semaphore is None
+    await alone._handshake(_Platform(granted_capabilities=["shell", "files"]))
+    computer.chats.append(alone)
+    return alone
+
+
+async def test_a_direct_session_runs_its_commands_in_a_line_of_its_own(
     computer: Any, tmp_path: Path
 ) -> None:
-    """`start` with a session of its own (AUTOGPT_SHIM_SESSION_ID) has no
-    machine's slots to start them in, and is itself what holds the line."""
-    config = computer(max_concurrent_commands=1).config.model_copy(update={"session_id": "chat-0"})
-    audit = AuditWriter(path=tmp_path / "direct.log", audit_key=b"a" * 32)
-    alone = ShimDaemon(config, token_store=object(), audit=audit)
-    assert alone._machine_work_semaphore is None
-    await alone._handshake(_Platform(granted_capabilities=["shell"]))
+    alone = await _direct_session(computer(max_concurrent_commands=1))
     line, socket, go = alone._command_handler._concurrency, _Socket(), tmp_path / "go"
 
     await alone._on_frame(socket, _command("first", _until(go)))
@@ -340,7 +348,52 @@ async def test_a_session_with_no_machine_behind_it_runs_its_commands_in_line(
 
     for request in ("first", "second"):
         assert (await socket.answer_to(request))["type"] == "COMMAND_RESULT"
-    await alone._command_handler.close()
+
+
+@pytest.mark.parametrize("direct", [False, True], ids=["two chats", "a direct session"])
+async def test_a_share_that_stops_answering_holds_no_more_threads_than_there_are_slots(
+    computer: Any, monkeypatch: pytest.MonkeyPatch, direct: bool
+) -> None:
+    """A thread that waits on one can't be stopped, and a two-core computer has
+    six for everything. Four reads and the looks at four commands' folders
+    share the slots that such work may take: with a slot for each it would be
+    eight, and nothing would be left for the audit log or the folder picker."""
+    one = computer()
+    (one.folder / "notes.txt").write_text("hello", encoding="utf-8")
+    if direct:
+        reader = runner = await _direct_session(one)
+        reads = runs = _Socket()
+    else:
+        (reader, reads), (runner, runs) = one.chat(), one.chat()
+    # More threads than the eight, or it would be their number that is measured.
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=16))
+    answers, stuck, lock = threading.Event(), [0, 0], threading.Lock()
+    look = handlers_module.assert_inside_jail
+
+    def look_at_a_share_that_is_away(*args: Any) -> Path:
+        with lock:
+            stuck[0] += 1
+            stuck[1] = max(stuck)
+        answers.wait(PATIENCE)
+        with lock:
+            stuck[0] -= 1
+        return look(*args)
+
+    monkeypatch.setattr(handlers_module, "assert_inside_jail", look_at_a_share_that_is_away)
+    try:
+        for n in range(4):
+            await reader._on_frame(reads, _read(f"file {n}", one.folder / "notes.txt"))
+            await runner._on_frame(runs, _command(f"command {n}"))
+        await _comes_true(lambda: stuck[0] >= 4)
+        await asyncio.sleep(0.2)
+        assert stuck == [4, 4]
+    finally:
+        answers.set()
+
+    for n in range(4):
+        assert (await reads.answer_to(f"file {n}"))["type"] == "FILE_CONTENTS"
+        assert (await runs.answer_to(f"command {n}"))["type"] == "COMMAND_RESULT"
+    assert stuck == [0, 4]
 
 
 @pytest.mark.parametrize(("wait", "others_wait"), [(0.4, 0.05), (0.05, 0.4), (0, 0.4)])
@@ -479,6 +532,64 @@ async def test_a_command_called_off_while_it_waits_for_a_slot_never_runs(compute
     assert one.line.running == 0
     one.slots.release()
     assert not one.slots.locked()
+
+
+async def test_a_command_called_off_while_its_folder_is_looked_at_never_runs(
+    computer: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On a share that is slow to answer that look takes as long as the share
+    does, and the command has not started until it is over."""
+    one = computer(max_concurrent=1)
+    chat, socket = one.chat()
+    ran, looking, answers = tmp_path / "ran", threading.Event(), threading.Event()
+    look = handlers_module.assert_inside_jail
+
+    def look_at_a_slow_share(*args: Any) -> Path:
+        looking.set()
+        answers.wait(PATIENCE)
+        return look(*args)
+
+    monkeypatch.setattr(handlers_module, "assert_inside_jail", look_at_a_slow_share)
+    try:
+        await chat._on_frame(socket, _command("c", f"open({str(ran)!r}, 'w')"))
+        await _comes_true(looking.is_set)
+
+        await chat._on_frame(socket, _call_off("c"))
+
+        assert (await socket.answer_to("stop c"))["type"] == "ACK"
+        await asyncio.sleep(0.05)
+        # The thread can't be stopped, and holds its slot until it is done.
+        assert one.slots.locked() and socket.to("c") == []
+    finally:
+        answers.set()
+
+    assert (await socket.answer_to("c"))["payload"]["details"] == {"reason": "called_off"}
+    assert (one.slots._taken, one.line.running) == (0, 0)
+    assert not ran.exists()
+
+
+async def test_a_command_that_comes_after_its_call_off_never_runs(
+    computer: Any, tmp_path: Path
+) -> None:
+    """The platform sends the two from different tasks, so a stop that lands
+    while the command is still being sent can overtake it."""
+    one = computer()
+    chat, socket = one.chat()
+    ran = tmp_path / "ran"
+
+    await chat._on_frame(socket, _call_off("late"))
+    await chat._on_frame(socket, _command("late", f"open({str(ran)!r}, 'w')"))
+    await chat._on_frame(socket, _command("another"))
+
+    assert (await socket.answer_to("stop late"))["type"] == "ACK"
+    assert (await socket.answer_to("late"))["payload"]["details"] == {"reason": "called_off"}
+    assert (await socket.answer_to("another"))["type"] == "COMMAND_RESULT"
+    assert not ran.exists()
+    # Most call-offs find a command that has started or ended, and none of
+    # those comes again: only so many are remembered.
+    for n in range(200):
+        await chat._on_frame(socket, _call_off(f"never was {n}"))
+    assert len(chat._called_off_early) < 100
 
 
 async def test_a_command_that_runs_is_not_called_off(computer: Any, tmp_path: Path) -> None:

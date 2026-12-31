@@ -226,9 +226,11 @@ async def test_a_stopped_command_is_called_off_and_the_connection_goes_on() -> N
             client_id="autogpt-local-executor",
         )
     )
-    shim = await LocalPCShim.for_session(
-        "session-1", manager=worker_manager, connect_timeout=_HANG_SECONDS
-    )
+    commands: list[asyncio.Task] = []
+
+    def run(command: str) -> asyncio.Task:
+        commands.append(asyncio.create_task(shim.commands.run(command)))
+        return commands[-1]
 
     async def next_request() -> dict:
         return json.loads(
@@ -239,28 +241,34 @@ async def test_a_stopped_command_is_called_off_and_the_connection_goes_on() -> N
         frame = {"type": kind, "id": request["id"], "ts": 0, "payload": payload}
         await websocket.inbound.put(json.dumps(frame))
 
-    stopped = asyncio.create_task(shim.commands.run("make"))
-    request = await next_request()
-    stopped.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await stopped
-    calling_off = await next_request()
-    assert calling_off["type"] == "CANCEL_COMMAND"
-    assert calling_off["payload"] == {"request_id": request["id"]}
+    try:
+        shim = await LocalPCShim.for_session(
+            "session-1", manager=worker_manager, connect_timeout=_HANG_SECONDS
+        )
+        stopped = run("make")
+        request = await next_request()
+        stopped.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stopped
+        calling_off = await next_request()
+        assert calling_off["type"] == "CANCEL_COMMAND"
+        assert calling_off["payload"] == {"request_id": request["id"]}
 
-    await answer("ACK", calling_off, {"ok": True})
-    dropped = {"code": "SHIM_OVERLOADED", "message": "It was called off."}
-    await answer("ERROR", request, dropped)
+        await answer("ACK", calling_off, {"ok": True})
+        dropped = {"code": "SHIM_OVERLOADED", "message": "It was called off."}
+        await answer("ERROR", request, dropped)
 
-    after = asyncio.create_task(shim.commands.run("make again"))
-    result = {"stdout": "built", "stderr": "", "exit_code": 0, "timed_out": False}
-    await answer("COMMAND_RESULT", await next_request(), result)
-    assert (await asyncio.wait_for(after, _HANG_SECONDS)).stdout == "built"
-    assert not serve.done()
+        after = run("make again")
+        result = {"stdout": "built", "stderr": "", "exit_code": 0, "timed_out": False}
+        await answer("COMMAND_RESULT", await next_request(), result)
+        assert (await asyncio.wait_for(after, _HANG_SECONDS)).stdout == "built"
+        assert not serve.done()
 
-    await websocket.close()
-    await asyncio.wait_for(serve, _HANG_SECONDS)
-    await shim.kill()
+        await websocket.close()
+        await asyncio.wait_for(serve, _HANG_SECONDS)
+    finally:
+        await cancel_left_running(*commands, serve)
+        await worker_manager.close_existing_session("session-1")
 
 
 @pytest.mark.asyncio

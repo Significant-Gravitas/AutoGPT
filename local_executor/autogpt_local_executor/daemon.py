@@ -843,6 +843,9 @@ class ShimDaemon:
         # them were called off (_call_off_a_command).
         self._waiting_commands: dict[str, asyncio.Task[None]] = {}
         self._called_off: set[str] = set()
+        # The last ones called off that weren't waiting here. Most had started
+        # or ended; one of them may be yet to come.
+        self._called_off_early: collections.deque[str] = collections.deque(maxlen=64)
         self._shim_start_logged = False
         # Effective negotiated protocol version, populated on HELLO_ACK.
         # `None` before handshake completes.
@@ -2524,6 +2527,9 @@ class ShimDaemon:
             return
 
         is_command = isinstance(msg, ExecuteCommandMessage)
+        if is_command and msg.id in self._called_off_early:
+            await self._send_frame(ws, self._was_called_off(msg.id))
+            return
         if is_command:
             # It waits in the computer's line for commands, and takes none of
             # its chat's request slots (_dispatch). A chat has no use for more
@@ -2565,7 +2571,9 @@ class ShimDaemon:
         """Drop a command that still waits for its turn. Nobody waits for its
         result any more (the person pressed Stop, say), and nothing they
         stopped should start on this computer later. One that has started runs
-        on, and one that has ended is gone: both are left as they are.
+        on, and one that has ended is gone: both are left as they are. One
+        that hasn't come yet is dropped when it does: a stop that lands while
+        the platform is still sending the command can overtake it.
 
         The command's own request says so (_dispatch), as every request
         answers for itself and once: the platform ends a connection that
@@ -2577,9 +2585,21 @@ class ShimDaemon:
         if waiting is not None:
             self._called_off.add(msg.payload.request_id)
             waiting.cancel()
+        else:
+            self._called_off_early.append(msg.payload.request_id)
         answer = make_ack(msg.id)
         answer.pending_capacity = self._available_capacity()
         await self._send_frame(ws, answer)
+
+    def _was_called_off(self, request_id: str) -> ErrorMessage:
+        answer = make_error(
+            request_id,
+            ErrorCode.SHIM_OVERLOADED,
+            "The command was called off before its turn came; it did not run.",
+            details={"reason": "called_off"},
+        )
+        answer.pending_capacity = self._available_capacity()
+        return answer
 
     async def _handle_session_revoked(self, ws, msg: SessionRevokedMessage) -> None:
         """Per PROTOCOL.md → Session ownership: log, stop sending, close,
@@ -3202,12 +3222,7 @@ class ShimDaemon:
                 if msg.id not in self._called_off or this is None or this.uncancel():
                     # The session's end, which may have come as well.
                     raise
-                response = make_error(
-                    msg.id,
-                    ErrorCode.SHIM_OVERLOADED,
-                    "The command was called off while it waited for its turn; it did not run.",
-                    details={"reason": "called_off"},
-                )
+                response = self._was_called_off(msg.id)
             except Exception as exc:
                 logger.exception("Handler crashed for %s", type(msg).__name__)
                 response = make_error(
@@ -3263,27 +3278,28 @@ class ShimDaemon:
 
     async def _handle_a_command(self, msg: ExecuteCommandMessage, send: Any) -> BaseModel | None:
         """Handle a command, which waits for its turn in the computer's line
-        for commands (CommandHandler) and takes one of the machine's request
-        slots only to start. The look at its folder runs in a worker thread,
-        and one that waits on a share that has stopped answering never ends.
-        A command that runs needs no thread and holds no slot, so four long
-        ones keep no chat from its files."""
+        for commands (CommandHandler) and takes one of the slots that file
+        work uses only to start. The look at its folder runs in a worker
+        thread, and one that waits on a share that has stopped answering never
+        ends. A command that runs needs no thread and holds no slot, so four
+        long ones keep no chat from its files."""
+
+        def starting() -> None:
+            # Up to here it can be called off, its look at its folder included.
+            self._waiting_commands.pop(msg.id, None)
 
         async def in_slot(start: Callable[[LetGo], Awaitable[Any]], wait_until: float) -> Any:
-            def started(let_go: LetGo) -> Awaitable[Any]:
-                self._waiting_commands.pop(msg.id, None)
-                return start(let_go)
-
-            slots = self._machine_work_semaphore
-            if slots is None:
-                return await started(lambda: None)
+            # The machine's, or the session's own where no machine's connection
+            # is behind it (`start --session-id`).
+            slots = self._machine_work_semaphore or self._semaphore
+            assert slots is not None
             # What is left of its wait for its turn, and never less in all
             # than any other request may wait for a slot.
             arrived = _request_received_at.get() or 0.0
             give_up = max(wait_until, arrived + MACHINE_WORK_WAIT_SECONDS)
-            return await self._in_a_machine_slot(slots, msg, started, give_up)
+            return await self._in_a_machine_slot(slots, msg, start, give_up)
 
-        return await self._handle(msg, send=send, in_slot=in_slot)
+        return await self._handle(msg, send=send, in_slot=in_slot, starting=starting)
 
     async def _handle_in_a_machine_slot(
         self, slots: MachineSlots | asyncio.Semaphore, msg: Any, send: Any
@@ -3405,7 +3421,12 @@ class ShimDaemon:
         return None
 
     async def _handle(
-        self, msg: Any, *, send: Any | None = None, in_slot: InSlot | None = None
+        self,
+        msg: Any,
+        *,
+        send: Any | None = None,
+        in_slot: InSlot | None = None,
+        starting: Callable[[], None] | None = None,
     ) -> BaseModel | None:
         is_control_message = isinstance(msg, self._CONTROL_MESSAGE_TYPES)
         if self._control_mode and not is_control_message:
@@ -3430,7 +3451,7 @@ class ShimDaemon:
             )
         if isinstance(msg, ExecuteCommandMessage):
             return await self._command_handler.handle(
-                msg, received_at=_request_received_at.get(), in_slot=in_slot
+                msg, received_at=_request_received_at.get(), in_slot=in_slot, starting=starting
             )
         if isinstance(msg, DirectoryListRequestMessage):
             return await self._handle_directory_list(msg)

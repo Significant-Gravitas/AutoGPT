@@ -1409,10 +1409,14 @@ async def test_a_command_lets_go_of_its_slot_once_it_runs(tmp_path: Path) -> Non
         patch.object(handlers_module, "_jailed", side_effect=jailed),
         patch.object(handler, "_collect_process_output", side_effect=collect),
     ):
-        response = await handler.handle(command, in_slot=in_slot)
+        response = await handler.handle(
+            command, in_slot=in_slot, starting=lambda: order.append("starts")
+        )
 
     assert isinstance(response, CommandResultMessage)
-    assert order == ["folder", "let go", "runs"]
+    # And it says that it starts only once its folder is looked at: up to then
+    # it can be called off with nothing run.
+    assert order == ["folder", "starts", "let go", "runs"]
 
 
 @pytest.mark.asyncio

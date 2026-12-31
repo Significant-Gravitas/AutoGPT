@@ -652,11 +652,13 @@ part of `timeout_seconds`, which runs from the command's start.
 ```
 
 Nobody waits for that command's result any more: the person stopped the turn
-that sent it, say. One that still waits for its turn is dropped, so that
-nothing starts on the computer after they pressed Stop, and its own request is
-answered with `SHIM_OVERLOADED` (`details.reason: "called_off"`). One that has
-started runs on and is answered as usual, and an ID the chat's connection
-has no waiting command for changes nothing. The answer is an `ACK` each time.
+that sent it, say. One that hasn't started is dropped, so that nothing starts
+on the computer after they pressed Stop, and its own request is answered with
+`SHIM_OVERLOADED` (`details.reason: "called_off"`). That goes for a command
+that waits for its turn, for one whose folder is being looked at, and for one
+that arrives after this message: a stop that lands while the platform is still
+sending the command can overtake it. One that has started runs on and is
+answered as usual. The answer to the message itself is an `ACK` each time.
 Sent only where `command_wait` was granted.
 
 #### `COMMAND_RESULT` (shim → platform)
@@ -1668,7 +1670,7 @@ retrying).
 | `HELLO` / `HELLO_ACK` | yes | Handshake; replayable. |
 | `PING` / `PONG` | yes | Keepalive. |
 | `EXECUTE_COMMAND` | **no** | A shell command may have side effects (rm, mv, push). Platform MUST NOT auto-retry. |
-| `CANCEL_COMMAND` | yes | Drops a command that still waits; one that has started or ended is left as it is. |
+| `CANCEL_COMMAND` | yes | Drops a command that hasn't started; one that has started or ended is left as it is. |
 | `FILE_READ` | yes | Pure read; same path → same bytes (modulo concurrent writers). |
 | `FILE_STAT` | yes | Pure read. |
 | `FILE_LIST` | yes | Pure read. |

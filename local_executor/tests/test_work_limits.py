@@ -137,9 +137,12 @@ async def test_a_place_that_comes_as_the_wait_ends_is_the_commands() -> None:
     place that nobody gives back."""
     limits = _limits(1, wait_seconds=0.1)
     assert await limits.acquire() is None
+    loop = asyncio.get_running_loop()
+    before = loop.time()
     waiting = asyncio.create_task(limits.acquire())
     await asyncio.sleep(0)
-    asyncio.get_running_loop().call_later(0.02, limits.release)
+    # Due before the wait's end, however late the loop comes to either.
+    loop.call_at(before, limits.release)
     time.sleep(0.2)
 
     assert await asyncio.wait_for(waiting, 30) is None
@@ -371,7 +374,7 @@ async def test_commands_start_together_while_the_processor_has_room(load: int | 
 async def test_a_backlog_that_finds_room_again_is_not_held_after_its_first_start() -> None:
     """Near the limit commands start one at a time; once the load has dropped,
     the rest of them start together."""
-    poll = 2.0
+    poll = 0.2
     load = _Fixed(79)
     limits = WorkLimits(10, wait_seconds=300, max_cpu_percent=80, poll_seconds=poll)
     limits._load = load
@@ -380,16 +383,16 @@ async def test_a_backlog_that_finds_room_again_is_not_held_after_its_first_start
     async def command() -> None:
         assert await limits.acquire() is None
         started.append(asyncio.get_running_loop().time())
+        # One that were held a poll by this start wouldn't start in time.
+        limits._poll = 600
 
     before = asyncio.get_running_loop().time()
     assert await limits.acquire() is None
     load.value = 5
     await asyncio.wait_for(asyncio.gather(*(command() for _ in range(3))), 30)
 
-    # Held a poll by the first start, and then no further apart than it takes
-    # to start them: not a poll each.
+    # The first start, near the limit, did hold them all for one.
     assert started[0] - before > poll / 2
-    assert started[-1] - started[0] < poll / 2
 
 
 @pytest.mark.asyncio

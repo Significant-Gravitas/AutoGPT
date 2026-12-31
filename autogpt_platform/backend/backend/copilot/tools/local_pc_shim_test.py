@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from backend.util.testing import wait_for_background_tasks
+
 from .local_pc_relay_protocol import RelayPresence
 from .local_pc_shim import (
     _IDEMPOTENT_OPS,
@@ -181,9 +183,7 @@ async def test_a_command_stopped_on_a_connection_that_is_gone_stops_quietly() ->
         command.cancel()
         with pytest.raises(asyncio.CancelledError):
             await command
-        async with asyncio.timeout(_HANG_SECONDS):
-            while _call_offs:
-                await asyncio.sleep(0)
+        await wait_for_background_tasks(_call_offs, within=_HANG_SECONDS)
         gc.collect()  # which is when asyncio complains of a lost exception
         transport.send_text.assert_awaited_once()
         assert unhandled == []
