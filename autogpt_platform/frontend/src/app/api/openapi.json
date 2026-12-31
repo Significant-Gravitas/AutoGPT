@@ -41949,7 +41949,8 @@
           "outcome": {
             "type": "string",
             "enum": ["turned_off", "kept", "was_off"],
-            "title": "Outcome"
+            "title": "Outcome",
+            "description": "`was_off`: the account had no access of its own, and nothing changed. An organization of theirs that was turned on by itself is still on, as `status` says, and has its own switch."
           },
           "kept_because": {
             "items": {

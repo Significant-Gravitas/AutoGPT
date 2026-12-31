@@ -26,7 +26,7 @@ from backend.data.org_access import (
 from backend.data.org_customer_setup import has_ended
 from backend.data.organization_access import (
     forget_members_best_effort,
-    is_owned_or_deleted,
+    is_or_was_owned,
     lock_account_orgs,
     owns_another_org,
     set_owned_orgs,
@@ -47,7 +47,11 @@ KeptBecause = Literal[
 
 
 class OrgAccessTakenBack(BaseModel):
-    outcome: Literal["turned_off", "kept", "was_off"]
+    outcome: Literal["turned_off", "kept", "was_off"] = Field(
+        description="`was_off`: the account had no access of its own, and nothing "
+        "changed. An organization of theirs that was turned on by itself is still on, "
+        "as `status` says, and has its own switch."
+    )
     kept_because: list[KeptBecause] = Field(
         description="Everything that still needs it. Empty unless it was kept."
     )
@@ -70,14 +74,14 @@ async def take_back_org_access(
     a setup for the account and turning it on take too.
 
     Raises:
-        NotFoundError: there is no such account, or *org_id* isn't theirs. One that
-            was deleted meanwhile may have been anybody's.
+        NotFoundError: there is no such account, or *org_id* isn't theirs. One of
+            theirs that was deleted meanwhile is.
     """
     if await User.prisma().find_unique(where={"id": user_id}) is None:
         raise NotFoundError(f"User #{user_id} not found")
     async with transaction() as tx:
         await lock_account_orgs(tx, user_id)
-        if not await is_owned_or_deleted(tx, user_id, org_id):
+        if not await is_or_was_owned(tx, user_id, org_id):
             raise NotFoundError(f"User #{user_id} owns no organization #{org_id}")
         grant = await OrgAccessGrant.prisma(tx).find_unique(where={"userId": user_id})
         setups = await _setups_for(tx, user_id)

@@ -153,24 +153,25 @@ async def owned_organizations(user_id: str) -> list[dict[str, Any]]:
     return await query_raw_with_schema(_OWNED_STATUS, user_id)
 
 
-async def is_owned_or_deleted(tx: Prisma, user_id: str, org_id: str) -> bool:
-    """Whether team organization *org_id* is *user_id*'s, or was deleted, whoever it
-    belonged to."""
+async def is_or_was_owned(tx: Prisma, user_id: str, org_id: str) -> bool:
+    """Whether team organization *org_id* is *user_id*'s, or was until it was
+    deleted, which keeps its memberships."""
     org = await Organization.prisma(tx).find_unique(
         where={"id": org_id},
         include={"Members": {"where": {"userId": user_id, "isOwner": True}}},
     )
     if org is None or org.isPersonal:
         return False
-    return org.deletedAt is not None or any(
-        member.status == "ACTIVE" for member in org.Members or []
+    return any(
+        org.deletedAt is not None or member.status == "ACTIVE"
+        for member in org.Members or []
     )
 
 
 async def owns_another_org(tx: Prisma, user_id: str, org_id: str) -> bool:
     """Whether *user_id*'s account switch reaches an organization besides *org_id*."""
     rows = await query_raw_with_schema(
-        _OWNED_ORGS + 'AND o."id" <> $2 LIMIT 1', user_id, org_id, client=tx
+        _OWNED_ORGS + ' AND o."id" <> $2 LIMIT 1', user_id, org_id, client=tx
     )
     return bool(rows)
 

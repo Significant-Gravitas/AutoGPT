@@ -159,10 +159,21 @@ async def test_only_for_an_organization_of_theirs(shop: Shop) -> None:
     assert too_long.status_code == 422
     assert await _recorded(buyer) == ["org_access.grant"]
 
-    # Deleted meanwhile, it is taken back as well.
-    await prisma.organization.update(
-        where={"id": org_id}, data={"deletedAt": datetime.now(UTC)}
+    # Nor one they don't actively own any more, or somebody else's that is gone.
+    await prisma.orgmember.update_many(
+        where={"orgId": org_id, "userId": buyer}, data={"status": "SUSPENDED"}
     )
+    assert (await _asks(shop, shop.staff, buyer, org_id)).status_code == 404
+    await prisma.orgmember.update_many(
+        where={"orgId": org_id, "userId": buyer}, data={"status": "ACTIVE"}
+    )
+    for owner, theirs in ((other, others_org["org_id"]), (buyer, org_id)):
+        deleted = await shop.send(owner, "DELETE", f"/api/orgs/{theirs}", theirs)
+        assert deleted.is_success, deleted.text
+    gone = await _asks(shop, shop.staff, buyer, others_org["org_id"])
+    assert gone.status_code == 404
+
+    # Deleted meanwhile, their own is taken back as well.
     assert (await _take_back(shop, buyer, org_id))["outcome"] == "turned_off"
 
 
@@ -236,6 +247,34 @@ async def test_an_organization_being_started_meanwhile_keeps_it(
     assert asked.status_code == 200, asked.text
     taken = asked.json()
     assert (taken["outcome"], taken["kept_because"]) == ("kept", ["other_organization"])
+
+
+async def test_an_organization_started_just_after_it_finds_the_access_gone(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    buyer, org_id = await _customer(shop)
+    remove_grant = org_access_take_back.remove_grant
+    decided, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slowly(*args: Any) -> None:
+        decided.set()
+        await asyncio.wait_for(go_on.wait(), 30)
+        await remove_grant(*args)
+
+    monkeypatch.setattr(org_access_take_back, "remove_grant", slowly)
+    tasks = [asyncio.create_task(_asks(shop, shop.staff, buyer, org_id))]
+    try:
+        await asyncio.wait_for(decided.wait(), 30)
+        tasks.append(asyncio.create_task(shop.create_org(buyer, "Second")))
+        await waiting_on([f"org-memberships:{buyer}"])
+    finally:
+        go_on.set()
+        answers = await asyncio.gather(*tasks, return_exceptions=True)
+
+    asked, started = answers
+    assert isinstance(asked, httpx.Response) and isinstance(started, httpx.Response)
+    assert asked.json()["outcome"] == "turned_off", asked.text
+    assert started.status_code == 403, started.text
 
 
 async def test_only_staff_take_it_back(shop: Shop) -> None:
