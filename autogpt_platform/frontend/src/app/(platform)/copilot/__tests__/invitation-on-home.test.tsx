@@ -234,6 +234,10 @@ beforeEach(() => {
   server.use(
     getGetV2ListPendingInvitationsForCurrentUserMockHandler(() => waiting),
     getGetV2ListUserOrganizationsMockHandler([]),
+    // No team plan waits for them either.
+    http.get("/api/proxy/api/orgs/default", () =>
+      HttpResponse.json({ id: "org-mei", team_plan_ready: false }),
+    ),
   );
 });
 
@@ -454,7 +458,9 @@ describe("the invitation's sheet", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(answered).toEqual([]);
-    expect(screen.getByText(/You're invited to join Acme/)).toBeDefined();
+    expect(
+      await screen.findByText(/You're invited to join Acme/),
+    ).toBeDefined();
   });
 
   it("asks before it declines, then says so on Home", async () => {

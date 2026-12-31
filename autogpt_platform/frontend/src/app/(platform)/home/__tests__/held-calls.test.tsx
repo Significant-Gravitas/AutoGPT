@@ -360,6 +360,36 @@ function countDashboardRefetches() {
     ).length;
 }
 
+test("a held command's row says what it does, and its review folds the command", async () => {
+  const review = realCard("Explained Command");
+  const { plain_words, reason } = review.payload as {
+    plain_words: { title: string; does: string };
+    reason: string;
+  };
+  const item = homeHeldItem(review);
+  renderTile([item]);
+
+  // Said to be the model's words, as nothing else in the row does.
+  expect(
+    screen.getByText(`Automatic summary: ${plain_words.title}`),
+  ).toBeDefined();
+  expect(screen.queryByText(reason)).toBeNull();
+  // The title is no command: it is never approved from the row.
+  expect(
+    screen.queryByRole("button", { name: `Approve: ${item.title}` }),
+  ).toBeNull();
+
+  await userEvent.click(
+    screen.getByRole("button", { name: `Review: ${item.title}` }),
+  );
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText(reason)).toBeDefined();
+  expect(within(dialog).getByText(plain_words.does)).toBeDefined();
+  expect(
+    within(dialog).getByRole("button", { name: /^Show the command/ }),
+  ).toBeDefined();
+});
+
 test("a burst of decisions refetches the dashboard once", async () => {
   const user = userEvent.setup();
   serveAnswers();

@@ -85,6 +85,9 @@ function Dialog({
           // Tab walks controls hidden from screen readers. The drawer takes
           // focus as the modal above lg does, and Radix keeps it there.
           autoFocus
+          // Held open, it can't be swiped away either: vaul would leave it
+          // where the finger let go.
+          dismissible={!forceOpen}
           open={config.isOpen}
           onOpenChange={(open) => {
             if (!open && !forceOpen) {

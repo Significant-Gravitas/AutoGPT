@@ -13,6 +13,8 @@ import { useLeaveQuestion } from "./useLeaveQuestion";
 interface Props {
   orgID: string;
   team: TeamResponse;
+  orgName: string;
+  isAlone: boolean;
   // The button that closes the dialog.
   stay: string;
   onStay: () => void;
@@ -24,13 +26,23 @@ interface Props {
 export function LeaveQuestion({
   orgID,
   team,
+  orgName,
+  isAlone,
   stay,
   onStay,
   onBusy,
   onLeft,
 }: Props) {
-  const { chats, files, experts, mayHaveKeys, isLoading, isLeaving, leave } =
-    useLeaveQuestion({ orgID, team, onBusy, onLeft });
+  const {
+    chats,
+    files,
+    experts,
+    mayHaveKeys,
+    heir,
+    isLoading,
+    isLeaving,
+    leave,
+  } = useLeaveQuestion({ orgID, team, onBusy, onLeft });
   const teamName = teamInSentence(team.name);
 
   return (
@@ -49,6 +61,9 @@ export function LeaveQuestion({
             files,
             experts,
             mayHaveKeys,
+            orgName,
+            isAlone,
+            heir,
           })}
         />
       )}

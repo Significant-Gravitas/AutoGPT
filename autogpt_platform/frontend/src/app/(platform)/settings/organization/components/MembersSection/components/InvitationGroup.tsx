@@ -18,9 +18,16 @@ interface Props {
   invitations: InvitationResponse[];
   teams: TeamResponse[];
   showAll: boolean;
+  onOpen: (invitation: InvitationResponse) => void;
 }
 
-export function InvitationGroup({ title, invitations, teams, showAll }: Props) {
+export function InvitationGroup({
+  title,
+  invitations,
+  teams,
+  showAll,
+  onOpen,
+}: Props) {
   const [isExpanded, setIsExpanded] = useState(false);
   const shown =
     isExpanded || showAll ? invitations : invitations.slice(0, FIRST_SHOWN);
@@ -39,6 +46,7 @@ export function InvitationGroup({ title, invitations, teams, showAll }: Props) {
             key={invitation.id}
             invitation={invitation}
             teams={teams}
+            onOpen={() => onOpen(invitation)}
           />
         ))}
       </ul>
