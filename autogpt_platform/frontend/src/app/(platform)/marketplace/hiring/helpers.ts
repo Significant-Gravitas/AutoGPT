@@ -138,16 +138,19 @@ export function describeOutcome(expertName: string, outcomes: HireOutcome[]) {
   const unfinished = pickTargets(outcomes, ["unfinished"]);
   const names = isAnyone(joined) ? describeJoined(expertName, joined) : "";
 
-  if (isAnyone(failed) || full.teams.length > 0) {
+  if (isAnyone(failed) || isAnyone(full)) {
     const [first] = full.teams;
-    const isOnlyFull = full.teams.length === 1 && !isAnyone(failed);
+    const isOnlyFull =
+      full.teams.length === 1 && !full.isYou && !isAnyone(failed);
     const fullName = first ? nameInSentence(first.team.name) : "";
     const refused = {
-      isYou: failed.isYou,
+      isYou: failed.isYou || full.isYou,
       teams: [...failed.teams, ...full.teams],
     };
     const again = pickTargets(outcomes, ["failed", "unfinished"]);
     const details = [
+      full.isYou &&
+        "You have as many experts as you can have. Fire one on the Experts page first.",
       first &&
         `A team can have 20 experts at work. Fire one of ${fullName}'s on the Experts page first.`,
       isAnyone(unfinished) &&

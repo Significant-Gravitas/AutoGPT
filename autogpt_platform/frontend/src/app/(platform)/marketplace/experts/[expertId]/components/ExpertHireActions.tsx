@@ -73,6 +73,7 @@ export function ExpertHireActions({
           mark(describeOwners(hireFor.ownerTeams, hiredExpert !== null))
         ) : (
           <HireButton
+            expertName={expert.name}
             hiring={hiring}
             isHiring={isBusy}
             onHire={() => void hiring.hire()}

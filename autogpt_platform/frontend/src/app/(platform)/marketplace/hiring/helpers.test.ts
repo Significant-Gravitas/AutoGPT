@@ -172,6 +172,33 @@ describe("describeOutcome", () => {
     expect(retry).toBeNull();
   });
 
+  it("says that the person has as many as they can, and doesn't try that again", () => {
+    const LIMIT =
+      "You have as many experts as you can have. Fire one on the Experts page first.";
+    expect(
+      describeOutcome("Remy", [
+        outcome(who(true), "full"),
+        outcome(who(false, PLATFORM), "joined"),
+      ]),
+    ).toEqual({
+      title: "Remy joined Platform. Hiring for you didn't work.",
+      detail: LIMIT,
+      isGood: false,
+      retry: null,
+    });
+
+    const both = describeOutcome("Remy", [
+      outcome(who(true), "full"),
+      outcome(who(false, PLATFORM), "full"),
+      outcome(who(false, DESIGN), "failed"),
+    ]);
+    expect(both.title).toBe("Hiring for you, Design and Platform didn't work.");
+    expect(both.detail).toBe(
+      `${LIMIT} A team can have 20 experts at work. Fire one of Platform's on the Experts page first.`,
+    );
+    expect(both.retry).toEqual(who(false, DESIGN));
+  });
+
   it("lists workflows that didn't install, and offers to finish", () => {
     const { title, detail, retry } = describeOutcome("Remy", [
       outcome(who(false, DESIGN), "unfinished", ["Calendar", "Digest"]),

@@ -57,10 +57,7 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
         failures: hired?.setup_failures ?? [],
       };
     } catch (error) {
-      const isFull =
-        error instanceof ApiError &&
-        getExpertLimitCode(error.response) === "active_expert_limit";
-      return { targets, status: isFull ? "full" : "failed", failures: [] };
+      return { targets, status: getRefusal(error), failures: [] };
     }
   }
 
@@ -75,8 +72,8 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
       // since this hire opens no chat that would.
       await hireExpert({ template_id: expert.id }, ownRequest);
       return { targets, status: "joined", failures: [] };
-    } catch {
-      return { targets, status: "failed", failures: [] };
+    } catch (error) {
+      return { targets, status: getRefusal(error), failures: [] };
     }
   }
 
@@ -116,6 +113,14 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
 }
 
 export type Hiring = ReturnType<typeof useHiring>;
+
+// Somebody who has as many experts as they can have is refused again each time.
+function getRefusal(error: unknown): HireOutcome["status"] {
+  return error instanceof ApiError &&
+    getExpertLimitCode(error.response) === "active_expert_limit"
+    ? "full"
+    : "failed";
+}
 
 // Says how a hire for teams went, and offers to try again for those it failed for.
 function endHire(

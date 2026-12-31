@@ -34,7 +34,12 @@ export function HirePanel({
         alwaysOpen={alwaysOpen}
       />
       <HireLine expertName={expertName} hiring={hiring} />
-      <HireButton hiring={hiring} isHiring={isHiring} onHire={onHire} />
+      <HireButton
+        expertName={expertName}
+        hiring={hiring}
+        isHiring={isHiring}
+        onHire={onHire}
+      />
     </div>
   );
 }
@@ -68,14 +73,26 @@ export function HireLine({ expertName, hiring }: LineProps) {
 }
 
 interface ButtonProps {
+  expertName: string;
   hiring: Hiring;
   isHiring: boolean;
   onHire: () => void;
 }
 
-export function HireButton({ hiring, isHiring, onHire }: ButtonProps) {
-  const { targets, isNobody, isReadOnly, isUndecided, failedTeams } =
-    hiring.hireFor;
+export function HireButton({
+  expertName,
+  hiring,
+  isHiring,
+  onHire,
+}: ButtonProps) {
+  const {
+    canPickTeams,
+    targets,
+    isNobody,
+    isReadOnly,
+    isUndecided,
+    failedTeams,
+  } = hiring.hireFor;
   const isWaiting = isUndecided && failedTeams.length === 0;
   return (
     <Button
@@ -86,7 +103,7 @@ export function HireButton({ hiring, isHiring, onHire }: ButtonProps) {
       disabled={isNobody || isReadOnly || isUndecided}
       onClick={onHire}
     >
-      {hireLabel(targets)}
+      {canPickTeams ? hireLabel(targets) : `Hire ${expertName}`}
     </Button>
   );
 }

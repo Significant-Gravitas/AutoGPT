@@ -346,6 +346,37 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     expect(asked).toEqual(["Platform"]);
   });
 
+  it("offers no second try to somebody who has as many experts as they can", async () => {
+    server.use(
+      http.post("*/api/experts", () =>
+        HttpResponse.json(
+          { detail: { code: "active_expert_limit", limit: 20 } },
+          { status: 409 },
+        ),
+      ),
+    );
+    renderList();
+    await screen.findAllByRole("button", { name: "Hire for Platform" });
+    await openList();
+    await tick("Just you");
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Hire for you and Platform",
+      }),
+    );
+    expect(
+      await screen.findByText(
+        "Remy joined Platform. Hiring for you didn't work.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "You have as many experts as you can have. Fire one on the Experts page first.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("hires for whoever is known once one team is slow to answer", async () => {
     const clock = stopClock();
     let answer = () => {};
@@ -705,6 +736,14 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
 });
 
 describe("Hiring for teams, on an expert's own page", () => {
+  it("names the expert to somebody who may hire for no team", async () => {
+    mayHire = {};
+    renderPage();
+    const hire = await screen.findByRole("button", { name: "Hire Remy" });
+    expect(hire.hasAttribute("disabled")).toBe(false);
+    expect(screen.queryByRole("combobox")).toBeNull();
+  });
+
   it("shows the field, what the hire means, and the button", async () => {
     renderPage();
     const field = await screen.findByRole("combobox", { name: "Hire for" });
