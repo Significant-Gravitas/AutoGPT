@@ -45,10 +45,13 @@ vi.mock("@/services/feature-flags/flag-source", () => ({
   useFlagSource: () => ({ value: undefined, resolved: true }),
 }));
 
-// The menu asks the same address whether the person may create one. Without
-// it, every request there is the provider's.
+// The menu asks the same address whether the person may create one, and
+// whether a plan waits. Without it, every request there is the provider's.
 vi.mock("@/services/org-team/useCanCreateOrganization", () => ({
   useCanCreateOrganization: () => false,
+}));
+vi.mock("@/components/contextual/StartOrganization/useWaitingPlan", () => ({
+  useWaitingPlan: () => ({ plan: null, isLoading: false, refetch: vi.fn() }),
 }));
 
 import OrgTeamProvider from "../OrgTeamProvider";
