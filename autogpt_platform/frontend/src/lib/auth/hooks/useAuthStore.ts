@@ -21,6 +21,7 @@ import {
   claimOnboardingHandoff,
   clearOnboardingHandoff,
 } from "@/services/onboarding/brain-dump-handoff";
+import { forgetKeptSouls } from "@/services/experts/kept-souls";
 import { forgetCallTickets } from "@/services/onboarding/voice-call-ticket";
 import { teardownPushSubscriptionBeforeLogout } from "@/services/push-notifications/helpers";
 import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime";
@@ -365,6 +366,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     broadcastLogout();
     clearOnboardingHandoff();
     forgetCallTickets();
+    forgetKeptSouls();
     // Unsaved drafts outlive the session in this browser; the next account
     // to sign in here must not be offered them.
     await afterSignOut("clear unsaved drafts", () =>
@@ -581,6 +583,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     cancelRetry();
     endSessionEpoch();
     forgetCallTickets();
+    forgetKeptSouls();
     set({
       user: null,
       hasLoadedUser: false,
@@ -680,13 +683,14 @@ useAuthStore.subscribe((state, previousState) => {
   if (state.user) reportAnalyticsSession(state.user.id);
   else if (previousState.user) reportAnalyticsSession(null);
   // Whoever signs in claims the onboarding handoff and keeps only their own
-  // voice call ticket: a different account than this tab last had starts
-  // without either, however the last session ended. Not on a sign-out
+  // voice call ticket and unsaved Souls: a different account than this tab last
+  // had starts without them, however the last session ended. Not on a sign-out
   // itself: a failed refresh also drops the user, and a brand-new one must
   // keep their walkthrough.
   if (state.user && state.user.id !== previousState.user?.id) {
     claimOnboardingHandoff(state.user.id);
     forgetCallTickets(state.user.id);
+    forgetKeptSouls(state.user.id);
     // A Google or Microsoft sign-in this tab started has finished, so /login
     // mustn't offer it without connecting after a later sign-out.
     forgetConnectAttempt();

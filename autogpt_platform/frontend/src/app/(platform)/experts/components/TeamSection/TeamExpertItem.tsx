@@ -1,12 +1,11 @@
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
-import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { getExpertTitle } from "@/services/experts/expert-role-label";
 import type { Team } from "@/services/org-team/store";
 import { getTeamExpertHref } from "@/services/experts/team-expert-href";
-import { FlashIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { FlashIcon } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 import { EditBudgetDialog } from "../../[expertId]/components/EditBudgetDialog/EditBudgetDialog";
 import { getExpertCover } from "../../helpers";
@@ -15,6 +14,8 @@ import { ExpertRow } from "../ExpertRow/ExpertRow";
 import { ExpertCardBody } from "../ExpertTeamCard/components/ExpertCardBody";
 import { IntegrationIcons } from "../ExpertTeamCard/components/IntegrationIcons";
 import { SetupStatus } from "../ExpertTeamCard/components/SetupStatus";
+import { EditSoulButton } from "../SoulDrawer/EditSoulButton";
+import { useKeptSoul } from "../SoulDrawer/useKeptSoul";
 import { describeShare } from "./helpers";
 import { FireTeamExpertDialog } from "./FireTeamExpertDialog";
 import { TeamExpertMenu } from "./TeamExpertMenu";
@@ -25,6 +26,7 @@ interface Props {
   team: Team;
   permissions: TeamExpertPermissions;
   isReadOnly: boolean;
+  isSoulOpen: boolean;
   onEditSoul: (expert: TeamExpert) => void;
   /** A row on a phone, a card on a computer. */
   isRow: boolean;
@@ -36,9 +38,11 @@ export function TeamExpertItem({
   team,
   permissions,
   isReadOnly,
+  isSoulOpen,
   onEditSoul,
   isRow,
 }: Props) {
+  const { kept } = useKeptSoul(expert.id);
   const actions = useTeamExpertActions(expert);
   const isPaused = expert.paused_at !== null;
   const href = getTeamExpertHref(expert);
@@ -113,12 +117,9 @@ export function TeamExpertItem({
     >
       <div className="absolute top-4 right-4 z-raised flex gap-1.5">
         {permissions.can_manage ? (
-          <Button
-            variant="secondary"
-            size="icon-sm"
-            shape="soft"
-            leadingIcon={PencilEdit02Icon}
-            aria-label="Edit Soul"
+          <EditSoulButton
+            isOnCard
+            isWaiting={kept !== null && !isSoulOpen}
             onClick={() => onEditSoul(expert)}
           />
         ) : null}

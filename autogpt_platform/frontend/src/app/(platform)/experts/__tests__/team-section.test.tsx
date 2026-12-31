@@ -19,6 +19,7 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { forgetKeptSouls } from "@/services/experts/kept-souls";
 import { useHireTargetStore } from "@/services/experts/hire-target";
 import { type Team, useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
@@ -201,6 +202,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forgetKeptSouls();
   useHireTargetStore.getState().forget();
   leaveCompany();
   setScreenWidth(COMPUTER);

@@ -147,7 +147,7 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
   const back = getWayBack(team, isInTeam);
   const [isSoulOpen, setIsSoulOpen] = useState(false);
   const [soulKey, setSoulKey] = useState(0);
-  const keptSoul = useKeptSoul();
+  const keptSoul = useKeptSoul(expert.id);
 
   // Whoever has gone elsewhere meanwhile stays there.
   function leave() {
@@ -235,7 +235,6 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
         key={soulKey}
         expert={isSoulOpen ? expert : null}
         canEdit={permissions.can_manage}
-        keptSoul={keptSoul}
         onClose={() => setIsSoulOpen(false)}
       />
     </div>

@@ -27,6 +27,8 @@ interface Props {
   visibleExperts: TeamExpert[];
   isReadOnly: boolean;
   isRows: boolean;
+  /** The expert whose Soul stands beside the page. */
+  openSoulID: string | null;
   onEditSoul: (expert: TeamExpert) => void;
   /** A search or a filter is on. */
   isNarrowed: boolean;
@@ -42,6 +44,7 @@ export function TeamSection({
   visibleExperts,
   isReadOnly,
   isRows,
+  openSoulID,
   onEditSoul,
   isNarrowed,
   ownOnlyFilter,
@@ -137,6 +140,7 @@ export function TeamSection({
               permissions={permissions}
               isReadOnly={isReadOnly}
               isRow={isRows}
+              isSoulOpen={openSoulID === expert.id}
               onEditSoul={onEditSoul}
             />
           ))}

@@ -1,0 +1,217 @@
+import {
+  getListExpertSetupItemsMockHandler,
+  getListExpertsMockHandler,
+} from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import {
+  getGetV2ListOrganizationMembersMockHandler,
+  getGetV2ListWorkspaceMembersMockHandler,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
+import type { Expert } from "@/app/api/__generated__/models/expert";
+import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
+import { server } from "@/mocks/mock-server";
+import { forgetKeptSouls } from "@/services/experts/kept-souls";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import ExpertsPage from "../page";
+
+const WAITING = "Edit Soul. Your changes aren't saved yet.";
+const HERE = "Your changes are still here. They aren't saved yet.";
+const LINE = /^Your changes to .* Soul aren't saved/;
+
+const SOUL = {
+  avatar_url: null,
+  role: "Marketing",
+  job_title: null,
+  tagline: "",
+  bio: "",
+  categories: [],
+  identity: "You find what matters.",
+  voice_preferences: "Plain.",
+  boundaries: "Ask first.",
+  workflows: [],
+  source_template_id: null,
+};
+
+function ownExpert(name: string): Expert {
+  return {
+    ...SOUL,
+    id: `own-${name}`,
+    name,
+    skills: [],
+    protected_soul_rules: [],
+    is_template: false,
+    is_archived: false,
+  };
+}
+
+const TEAM_EXPERT: TeamExpert = {
+  ...SOUL,
+  id: "team-Robin",
+  name: "Robin",
+  organization_id: "org-acme",
+  team_id: "design",
+  created_at: new Date("2026-12-01T00:00:00Z"),
+  created_by_user_id: "nadia",
+  color: "",
+  budgets: null,
+  connected_providers: [],
+  autopilot_mode: null,
+  paused_at: null,
+  setup_status: "ready",
+  setup_failures: [],
+};
+
+function renderPage() {
+  return render(
+    <NuqsTestingAdapter hasMemory>
+      <ExpertsPage />
+    </NuqsTestingAdapter>,
+  );
+}
+
+/** The card's parts: its link goes to the expert, its pencil opens the Soul. */
+async function findCard(name: string) {
+  const link = await screen.findByRole("link", { name: `View ${name}` });
+  return within(link.parentElement!);
+}
+
+function identity() {
+  return screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Identity and personality",
+  });
+}
+
+async function type(name: string, text: string) {
+  const card = await findCard(name);
+  await userEvent.click(card.getByRole("button", { name: /^Edit Soul/ }));
+  await screen.findByRole("complementary", { name: `${name}'s Soul` });
+  await userEvent.clear(identity());
+  await userEvent.type(identity(), text);
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  openCompany();
+  useOrgTeamStore.setState({
+    teams: ["General", "Design"].map((name) => ({
+      id: name.toLowerCase(),
+      name,
+      slug: null,
+      isDefault: name === "General",
+      joinPolicy: "OPEN",
+      orgId: "org-acme",
+      memberCount: 4,
+    })),
+    listedTeamIDs: [],
+  });
+  setLastUsedTeam("org-acme", "design");
+  server.use(
+    getListExpertsMockHandler([ownExpert("Maria"), ownExpert("Zara")]),
+    getListExpertSetupItemsMockHandler([]),
+    getGetV1ListExecutionSchedulesForAUserMockHandler([]),
+    getGetPlatformConfigMockHandler({ payment_enabled: false }),
+    getGetV2ListOrganizationMembersMockHandler([]),
+    getGetV2ListWorkspaceMembersMockHandler([]),
+    http.get("*/api/chat/sessions", () =>
+      HttpResponse.json({ sessions: [], total: 0 }),
+    ),
+    http.get("*/api/orgs/org-acme/workspaces/design/experts", () =>
+      HttpResponse.json({
+        experts: [TEAM_EXPERT],
+        permissions: {
+          access: "team_admin",
+          can_manage: true,
+          can_stop: true,
+          can_chat: false,
+        },
+      }),
+    ),
+  );
+});
+
+afterEach(() => {
+  forgetKeptSouls();
+  leaveCompany();
+});
+
+describe("Text in a Soul that isn't saved, on the Experts page", () => {
+  it("waits for each expert by itself, one's own and a team's", async () => {
+    renderPage();
+    await type("Maria", "Crisp.");
+    // The panel is open, so nothing has to be said on the card.
+    expect(
+      (await findCard("Maria")).queryByRole("button", { name: WAITING }),
+    ).toBeNull();
+    await type("Robin", "Bold.");
+
+    const maria = await findCard("Maria");
+    await userEvent.click(maria.getByRole("button", { name: WAITING }));
+    expect(identity().value).toBe("Crisp.");
+    expect(screen.getByText(HERE)).toBeDefined();
+    expect(
+      (await findCard("Zara")).getByRole("button", { name: "Edit Soul" }),
+    ).toBeDefined();
+
+    const robin = await findCard("Robin");
+    await userEvent.click(robin.getByRole("button", { name: WAITING }));
+    expect(identity().value).toBe("Bold.");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      await robin.findByRole("button", { name: "Edit Soul" }),
+    ).toBeDefined();
+    // Another one's stays.
+    expect(maria.getByRole("button", { name: WAITING })).toBeDefined();
+  });
+
+  it("is named only in the chat of the expert it waits for", async () => {
+    renderPage();
+    await type("Maria", "Crisp.");
+    const zara = await findCard("Zara");
+    await userEvent.click(zara.getByRole("button", { name: "Chat" }));
+    const other = await screen.findByRole("complementary", {
+      name: "Chat with Zara",
+    });
+    expect(within(other).queryByText(LINE)).toBeNull();
+
+    const maria = await findCard("Maria");
+    await userEvent.click(maria.getByRole("button", { name: "Chat" }));
+    const chat = await screen.findByRole("complementary", {
+      name: "Chat with Maria",
+    });
+    expect(within(chat).getByText(LINE)).toBeDefined();
+    await userEvent.click(
+      within(chat).getByRole("button", { name: "Back to the Soul" }),
+    );
+    await waitFor(() => expect(identity().value).toBe("Crisp."));
+  });
+
+  it("is still there after another page, and not in another organization", async () => {
+    const page = renderPage();
+    await type("Maria", "Crisp.");
+    page.unmount();
+
+    renderPage();
+    const waiting = async () =>
+      (await findCard("Maria")).queryByRole("button", { name: WAITING });
+    expect(await waiting()).not.toBeNull();
+
+    act(() => useOrgTeamStore.setState({ activeOrgID: null }));
+    expect(await waiting()).toBeNull();
+    act(() => useOrgTeamStore.setState({ activeOrgID: "org-acme" }));
+    expect(await waiting()).not.toBeNull();
+  });
+});

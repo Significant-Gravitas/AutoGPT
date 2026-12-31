@@ -6,6 +6,7 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { forgetKeptSouls } from "@/services/experts/kept-souls";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { tabTitle } from "@/tests/integrations/tab-title";
@@ -203,6 +204,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forgetKeptSouls();
   leaveCompany();
   window.history.replaceState(null, "", "/");
 });

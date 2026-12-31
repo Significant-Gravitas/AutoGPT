@@ -14,6 +14,7 @@ import { OwnExpertRow } from "./components/OwnExpertRow";
 import { SetupNeeded } from "./components/SetupNeeded/SetupNeeded";
 import { SoulDrawer } from "./components/SoulDrawer/SoulDrawer";
 import { TeamSoulDrawer } from "./components/SoulDrawer/TeamSoulDrawer";
+import { UnsavedSoulLine } from "./components/SoulDrawer/UnsavedSoulLine";
 import { getFilterLabel } from "./components/TeamRoster/TeamFilterMenu";
 import { TeamHeaderActions } from "./components/TeamHeaderActions";
 import { TeamPageHeader } from "./components/TeamPageHeader/TeamPageHeader";
@@ -43,10 +44,12 @@ export default function TeamPage() {
     soulExpert,
     teamSoulExpert,
     canEditTeamSoul,
+    openSoulID,
     soulDrawerKey,
     openSoul,
     closeSoul,
     chatTarget,
+    isChatSoulWaiting,
     chatDrawerKey,
     openChat,
     closeChat,
@@ -59,6 +62,7 @@ export default function TeamPage() {
     searchToggle,
   } = useTeamPage();
   const words = useExpertsLabels();
+  const chatExpertID = chatTarget?.expertId;
   const roster = useTeamRosterView({
     experts: hiredExperts,
     schedulesForExpert,
@@ -97,6 +101,7 @@ export default function TeamPage() {
         isInCompany={company !== null}
         isReadOnly={isReadOnly}
         onInstallWorkflow={installWorkflow}
+        isSoulOpen={openSoulID === expert.id}
         onEditSoul={openSoul}
         onChat={openChat}
       />
@@ -185,6 +190,7 @@ export default function TeamPage() {
               visibleExperts={visibleTeamExperts}
               isNarrowed={roster.isNarrowed}
               ownOnlyFilter={ownOnlyFilter}
+              openSoulID={openSoulID}
               onEditSoul={(expert) => openSoul(expert.id)}
               isReadOnly={isReadOnly}
               isRows={isRows}
@@ -214,6 +220,14 @@ export default function TeamPage() {
         threadKey={chatDrawerKey}
         onClose={closeChat}
         resumeLatest={false}
+        notice={
+          chatExpertID && isChatSoulWaiting ? (
+            <UnsavedSoulLine
+              expertName={chatTarget.name}
+              onBack={() => openSoul(chatExpertID)}
+            />
+          ) : null
+        }
       />
     </div>
   );

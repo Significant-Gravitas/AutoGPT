@@ -4,6 +4,7 @@ import { Expert } from "@/app/api/__generated__/models/expert";
 import { okData } from "@/app/api/helpers";
 import { useState } from "react";
 import { SETUP_POLL_MS } from "@/services/experts/useTeamExperts";
+import { useKeptSoul } from "./components/SoulDrawer/useKeptSoul";
 import { useCompanyExperts } from "./useCompanyExperts";
 import {
   AUTOPILOT_CHAT_TARGET,
@@ -18,6 +19,7 @@ export function useTeamPage() {
   const [soulDrawerKey, setSoulDrawerKey] = useState(0);
   const [chatTarget, setChatTarget] = useState<ChatTarget | null>(null);
   const [chatDrawerKey, setChatDrawerKey] = useState(0);
+  const { kept: chatSoul } = useKeptSoul(chatTarget?.expertId ?? null);
 
   const expertsQuery = useListExperts({
     query: {
@@ -59,7 +61,7 @@ export function useTeamPage() {
     setSoulExpertId(null);
   }
 
-  // An open one stays as it is: a new panel would lose what was typed.
+  // An open one stays as it is.
   function openSoul(expertId: string) {
     if (soulExpertId === expertId) return;
     setChatTarget(null);
@@ -99,10 +101,12 @@ export function useTeamPage() {
       ) ?? null,
     canEditTeamSoul:
       companyExperts.teamSection.permissions?.can_manage ?? false,
+    openSoulID: soulExpertId,
     soulDrawerKey,
     openSoul,
     closeSoul,
     chatTarget,
+    isChatSoulWaiting: chatSoul !== null,
     chatDrawerKey,
     openChat,
     closeChat,

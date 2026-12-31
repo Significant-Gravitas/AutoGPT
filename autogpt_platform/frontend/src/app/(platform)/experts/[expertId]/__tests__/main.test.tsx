@@ -57,6 +57,7 @@ import {
 } from "@/app/api/__generated__/endpoints/store/store.msw";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { forgetKeptSouls } from "@/services/experts/kept-souls";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   act,
@@ -255,6 +256,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forgetKeptSouls();
   resetCopilotChatRegistry();
   window.localStorage.removeItem("team-workflows-view");
 

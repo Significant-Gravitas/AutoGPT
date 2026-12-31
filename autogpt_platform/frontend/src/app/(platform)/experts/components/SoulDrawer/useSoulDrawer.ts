@@ -3,21 +3,18 @@ import type { Expert } from "@/app/api/__generated__/models/expert";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
 import { useUpdateExpertSoul } from "@/services/experts/scoped-mutations";
 import { useQueryClient } from "@tanstack/react-query";
-import type { KeptSoul } from "./useKeptSoul";
 import { useSoulForm } from "./useSoulForm";
 
 interface Args {
   expert: Expert;
-  keptSoul?: KeptSoul;
   onClose: () => void;
 }
 
-export function useSoulDrawer({ expert, keptSoul, onClose }: Args) {
+export function useSoulDrawer({ expert, onClose }: Args) {
   const queryClient = useQueryClient();
   const { mutateAsync: updateSoul, isPending } = useUpdateExpertSoul();
   const form = useSoulForm({
     expert,
-    keptSoul,
     onClose,
     send: async (soul) => {
       await updateSoul({ expertId: expert.id, data: soul });

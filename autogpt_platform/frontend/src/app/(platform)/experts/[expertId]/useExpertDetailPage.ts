@@ -46,7 +46,7 @@ export function useExpertDetailPage({ expertId }: Args) {
   const [isFireOpen, setIsFireOpen] = useState(false);
   const [isSoulOpen, setIsSoulOpen] = useState(false);
   const [soulDrawerKey, setSoulDrawerKey] = useState(0);
-  const keptSoul = useKeptSoul();
+  const keptSoul = useKeptSoul(expertId);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatDrawerKey, setChatDrawerKey] = useState(0);
   const [chatSeed, setChatSeed] = useState<string | null>(null);
@@ -144,7 +144,6 @@ export function useExpertDetailPage({ expertId }: Args) {
     closeFire,
     isSoulOpen,
     soulDrawerKey,
-    keptSoul,
     /** Typed, not saved, and out of sight. */
     isSoulWaiting: keptSoul.kept !== null && !isSoulOpen,
     openSoul,
