@@ -14,6 +14,7 @@ import pytest_asyncio
 from prisma.models import OrgInvitation
 from pydantic import BaseModel
 
+from backend.api.features.orgs.rollout import org_collaboration_enabled
 from backend.api.features.orgs.who_invited import NOT_OPENED
 from backend.api.request_path.conftest import Account, Accounts
 from backend.api.rest_api import app
@@ -216,6 +217,8 @@ async def test_it_opens_where_the_invited_address_has_organizations(
     if has_account:
         account = await accounts.personal()
         invited.address = f"{account.user_id}@example.com".upper()
+        # Asked before the invitation, as by their last request: that no is kept.
+        assert not await org_collaboration_enabled(account.user_id)
     if switched_on:
         await prisma.organizationaccess.create(
             data={
@@ -228,6 +231,30 @@ async def test_it_opens_where_the_invited_address_has_organizations(
     answer = await _ask(api, invitation.token, invited.address)
 
     assert answer.status_code == (200 if switched_on else 404), answer.text
+
+
+@pytest.mark.parametrize("has_account", [True, False])
+async def test_the_rollout_opens_it_for_an_account_it_covers(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    visitor: Visitor,
+    invited: Invited,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker,
+    has_account: bool,
+) -> None:
+    monkeypatch.delenv("FORCE_FLAG_SHOW_ORG_SETTINGS")
+    mocker.patch(
+        "backend.api.features.orgs.rollout.evaluate_feature_flag",
+        AsyncMock(return_value=(True, True)),
+    )
+    if has_account:
+        invited.address = f"{(await accounts.personal()).user_id}@example.com"
+    invitation = await invited.invitation()
+
+    answer = await _ask(api, invitation.token, invited.address)
+
+    assert answer.status_code == (200 if has_account else 404), answer.text
 
 
 @pytest.mark.parametrize("kind", ["archived", "personal"])
