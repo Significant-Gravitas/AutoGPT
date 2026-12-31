@@ -1,13 +1,8 @@
-import {
-  getGetAdminListOrganizationAccessQueryKey,
-  getGetAdminListWaitingCustomerSetupsQueryKey,
-} from "@/app/api/__generated__/endpoints/admin/admin";
 import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
-import type { QueryClient } from "@tanstack/react-query";
 import { getPlanName, pluralize } from "../../../users/helpers";
 import { formatLastDay } from "../../dates";
-import { formatDollars, refreshTeamOrgs } from "../TeamPlans/helpers";
+import { formatDollars } from "../../dollars";
 import { describeState } from "./states";
 
 export const ORGANIZATION_NAME_MAX_LENGTH = 100;
@@ -69,14 +64,4 @@ export function describeSaved(setup: PendingCustomerSetup) {
     title: `Saved the setup for ${setup.email}${name ? ` (${name})` : ""}`,
     description: describeState(setup).sentence,
   };
-}
-
-export function refreshSetups(queryClient: QueryClient) {
-  void queryClient.invalidateQueries({
-    queryKey: getGetAdminListWaitingCustomerSetupsQueryKey().slice(0, 1),
-  });
-  void queryClient.invalidateQueries({
-    queryKey: getGetAdminListOrganizationAccessQueryKey().slice(0, 1),
-  });
-  refreshTeamOrgs(queryClient);
 }

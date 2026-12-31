@@ -6,7 +6,6 @@ import {
   PERSONAL,
   PlanStateProbe,
   planStatus,
-  READ_ONLY_REASON,
   workInAcme,
 } from "@/tests/integrations/org-plan-status";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
@@ -16,6 +15,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CopilotTenantScopeProvider } from "../../../CopilotTenantScopeContext";
 import { EmptySession } from "../EmptySession";
+
+const PLAN_ENDED_HINT = "New chats start again when the plan is renewed";
 
 // Otto's chat input in an organization whose plan has ended: read-only, and
 // the input itself says why.
@@ -110,7 +111,7 @@ describe("Otto's chat input", () => {
     workInAcme(planStatus({ state: "ended" }));
     renderEmptySession();
 
-    const input = await screen.findByPlaceholderText(READ_ONLY_REASON);
+    const input = await screen.findByPlaceholderText(PLAN_ENDED_HINT);
     expect((input as HTMLTextAreaElement).disabled).toBe(true);
   });
 
@@ -131,7 +132,7 @@ describe("Otto's chat input follows the chat's own organization", () => {
     workInAcme(planStatus({ state: "ended" }), { active: PERSONAL });
     renderEmptySession(ACME.id);
 
-    const input = await screen.findByPlaceholderText(READ_ONLY_REASON);
+    const input = await screen.findByPlaceholderText(PLAN_ENDED_HINT);
     expect((input as HTMLTextAreaElement).disabled).toBe(true);
   });
 
@@ -164,7 +165,7 @@ describe("a new chat with an expert answers for the organization the expert was 
       expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
     );
     expect(chatInput().disabled).toBe(false);
-    expect(chatInput().placeholder).not.toBe(READ_ONLY_REASON);
+    expect(chatInput().placeholder).not.toBe(PLAN_ENDED_HINT);
   });
 
   it("is off for an expert of Acme, whose plan ended, wherever an Otto chat would go", async () => {
@@ -174,6 +175,6 @@ describe("a new chat with an expert answers for the organization the expert was 
 
     expect((await screen.findAllByText("Maya")).length).toBeGreaterThan(0);
     await waitFor(() => expect(chatInput().disabled).toBe(true));
-    expect(chatInput().placeholder).toBe(READ_ONLY_REASON);
+    expect(chatInput().placeholder).toBe(PLAN_ENDED_HINT);
   });
 });

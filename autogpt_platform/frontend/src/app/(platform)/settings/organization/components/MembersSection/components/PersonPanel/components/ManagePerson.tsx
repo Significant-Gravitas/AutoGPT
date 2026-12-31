@@ -7,8 +7,8 @@ import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
-import { getRole } from "../../../../OrgRoleSelect/roleAccess";
-import { firstName, memberRoleLabel } from "../../../helpers";
+import { getRole } from "../../../../../roleAccess";
+import { memberRoleLabel, wordsFor } from "../../../helpers";
 import { RoleChoices } from "../../RoleChoices";
 import { OWNER_DESCRIPTION } from "../helpers";
 import { useManagePerson } from "./useManagePerson";
@@ -37,7 +37,7 @@ export function ManagePerson({
     member,
     onRoleSaved,
   });
-  const name = firstName(member);
+  const { them } = wordsFor(member);
   const isPlain = role === "member" && !member.is_owner;
 
   return (
@@ -75,7 +75,7 @@ export function ManagePerson({
       {chosen !== role ? (
         <div className="flex flex-col gap-2 border-t border-separator pt-4">
           <Button className="w-full" loading={isSaving} onClick={handleSave}>
-            Make {name} {getRole(chosen).withArticle}
+            Make {them} {getRole(chosen).withArticle}
           </Button>
           <Button
             variant="secondary"
@@ -95,7 +95,15 @@ export function ManagePerson({
             leadingIcon={UserRemove01Icon}
             onClick={onRemove}
           >
-            Remove {name} from {org.name}
+            <Text
+              as="span"
+              variant="body"
+              weight="medium"
+              tone="inherit"
+              className="text-left whitespace-normal"
+            >
+              Remove {them} from {org.name}
+            </Text>
           </Button>
         </div>
       ) : null}

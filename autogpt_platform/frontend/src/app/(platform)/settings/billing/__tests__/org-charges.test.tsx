@@ -332,6 +332,9 @@ describe("The charges of an organization, by who reads them", () => {
     });
     const retry = await screen.findByRole("button", { name: "Try Again" });
     expect(screen.getByRole("heading", { name: "Team plan" })).toBeDefined();
+    expect(
+      document.querySelector('[data-slot="error-card-detail"]'),
+    ).toBeNull();
 
     server.use(chargesOf("org", [granted]).handler);
     await userEvent.setup().click(retry);

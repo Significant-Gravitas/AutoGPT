@@ -106,18 +106,20 @@ describe("Only you", () => {
 
     const box = await openBox("Only you");
     expect(box.getByText("Your chats and files in Design")).toBeDefined();
-    const first = await box.findByRole("link", { name: /Launch page copy/ });
+    const first = await box.findByRole("link", { name: /^Launch page copy/ });
     expect(within(first).getByText("Otto")).toBeDefined();
     expect(within(first).getByText("2h")).toBeDefined();
     expect(first.getAttribute("href")).toContain("sessionId=a");
-    const second = box.getByRole("link", { name: /Untitled chat/ });
+    const second = box.getByRole("link", { name: /^Untitled chat/ });
     expect(await within(second).findByText("Alex")).toBeDefined();
     expect(within(second).getByText("1d")).toBeDefined();
     expect(
-      within(box.getByRole("link", { name: /Old posts/ })).getByText("Working"),
+      within(box.getByRole("link", { name: /^Old posts/ })).getByText(
+        "Working",
+      ),
     ).toBeDefined();
     expect(box.queryByText("With others")).toBeNull();
-    const files = box.getByRole("link", { name: /Your files here/ });
+    const files = box.getByRole("link", { name: /^Your files here/ });
     expect(within(files).getByText("2")).toBeDefined();
     expect(files.getAttribute("href")).toBe("/artifacts?teamId=team-design");
   });
@@ -160,7 +162,7 @@ describe("Only you", () => {
 
     const box = await openBox("Only you");
     expect(
-      (await box.findByRole("link", { name: /Your files here/ })).textContent,
+      (await box.findByRole("link", { name: /^Your files here/ })).textContent,
     ).toBe("Your files here");
     expect(box.queryByText(/Nothing here yet/)).toBeNull();
   });
@@ -271,7 +273,7 @@ describe("Only you", () => {
     render(<TeamPlacePage />);
 
     const box = await openBox("Only you");
-    const row = await box.findByRole("link", { name: /Old one/ });
+    const row = await box.findByRole("link", { name: /^Old one/ });
     expect(await within(row).findByText("Alex")).toBeDefined();
     expect(box.getByRole("button", { name: "Otto" })).toBeDefined();
     expect(box.queryByRole("button", { name: "Alex" })).toBeNull();
@@ -334,7 +336,7 @@ describe("Only you", () => {
       box.getByRole<HTMLButtonElement>("button", { name: "Otto" }).disabled,
     ).toBe(true);
     expect(
-      await box.findByRole("link", { name: /Launch page copy/ }),
+      await box.findByRole("link", { name: /^Launch page copy/ }),
     ).toBeDefined();
   });
 
@@ -362,7 +364,7 @@ describe("Only you", () => {
     await userEvent.click(box.getByRole("button", { name: "Try again" }));
 
     expect(
-      await box.findByRole("link", { name: /Launch page copy/ }),
+      await box.findByRole("link", { name: /^Launch page copy/ }),
     ).toBeDefined();
   });
 
@@ -386,7 +388,7 @@ describe("Only you", () => {
 
     await userEvent.click(box.getByRole("button", { name: "Try again" }));
 
-    const files = await box.findByRole("link", { name: /Your files here/ });
+    const files = await box.findByRole("link", { name: /^Your files here/ });
     expect(within(files).getByText("1+")).toBeDefined();
   });
 

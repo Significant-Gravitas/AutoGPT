@@ -52,11 +52,12 @@ interface Args {
   personName: string;
   /** As in the rail the sidebar folds to. */
   isFolded: boolean;
+  isInvited: boolean;
 }
 
 const meta: Meta<Args> = {
   title: "Layout/Navbar/AccountMenuButton",
-  args: { personName: "Sam Rivera", isFolded: false },
+  args: { personName: "Sam Rivera", isFolded: false, isInvited: false },
   parameters: {
     layout: "centered",
     msw: {
@@ -79,12 +80,15 @@ const meta: Meta<Args> = {
       useAuthStore.setState({ user: null, hasLoadedUser: false });
     };
   },
-  render: ({ personName, isFolded }) => (
+  render: ({ personName, isFolded, isInvited }) => (
     <div
       className="group flex w-48 bg-shell p-4"
       data-collapsible={isFolded ? "icon" : ""}
     >
-      <AccountMenuButton person={{ name: personName, handle: "sam" }} />
+      <AccountMenuButton
+        person={{ name: personName, handle: "sam" }}
+        isInvited={isInvited}
+      />
     </div>
   ),
 };
@@ -97,6 +101,11 @@ export const InAnOrganization: Story = { beforeEach: openPlace(ACME) };
 export const InYourOwnPlace: Story = { beforeEach: openPlace(OWN) };
 
 export const InNoOrganization: Story = { beforeEach: openPlace(OWN, [OWN]) };
+
+export const AnInvitationWaits: Story = {
+  args: { isInvited: true },
+  beforeEach: openPlace(ACME),
+};
 
 export const LongNames: Story = {
   args: { personName: "Maximiliana Featherstonehaugh" },
