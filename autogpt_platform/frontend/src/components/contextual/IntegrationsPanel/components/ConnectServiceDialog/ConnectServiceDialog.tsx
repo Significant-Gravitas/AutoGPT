@@ -84,6 +84,7 @@ export function ConnectServiceDialog({
     handleSelect,
     handleBack,
     handleSuccess,
+    owner,
     setOwner,
   } = useConnectServiceDialog({
     open,
@@ -168,7 +169,12 @@ export function ConnectServiceDialog({
                     exit="exit"
                   >
                     {askWhose ? (
-                      <ConnectOwnerProvider {...askWhose} onChange={setOwner}>
+                      <ConnectOwnerProvider
+                        orgID={askWhose.orgID}
+                        owner={owner}
+                        setOwner={setOwner}
+                        isAskedFirst={askWhose.preset === null}
+                      >
                         {detail}
                       </ConnectOwnerProvider>
                     ) : (

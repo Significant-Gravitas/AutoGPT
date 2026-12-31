@@ -98,6 +98,41 @@ describe("What a team has connected", () => {
     expect(screen.queryByText(/connect and remove these/)).toBeNull();
   });
 
+  it("keeps to what it knows when one expert's connections can't be read", async () => {
+    openTab({
+      connections: [GOOGLE, STRIPE],
+      uses: { [QUINN.id]: [GOOGLE.id] },
+    });
+    server.use(
+      http.get(
+        `*/api/orgs/:orgId/workspaces/:teamId/experts/${MARIA.id}/connections`,
+        () => HttpResponse.json({ detail: "Down" }, { status: 400 }),
+      ),
+    );
+    const design = await list("Design's connections");
+    await design.findByText("Signs in as design@acme.test · Quinn uses it");
+    expect(rows(design)).toEqual([
+      "GoogleSigns in as design@acme.test · Quinn uses it",
+      "StripeAcme payments · a key",
+    ]);
+
+    await userEvent.click(
+      design.getByRole("button", { name: "More for Google" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", {
+        name: "Remove for everyone in Design…",
+      }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Remove Google from Design?" }),
+    );
+    expect(dialog.getByText("Quinn stops using it")).toBeDefined();
+    expect(
+      dialog.getByText("It isn't known whether Maria uses it"),
+    ).toBeDefined();
+  });
+
   it("counts the experts once there are more than two", async () => {
     const experts = [MARIA, QUINN, teamExpert("Vera")];
     openTab({

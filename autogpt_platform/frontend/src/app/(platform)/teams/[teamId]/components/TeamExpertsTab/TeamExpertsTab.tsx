@@ -9,6 +9,7 @@ import { KnownPicturesOnly } from "@/providers/known-pictures/known-pictures";
 import { whoManages } from "@/services/experts/team-managers";
 import { useTeamExperts } from "@/services/experts/useTeamExperts";
 
+import { teamInSentence } from "../../../helpers";
 import { LoadFailed } from "../TeamChatsTab/components/RowList";
 import { ColumnHeading } from "./components/ColumnHeading";
 import { ConnectionsColumn } from "./components/ConnectionsColumn";
@@ -64,7 +65,7 @@ export function TeamExpertsTab({ orgID, orgName, team }: Props) {
             <RowsSkeleton label="Loading experts" rows={1} />
           ) : isError && !permissions ? (
             <LoadFailed
-              message={`Couldn't load ${team.name}'s experts.`}
+              message={`Couldn't load ${teamInSentence(team.name, "the team")}'s experts.`}
               onRetry={retry}
             />
           ) : experts.length > 0 ? (

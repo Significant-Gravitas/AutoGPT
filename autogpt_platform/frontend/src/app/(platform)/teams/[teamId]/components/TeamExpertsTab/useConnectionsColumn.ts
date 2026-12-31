@@ -43,7 +43,7 @@ export function useConnectionsColumn({
   // A new key for each opening, so that a refusal isn't there the next time.
   const [removals, setRemovals] = useState(0);
   const connections = useTeamConnections({ orgID, teamID: team.id, experts });
-  const { ofTeam, ofOrg } = connections;
+  const { ofTeam, ofOrg, unknownUsers } = connections;
   const { canChange, isOrgAdmin } = useTeamRights(orgID);
   const { stopped } = useStoppedConnecting(orgID);
   const orgSize = useOrgTeamStore(
@@ -71,7 +71,8 @@ export function useConnectionsColumn({
 
   function detailOf(connection: SharedCredentialMeta, nobody: string | null) {
     const users = usersOf(connection);
-    return users && nobody
+    const isKnown = users && (users.length > 0 || unknownUsers.length === 0);
+    return isKnown && nobody
       ? `${accountLine(connection)} · ${whoUsesIt(users, nobody)}`
       : accountLine(connection);
   }
@@ -119,6 +120,7 @@ export function useConnectionsColumn({
     },
     closeRemoval: () => setIsRemovalOpen(false),
     usersOf,
+    unknownUsers,
     detailOf,
     ownerOf,
     keptWithout,

@@ -28,7 +28,6 @@ export function TeamExpertRow({ expert, canChat }: Props) {
     <li aria-label={expert.name}>
       <Link
         href={getTeamExpertHref(expert)}
-        aria-label={`View ${expert.name}`}
         className="flex items-center gap-3 p-3"
       >
         <span

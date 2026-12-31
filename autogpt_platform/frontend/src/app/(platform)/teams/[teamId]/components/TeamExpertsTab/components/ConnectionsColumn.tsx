@@ -44,7 +44,7 @@ export function ConnectionsColumn(props: Props) {
         ) : (
           <div role="alert" className="flex flex-wrap items-center gap-2">
             <Text variant="body" tone="secondary">
-              Couldn&apos;t load {team.name}&apos;s connections.
+              Couldn&apos;t load {inSentence}&apos;s connections.
             </Text>
             <Button
               variant="link"
@@ -189,6 +189,7 @@ export function ConnectionsColumn(props: Props) {
           connection={removal}
           owner={column.ownerOf(removal)}
           users={column.usersOf(removal)}
+          unknownUsers={column.unknownUsers}
           kept={column.keptWithout(removal)}
           isOpen={column.isRemovalOpen}
           onClose={column.closeRemoval}

@@ -43,22 +43,23 @@ const ConnectOwnerContext = createContext<ConnectOwnerChoice | null>(null);
 
 interface Props {
   orgID: string;
-  /** Answers the question before it is asked, for a team's own page. */
-  preset: ConnectOwner | null;
-  onChange: (owner: ConnectOwner) => void;
+  owner: ConnectOwner;
+  setOwner: (owner: ConnectOwner) => void;
+  /** Nothing is chosen yet, as on a page that is about no team. */
+  isAskedFirst: boolean;
   children: ReactNode;
 }
 
 /** Asks whose a new connection is going to be, in every form inside. */
 export function ConnectOwnerProvider({
   orgID,
-  preset,
-  onChange,
+  owner,
+  setOwner,
+  isAskedFirst,
   children,
 }: Props) {
   const owners = useConnectOwners(orgID);
-  const [owner, setOwner] = useState(preset ?? JUST_YOU);
-  const [isAsking, setIsAsking] = useState(preset === null);
+  const [isAsking, setIsAsking] = useState(isAskedFirst);
   const [isSettled, setIsSettled] = useState(false);
 
   return (
@@ -66,10 +67,7 @@ export function ConnectOwnerProvider({
       value={{
         ...owners,
         owner,
-        setOwner: (next) => {
-          setOwner(next);
-          onChange(next);
-        },
+        setOwner,
         isAsking,
         setIsAsking,
         isSettled,

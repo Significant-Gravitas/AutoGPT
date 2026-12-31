@@ -255,6 +255,10 @@ describe("Connecting for a team", () => {
     signInAs(GRACE);
     openTab({ connections: [STRIPE] }, DESIGN);
     await screen.findByRole("listitem", { name: "Stripe" });
+    // Known once the members are, who say what the person may do.
+    await screen.findByText(
+      /^Design's team admins, and .* connect and remove these\.$/,
+    );
     expect(screen.queryByRole("button", { name: /^Connect for/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /^More for/ })).toBeNull();
   });

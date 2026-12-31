@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useGetV1ListProviders } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
@@ -45,9 +45,8 @@ export function useConnectServiceDialog({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [direction, setDirection] = useState<1 | -1>(1);
   // Until somebody else is chosen, whoever the page it opens from is about.
-  // Read when the connection is there: it can change while a sign-in window
-  // is open, and what the form says then counts.
-  const chosenOwner = useRef<ConnectOwner | null>(null);
+  const [chosenOwner, setOwner] = useState<ConnectOwner | null>(null);
+  const owner = chosenOwner ?? askWhose?.preset ?? JUST_YOU;
   const giveNewConnection = useGiveNewConnection({
     orgID: askWhose?.orgID ?? null,
     isOpen: open,
@@ -64,7 +63,7 @@ export function useConnectServiceDialog({
     if (open) {
       setSelectedId(initialProviderId ?? null);
       setQuery(initialQuery ?? "");
-      chosenOwner.current = null;
+      setOwner(null);
     } else {
       setQuery("");
       setSelectedId(null);
@@ -91,7 +90,7 @@ export function useConnectServiceDialog({
 
   function handleSelect(providerId: string) {
     setDirection(1);
-    chosenOwner.current = null;
+    setOwner(null);
     setSelectedId(providerId);
   }
 
@@ -103,7 +102,6 @@ export function useConnectServiceDialog({
   // Report the credential this dialog created before closing, so callers act
   // on the one they asked for rather than on whatever else appeared meanwhile.
   function handleSuccess(credential?: CredentialsMetaResponse) {
-    const owner = chosenOwner.current ?? askWhose?.preset ?? JUST_YOU;
     if (!askWhose || owner.kind === "you") {
       if (credential) onConnected?.(credential);
     } else if (credential) {
@@ -134,8 +132,7 @@ export function useConnectServiceDialog({
     handleSelect,
     handleBack,
     handleSuccess,
-    setOwner: (owner: ConnectOwner) => {
-      chosenOwner.current = owner;
-    },
+    owner,
+    setOwner,
   };
 }
