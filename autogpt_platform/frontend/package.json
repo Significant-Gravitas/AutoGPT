@@ -109,7 +109,7 @@
     "mdast-util-from-markdown": "2.0.2",
     "mdast-util-gfm": "3.1.0",
     "micromark-extension-gfm": "3.0.0",
-    "next": "15.5.28",
+    "next": "15.5.29",
     "next-themes": "0.4.6",
     "nuqs": "2.8.9",
     "pg": "8.23.1",
@@ -140,7 +140,7 @@
     "use-stick-to-bottom": "1.1.6",
     "uuid": "14.0.3",
     "vaul": "1.1.2",
-    "zod": "3.25.76",
+    "zod": "4.6.6",
     "zustand": "5.0.15"
   },
   "devDependencies": {
@@ -192,7 +192,7 @@
     "tailwindcss": "4.3.3",
     "tsx": "4.23.15",
     "typescript": "5.9.3",
-    "vite": "7.3.7",
+    "vite": "7.3.8",
     "vite-tsconfig-paths": "6.0.4",
     "vitest": "4.1.11"
   },
