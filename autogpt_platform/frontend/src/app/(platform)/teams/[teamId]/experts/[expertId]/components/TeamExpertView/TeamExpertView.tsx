@@ -29,12 +29,13 @@ import {
 } from "@/components/molecules/TabsLine/TabsLine";
 import { cn } from "@/lib/utils";
 
+import { getWayBack } from "../../helpers";
 import {
   TEAM_EXPERT_TABS,
   type TeamExpertTab,
   useTeamExpertTab,
 } from "../../useTeamExpertTab";
-import { BackLink, getWayBack } from "../BackLink";
+import { BackLink } from "../BackLink";
 import { LimitsTab } from "../LimitsTab";
 import { NotInTeamBox } from "../NotInTeamBox";
 import { OverviewTab } from "../OverviewTab/OverviewTab";
@@ -117,6 +118,7 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
 
   // Each opening is a panel of its own, also while the last one slides away.
   function openSoul() {
+    if (isSoulOpen) return;
     setSoulKey((key) => key + 1);
     setIsSoulOpen(true);
   }
@@ -139,7 +141,7 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
           expert={expert}
           team={team}
           permissions={permissions}
-          onEditSoul={isSoulOpen ? () => setIsSoulOpen(false) : openSoul}
+          onEditSoul={openSoul}
           onFired={() => router.push(back.href)}
         />
         {isInTeam ? (

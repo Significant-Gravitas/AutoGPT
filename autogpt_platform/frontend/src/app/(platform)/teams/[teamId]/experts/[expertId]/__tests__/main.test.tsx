@@ -9,12 +9,14 @@ import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { tabTitle } from "@/tests/integrations/tab-title";
 import {
+  act,
   fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import {
@@ -141,7 +143,10 @@ class Boundary extends Component<{ children: ReactNode }> {
   }
 }
 
-function renderPage(onUrlUpdate?: OnUrlUpdateFunction) {
+function renderPage(
+  onUrlUpdate?: OnUrlUpdateFunction,
+  queryClient?: QueryClient,
+) {
   render(
     <NuqsTestingAdapter searchParams={search.value} onUrlUpdate={onUrlUpdate}>
       <Boundary>
@@ -149,6 +154,7 @@ function renderPage(onUrlUpdate?: OnUrlUpdateFunction) {
       </Boundary>
       <Toaster />
     </NuqsTestingAdapter>,
+    { queryClient },
   );
 }
 
@@ -466,6 +472,41 @@ describe("A team's expert's page", () => {
     expect(screen.queryByText("Not found")).toBeNull();
   });
 
+  it("goes back after firing though a late save had the page replaced", async () => {
+    let answer = () => {};
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    server.use(
+      http.delete(EXPERT_URL, async () => {
+        status = 404;
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.get(`${EXPERT_URL}/routines`, () =>
+        HttpResponse.json({ routines: [], permissions }),
+      ),
+    );
+    onTestFinished(() => answer());
+    renderPage(undefined, queryClient);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Fire Maria" }),
+    );
+    const confirm = await screen.findByTestId("fire-expert-confirm");
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(confirm);
+    await waitFor(() => expect(status).toBe(404));
+    // As the end of a save of its Soul or its picture does.
+    await act(() => queryClient.invalidateQueries());
+    expect(await screen.findByText("Not found")).toBeDefined();
+
+    answer();
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/experts"));
+    expect(await screen.findByText("Maria was fired")).toBeDefined();
+  });
+
   it("fires nobody while a pause is on its way", async () => {
     let answer = () => {};
     server.use(
@@ -514,6 +555,19 @@ describe("A team's expert's page", () => {
       },
     ]);
     await waitFor(() => expect(screen.queryByLabelText("Voice")).toBeNull());
+  });
+
+  it("keeps an open Soul, and what was typed, when it is asked for again", async () => {
+    renderPage();
+    const edit = await screen.findByRole("button", { name: "Edit Soul" });
+    await userEvent.click(edit);
+    await userEvent.type(await screen.findByLabelText("Voice"), "Crisp.");
+    // Closed by the first press, it would come back empty with the second.
+    await userEvent.click(edit);
+    await userEvent.click(edit);
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Voice").value).toBe(
+      "Crisp.",
+    );
   });
 
   it("opens the Soul anew while the last one still slides away", async () => {
@@ -619,6 +673,8 @@ describe("A team's expert's page", () => {
         { avatar_url: expect.stringMatching(/^\/autogpt-characters\//) },
       ]),
     );
+    expect(await screen.findByText("Avatar updated")).toBeDefined();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("lets a member read the Soul, and press nothing else", async () => {
