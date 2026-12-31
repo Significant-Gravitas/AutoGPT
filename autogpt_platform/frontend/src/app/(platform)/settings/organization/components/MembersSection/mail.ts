@@ -3,7 +3,7 @@ import { formatPlanDay } from "@/services/org-team/plan-status";
 
 // Everything in the address is encoded, so it can't add a recipient or a text
 // to the link, except the @: some mail apps don't decode it.
-function mailAddressHref(email: string) {
+export function mailAddressHref(email: string) {
   return `mailto:${encodeURIComponent(email).replaceAll("%40", "@")}`;
 }
 

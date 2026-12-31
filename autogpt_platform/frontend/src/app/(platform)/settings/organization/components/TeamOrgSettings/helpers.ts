@@ -10,13 +10,19 @@ export type OrgSettingsTab =
 
 interface TabAccess {
   isAdmin: boolean;
+  hasSpendTab: boolean;
 }
 
-// Every member has a Spend tab: the server shows each their own share.
-export function getAllowedTabs({ isAdmin }: TabAccess): OrgSettingsTab[] {
+// An installation without Billing keeps Spend here, for every member: the
+// server shows each their own share.
+export function getAllowedTabs({
+  isAdmin,
+  hasSpendTab,
+}: TabAccess): OrgSettingsTab[] {
   const tabs: OrgSettingsTab[] = ["profile", "members"];
   if (isAdmin) tabs.push("invitations");
-  tabs.push("teams", "billing");
+  tabs.push("teams");
+  if (hasSpendTab) tabs.push("billing");
   return tabs;
 }
 
