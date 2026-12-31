@@ -15,14 +15,16 @@ interface Args {
 
 export function useManagePerson({ orgId, member, onRoleSaved }: Args) {
   const role = flagsToRole(member);
-  const [chosen, setChosen] = useState<OrgRole>(role);
+  // Null until one is picked: the role can change elsewhere meanwhile.
+  const [picked, setPicked] = useState<OrgRole | null>(null);
+  const chosen = picked ?? role;
   const { isSaving, saveRole } = useSaveRole({ orgId, member });
 
   return {
     role,
     chosen,
     isSaving,
-    setChosen,
+    setChosen: (choice: OrgRole) => setPicked(choice === role ? null : choice),
     handleSave: () => saveRole(chosen, onRoleSaved),
   };
 }

@@ -17,6 +17,7 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import {
   firstName,
   joinNames,
+  MEMBERS_SECTION_ID,
   memberRowId,
   personName,
   wordsFor,
@@ -49,7 +50,7 @@ export function RemoveMemberDialog({
   isOpen,
   onClose,
 }: Props) {
-  const { isRemoving, refusal, teamsToHandOver, handleRemove } =
+  const { isRemoving, isRemoved, refusal, teamsToHandOver, handleRemove } =
     useRemoveMemberDialog({ org, member, onRemoved: onClose });
   const { They, them, verb } = wordsFor(member);
   const seats = seatCount(plan);
@@ -75,7 +76,9 @@ export function RemoveMemberDialog({
       }}
     >
       <Dialog.Content>
-        <ReturnFocusTo elementId={memberRowId(member)} />
+        <ReturnFocusTo
+          elementId={isRemoved ? MEMBERS_SECTION_ID : memberRowId(member)}
+        />
         {teamsToHandOver.length > 0 ? (
           <div className="lg:pb-3">
             <OnlyTeamAdmin member={member} teams={teamsToHandOver} />

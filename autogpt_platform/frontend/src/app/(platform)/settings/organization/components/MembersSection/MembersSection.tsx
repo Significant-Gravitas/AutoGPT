@@ -22,7 +22,7 @@ import { MembersLine } from "./components/MembersLine";
 import { NewOwnerCard } from "./components/NewOwnerCard/NewOwnerCard";
 import { PlanAction } from "./components/PlanAction";
 import { PersonDialogs } from "./components/PersonDialogs";
-import { membersHeading } from "./helpers";
+import { MEMBERS_SECTION_ID, membersHeading } from "./helpers";
 import { canTakeInvitations, isPlanStopped } from "./plan";
 import { useLastSeenOwner } from "./useLastSeenOwner";
 import { useMembersSection } from "./useMembersSection";
@@ -62,7 +62,13 @@ export function MembersSection({
     !list.isLoadingInvitations;
 
   return (
-    <section className="flex flex-col gap-5" data-testid="org-members-section">
+    <section
+      id={MEMBERS_SECTION_ID}
+      tabIndex={-1}
+      aria-label="Members"
+      className="flex flex-col gap-5 focus:outline-none"
+      data-testid="org-members-section"
+    >
       {currentMember && handedTo && !isOwner ? (
         <HandedOverCard
           orgName={org.name}

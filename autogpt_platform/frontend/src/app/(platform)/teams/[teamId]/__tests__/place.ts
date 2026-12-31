@@ -15,8 +15,10 @@ import {
   getGetV2ListWorkspaceMembersMockHandler,
   getPostV2RecordWorkspaceUseMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2ListPendingInvitationsMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { getListWorkspaceFilesMockHandler } from "@/app/api/__generated__/endpoints/workspace/workspace.msw";
 import type { ExpertIdentity } from "@/app/api/__generated__/models/expertIdentity";
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
@@ -177,6 +179,7 @@ interface Place {
   hasMoreFiles?: boolean;
   workflows?: LibraryAgent[];
   workflowTotal?: number;
+  invitations?: InvitationResponse[];
   experts?: ExpertIdentity[];
   // The team the experts work in: this one unless a test says.
   expertsTeamID?: string | null;
@@ -192,6 +195,7 @@ export function serveTeam({
   hasMoreFiles = false,
   workflows = [],
   workflowTotal = workflows.length,
+  invitations = [],
   experts = [],
   expertsTeamID = team.id,
 }: Place = {}) {
@@ -202,6 +206,7 @@ export function serveTeam({
     getPostV2RecordWorkspaceUseMockHandler(),
     getGetV2ListSessionsMockHandler({ sessions: chats, total: chatTotal }),
     getListWorkspaceFilesMockHandler({ files, has_more: hasMoreFiles }),
+    getGetV2ListPendingInvitationsMockHandler(invitations),
     getListExpertIdentitiesMockHandler(experts),
     getListExpertsMockHandler(
       experts.map((each) => ({
