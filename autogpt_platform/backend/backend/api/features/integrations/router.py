@@ -167,6 +167,7 @@ from backend.integrations.webhooks.cleanup import (
     WebhookCleanup,
     local_record_removed,
 )
+from backend.integrations.webhooks.dedupe import EventStillStarting, one_run_per_event
 from backend.integrations.webhooks.utils import (
     loggable_event_type,
 )
@@ -1909,10 +1910,11 @@ async def webhook_ingress_generic(
 
     await complete_onboarding_step(user_id, OnboardingStep.TRIGGER_WEBHOOK)
 
-    await asyncio.gather(
+    event_id = webhook_manager.event_id(payload)
+    outcomes = await asyncio.gather(
         *(
             _execute_webhook_node_trigger(
-                node, webhook, webhook_id, event_type, payload
+                node, webhook, webhook_id, event_type, payload, event_id=event_id
             )
             for node in await get_webhook_triggered_nodes(webhook_id)
         ),
@@ -1921,14 +1923,21 @@ async def webhook_ingress_generic(
     async for presets in iter_webhook_triggered_presets(
         webhook_id, WEBHOOK_TRIGGER_PAGE_SIZE
     ):
-        await asyncio.gather(
+        outcomes += await asyncio.gather(
             *(
                 _execute_webhook_preset_trigger(
-                    preset, webhook, webhook_id, event_type, payload
+                    preset, webhook, webhook_id, event_type, payload, event_id=event_id
                 )
                 for preset in presets
             ),
             return_exceptions=True,
+        )
+    if any(isinstance(outcome, EventStillStarting) for outcome in outcomes):
+        # Not acknowledged: the delivery that is starting the run may still fail, and
+        # after a 200 the provider never sends the event again.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Another delivery of this event is still being handled",
         )
 
 
@@ -2036,6 +2045,7 @@ async def _execute_webhook_node_trigger(
     webhook_id: str,
     event_type: str,
     payload: dict,
+    event_id: str | None = None,
 ) -> None:
     """Execute a webhook-triggered node."""
     logger.debug("Webhook-attached node: #%s", node.id)
@@ -2090,7 +2100,12 @@ async def _execute_webhook_node_trigger(
             return
         if not await _owner_may_start_a_run(webhook, webhook_id, org_id, ws_id):
             return
-        async with _live_node_webhook_trigger(node, webhook) as active:
+        async with (
+            one_run_per_event(webhook_id, node.id, event_id) as may_start,
+            _live_node_webhook_trigger(node, webhook) as active,
+        ):
+            if not may_start:
+                return
             if not active:
                 logger.info(
                     "Skipping detached webhook node %s for webhook %s",
@@ -2115,6 +2130,8 @@ async def _execute_webhook_node_trigger(
             graph_id=node.graph_id,
             graph_exec_id=graph_exec.id,
         )
+    except EventStillStarting:
+        raise  # The route answers for it.
     except GraphNotInLibraryError as e:
         logger.warning(
             f"Webhook #{mask_credential(webhook_id)} execution blocked for "
@@ -2137,6 +2154,7 @@ async def _execute_webhook_preset_trigger(
     webhook_id: str,
     event_type: str,
     payload: dict,
+    event_id: str | None = None,
 ) -> None:
     """Execute a webhook-triggered preset."""
     logger.debug("Webhook-attached preset: #%s", preset.id)
@@ -2252,7 +2270,12 @@ async def _execute_webhook_preset_trigger(
             return
         if not await _owner_may_start_a_run(webhook, webhook_id, org_id, ws_id):
             return
-        async with _live_preset_webhook_trigger(preset, webhook) as live_preset:
+        async with (
+            one_run_per_event(webhook_id, preset.id, event_id) as may_start,
+            _live_preset_webhook_trigger(preset, webhook) as live_preset,
+        ):
+            if not may_start:
+                return
             if live_preset is None:
                 logger.info(
                     "Skipping inactive or detached preset %s for webhook %s",
@@ -2290,6 +2313,8 @@ async def _execute_webhook_preset_trigger(
             expert_id=preset.expert_id,
             preset_id=preset.id,
         )
+    except EventStillStarting:
+        raise  # The route answers for it.
     except ExpertRunPausedError as e:
         # Expected steady-state while the expert is paused/over budget —
         # not an error worth a stack trace on every webhook delivery.
