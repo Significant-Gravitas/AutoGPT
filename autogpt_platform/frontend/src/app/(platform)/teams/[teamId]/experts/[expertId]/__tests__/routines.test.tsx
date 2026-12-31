@@ -307,6 +307,8 @@ describe("The Routines tab of a team's expert", () => {
     serveExpert(permissions);
     renderPage();
     expect(await screen.findByText("No routines yet")).toBeDefined();
+    // Without a "0" beside the heading.
+    expect(screen.queryByText("0")).toBeNull();
     expect(await screen.findByText(words)).toBeDefined();
   });
 
