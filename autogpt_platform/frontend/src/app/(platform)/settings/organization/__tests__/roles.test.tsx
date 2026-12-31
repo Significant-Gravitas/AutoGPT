@@ -15,6 +15,7 @@ import OrganizationSettingsPage from "../page";
 import {
   ADMIN_MEMBER,
   BILLING_MEMBER,
+  OWNER_MEMBER,
   PLAIN_MEMBER,
   TEAM_ORG,
   membersViewedAs,
