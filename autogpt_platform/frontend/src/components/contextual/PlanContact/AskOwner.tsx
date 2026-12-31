@@ -4,22 +4,15 @@ import { Button } from "@/components/atoms/Button/Button";
 import { hasPlanEnded } from "@/services/org-team/plan-status";
 
 import { AskOwnerDialog } from "./components/AskOwnerDialog";
+import { LOOKS, type PlanContactLook } from "./looks";
 import { firstName } from "./message";
 import { displayName } from "./owner-message";
 import { useAskOwner } from "./useAskOwner";
 
 interface Props {
   organizationID?: string | null;
-  // Prominent in the card of a plan that has stopped, where it is the one
-  // thing to do; a link at the end of a sentence.
-  look?: "button" | "prominent" | "link";
+  look?: PlanContactLook;
 }
-
-const LOOKS = {
-  button: { variant: "secondary", size: "small", className: "shrink-0" },
-  prominent: { variant: "primary", size: "small", className: "max-sm:w-full" },
-  link: { variant: "link", size: "inline-xs", className: "whitespace-nowrap" },
-} as const;
 
 export function AskOwner({ organizationID, look = "button" }: Props) {
   const {
@@ -37,14 +30,17 @@ export function AskOwner({ organizationID, look = "button" }: Props) {
   const name = recipients[0]
     ? displayName(recipients[0])
     : firstName(plan.owner_name);
-  // An address in place of a name is too long for a link.
-  const owner = look === "link" && name.includes("@") ? "the owner" : name;
+  // On Billing's buttons alone an address stands in for a name.
+  const isOnBilling = look === "button" || look === "prominent";
+  const owner = !isOnBilling && name.includes("@") ? "the owner" : name;
   if (!owner) return null;
+  const { hasIcon, ...style } = LOOKS[look];
   return (
     <>
       <Button
-        {...LOOKS[look]}
-        leadingIcon={look === "link" ? undefined : Mail01Icon}
+        {...style}
+        type="button"
+        leadingIcon={hasIcon ? Mail01Icon : undefined}
         onClick={askOwner}
       >
         {hasPlanEnded(plan) ? `Ask ${owner} to renew` : `Ask ${owner}`}
