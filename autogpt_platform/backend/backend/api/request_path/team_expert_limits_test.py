@@ -12,7 +12,7 @@ import pytest_asyncio
 from prisma.enums import OwnerType, ResourceVisibility
 from pydantic import BaseModel
 
-from backend.api.features.experts import errors, team_expert_limits
+from backend.api.features.experts import team_expert_limits
 from backend.api.features.experts.errors import TEAM_EXPERT_LIMITS
 from backend.api.features.experts.team_expert_limits import near_limit_key
 from backend.api.request_path.conftest import Account, Accounts
