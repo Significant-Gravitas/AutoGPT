@@ -1,5 +1,6 @@
 import type { AnchorHTMLAttributes, ReactNode } from "react";
 import {
+  act,
   render,
   screen,
   fireEvent,
@@ -62,12 +63,14 @@ vi.mock("next/link", () => ({
 import {
   ADMIN_MEMBER,
   BILLING_MEMBER,
+  PERSONAL_ORG,
   PLAIN_MEMBER,
   TEAM_ORG,
   TEAM_PLAN,
   membersViewedAs,
   mockOrg,
   seedActiveOrg,
+  storeOrg,
 } from "../organization/__tests__/fixtures";
 import { SettingsMobileNav } from "../components/SettingsMobileNav/SettingsMobileNav";
 
@@ -80,7 +83,7 @@ describe("SettingsMobileNav", () => {
     render(<SettingsMobileNav />);
 
     const trigger = screen.getByRole("button", {
-      name: /settings navigation/i,
+      name: /^Settings navigation, current:/,
     });
     expect(trigger.textContent).toContain("Billing");
   });
@@ -89,7 +92,7 @@ describe("SettingsMobileNav", () => {
     render(<SettingsMobileNav />);
 
     fireEvent.click(
-      screen.getByRole("button", { name: /settings navigation/i }),
+      screen.getByRole("button", { name: /^Settings navigation, current:/ }),
     );
 
     const labels = [
@@ -111,7 +114,7 @@ describe("SettingsMobileNav", () => {
     render(<SettingsMobileNav />);
 
     fireEvent.click(
-      screen.getByRole("button", { name: /settings navigation/i }),
+      screen.getByRole("button", { name: /^Settings navigation, current:/ }),
     );
 
     const profileLink = await screen.findByRole("link", { name: /profile/i });
@@ -167,7 +170,7 @@ describe("SettingsMobileNav", () => {
       });
       render(<SettingsMobileNav />);
       fireEvent.click(
-        screen.getByRole("button", { name: /settings navigation/i }),
+        screen.getByRole("button", { name: /^Settings navigation, current:/ }),
       );
       return within(await screen.findByRole("group", { name: "Acme Inc" }));
     }
@@ -192,6 +195,7 @@ describe("SettingsMobileNav", () => {
 
     it.each([
       ["ended" as const, "Plan ended"],
+      ["grace" as const, "Plan ended"],
       ["canceled" as const, "Plan canceled"],
       ["none" as const, "No plan"],
     ])("says when the plan is %s", async (state, answer) => {
@@ -200,21 +204,63 @@ describe("SettingsMobileNav", () => {
     });
 
     it.each([
-      ["/settings/organization", "Acme Inc/Members"],
-      ["/settings/billing", "Acme Inc/Billing"],
+      ["/settings/organization", "Acme Inc / Members"],
+      ["/settings/billing", "Acme Inc / Billing"],
       ["/settings/profile", "Profile"],
     ])("names whose page %s is on its button", (pathname, label) => {
       usePathnameMock.mockReturnValue(pathname);
       mockOrg();
       render(<SettingsMobileNav />);
-      const button = screen.getByRole("button", {
-        name: /settings navigation/i,
-      });
       expect(
-        [...button.querySelectorAll("[data-slot=text]")]
-          .map((text) => text.textContent)
-          .join(""),
-      ).toContain(label);
+        screen.getByRole("button", {
+          name: `Settings navigation, current: ${label}`,
+        }),
+      ).toBeDefined();
+    });
+
+    it("names no owner of your own pages in an organization called You", () => {
+      usePathnameMock.mockReturnValue("/settings/profile");
+      seedActiveOrg({ ...TEAM_ORG, name: "You" });
+      mockOrg();
+      render(<SettingsMobileNav />);
+      expect(
+        screen.getByRole("button", {
+          name: "Settings navigation, current: Profile",
+        }),
+      ).toBeDefined();
+    });
+
+    it("stops counting an invitation when it runs out", async () => {
+      vi.useRealTimers();
+      vi.useFakeTimers({
+        toFake: ["Date", "setTimeout", "clearTimeout"],
+        now: new Date("2026-12-28T15:59:30Z"),
+        shouldAdvanceTime: true,
+      });
+      const list = await openList(ADMIN_MEMBER);
+      expect(await list.findByText("2, 1 invited")).toBeDefined();
+      act(() => {
+        vi.advanceTimersByTime(60_000);
+      });
+      expect(list.getByText("2")).toBeDefined();
+    });
+
+    it("answers for somebody else's personal organization too", async () => {
+      const theirs = { ...PERSONAL_ORG, id: "org-theirs", name: "Theirs" };
+      useOrgTeamStore.setState({
+        orgs: [storeOrg(PERSONAL_ORG), storeOrg(theirs)],
+        activeOrgID: theirs.id,
+        personalOrgID: PERSONAL_ORG.id,
+        isLoaded: true,
+      });
+      mockOrg({ org: theirs });
+      render(<SettingsMobileNav />);
+      fireEvent.click(
+        screen.getByRole("button", { name: /^Settings navigation, current:/ }),
+      );
+      expect(
+        await screen.findByRole("group", { name: "Theirs" }),
+      ).toBeDefined();
     });
   });
 });

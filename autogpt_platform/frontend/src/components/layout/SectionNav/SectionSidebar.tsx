@@ -59,7 +59,7 @@ export function SectionSidebar({ groups, className }: Props) {
       >
         {groups.map(({ owner, items }) => (
           <div
-            key={owner?.name ?? ""}
+            key={owner?.id ?? ""}
             role={owner ? "group" : undefined}
             aria-label={owner?.name}
             className="flex flex-col items-start gap-2"

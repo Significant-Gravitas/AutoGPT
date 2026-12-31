@@ -25,7 +25,7 @@ export interface SectionNavLink {
 
 export interface SectionNavGroup {
   /** Whose pages these are, where a section has more than one owner. */
-  owner?: { name: string; picture: ReactNode };
+  owner?: { id: string; name: string; picture: ReactNode };
   items: (SectionNavLink & { isActive: boolean })[];
 }
 
