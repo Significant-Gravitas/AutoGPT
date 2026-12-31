@@ -218,7 +218,26 @@ async def test_in_the_team_they_connect_accounts_for_it_and_outside_only_remove_
 
         assert outside == {"add": 403, "give": 403, "uses": False, "remove": 200}
         assert inside == {"add": 201, "give": 200, "uses": True, "remove": 200}
+        await _leaves(api, company, person)
+        assert await _connection_answers(api, company, person) == outside
     assert await _connection_answers(api, company, company.lead) == inside
+
+
+async def test_an_admin_no_more_connects_accounts_for_a_team_as_its_member_does(
+    api: httpx.AsyncClient, company: Company
+) -> None:
+    await _joins(api, company, company.admin)
+    demoted = await api.patch(
+        f"/api/orgs/{company.org_id}/members/{company.admin.user_id}",
+        json={"is_admin": False},
+        headers=company.headers(company.owner),
+    )
+    assert demoted.status_code == 200, demoted.text
+
+    answers = await _connection_answers(api, company, company.admin)
+
+    assert answers == {"add": 403, "give": 403, "uses": True, "remove": 403}
+    assert answers == await _connection_answers(api, company, company.member)
 
 
 async def test_nobody_else_connects_accounts_for_a_team(
@@ -444,6 +463,14 @@ async def _joins(api: httpx.AsyncClient, company: Company, person: Account) -> N
     )
     assert added.status_code == 200, added.text
     assert added.json()["is_admin"] is False
+
+
+async def _leaves(api: httpx.AsyncClient, company: Company, person: Account) -> None:
+    left = await api.post(
+        f"/api/orgs/{company.org_id}/workspaces/{company.squad}/leave",
+        headers=company.headers(person),
+    )
+    assert left.status_code == 204, left.text
 
 
 async def _removed_from_the_organization(
