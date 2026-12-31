@@ -79,6 +79,7 @@ ROUTINE_NOT_FOUND = "Routine not found"
 JOIN_TO_READ = "Join this team to see what its experts do on their own."
 NOT_THE_EXPERTS = "Give the expert that connection first."
 ITS_ROUTINES = "the expert's routines"
+IT_REPEATS = "This routine repeats. Change its times instead."
 CHANGED = "Somebody has changed this routine meanwhile. Look at it again first."
 GOES_ON = "It has a new name and goes on as before, for whoever is responsible for it."
 
@@ -295,12 +296,14 @@ async def switch_team_routine_on(
     *,
     connection_ids: list[str] | None = None,
     version: str | None = None,
+    run_at: datetime | None = None,
 ) -> TeamExpertRoutineSwitchedOn:
     """Switch the routine on, with *user_id* responsible for it, also when somebody
     else had switched it on. Its runs may use *connection_ids* of the expert's
     connections; None keeps what it had. With *wanted*, change it first, or neither if
     either is refused; one that is on and gets only a new title goes on as it was.
-    *version* is the one they were shown, if the caller knows it.
+    *version* is the one they were shown, if the caller knows it. *run_at*, in place of
+    *wanted*, is a new time for one that runs once.
 
     Raises:
         RoutineChangedError: it isn't that version any more.
@@ -315,6 +318,10 @@ async def switch_team_routine_on(
         row = await _locked_routine(change, expert_id, routine_id)
         if version not in (None, TeamExpertRoutine.of(row).version):
             raise RoutineChangedError(CHANGED)
+        if run_at is not None:
+            if row.runAt is None:
+                raise ValueError(IT_REPEATS)
+            wanted = ChangeTeamExpertRoutineRequest(run_at=run_at)
         before = row
         was_on = TeamExpertRoutine.of(row).enabled
         if wanted is not None:

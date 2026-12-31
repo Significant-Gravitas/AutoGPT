@@ -66,6 +66,7 @@ async def test_a_routine_nobody_is_responsible_for_is_taken_over(
         "team_id": scene.squad,
         "expert_id": expert_id,
         "routine_id": routine.id,
+        "needs_a_new_time": False,
         "paused_by_a_person": False,
     }
     # Not for whoever doesn't manage them: the one before, a member, the owner.
@@ -177,11 +178,13 @@ async def test_so_is_one_whose_persons_account_is_gone(
     )
     [item] = await _needs(api, scene, scene.lead)
     assert "has no account any more" in item["description"]
-    # One whose only time has passed can't be switched on, so nobody is asked to.
+    # One whose only time has passed as well, which takes a new time.
     now = datetime.now(UTC)
-    for at, listed in ((now + timedelta(hours=1), 1), (now - timedelta(hours=1), 0)):
+    for at, passed in ((now + timedelta(hours=1), False), (now - timedelta(1), True)):
         await db.expertroutine.update(where={"id": routine.id}, data={"runAt": at})
-        assert len(await _needs(api, scene, scene.lead)) == listed
+        [item] = await _needs(api, scene, scene.lead)
+        assert item["team_expert"]["needs_a_new_time"] is passed
+        assert ("with a new time" in item["why_it_matters"]) is passed
     await db.expertroutine.update(where={"id": routine.id}, data={"runAt": None})
     # Off, or done with its only time, it needs nobody.
     for data in ({"enabledAt": None}, {"firedAt": routine.createdAt}):
@@ -190,6 +193,59 @@ async def test_so_is_one_whose_persons_account_is_gone(
             data={"enabledAt": routine.enabledAt, "firedAt": None, **data},
         )
         assert await _needs(api, scene, scene.lead) == []
+
+
+async def test_one_whose_time_has_passed_is_taken_over_with_a_new_one(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    routine = await _on(api, scene)
+    second = await _second_manager(scene)
+    path = scene.experts(f"/{routine.expertId}/routines/{routine.id}/enable")
+    # The database keeps milliseconds.
+    now = datetime.now(UTC).replace(microsecond=0)
+    later = (now + timedelta(days=1)).isoformat()
+
+    async def takes_over(**asked: Any) -> httpx.Response:
+        return await api.post(path, json=asked, headers=scene.headers(second))
+
+    async def row() -> Any:
+        return await db.expertroutine.find_unique_or_raise(where={"id": routine.id})
+
+    # One that repeats has no single time to give.
+    repeats = await takes_over(run_at=later)
+    assert (repeats.status_code, (await row()).crons) == (400, routine.crons)
+    assert "repeats" in repeats.json()["detail"]
+
+    passed = {"crons": [], "timezone": None, "runAt": now - timedelta(minutes=9)}
+    await db.expertroutine.update(where={"id": routine.id}, data=passed)
+    await _manages(scene, scene.lead, False)
+    listed = await api.get(
+        scene.experts(f"/{routine.expertId}/routines"), headers=scene.headers(second)
+    )
+    [seen] = listed.json()["routines"]
+    assert seen["stopped_by"] == "not_a_manager"
+    before = await row()
+    for asked in ({}, {"run_at": (now - timedelta(minutes=1)).isoformat()}):
+        refused = await takes_over(**asked)
+        assert refused.status_code == 400
+        assert "already passed" in refused.json()["detail"]
+    # Only of what was agreed to.
+    outdated = await takes_over(run_at=later, version="0" * 64)
+    assert outdated.status_code == 409
+    assert await row() == before
+
+    taken = await takes_over(run_at=later, version=seen["version"])
+    assert taken.status_code == 200, taken.text
+    answer = taken.json()
+    assert "It runs on your usage in" in answer["notice"]
+    assert (answer["routine"]["enabled"], answer["routine"]["stopped_by"]) == (
+        True,
+        None,
+    )
+    after = await row()
+    assert after.runAt == after.nextRunAt == datetime.fromisoformat(later)
+    assert after.responsibleUserId == second.user_id
+    assert await _needs(api, scene, second) == []
 
 
 async def test_the_teams_experts_say_which_waits_for_someone_as_home_does(
@@ -231,9 +287,9 @@ async def test_the_teams_experts_say_which_waits_for_someone_as_home_does(
     )
     assert await waits()
     now = datetime.now(UTC)
-    for at, waiting in ((now + timedelta(hours=1), True), (now - timedelta(1), False)):
+    for at in (now + timedelta(hours=1), now - timedelta(1)):
         await db.expertroutine.update(where={"id": routine.id}, data={"runAt": at})
-        assert await waits() is waiting
+        assert await waits()
     await db.expertroutine.update(where={"id": routine.id}, data={"runAt": None})
     for data in ({"enabledAt": None}, {"firedAt": routine.createdAt}):
         await db.expertroutine.update(

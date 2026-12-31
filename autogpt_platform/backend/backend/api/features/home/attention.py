@@ -255,7 +255,11 @@ def _team_expert_attention(need: TeamExpertNeed) -> HomeAttentionItem:
             else "no longer manages the team's experts"
         )
         description = f"{name} has stopped doing it: whoever was responsible {gone}."
-        why = "It doesn't run until someone takes it over."
+        why = (
+            "Its time has passed. It runs once someone takes it over with a new time."
+            if need.needs_a_new_time
+            else "It doesn't run until someone takes it over."
+        )
     elif need.action == "approve_more":
         id = f"team-spending-{need.expert.id}"
         title = f"{name} needs approval to spend more"
@@ -290,6 +294,7 @@ def _team_expert_attention(need: TeamExpertNeed) -> HomeAttentionItem:
             team_id=need.team_id,
             expert_id=need.expert.id,
             routine_id=need.routine_id,
+            needs_a_new_time=need.needs_a_new_time,
             paused_by_a_person=need.paused_by is not None,
         ),
         primary_action=HomeAction(label="Open team", href="/team"),

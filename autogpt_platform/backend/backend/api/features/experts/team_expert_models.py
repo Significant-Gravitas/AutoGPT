@@ -415,6 +415,11 @@ class SwitchTeamExpertRoutineOnRequest(BaseModel):
         description="The routine's version that was agreed to. It is refused with 409 "
         "if the routine has changed since.",
     )
+    run_at: AwareDatetime | None = Field(
+        default=None,
+        description="A new time for one that runs once, which it needs once its own "
+        "has passed. Refused for one that repeats.",
+    )
 
 
 class _RoutineRequest(BaseModel):
