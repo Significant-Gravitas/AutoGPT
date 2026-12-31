@@ -28,7 +28,7 @@ export function useShareActions({
   refresh,
   refreshTeams,
 }: Args) {
-  const { put, remove, isListed } = useShareRequests(orgId, graphId);
+  const { put, remove, listed } = useShareRequests(orgId, graphId);
   const [justSharedIds, setJustSharedIds] = useState<string[]>([]);
   /** The version each team had before it was sent the changes. Kept from the
    *  moment of asking, as the answer can get lost: `sentFrom` compares it with
@@ -106,14 +106,20 @@ export function useShareActions({
     if (hasWorked) forgetChangesSent(grant.principal_id);
   }
 
-  function sendChanges(grant: GrantResponse) {
+  async function sendChanges(grant: GrantResponse) {
     setVersionsBefore((all) => ({
       ...all,
       [grant.principal_id]: grant.agent_graph_version,
     }));
-    return change(grant, () =>
+    const hasWorked = await change(grant, () =>
       put(grant.principal_id, { ...termsOf(grant), version: null }),
     );
+    // They weren't sent, so they aren't theirs to undo if somebody else does.
+    if (
+      !hasWorked &&
+      listed(grant)?.agent_graph_version === grant.agent_graph_version
+    )
+      forgetChangesSent(grant.principal_id);
   }
 
   async function takeChangesBack(grant: GrantResponse, version: number) {
@@ -139,7 +145,7 @@ export function useShareActions({
     );
     if (hasWorked) forgetNotes(teamId);
     // It wasn't stopped, so it isn't theirs to undo if somebody else does it.
-    else if (isListed(grant))
+    else if (listed(grant))
       setStopped((all) =>
         all.flatMap((old) => (old !== row ? [old] : before ? [before] : [])),
       );
