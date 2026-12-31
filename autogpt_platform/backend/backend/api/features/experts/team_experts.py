@@ -11,6 +11,8 @@ Every write raises NotFoundError for a team or an expert the caller may not
 see, and NotAuthorizedError when they may see it and their role refuses.
 """
 
+import asyncio
+
 import prisma.models
 from prisma.types import ExpertUpdateManyMutationInput
 
@@ -26,8 +28,10 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpert,
     TeamExpertBudgetUpdate,
     TeamExpertDetail,
+    TeamExpertLimitsUsed,
     TeamExpertList,
     TeamExpertPermissions,
+    UsedOfALimit,
 )
 from backend.api.features.experts.team_expert_writes import (
     EXPERT_NOT_FOUND,
@@ -47,6 +51,7 @@ from backend.data.expert_access import (
     team_expert_standing,
     team_experts_where,
 )
+from backend.data.expert_spend import SpendWindow, get_spend, spend_now, window_end
 from backend.data.team_expert_connections import ConnectionPlace, granted_rows
 from backend.integrations.credential_scope import TeamExpertActor
 from backend.integrations.expert_connections import team_expert_actor
@@ -109,6 +114,7 @@ async def get_team_expert(
     )
     return TeamExpertDetail(
         expert=expert,
+        limits_used=await _limits_used(expert_id) if expert.budgets else None,
         permissions=await permissions_of(user_id, standing),
         # Said to those who see its limits.
         waits_for_spend_approval=(
@@ -116,6 +122,21 @@ async def get_team_expert(
             and await approval_needed_by_team(row) is not None
         ),
     )
+
+
+async def _limits_used(expert_id: str) -> TeamExpertLimitsUsed:
+    now = spend_now()
+
+    async def used(window: SpendWindow) -> UsedOfALimit:
+        return UsedOfALimit(
+            used=await get_spend(expert_id, window, now),
+            from_zero_at=window_end(window, now),
+        )
+
+    weekly, daily, five_hour = await asyncio.gather(
+        used("week"), used("day"), used("fivehour")
+    )
+    return TeamExpertLimitsUsed(weekly=weekly, daily=daily, five_hour=five_hour)
 
 
 async def update_profile(
