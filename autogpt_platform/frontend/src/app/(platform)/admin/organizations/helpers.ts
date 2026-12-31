@@ -5,7 +5,7 @@ export const PAGE_SIZE = 25;
 
 export const ACCOUNT_QUERY_PARAM = "account";
 
-export function getTeamPlansHref(email: string) {
+export function getTeamCustomersHref(email: string) {
   return `/admin/organizations?${new URLSearchParams({ [ACCOUNT_QUERY_PARAM]: email })}`;
 }
 

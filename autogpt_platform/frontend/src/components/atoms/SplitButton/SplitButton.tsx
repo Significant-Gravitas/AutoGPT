@@ -25,12 +25,16 @@ export interface SplitButtonItem {
 interface Props {
   primaryLabel: React.ReactNode;
   onPrimaryClick: React.MouseEventHandler<HTMLButtonElement>;
-  items: SplitButtonItem[];
+  items?: SplitButtonItem[];
+  /** Another menu in place of *items*, around the arrow it is given. */
+  renderMenu?: (arrow: React.ReactElement) => React.ReactNode;
   variant?: ButtonProps["variant"];
   size?: ButtonProps["size"];
   leftIcon?: React.ReactNode;
   loading?: boolean;
   disabled?: boolean;
+  /** Only the action is off; the menu still opens. */
+  primaryDisabled?: boolean;
   primaryAriaLabel?: string;
   menuAriaLabel?: string;
   align?: "start" | "center" | "end";
@@ -45,18 +49,35 @@ interface Props {
 export function SplitButton({
   primaryLabel,
   onPrimaryClick,
-  items,
+  items = [],
+  renderMenu,
   variant = "primary",
   size = "large",
   leftIcon,
   loading = false,
   disabled = false,
+  primaryDisabled = false,
   primaryAriaLabel,
   menuAriaLabel = "More options",
   align = "end",
   className,
   buttonClassName,
 }: Props) {
+  const arrow = (
+    <button
+      type="button"
+      disabled={disabled || loading}
+      aria-label={menuAriaLabel}
+      className={cn(
+        extendedButtonVariants({ variant, size }),
+        "min-w-0 rounded-l-none border-l border-l-border-strong px-2",
+        buttonClassName,
+      )}
+    >
+      <Icon icon={ArrowDown01Icon} size={14} />
+    </button>
+  );
+
   return (
     <div
       data-slot="split-button"
@@ -66,7 +87,7 @@ export function SplitButton({
         variant={variant}
         size={size}
         loading={loading}
-        disabled={disabled}
+        disabled={disabled || primaryDisabled}
         leftIcon={leftIcon}
         onClick={onPrimaryClick}
         aria-label={primaryAriaLabel}
@@ -76,33 +97,24 @@ export function SplitButton({
       >
         {primaryLabel}
       </Button>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            disabled={disabled || loading}
-            aria-label={menuAriaLabel}
-            className={cn(
-              extendedButtonVariants({ variant, size }),
-              "min-w-0 rounded-l-none border-l border-l-border-strong px-2",
-              buttonClassName,
-            )}
-          >
-            <Icon icon={ArrowDown01Icon} size={14} />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align={align}>
-          {items.map((item) => (
-            <DropdownMenuItem
-              key={item.key}
-              onSelect={item.onSelect}
-              data-testid={`split-button-item-${item.key}`}
-            >
-              {item.label}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {renderMenu ? (
+        renderMenu(arrow)
+      ) : (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>{arrow}</DropdownMenuTrigger>
+          <DropdownMenuContent align={align}>
+            {items.map((item) => (
+              <DropdownMenuItem
+                key={item.key}
+                onSelect={item.onSelect}
+                data-testid={`split-button-item-${item.key}`}
+              >
+                {item.label}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </div>
   );
 }
