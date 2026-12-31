@@ -15,20 +15,18 @@ interface Props {
 export function OwnSide({ billing }: Props) {
   const { plan, orgName, looksAfterPlan, managedTeams, isPlanLoading } =
     billing;
-  // The list can't be asked for one person's charges, so everyone else would
-  // find others' work in it.
-  const isAllTheirs = !looksAfterPlan && !managedTeams;
   return (
     <div className="flex flex-col gap-5">
       {looksAfterPlan && !plan ? <PlanSection billing={billing} /> : null}
       {hasAllowance(plan) ? <AllowanceCard /> : null}
       <SpendPart spend={billing.spend} title="What your work used">
         <WorkCard orgName={orgName} />
-        {isAllTheirs ? (
+        {looksAfterPlan ? null : (
           <ChargesCard
+            isYours={managedTeams !== null}
             scrollsIntoView={billing.opensAtCharges && !isPlanLoading}
           />
-        ) : null}
+        )}
       </SpendPart>
       <ClosingLine>{OWN_SIDE_CLOSING}</ClosingLine>
     </div>

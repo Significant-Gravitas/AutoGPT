@@ -162,7 +162,22 @@ describe("A team admin's Billing", () => {
     await userEvent.setup().click(yourUse);
     await expectAddress("?tab=you");
     await screen.findByText("$210.00 this month. Acme pays, not you.");
-    expect(cards()).toEqual(["Your allowance", "What your work used"]);
+    const yours = within(
+      await screen.findByRole("region", { name: "Your charges" }),
+    );
+    expect(cards()).toEqual([
+      "Your allowance",
+      "What your work used",
+      "Your charges",
+    ]);
+    expect(
+      yours
+        .getAllByTestId("charged-to")
+        .map((line) => line.closest("button")?.textContent),
+    ).toEqual([
+      "Lead listGrowth · Today, 4:42 PMToday, 4:42 PM$0.71",
+      "Release notesPlatform · Today, 4:42 PMToday, 4:42 PM$0.71",
+    ]);
     expect(
       screen.getByText("A plan of your own lives in your personal account."),
     ).toBeDefined();
@@ -206,6 +221,33 @@ describe("A team admin's Billing", () => {
       .setup()
       .click(card.getByRole("button", { name: "Show more" }));
     expect(await card.findByText("Nightly check")).toBeDefined();
+  });
+
+  it("doesn't call it no charges of yours when only the newest are others'", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      search: "?tab=you",
+      spend: spendOf(PLATFORM, ELSEWHERE),
+      teams: administers("Platform"),
+      handlers: [
+        chargesOf(
+          [charge("Nightly check", "Platform", NADIA)],
+          [charge("Lead list", "Growth", SAM)],
+        ),
+      ],
+    });
+
+    const card = within(
+      await screen.findByRole("region", { name: "Your charges" }),
+    );
+    expect(
+      card.getByText("None of the newest charges were yours."),
+    ).toBeDefined();
+    await userEvent
+      .setup()
+      .click(card.getByRole("button", { name: "Show more" }));
+    expect(await card.findByText("Lead list")).toBeDefined();
   });
 
   it("speaks of both teams of someone who manages two", async () => {

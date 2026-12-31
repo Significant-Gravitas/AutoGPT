@@ -15,10 +15,12 @@ interface Props {
   scrollsIntoView: boolean;
   // On the side of the teams somebody manages: those teams' charges alone.
   teams?: ManagedTeam[];
+  // On their own side: their own charges alone, in any team.
+  isYours?: boolean;
 }
 
 // The charges the viewer's role covers, as the server answers them.
-export function ChargesCard({ scrollsIntoView, teams }: Props) {
+export function ChargesCard({ scrollsIntoView, teams, isYours }: Props) {
   const {
     cardRef,
     charges,
@@ -35,14 +37,15 @@ export function ChargesCard({ scrollsIntoView, teams }: Props) {
     selectedID,
     toggleReceipt,
     openRelated,
-  } = useChargesCard({ scrollsIntoView, teams });
+  } = useChargesCard({ scrollsIntoView, teams, isYours });
 
   if (isLoading) return <Skeleton className="h-96 w-full rounded-2xl" />;
   if (isError) return <ErrorCard context="the charges" onRetry={retry} />;
 
   const onlyTeam = teams?.length === 1 ? teams[0].name : null;
   const heading = chargesHeading(view, onlyTeam);
-  const nothing = noCharges(view, teams !== undefined && canShowMore);
+  const isNarrowed = teams !== undefined || isYours === true;
+  const nothing = noCharges(view, isNarrowed && canShowMore);
   return (
     <section
       ref={cardRef}

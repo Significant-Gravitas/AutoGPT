@@ -11,13 +11,20 @@ const FIRST_SHOWN = 5;
 interface Args {
   scrollsIntoView: boolean;
   teams?: ManagedTeam[];
+  isYours?: boolean;
 }
 
-export function useChargesCard({ scrollsIntoView, teams }: Args) {
+export function useChargesCard({
+  scrollsIntoView,
+  teams,
+  isYours = false,
+}: Args) {
   const history = useTransactionHistoryCard();
-  const charges = teams
-    ? history.transactions.filter((charge) => isInTeams(charge, teams))
-    : history.transactions;
+  const charges = history.transactions.filter(
+    (charge) =>
+      (!isYours || charge.initiated_by_you) &&
+      (!teams || isInTeams(charge, teams)),
+  );
   const [isExpanded, setIsExpanded] = useState(false);
   const shown = isExpanded ? charges : charges.slice(0, FIRST_SHOWN);
   const { selectRelated, ...receipts } = useReceiptSelection(charges);
@@ -71,7 +78,7 @@ export function useChargesCard({ scrollsIntoView, teams }: Args) {
     cardRef,
     charges: shown,
     loadedCharges: charges,
-    view: history.view,
+    view: isYours ? ("own" as const) : history.view,
     isLoading: history.isLoading,
     isError: history.isError,
     isRefreshError: history.isRefreshError,

@@ -50,14 +50,13 @@ const EMPTY: Record<View, { title: string; detail: string }> = {
   billing: NOTHING_IN_ORG,
 };
 
-const NOT_AMONG_THE_NEWEST = {
-  title: "None of the newest charges were in your teams.",
-  detail: "Older ones may be.",
-};
-
 export function noCharges(view: TransactionHistoryView, hasOlder: boolean) {
-  if (hasOlder) return NOT_AMONG_THE_NEWEST;
-  return EMPTY[view ?? "own"];
+  if (!hasOlder) return EMPTY[view ?? "own"];
+  const whose = view === "own" ? "yours" : "in your teams";
+  return {
+    title: `None of the newest charges were ${whose}.`,
+    detail: "Older ones may be.",
+  };
 }
 
 // A workflow whose name the server leaves out, without saying why.
