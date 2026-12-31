@@ -18,10 +18,11 @@ from .told import clipped
 
 logger = logging.getLogger(__name__)
 
-_KEY = "copilot:gate:seen-page:"
+_PAGE, _TYPED = "copilot:gate:seen-page:", "copilot:gate:typed-on:"
 # As long as the refs of the desktop's browser hold.
-_TTL_SECONDS = 60 * 60
-_PAGE, _TYPED_ON = "page", "typed-on:"
+_PAGE_SECONDS = 60 * 60
+# A desktop keeps what was typed for as long as it lives, also while it sleeps.
+_TYPED_SECONDS = 30 * 24 * 60 * 60
 # Typed into a page whose address could not be read: it counts everywhere.
 _ANYWHERE = "?"
 _MOST_CONTROLS = 600
@@ -81,9 +82,9 @@ async def keep(
     """The page as the browser shows it now, with no address where it could not be read.
     ``refs`` is the browser tool's own map of what has a number, never read from the
     snapshot's text, which a page can write lines into. None where nobody looked again:
-    the browser goes on finding a thing by the role and the name it had at the last look.
-    ``typed_at``: the pages on which the call that led here may have typed or picked
-    something, empty for an unknown one.
+    a number still stands for what the last look gave it to. ``typed_at``: the pages on
+    which the call that led here may have typed or picked something, empty for an unknown
+    one.
     """
     if refs is None:
         before = await last(key)
@@ -91,43 +92,45 @@ async def keep(
     else:
         controls = _controls(refs)
     page = SeenPage(url=url, controls=controls, scope=scope, focus=focus)
-    fields = {
-        _PAGE: page.model_dump_json(exclude={"typed_on"}),
-        **{_TYPED_ON + (_site(typed) or _ANYWHERE): "1" for typed in typed_at},
-    }
+    kept = page.model_dump_json(exclude={"typed_on"})
     try:
         redis = await get_redis_async()
-        async with redis.pipeline(transaction=True) as pipe:
-            for field, value in fields.items():
-                pipe.hset(_KEY + key, field, value)
-            pipe.expire(_KEY + key, _TTL_SECONDS)
-            await pipe.execute()
+        if typed_at:
+            async with redis.pipeline(transaction=True) as pipe:
+                for typed in typed_at:
+                    pipe.hset(_TYPED + key, _site(typed) or _ANYWHERE, "1")
+                pipe.expire(_TYPED + key, _TYPED_SECONDS)
+                await pipe.execute()
+        await redis.setex(_PAGE + key, _PAGE_SECONDS, kept)
     except Exception:
         logger.warning(f"Gate could not keep the page of {key}", exc_info=True)
         # The older page would lend its names to this one's buttons.
-        with contextlib.suppress(Exception):
-            await (await get_redis_async()).delete(_KEY + key)
+        await forget(key)
+
+
+async def forget(key: str) -> None:
+    """Nobody can say any longer what the browser shows. What was typed still counts, as a
+    site can have kept it."""
+    with contextlib.suppress(Exception):
+        await (await get_redis_async()).delete(_PAGE + key)
 
 
 async def last(key: str) -> SeenPage | None:
     """None where nobody can say which page it is: nothing on it has a name then."""
     try:
         redis = await get_redis_async()
-        kept = await redis.hgetall(_KEY + key)
-        if _PAGE not in kept:
+        kept = await redis.get(_PAGE + key)
+        page = SeenPage.model_validate_json(kept) if kept else None
+        if page is None or not page.url:
             return None
-        page = SeenPage.model_validate_json(kept[_PAGE])
+        typed_on = await redis.hgetall(_TYPED + key)
     except ValidationError:
         # Kept by another version of this. What it says is not for the log.
         return None
     except Exception:
         logger.warning(f"Gate could not read the page of {key}", exc_info=True)
         return None
-    if not page.url:
-        return None
-    marks = [str(field) for field in kept if str(field).startswith(_TYPED_ON)]
-    typed_on = frozenset(mark.removeprefix(_TYPED_ON) for mark in marks)
-    return page.model_copy(update={"typed_on": typed_on})
+    return page.model_copy(update={"typed_on": frozenset(typed_on)})
 
 
 def _controls(refs: dict[str, Any]) -> dict[str, Control]:

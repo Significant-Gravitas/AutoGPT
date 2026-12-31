@@ -42,7 +42,7 @@ from pydantic import BaseModel
 
 from backend.copilot.context import get_workspace_manager
 from backend.copilot.gate import seen_page
-from backend.copilot.gate.browser_acts import Act, presses_keys
+from backend.copilot.gate.browser_acts import Act, moves_about, presses_keys
 from backend.copilot.gate.browser_subject import (
     MARK,
     browser_subject,
@@ -545,6 +545,8 @@ async def _ensure_session(
         if await _has_local_session(session_name):
             _alive_sessions.add(session_name)
             return
+        # What was filled in on the page is gone, and with it what a yes was given to.
+        await seen_page.forget(seen_page.chat_key(session_name))
         if await _restore_browser_state(session_name, user_id, session):
             _alive_sessions.add(session_name)
 
@@ -998,19 +1000,6 @@ class BrowserActTool(BaseTool):
         direction = direction.strip()
         session_name = session.session_id
 
-        if kwargs.get(GATE_DECIDED) and kwargs.get(MARK):
-            decided_on = {"action": action, "target": target, "value": value}
-            now = await self.bind_args(user_id, session, decided_on)
-            if now.get(MARK) != kwargs[MARK]:
-                return ErrorResponse(
-                    message=(
-                        "Nothing ran: the page has changed since this call was checked. "
-                        "Look at the page again, then make the call it needs now."
-                    ),
-                    error="page_changed",
-                    session_id=session_name,
-                ).from_outside()
-
         if not action:
             return ErrorResponse(
                 message="Please specify an action.",
@@ -1087,6 +1076,10 @@ class BrowserActTool(BaseTool):
             await _ensure_session(session_name, user_id, session)
 
         before = await seen_page.last(seen_page.chat_key(session_name))
+        if kwargs.get(GATE_DECIDED) and kwargs.get(MARK) and not moves_about(act):
+            changed = await _changed_since(session_name, act, kwargs[MARK], before)
+            if changed is not None:
+                return changed
         rc, _, stderr = await _run(session_name, *cmd_args)
         if rc != 0:
             logger.warning("[browser_act] %s failed: %s", action, stderr[:300])
@@ -1122,6 +1115,27 @@ class BrowserActTool(BaseTool):
             _fire_and_forget_save(session_name, user_id, session)
 
         return result
+
+
+async def _changed_since(
+    session_name: str, act: Act, mark: str, before: seen_page.SeenPage | None
+) -> ErrorResponse | None:
+    """What a call gets that was decided on another page or another thing. It looks at the
+    page once more: a button can get another name and keep its number."""
+    look = await _snapshot(session_name)
+    await _keep_page(session_name, look.refs, before=before)
+    now = await seen_page.last(seen_page.chat_key(session_name))
+    if mark_of(act, before) == mark_of(act, now) == mark:
+        return None
+    return ErrorResponse(
+        message=(
+            "Nothing ran: the page has changed since this call was checked. Its snapshot "
+            "now is in details; make the call that it needs."
+        ),
+        error="page_changed",
+        details={"snapshot": look.text},
+        session_id=session_name,
+    ).from_outside(look.text)
 
 
 # ---------------------------------------------------------------------------

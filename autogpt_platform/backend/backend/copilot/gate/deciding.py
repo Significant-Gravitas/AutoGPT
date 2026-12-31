@@ -183,14 +183,14 @@ async def _answer(
         refused_before=before.times if before else 0,
         after_reply=after_reply,
     )
+    # Where more was declared than Sonnet saw, its words speak of a milder call.
+    note = "" if verdict.tier_raised else answer.note
     if verdict.verdict == "run":
         is_weighty = verdict.tier == "consequential"
         # A click or a look that types nothing is no use of anything.
         if call.told_kind and (is_weighty or call.declared_outside):
             if why := await one_more(session_id, typed, is_weighty=is_weighty):
-                return _asked(
-                    known, _ASKS_OF_A_COUNT[why], answer.note, files, code=why
-                )
+                return _asked(known, _ASKS_OF_A_COUNT[why], note, files, code=why)
         return _judgement(known, allowed=True, reason="Allowed.")
     stopped = _why_stopped(verdict)
     if stopped is None:
@@ -204,8 +204,6 @@ async def _answer(
         await refused.remember(session_id, review_id, refusal)
         sent_back = known.model_copy(update={"stopped": stopped})
         return _judgement(sent_back, stopped_reason(stopped))
-    # Where more was declared than Sonnet saw, its words speak of a milder call.
-    note = "" if verdict.tier_raised else answer.note
     return _asked(known, asks, note, files, code=verdict.reason_code)
 
 

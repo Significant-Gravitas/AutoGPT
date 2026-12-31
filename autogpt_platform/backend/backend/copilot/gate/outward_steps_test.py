@@ -38,6 +38,9 @@ def _saved(nodes: list[NodeModel], *, links=None, **about: Any) -> GraphModel:
     return graph.model_copy(update=earlier | about)
 
 
+_MAILS = _node("mail", SendEmailBlock(), _MAIL)
+
+
 def _told(graph: GraphModel, **run: Any) -> Told:
     told = run_subject(graph, _RUN.model_copy(update=run)).told
     assert told is not None
@@ -192,19 +195,69 @@ def test_a_step_tells_no_secret_and_no_account():
         "config": {"smtp_server": "smtp.example.com", "password": "hunter2"},
         "credentials": {"id": "cred-1", "title": "Work mail"},
     }
-    given = _given(_fact(_told(_saved([_node("m", SendEmailBlock(), inputs)])), "Send"))
+    told = _told(_saved([_node("m", SendEmailBlock(), inputs)]))
 
+    given = _given(_fact(told, "Send"))
     assert "credentials" not in given
     assert "hunter2" not in json.dumps(given)
     assert given["to_email"] == "sam@example.com"
+    # It is clear what is left out.
+    assert not told.unread
 
 
 def test_a_long_list_says_how_many_more_there_are():
     people = [f"p{n}@example.com" for n in range(40)]
     graph = _saved([_node("m", SendEmailBlock(), {**_MAIL, "to_email": people})])
-    given = _given(_fact(_told(graph), "Send Email"))
+    told = _told(graph)
 
-    assert given["to_email"] == [*people[:12], "… and 28 more"]
+    to = _given(_fact(told, "Send Email"))["to_email"]
+    assert to == [*people[:12], "… and 28 more"]
+    assert told.unread
+
+
+@pytest.mark.parametrize("filler, unread", [(900, False), (1_100, True)])
+def test_what_is_cut_off_a_text_may_not_be_made_light_of(filler, unread):
+    query = f"/* {'x' * filler} */ DROP TABLE accounts;"
+    asks = {"read_only": False, "query": query}
+    told = _told(_saved([_node("sql", SQLQueryBlock(), asks)]))
+
+    assert ("DROP TABLE" in _fact(told, "SQL Query")) is not unread
+    assert told.unread is unread
+    assert told.floor == ("consequential" if unread else "own_recoverable")
+
+
+@pytest.mark.parametrize(
+    "given, unread",
+    [
+        ([{"note": "x" * 900}], False),
+        ([{"note": "x" * 1_100}], True),
+        ({"note": "x" * 1_100}, True),
+    ],
+)
+def test_nor_what_is_cut_off_a_list_or_an_object(given, unread):
+    asks = _ASK_AI | {"body": given}
+    told = _told(_saved([_node("ask", SendWebRequestBlock(), asks)]))
+
+    assert told.unread is unread
+
+
+@pytest.mark.parametrize(
+    "body, told_as, unread",
+    [
+        # What holds the secret can be read, and so can the rest.
+        ('{"api_key": "sk-hunter2", "do": "delete"}', "delete", False),
+        # It can't: the text is withheld whole.
+        ('{"api_key": "sk-hunter2", do: delete', "[redacted]", True),
+        ("Say hello", "Say hello", False),
+    ],
+)
+def test_a_secret_in_a_text_is_not_told(body, told_as, unread):
+    step = _node("ask", SendWebRequestBlock(), _ASK_AI | {"body": body})
+    preset = {"preset_name": "Mine", "preset_inputs": {"body": body}}
+    for told in (_told(_saved([step])), _told(_saved([_MAILS]), **preset)):
+        said = " ".join(told.facts)
+        assert "hunter2" not in said and told_as in said
+        assert told.unread is unread
 
 
 def test_the_other_steps_are_told_by_name_and_only_so_many():

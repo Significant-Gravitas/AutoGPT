@@ -46,6 +46,20 @@ async def test_the_page_comes_back_as_it_was_kept(redis):
     assert ttl == 60 * 60
 
 
+async def test_what_was_typed_is_known_for_longer_than_the_page(redis):
+    """A desktop keeps the form that was filled in, also overnight."""
+    await seen_page.keep("chat:1", _SHOP, _REFS, typed_at=(_SHOP,))
+    [page_for_s, typed_for_s] = sorted(redis.expire_in.values())
+    assert (page_for_s, typed_for_s) == (60 * 60, 30 * 24 * 60 * 60)
+
+    # As it is once the first of the two has run out.
+    await seen_page.forget("chat:1")
+    assert await seen_page.last("chat:1") is None
+    await seen_page.keep("chat:1", _SHOP, _REFS)
+
+    assert (await _page()).holds_typed_text
+
+
 @pytest.mark.parametrize(
     "about, role, label",
     [
@@ -139,9 +153,19 @@ async def test_where_nobody_looked_again_a_thing_keeps_its_name_and_number(redis
 
 
 async def test_a_page_that_cannot_be_kept_leaves_no_older_one(redis):
+    await seen_page.keep("chat:1", _SHOP, _REFS, typed_at=(_SHOP,))
+    with patch.object(redis, "setex", side_effect=OSError):
+        await seen_page.keep("chat:1", "https://shop.example/pay", _REFS)
+
+    assert await seen_page.last("chat:1") is None
+    await seen_page.keep("chat:1", _SHOP, _REFS)
+    assert (await _page()).holds_typed_text
+
+
+async def test_nor_does_one_on_which_the_typing_could_not_be_noted(redis):
     await seen_page.keep("chat:1", _SHOP, _REFS)
     with patch.object(redis, "pipeline", side_effect=OSError):
-        await seen_page.keep("chat:1", "https://shop.example/pay", _REFS)
+        await seen_page.keep("chat:1", _SHOP, _REFS, typed_at=(_SHOP,))
 
     assert await seen_page.last("chat:1") is None
 
@@ -151,7 +175,7 @@ async def test_nothing_has_a_name_where_the_page_cannot_be_read(
     redis, caplog, kept: Any
 ):
     if kept:
-        redis.hashes["copilot:gate:seen-page:chat:1"] = {"page": kept}
+        redis.strings["copilot:gate:seen-page:chat:1"] = kept
         with caplog.at_level(logging.DEBUG):
             assert await seen_page.last("chat:1") is None
         # A page's words are not for the log.

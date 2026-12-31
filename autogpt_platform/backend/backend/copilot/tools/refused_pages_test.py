@@ -158,6 +158,7 @@ async def test_browser_navigate_names_the_refusing_site_and_a_fallback(
             side_effect=lambda u, *a, **k: (urlparse(u), False, ["1.2.3.4"]),
         ),
         patch("backend.copilot.tools.agent_browser._run", side_effect=fake_run),
+        patch("backend.copilot.gate.seen_page.keep", AsyncMock()),
         patch(
             "backend.copilot.tools.agent_browser._snapshot",
             new_callable=AsyncMock,

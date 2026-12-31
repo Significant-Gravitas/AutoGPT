@@ -14,15 +14,21 @@ from typing import Any
 from backend.copilot import desktop_browser as driver
 from backend.copilot.context import get_current_sandbox, is_local_pc_executor
 from backend.copilot.gate import seen_page
-from backend.copilot.gate.browser_acts import Act, acts_of, presses_keys
-from backend.copilot.gate.browser_subject import browser_subject, focus_after
+from backend.copilot.gate.browser_acts import (
+    Act,
+    acts_of,
+    is_enter,
+    is_picking,
+    presses_keys,
+)
+from backend.copilot.gate.browser_subject import MARK, browser_subject, focus_after
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.env import config as chat_config
 from backend.util.sandbox_login import LoginChainChanged
 
-from .base import BaseTool
+from .base import GATE_DECIDED, BaseTool
 from .e2b_sandbox import SandboxOwner
 from .models import DesktopBrowserResponse, ErrorResponse, ToolResponseBase
 
@@ -127,6 +133,19 @@ class DesktopBrowserTool(BaseTool):
             self.name, acts, await _seen(acts, args.get("ref_scope"))
         )
 
+    async def bind_args(
+        self, user_id: str | None, session: ChatSession, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        """With the look that a key was decided on, where it goes to what has the focus:
+        another call can have moved that by the time it runs. A ref has its own scope.
+        """
+        acts = acts_of(args.get("actions"))
+        page = await _seen(acts, args.get("ref_scope"))
+        by_focus = any(is_enter(act) or is_picking(act) for act in acts)
+        if page is None or page.focus is None or not by_focus:
+            return args
+        return {**args, MARK: page.scope}
+
     @property
     def is_available(self) -> bool:
         # The desktop is an E2B box; without E2B there is nothing to drive.
@@ -165,6 +184,12 @@ class DesktopBrowserTool(BaseTool):
                 # is still the newest when the call runs.
                 live = await driver.live_scope(sandbox.sandbox_id)
                 parsed = driver.parse_call(actions, ref_scope, live)
+                decided_on = kwargs.get(GATE_DECIDED) and kwargs.get(MARK)
+                if decided_on and decided_on != (live or {}).get("token"):
+                    raise driver.CallRefused(
+                        "the page has changed since this call was checked. Take a new "
+                        "snapshot first."
+                    )
                 return await self._run(
                     user_id, session, sandbox, parsed, (live or {}).get("doc")
                 )

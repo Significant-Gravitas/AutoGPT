@@ -12,6 +12,7 @@ from prisma.enums import ReviewStatus
 from backend.copilot.capabilities.dispatch import DispatchedToolCall
 from backend.copilot.desktop_browser import CallRefused, parse_call
 from backend.copilot.gate import seen_page
+from backend.copilot.gate.browser_subject import MARK
 from backend.copilot.gate.deciding_harness_test import jev_answers
 from backend.copilot.gate.declined_harness_test import playing
 from backend.copilot.gate.outward_harness_test import OutwardChat
@@ -25,7 +26,7 @@ from backend.copilot.tools.agent_browser import (
     BrowserNavigateTool,
     BrowserScreenshotTool,
 )
-from backend.copilot.tools.base import BaseTool
+from backend.copilot.tools.base import GATE_DECIDED, BaseTool
 from backend.copilot.tools.desktop_browser import DesktopBrowserTool
 from backend.copilot.tools.desktop_browser_test import (
     _box,
@@ -57,6 +58,8 @@ class Browser(OutwardChat):
         self.done: list[tuple[str, ...]] = []
         # Commands that are done, or half done, and then reported as failed.
         self.fails: set[str] = set()
+        # Commands that lead to another page, and to which.
+        self.leads_to: dict[str, str] = {}
         # Each gives what is on the page new numbers.
         self.looks = 0
 
@@ -79,6 +82,7 @@ class Browser(OutwardChat):
             return 0, self.url, ""
         if command[0] in ("click", "fill", "press", "type"):
             self.done.append(command)
+        self.url = self.leads_to.get(command[0], self.url)
         if command[0] in self.fails:
             return 1, "", "Command timed out after 45s."
         if command[0] == "snapshot":
@@ -290,7 +294,7 @@ async def test_what_was_typed_counts_where_the_call_began_too():
     chat = Browser()
     with playing(chat):
         await chat.open()
-        chat.url = "https://other.test/"
+        chat.leads_to = {"select": "https://other.test/"}
         await chat.act("select", target="@e2", value="Ana")
         await chat.open()
         await chat.act("click", target="@e1")
@@ -335,10 +339,14 @@ async def test_where_nobody_decides_a_click_runs_as_before():
         "backend.copilot.gate.get_flag_variant", AsyncMock(return_value=False)
     ):
         await chat.open()
+        chat.refs = _PAID
         await chat.act("click", target="#next")
+        chat.refs = _BUTTONS
         await chat.act("click", target="@e1")
 
     assert chat.done == [("click", "#next"), ("click", "@e1")]
+    # Once as it was opened, and once after each click.
+    assert chat.looks == 3
 
 
 # ---- the desktop's browser -------------------------------------------------
@@ -425,6 +433,58 @@ async def test_the_desktop_remembers_what_has_the_focus(redis):
     # Not once an action before the last had stopped the call.
     await _desktop(_FILL, [{"success": False, "error": "gone"}], _SEEN)
     assert (await _subject(_ENTER)).told is None
+
+
+@pytest.mark.parametrize(
+    "newest, gate, runs",
+    [
+        ("new-scope", {GATE_DECIDED: True}, True),
+        ("another", {GATE_DECIDED: True}, False),
+        # Where nobody decides, it runs as before.
+        ("another", {}, True),
+    ],
+)
+async def test_enter_is_not_pressed_on_what_another_call_left_the_focus_on(
+    redis, newest, gate, runs
+):
+    await _desktop(_FILL, [_ok()], _SEEN)
+    await _desktop(_FILL, [_ok()], _SEEN)
+    asked = {"actions": _ENTER, "ref_scope": None}
+    decided = await DesktopBrowserTool().bind_args("u-1", _session(), asked)
+
+    patches, batch = _patched(
+        live={"token": newest, "refs": []}, batches=[[_ok()], _SETTLED]
+    )
+    result = await _call(patches, **decided, **gate)
+
+    assert batch.await_count == (2 if runs else 0)
+    assert ("page has changed since this call was checked" in result.message) != runs
+
+
+async def test_nor_an_arrow_which_may_pick_something_there(redis):
+    await _desktop(_FILL, [_ok()], _SEEN)
+    await _desktop(_FILL, [_ok()], _SEEN)
+    asked = {"actions": [{"action": "press", "key": "ArrowDown"}], "ref_scope": None}
+    decided = await DesktopBrowserTool().bind_args("u-1", _session(), asked)
+
+    assert decided == asked | {MARK: "new-scope"}
+
+
+@pytest.mark.parametrize("actions", [_CLICK, _DOWN, None])
+async def test_no_other_call_needs_that(redis, actions):
+    await _desktop(_FILL, [_ok()], _SEEN)
+    await _desktop(_FILL, [_ok()], _SEEN)
+    asked = {"actions": actions, "ref_scope": "new-scope"}
+
+    assert await DesktopBrowserTool().bind_args("u-1", _session(), asked) == asked
+
+
+async def test_nor_does_enter_where_nobody_knows_the_focus(redis):
+    """The card shows the call as it is."""
+    await _desktop(_CLICK, [_ok()], _SETTLED)
+    asked = {"actions": _ENTER, "ref_scope": None}
+
+    assert await DesktopBrowserTool().bind_args("u-1", _session(), asked) == asked
 
 
 async def test_typing_on_the_desktop_is_remembered(redis):

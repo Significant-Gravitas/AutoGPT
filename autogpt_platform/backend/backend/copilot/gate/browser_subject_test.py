@@ -371,7 +371,14 @@ def test_enter_is_told_with_what_it_presses(before, page):
         # Each picks another entry of a list, whatever has the focus.
         (Act(verb="press", text="ArrowDown"), True),
         (Act(verb="press", target="@e1", text="Shift+ArrowUp"), True),
+        # Each changes the text in a field.
+        (Act(verb="press", text="a"), True),
+        (Act(verb="press", text="Space"), True),
+        (Act(verb="press", text="Backspace"), True),
+        (Act(verb="press", target="@e1", text="Control+v"), True),
         (Act(verb="press", text="Tab"), False),
+        (Act(verb="press", text="Shift+Tab"), False),
+        (Act(verb="press", target="@e1", text="PageDown"), False),
         (_ENTER, False),
         (_CLICKS[0], False),
     ],

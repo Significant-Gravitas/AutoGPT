@@ -55,9 +55,18 @@ def on_card(text: str, most: int) -> str:
 def clipped(text: str, most: int) -> str:
     """On one line, with apostrophes for quotation marks, and without the characters that
     turn or hide what stands beside them."""
-    plain = "".join(c if c.isprintable() else " " for c in text.translate(_QUOTES))
-    line = " ".join(plain.split())
+    line = _on_one_line(text)
     return line if len(line) <= most else line[: most - 1] + "…"
+
+
+def is_cut(text: str, most: int) -> bool:
+    """Whether ``clipped`` leaves any of it out."""
+    return len(_on_one_line(text)) > most
+
+
+def _on_one_line(text: str) -> str:
+    plain = "".join(c if c.isprintable() else " " for c in text.translate(_QUOTES))
+    return " ".join(plain.split())
 
 
 def fitted(facts: list[str]) -> tuple[tuple[str, ...], bool]:

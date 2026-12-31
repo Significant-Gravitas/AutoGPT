@@ -46,7 +46,8 @@ class Subject(BaseModel):
     # workspace step asks once the chat has spent its ceiling.
     estimate: int = 0
     # The call creates a schedule: no supervisor reads its runs, so a judge
-    # rule cannot speak for it.
+    # rule cannot speak for it. Whether Auto lets it be made is the tuned judge's to
+    # say, who may not make light of it (``outward_steps._least_of_all``).
     schedules: bool = False
     # What a block will create or change in a connected account, in the
     # user's words, which the card shows in place of the raw inputs.
@@ -125,7 +126,7 @@ def workflow_subject(
         schedules=schedules,
     )
     if schedules and subject.effect is Effect.EXTERNAL_JUDGED:
-        # No supervisor reads a scheduled run, so the schedule itself asks.
+        # No supervisor reads a scheduled run, so making the schedule is itself outward.
         return subject.model_copy(
             update={
                 "effect": Effect.EXTERNAL,

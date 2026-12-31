@@ -12,13 +12,13 @@ from pydantic_core import to_jsonable_python
 
 from backend.blocks._base import BlockEffect
 from backend.copilot.constants import AUTOPILOT_NAME
-from backend.copilot.sharing.redaction import _redact_secret_keys
+from backend.copilot.sharing.redaction import _REDACTED, _redact_secret_keys
 
 from .arms.facts import EFFECT_TEXT, OUTSIDE
 from .arms.table import TIERS, Tier
 from .effects import SQL_QUERY, WEB_REQUESTS, Step, http_method, steps
 from .subject import Subject, display_name, workflow_subject
-from .told import Told, clipped, fitted, quoted
+from .told import Told, clipped, fitted, is_cut, quoted
 from .told_of import LEAST_DECLARED, LEAST_OF_A_REQUEST, LEAST_OF_SQL
 
 if TYPE_CHECKING:
@@ -29,7 +29,7 @@ _MOST_NAMES = 12
 _MOST_INPUTS = 12
 _NAME_CHARS = 120
 # Of one input of a step, and of all that a preset gives.
-_VALUE_CHARS = 300
+_VALUE_CHARS = 1_000
 _PRESET_CHARS = 2_000
 # The input that says where a step sends, without which nobody can tell what it does.
 _DESTINATION = {**{name: "url" for name in WEB_REQUESTS}, SQL_QUERY: "query"}
@@ -158,33 +158,51 @@ def _does(name: str, block: str, step: Step) -> str:
 
 
 def _inputs(step: Step) -> tuple[str, bool]:
-    """What is set in the workflow and what only shows while it runs, and whether that is
-    not all of it."""
+    """What is set in the workflow and what only shows while it runs, and whether some of
+    it is left out."""
     accounts = step.block.input_schema.get_credentials_fields()
-    fixed = {
-        key: _short(value)
-        for key, value in _redact_secret_keys(to_jsonable_python(step.inputs)).items()
-        if key not in accounts and key not in step.linked and value not in (None, "")
-    }
-    shown = dict(list(fixed.items())[:_MOST_INPUTS])
+    fixed, withheld = _without_secrets(
+        {
+            key: value
+            for key, value in step.inputs.items()
+            if key not in accounts
+            and key not in step.linked
+            and value not in (None, "")
+        }
+    )
+    first = [(key, _short(value)) for key, value in fixed.items()][:_MOST_INPUTS]
+    shown = json.dumps({key: value for key, (value, _) in first}, ensure_ascii=False)
     linked = ", ".join(sorted(step.linked))
     said = [
-        f"Set in the workflow: {json.dumps(shown, ensure_ascii=False)}.",
+        f"Set in the workflow: {shown}.",
         *([f"Filled in while it runs: {clipped(linked, 200)}."] if linked else []),
     ]
-    return " ".join(said), len(fixed) > len(shown)
+    cut = len(fixed) > len(first) or any(is_short for _, (_, is_short) in first)
+    return " ".join(said), cut or withheld
 
 
-def _short(value: Any) -> Any:
-    """A list keeps its first entries and says how many more there are: they can be the
-    people a message goes to."""
+def _without_secrets(inputs: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """What is set but for its secrets, also those in a text that holds JSON, and whether
+    a text is withheld whole, as the secret in it could not be told from the rest."""
+    given = to_jsonable_python(inputs)
+    by_name = _redact_secret_keys(given)
+    shown = _redact_secret_keys(given, strings=True)
+    return shown, any(shown[key] == _REDACTED != by_name[key] for key in shown)
+
+
+def _short(value: Any) -> tuple[Any, bool]:
+    """As much of it as is told, and whether that is not all. A list keeps its first
+    entries and says how many more there are: they can be the people a message goes to.
+    """
     if isinstance(value, str):
-        return clipped(value, _VALUE_CHARS)
+        return clipped(value, _VALUE_CHARS), is_cut(value, _VALUE_CHARS)
     if isinstance(value, list) and len(value) > _MOST_INPUTS:
         more = f"… and {len(value) - _MOST_INPUTS} more"
-        return [*map(_short, value[:_MOST_INPUTS]), more]
+        return [*(_short(each)[0] for each in value[:_MOST_INPUTS]), more], True
     text = json.dumps(value, ensure_ascii=False)
-    return value if len(text) <= _VALUE_CHARS else clipped(text, _VALUE_CHARS)
+    if len(text) <= _VALUE_CHARS:
+        return value, False
+    return clipped(text, _VALUE_CHARS), True
 
 
 def _whose(graph: "GraphModel", run: Run) -> str:
@@ -209,9 +227,9 @@ def _preset(run: Run) -> tuple[list[str], bool]:
     """The inputs a preset holds are the call's own, so they are told whole."""
     if run.preset_inputs is None:
         return [], False
-    kept = _redact_secret_keys(to_jsonable_python(run.preset_inputs))
+    kept, withheld = _without_secrets(run.preset_inputs)
     text = json.dumps(kept, ensure_ascii=False)
-    cut = len(text) > _PRESET_CHARS
+    cut = len(text) > _PRESET_CHARS or withheld
     fact = (
         f"It runs from the saved preset {quoted(run.preset_name, _NAME_CHARS)}. Inputs "
         f"saved in the preset: {quoted(text, _PRESET_CHARS)}."

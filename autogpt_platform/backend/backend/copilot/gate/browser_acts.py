@@ -53,8 +53,11 @@ class Act(BaseModel):
 
     @property
     def types(self) -> bool:
-        """It leaves something on the page that a later click may send."""
-        return self.verb in _TYPING or self.key in _PICKING_KEYS
+        """It leaves something on the page that a later click may send, as a letter or
+        the delete key does in a field."""
+        if self.verb == "press":
+            return self.key not in _MOVING_KEYS | {"enter"}
+        return self.verb in _TYPING
 
 
 class Verb(BaseModel):

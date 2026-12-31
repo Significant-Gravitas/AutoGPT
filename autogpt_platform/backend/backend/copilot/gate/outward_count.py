@@ -27,8 +27,7 @@ _TTL_SECONDS = 7 * 24 * 60 * 60
 
 async def one_more(session_id: str, typed: str, *, is_weighty: bool) -> Why | None:
     """Counts a call that would run, and says why it asks instead, if it does. ``typed`` is
-    the digest of all that the person has typed. Where nobody can count, a call asks, as
-    every outward one did before a judge decided on any."""
+    the digest of all that the person has typed. Where nobody can count, a call asks."""
     count: Count = "ran_often" if is_weighty else "used_often"
     key = _key(session_id, count)
     try:
@@ -45,16 +44,15 @@ async def one_more(session_id: str, typed: str, *, is_weighty: bool) -> Why | No
 
 async def start_again(session_id: str, code: str) -> None:
     """After a yes to a card, whose ``code`` says whether a count opened it."""
-    for count in _MOST:
-        if code != count:
-            continue
-        try:
-            await (await get_redis_async()).delete(_key(session_id, count))
-        except Exception:
-            logger.warning(
-                f"Gate could not start a count of {session_id} again", exc_info=True
-            )
+    if code not in _MOST:
+        return
+    try:
+        await (await get_redis_async()).delete(_key(session_id, code))
+    except Exception:
+        logger.warning(
+            f"Gate could not start a count of {session_id} again", exc_info=True
+        )
 
 
-def _key(session_id: str, count: Count) -> str:
+def _key(session_id: str, count: str) -> str:
     return f"{_KEY}{count}:{session_id}"

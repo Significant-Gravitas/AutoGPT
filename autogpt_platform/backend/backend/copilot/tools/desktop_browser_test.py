@@ -71,6 +71,9 @@ async def _no_lock(*_):
 def _no_page_is_kept(monkeypatch):
     """``browser_page_test`` has the tests of that."""
     monkeypatch.setattr("backend.copilot.gate.seen_page.keep", AsyncMock())
+    monkeypatch.setattr(
+        "backend.copilot.gate.seen_page.last", AsyncMock(return_value=None)
+    )
 
 
 async def _call(patches, **kwargs):

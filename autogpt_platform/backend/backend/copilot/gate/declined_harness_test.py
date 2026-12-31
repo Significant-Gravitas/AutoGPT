@@ -193,6 +193,10 @@ class _Redis:
 
     async def setex(self, key: str, ttl: int, value: str) -> None:
         self.strings[key] = value
+        self.expire_in[key] = ttl
+
+    async def get(self, key: str) -> str | None:
+        return self.strings.get(key)
 
     async def mget_nonatomic(self, keys: list[str]) -> list[str | None]:
         return [self.strings.get(key) for key in keys]
@@ -206,7 +210,8 @@ class _Redis:
         return found
 
     async def delete(self, key: str) -> int:
-        return int(self.hashes.pop(key, None) is not None)
+        found = self.strings.pop(key, None), self.hashes.pop(key, None)
+        return int(found != (None, None))
 
     async def hdel(self, key: str, *fields: str) -> int:
         found = self.hashes.get(key, {})

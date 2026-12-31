@@ -75,7 +75,12 @@ def _reset_and_mock_state(monkeypatch):
     monkeypatch.setattr(
         "backend.copilot.tools.agent_browser._fire_and_forget_save", MagicMock()
     )
+    # ``browser_page_test`` has the tests of the page that is kept.
     monkeypatch.setattr("backend.copilot.gate.seen_page.keep", AsyncMock())
+    monkeypatch.setattr(
+        "backend.copilot.gate.seen_page.last", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr("backend.copilot.gate.seen_page.forget", AsyncMock())
     yield
     _mod._alive_sessions.clear()
     _mod._session_locks.clear()
@@ -1564,6 +1569,11 @@ class TestRestoreBrowserState:
 
 
 class TestEnsureSession:
+    @pytest.fixture
+    def forget(self):
+        with patch("backend.copilot.gate.seen_page.forget", AsyncMock()) as forget:
+            yield forget
+
     @pytest.mark.asyncio
     async def test_skips_probe_when_cached(self):
         from . import agent_browser as _mod
@@ -1580,7 +1590,7 @@ class TestEnsureSession:
         mock_run.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_adds_to_cache_when_daemon_alive(self):
+    async def test_adds_to_cache_when_daemon_alive(self, forget):
         from . import agent_browser as _mod
 
         session = make_session("alive-sess")
@@ -1592,9 +1602,10 @@ class TestEnsureSession:
             await _ensure_session("alive-sess", "user1", session)
 
         assert "alive-sess" in _mod._alive_sessions
+        assert forget.await_count == 0
 
     @pytest.mark.asyncio
-    async def test_restores_and_caches_when_daemon_dead(self):
+    async def test_restores_and_caches_when_daemon_dead(self, forget):
         from . import agent_browser as _mod
 
         session = make_session("dead-sess")
@@ -1612,6 +1623,8 @@ class TestEnsureSession:
 
         mock_restore.assert_called_once_with("dead-sess", "user1", session)
         assert "dead-sess" in _mod._alive_sessions
+        # Nothing that was done on the page is left on it.
+        forget.assert_awaited_once_with("chat:dead-sess")
 
     @pytest.mark.asyncio
     async def test_no_cache_when_restore_fails(self):

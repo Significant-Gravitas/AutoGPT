@@ -2,6 +2,7 @@
 the ones it does not let run."""
 
 import json
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -17,11 +18,13 @@ from backend.copilot.gate.browser_subject import browser_subject
 from backend.copilot.gate.deciding_harness_test import jev_answers
 from backend.copilot.gate.declined_harness_test import playing
 from backend.copilot.gate.outward_harness_test import OutwardChat
+from backend.copilot.gate.outward_steps import Run, run_subject
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.seen_page import Control, SeenPage
 from backend.copilot.gate.subject import Subject, block_subject, mcp_subject
 from backend.copilot.gate.told import Told
 from backend.copilot.model import ChatMessage, ChatSessionMetadata
+from backend.copilot.tools.gate_subject_test import _graph, _node
 from backend.util.posthog_events import PostHogEvent
 
 _OUTWARD = "Runs Send Email, which reaches outside the platform."
@@ -273,6 +276,29 @@ async def test_the_same_call_the_day_after_is_the_same_call():
     assert (again["stopped"], chat.sonnet_says.await_count) == ("refused_again", 1)
 
 
+@pytest.mark.parametrize("rule", [None, "judge"])
+@pytest.mark.parametrize("auth, runs", [("explicit", True), ("within_task", False)])
+async def test_a_schedule_is_made_only_where_the_person_named_it(rule, auth, runs):
+    """Nobody checks what runs on it later, so to make one is never a light matter."""
+    chat = OutwardChat()
+    chat.says("contained", auth)
+    steps = [_node("ask", SendWebRequestBlock(), {"url": "https://a.example"})]
+    run = Run(
+        user_id="user-1",
+        chat_began=datetime.now(UTC),
+        schedules=True,
+        cron="0 9 * * 1",
+        timezone="Europe/Madrid",
+    )
+    chat.tool.subject = subject = run_subject(_graph(steps), run)
+    with playing(chat):
+        if rule:
+            await chat_rules.set_rule("session-1", "user-1", subject.key, rule)
+        await chat.send()
+
+    assert (bool(chat.tool.sent), bool(chat.waiting())) == (runs, not runs)
+
+
 async def test_what_nobody_asked_for_goes_back_with_no_card():
     chat = OutwardChat()
     chat.says("consequential", "own_idea")
@@ -322,6 +348,17 @@ async def test_after_ten_with_nothing_typed_the_person_is_asked():
     [*_, event] = chat.events(PostHogEvent.CHAT_GATE_DECISION)
     assert (event["verdict"], event["reason_code"]) == ("card", "ran_often")
     assert (event["told_kind"], event["least_tier"]) == ("block", "consequential")
+
+
+async def test_that_card_does_not_put_it_in_the_words_for_a_milder_call():
+    """The block declares more than Sonnet saw in it."""
+    chat = OutwardChat()
+    chat.says("contained", "explicit", "It only prepares a draft.")
+    with playing(chat):
+        await _eleven(chat)
+
+    assert (len(chat.tool.sent), chat.card()["reason_code"]) == (10, "ran_often")
+    assert "draft" not in json.dumps(chat.card())
 
 
 async def _eleven(chat: OutwardChat) -> None:
