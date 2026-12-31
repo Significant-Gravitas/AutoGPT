@@ -1079,7 +1079,7 @@ class BrowserActTool(BaseTool):
 
         before = await seen_page.last(seen_page.chat_key(session_name))
         if kwargs.get(GATE_DECIDED) and kwargs.get(MARK) and not moves_about(act):
-            changed = await _changed_since(session_name, act, kwargs[MARK], before)
+            changed = await _changed_since(session_name, act, before, kwargs[MARK])
             if changed is not None:
                 return changed
         if act.types:
@@ -1123,14 +1123,14 @@ class BrowserActTool(BaseTool):
 
 
 async def _changed_since(
-    session_name: str, act: Act, mark: str, before: seen_page.SeenPage | None
+    session_name: str, act: Act, before: seen_page.SeenPage | None, mark: str
 ) -> ErrorResponse | None:
     """What a call gets that was decided on another page or another thing. It looks at the
     page once more: a button can get another name and keep its number."""
     look = await _snapshot(session_name)
     await _keep_page(session_name, look.refs, before=before)
     now = await seen_page.last(seen_page.chat_key(session_name))
-    if mark_of(act, before) == mark_of(act, now) == mark:
+    if mark_of(act, now) == mark:
         return None
     return ErrorResponse(
         message=(

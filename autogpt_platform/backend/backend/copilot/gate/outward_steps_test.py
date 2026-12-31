@@ -256,6 +256,13 @@ _BROKEN = '{"api_key": "sk-hunter2", do: delete'
         (["hello", _BROKEN], "[redacted]", True),
         ({"payload": "hello"}, "hello", False),
         ("Say hello", "Say hello", False),
+        # Of an address only the key is left out.
+        (
+            "https://a.example/v1?page=2&api_key=sk-hunter2&sort=up",
+            "v1?page=2&api_key=[redacted]&sort=up",
+            False,
+        ),
+        ({"to": ["https://a.example/?token=hunter2"]}, "?token=[redacted]", False),
     ],
 )
 def test_a_secret_in_a_text_is_not_told(body, told_as, unread):

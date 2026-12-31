@@ -3,6 +3,7 @@ told here is all that a judge, or the person on a card, looks at before it does.
 """
 
 import json
+import re
 from collections import Counter
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -12,7 +13,11 @@ from pydantic_core import to_jsonable_python
 
 from backend.blocks._base import BlockEffect
 from backend.copilot.constants import AUTOPILOT_NAME
-from backend.copilot.sharing.redaction import _redact_secret_keys
+from backend.copilot.sharing.redaction import (
+    _REDACTED,
+    _is_secret_key,
+    _redact_secret_keys,
+)
 
 from .arms.facts import EFFECT_TEXT, OUTSIDE
 from .arms.table import TIERS, Tier
@@ -33,6 +38,8 @@ _VALUE_CHARS = 1_000
 _PRESET_CHARS = 2_000
 # The input that says where a step sends, without which nobody can tell what it does.
 _DESTINATION = {**{name: "url" for name in WEB_REQUESTS}, SQL_QUERY: "query"}
+# One value in the query of a web address.
+_IN_QUERY = re.compile(r"([?&])([^=&#\s\"']+)=[^&#\s\"'\\]+")
 
 
 class Run(BaseModel):
@@ -171,7 +178,7 @@ def _inputs(step: Step) -> tuple[str, bool]:
         }
     )
     first = [(key, _short(value)) for key, value in fixed.items()][:_MOST_INPUTS]
-    shown = json.dumps({key: value for key, (value, _) in first}, ensure_ascii=False)
+    shown = _told_as_json({key: value for key, (value, _) in first})
     linked = ", ".join(sorted(step.linked))
     said = [
         f"Set in the workflow: {shown}.",
@@ -179,6 +186,18 @@ def _inputs(step: Step) -> tuple[str, bool]:
     ]
     cut = len(fixed) > len(first) or any(is_short for _, (_, is_short) in first)
     return " ".join(said), cut or withheld
+
+
+def _told_as_json(inputs: dict[str, Any]) -> str:
+    """Without the keys that the web addresses in it carry."""
+    return _IN_QUERY.sub(
+        lambda found: (
+            f"{found[1]}{found[2]}={_REDACTED}"
+            if _is_secret_key(found[2])
+            else found[0]
+        ),
+        json.dumps(inputs, ensure_ascii=False),
+    )
 
 
 def _without_secrets(inputs: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -227,7 +246,7 @@ def _preset(run: Run) -> tuple[list[str], bool]:
     if run.preset_inputs is None:
         return [], False
     kept, withheld = _without_secrets(run.preset_inputs)
-    text = json.dumps(kept, ensure_ascii=False)
+    text = _told_as_json(kept)
     cut = len(text) > _PRESET_CHARS or withheld
     fact = (
         f"It runs from the saved preset {quoted(run.preset_name, _NAME_CHARS)}. Inputs "
