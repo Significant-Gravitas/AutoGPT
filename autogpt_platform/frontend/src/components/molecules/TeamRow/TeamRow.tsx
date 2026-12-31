@@ -48,11 +48,11 @@ export function NamedRow({
 }: NamedRowProps) {
   return (
     <span className="flex min-w-0 flex-1 items-center gap-3">
-      <span className="flex shrink-0 group-aria-disabled:opacity-50">
+      <span className="flex shrink-0 group-aria-disabled:opacity-50 group-data-dimmed:opacity-50">
         {mark}
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="group-aria-disabled:opacity-50">
+        <span className="group-aria-disabled:opacity-50 group-data-dimmed:opacity-50">
           <Text
             as="span"
             variant="body"
