@@ -1,13 +1,14 @@
 "use client";
 
 import { Link01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
-import { useRef, useState } from "react";
+import { useRef } from "react";
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useMountEffect } from "@/hooks/useMountEffect";
+
+import { useCopyLink } from "../../../useCopyLink";
 
 interface Props {
   teamName: string;
@@ -25,22 +26,12 @@ export function JustShared({
   isDisabled,
   onUndo,
 }: Props) {
-  const { toast } = useToast();
-  const [isCopied, setIsCopied] = useState(false);
+  const { isCopied, copyLink } = useCopyLink();
   const box = useRef<HTMLDivElement>(null);
 
   useMountEffect(() => {
     box.current?.scrollIntoView({ block: "nearest" });
   });
-
-  async function handleCopy() {
-    try {
-      await navigator.clipboard.writeText(`${window.location.origin}${href}`);
-      setIsCopied(true);
-    } catch {
-      toast({ title: "Couldn't copy link", variant: "destructive" });
-    }
-  }
 
   return (
     <div
@@ -63,7 +54,7 @@ export function JustShared({
           variant="secondary"
           size="row"
           leadingIcon={isCopied ? Tick02Icon : Link01Icon}
-          onClick={handleCopy}
+          onClick={() => copyLink(href)}
         >
           {isCopied ? "Link copied" : "Copy a link for them"}
         </Button>

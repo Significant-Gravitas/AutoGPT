@@ -620,7 +620,7 @@ describe("The end of the plan, to those who can't renew it", () => {
     [
       "some days after its last day",
       new Date("2027-01-04T00:00:00Z"),
-      "Acme's plan ends on Thu, Dec 31. Everything works until Sun, Jan 3, 2027. After that it's read-only until renewed. Nothing you make will be deleted. Nicholas, its owner, looks after the plan.",
+      "Acme's plan ends on Thu, Dec 31. Everything works until Sun, Jan 3. After that it's read-only until renewed. Nothing you make will be deleted. Nicholas, its owner, looks after the plan.",
     ],
   ])(
     "is told two weeks ahead, when all stops %s",
@@ -644,6 +644,42 @@ describe("The end of the plan, to those who can't renew it", () => {
       expect(
         await screen.findByRole("region", { name: "Your allowance" }),
       ).toBeDefined();
+    },
+  );
+
+  it("speaks of an owner without a name by their role two weeks ahead", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember({ owner_name: "nicholas@acme.com" }),
+      status: {
+        state: "ending",
+        ends_at: LAST_DAY_DEC_31,
+        full_access_until: LAST_DAY_DEC_31,
+      },
+    });
+
+    expect(
+      await screen.findByText(
+        "Acme's plan ends on Thu, Dec 31. After that it's read-only until renewed. Nothing you make will be deleted. Its owner looks after the plan.",
+      ),
+    ).toBeDefined();
+  });
+
+  it.each([
+    [
+      planForMember({ owner_name: "nicholas@acme.com" }),
+      "Acme pays for you here, so you don't need a plan of your own. Its owner looks after the plan.",
+    ],
+    [
+      planForMember({ state: "none", owner_name: "nicholas@acme.com" }),
+      "Its owner can ask AutoGPT for one.",
+    ],
+  ])(
+    "speaks of an owner without a name by their role",
+    async (plan, sentence) => {
+      openOrgBilling({ viewer: SAM, plan });
+      expect(await screen.findByText(sentence)).toBeDefined();
+      expect(screen.queryByText(/nicholas@acme\.com/)).toBeNull();
     },
   );
 

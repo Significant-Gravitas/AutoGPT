@@ -9,14 +9,16 @@ import { ExpertSidePanel } from "../ExpertSidePanel/ExpertSidePanel";
 import { LearnedNotes } from "./components/LearnedNotes/LearnedNotes";
 import { SoulForm } from "./SoulForm";
 import { SoulSectionTitle } from "./SoulSectionTitle";
+import type { KeptSoul } from "./useKeptSoul";
 import { useSoulDrawer } from "./useSoulDrawer";
 
 interface Props {
   expert: Expert | null;
+  keptSoul?: KeptSoul;
   onClose: () => void;
 }
 
-export function SoulDrawer({ expert, onClose }: Props) {
+export function SoulDrawer({ expert, keptSoul, onClose }: Props) {
   return (
     <ExpertSidePanel
       identity={
@@ -33,20 +35,23 @@ export function SoulDrawer({ expert, onClose }: Props) {
       closeLabel="Close Soul panel"
       onClose={onClose}
     >
-      {expert ? <SoulPanelBody expert={expert} onClose={onClose} /> : null}
+      {expert ? (
+        <SoulPanelBody expert={expert} keptSoul={keptSoul} onClose={onClose} />
+      ) : null}
     </ExpertSidePanel>
   );
 }
 
 interface BodyProps {
   expert: Expert;
+  keptSoul?: KeptSoul;
   onClose: () => void;
 }
 
-function SoulPanelBody({ expert, onClose }: BodyProps) {
-  const form = useSoulDrawer({ expert, onClose });
+function SoulPanelBody({ expert, keptSoul, onClose }: BodyProps) {
+  const form = useSoulDrawer({ expert, keptSoul, onClose });
   return (
-    <SoulForm {...form} onClose={onClose}>
+    <SoulForm {...form}>
       {environment.isGraphMemoryAvailable() ? (
         <LearnedNotes expertId={expert.id} />
       ) : null}

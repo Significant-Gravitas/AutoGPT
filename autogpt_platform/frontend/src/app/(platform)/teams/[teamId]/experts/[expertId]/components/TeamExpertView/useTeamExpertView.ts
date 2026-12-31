@@ -30,13 +30,19 @@ export function useTeamExpertView({ orgID, teamID, expertID }: Args) {
   const teamQuery = useGetV2GetWorkspaceDetails(orgID, teamID, {
     query: { select: okData, retry },
   });
+  const isTeamHidden = isHidden(teamQuery.error);
+  // Its team says where to look for it, so that has to be read first.
+  const isExpertHidden = isHidden(expertQuery.error) && teamQuery.isSuccess;
 
   return {
     expert: expertQuery.data?.expert ?? null,
     permissions: expertQuery.data?.permissions ?? null,
     team: teamQuery.data ?? null,
-    isHidden: isHidden(expertQuery.error) || isHidden(teamQuery.error),
-    isError: expertQuery.isError || teamQuery.isError,
+    isTeamHidden,
+    isHidden: isExpertHidden,
+    isError:
+      teamQuery.isError ||
+      (expertQuery.isError && !isHidden(expertQuery.error)),
     refetch: () =>
       void Promise.all([expertQuery.refetch(), teamQuery.refetch()]),
   };

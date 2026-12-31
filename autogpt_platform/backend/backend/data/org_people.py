@@ -3,12 +3,18 @@ the teams their work was in."""
 
 import asyncio
 
-from prisma.enums import OrgMemberStatus, TeamJoinPolicy
+from prisma.enums import CreditTransactionType, OrgMemberStatus, TeamJoinPolicy
 from prisma.models import OrgMember, Team, User
 from pydantic import BaseModel
 
 from backend.data.model import CreditTransactionItem
 from backend.data.spend_view import SpendView
+
+
+class NamedPerson(BaseModel):
+    # None for somebody who gave none and isn't a member.
+    name: str | None
+    is_member: bool
 
 
 class NamedTeam(BaseModel):
@@ -21,9 +27,13 @@ async def name_people_and_teams(
     items: list[CreditTransactionItem], view: SpendView
 ) -> list[CreditTransactionItem]:
     """*items* with the names of the people and teams they carry ids of, as the
-    reader of *view* may know them, and which of them are the reader's own."""
+    reader of *view* may know them, and which of them are the reader's own.
+
+    Work keeps the name of whoever did it, also once they left. Credits given
+    name their giver only while a member: an administrator of the platform gives
+    them too, whom the organization doesn't know."""
     people, teams = await asyncio.gather(
-        person_names(
+        named_people(
             {item.initiated_by_user_id for item in items}, view.organization_id
         ),
         named_teams({item.team_id for item in items}, view),
@@ -31,24 +41,38 @@ async def name_people_and_teams(
     return [
         item.model_copy(
             update={
-                "initiated_by_name": people.get(item.initiated_by_user_id or ""),
+                "initiated_by_name": _name_on(item, person) if person else None,
                 "initiated_by_you": item.initiated_by_user_id == view.user_id,
                 "team_name": team.name if team else None,
                 "team_is_private": team is not None and team.is_private,
             }
         )
         for item in items
+        for person in [people.get(item.initiated_by_user_id or "")]
         for team in [teams.get(item.team_id or "")]
     ]
+
+
+def _name_on(item: CreditTransactionItem, person: NamedPerson) -> str | None:
+    is_given = item.transaction_type == CreditTransactionType.GRANT
+    return None if is_given and not person.is_member else person.name
 
 
 async def person_names(
     user_ids: set[str | None], organization_id: str
 ) -> dict[str, str]:
-    """Each person's name. A current member of *organization_id* without one
-    goes by their email, which its members see in its member list; a former
-    member, and a deleted account, only by a name they gave, never by their
-    email."""
+    """The name of each person who has one (`named_people`)."""
+    people = await named_people(user_ids, organization_id)
+    return {user_id: person.name for user_id, person in people.items() if person.name}
+
+
+async def named_people(
+    user_ids: set[str | None], organization_id: str
+) -> dict[str, NamedPerson]:
+    """Each person's name, and whether they are in *organization_id* now. A
+    current member without a name goes by their email, which its members see in
+    its member list; a former member, and a deleted account, only by a name
+    they gave, never by their email."""
     ids = sorted(user_id for user_id in user_ids if user_id)
     if not ids:
         return {}
@@ -63,11 +87,13 @@ async def person_names(
         ),
     )
     current = {member.userId for member in members}
-    names = {
-        user.id: user.name or (user.email if user.id in current else None)
+    return {
+        user.id: NamedPerson(
+            name=user.name or (user.email if user.id in current else None),
+            is_member=user.id in current,
+        )
         for user in users
     }
-    return {user_id: name for user_id, name in names.items() if name}
 
 
 async def named_teams(

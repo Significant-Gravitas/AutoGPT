@@ -165,8 +165,8 @@ beforeEach(() => {
   server.use(
     getGetV1GetUserTimezoneMockHandler({ timezone: "Europe/London" }),
     getGetV2ListOrganizationMembersMockHandler([
-      person("user-lee", "Lee Chen"),
-      person("nadia", "Nadia Rahman"),
+      { ...person("user-lee", "Lee Chen"), is_you: true },
+      { ...person("nadia", "Nadia Rahman"), is_you: false },
     ]),
     getGetV2ListWorkspaceMembersMockHandler([
       person("nadia", "Nadia Rahman", true),
@@ -478,6 +478,29 @@ describe("The Routines tab of a team's expert", () => {
       expect(tile.textContent).toBe(`Routines${value}${detail}`);
     },
   );
+
+  it("says of one that ran its single time that it is done, and doesn't count it as on", async () => {
+    const at = new Date("2026-12-01T09:00:00Z");
+    routines = [
+      routine("Launch", {
+        crons: [],
+        timezone: null,
+        run_at: at,
+        ran_at: at,
+        enabled: false,
+        responsible_user_id: null,
+      }),
+      routine("Posts check"),
+    ];
+    renderPage("");
+    const tile = await screen.findByRole("button", {
+      name: /^Routines\s*1 on/,
+    });
+    expect(tile.textContent).toBe("Routines1 on1 is done");
+    await userEvent.click(tile);
+    const row = await screen.findByRole("button", { name: /^Launch/ });
+    expect(row.textContent).toMatch(/^LaunchRan once, on .*Done$/);
+  });
 
   it("says on the Overview that nothing runs while the expert is paused", async () => {
     serveExpert(MANAGER, { paused_at: new Date("2026-12-28T00:00:00Z") });
