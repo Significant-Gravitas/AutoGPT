@@ -139,13 +139,26 @@ test("a file added here is counted on the team's page", async () => {
   expect(await screen.findByText("2 counted")).toBeDefined();
 });
 
-test("a search names the folder of the team the address names", async () => {
+test.each([
+  ["the team the address names", "team-design"],
+  ["every team", "all"],
+])("a search in %s names a file's folder", async (_where, teamId) => {
+  useOrgTeamStore.setState({ activeTeamID: "team-ops" });
+  const inFolder = {
+    id: "f1",
+    name: "a.txt",
+    path: "/a.txt",
+    folder_id: "folder-1",
+    organization_id: "org-acme",
+    team_id: "team-design",
+  };
   server.use(
-    http.get("/api/proxy/api/workspace/files", () =>
+    http.get("/api/proxy/api/workspace/files", ({ request }) =>
       HttpResponse.json({
-        files: [
-          { id: "f1", name: "a.txt", path: "/a.txt", folder_id: "folder-1" },
-        ],
+        files:
+          new URL(request.url).searchParams.get("q") === "a.txt"
+            ? [inFolder]
+            : [],
         offset: 0,
         has_more: false,
       }),
@@ -159,8 +172,13 @@ test("a search names the folder of the team the address names", async () => {
       }),
     ),
   );
-  resetNavigation("teamId=team-design");
+  resetNavigation(`teamId=${teamId}`);
   render(<ArtifactsPage />);
+  await screen.findByTestId("artifacts-new-menu");
+
+  fireEvent.change(await screen.findByPlaceholderText(/search/i), {
+    target: { value: "a.txt" },
+  });
 
   expect(
     (await screen.findByTestId("artifacts-source-folder")).textContent,

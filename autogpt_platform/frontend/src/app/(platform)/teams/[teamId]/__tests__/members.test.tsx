@@ -2,7 +2,15 @@ import { QueryClient, focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -10,6 +18,7 @@ import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -513,9 +522,63 @@ describe("One member", () => {
     );
   });
 
+  it("keeps the role picked when the window gets narrower", async () => {
+    const width = window.innerWidth;
+    onTestFinished(() => {
+      window.innerWidth = width;
+    });
+    await openMembers();
+    const panel = await openPerson("Lee Chen");
+    await userEvent.click(panel.getByRole("radio", { name: "Team admin" }));
+
+    act(() => {
+      window.innerWidth = 390;
+      window.dispatchEvent(new Event("resize"));
+    });
+
+    expect(
+      screen.getByRole("button", { name: "Make Lee a team admin" }),
+    ).toBeDefined();
+  });
+
+  it("gives the focus back to the person's row", async () => {
+    await openMembers();
+    await openPerson("Lee Chen");
+
+    await userEvent.keyboard("{Escape}");
+
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: /Lee Chen/ }),
+      ),
+    );
+  });
+
+  it("stays open until the role is saved", async () => {
+    await openMembers();
+    const saved = Promise.withResolvers<void>();
+    onTestFinished(() => saved.resolve());
+    server.use(
+      http.patch(`${MEMBERS_PATH}/:uid`, async () => {
+        await saved.promise;
+      }),
+    );
+    const panel = await openPerson("Lee Chen");
+    await userEvent.click(panel.getByRole("radio", { name: "Team admin" }));
+    await userEvent.click(panel.getByRole("button", { name: /^Make/ }));
+
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("dialog", { name: "Lee Chen" })).toBeDefined();
+
+    saved.resolve();
+    expect(await screen.findByText("Lee is now a team admin")).toBeDefined();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("leaves the newest answer about the teams when an older one comes last", async () => {
     await openMembers();
     const olderAnswer = Promise.withResolvers<void>();
+    onTestFinished(() => olderAnswer.resolve());
     let listReads = 0;
     let teamReads = 0;
     server.use(

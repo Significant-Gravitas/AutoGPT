@@ -34,18 +34,22 @@ export function FileSource({ file, currentFolderId, className }: Props) {
   const source = getFileSource(file);
   const showFolder =
     Boolean(file.folder_id) && file.folder_id !== currentFolderId;
-  const { organizationId, teamId, isReady } = useFilesScope();
+  const page = useFilesScope();
+  // A folder is listed with its own team's, and the page can span teams.
+  const { organizationId, teamId } = file.organization_id
+    ? { organizationId: file.organization_id, teamId: file.team_id }
+    : page;
   const { data } = useListWorkspaceFolders({
     query: {
       select: okData,
-      enabled: showFolder && isReady,
+      enabled: showFolder && page.isReady,
       queryKey: getTeamScopedQueryKey(
         getListWorkspaceFoldersQueryKey(),
         organizationId,
         teamId,
       ),
     },
-    request: getTenantRequestInit(organizationId, teamId, isReady),
+    request: getTenantRequestInit(organizationId, teamId, page.isReady),
   });
   const folderPath =
     showFolder && file.folder_id && data

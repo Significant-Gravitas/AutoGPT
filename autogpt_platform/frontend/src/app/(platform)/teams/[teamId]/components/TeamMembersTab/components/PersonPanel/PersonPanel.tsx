@@ -1,13 +1,14 @@
 "use client";
 
 import { UserRemove01Icon } from "@hugeicons/core-free-icons";
-import { useId } from "react";
+import { useId, useState } from "react";
 
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { useReturnFocus } from "@/components/molecules/Dialog/useReturnFocus";
 import {
   Sheet,
   SheetContent,
@@ -35,11 +36,15 @@ interface Props {
 /** One member, for people who can change them: a sheet from the side, or a
  *  drawer on a phone. */
 export function PersonPanel(props: Props) {
-  const isLarge = isLargeScreen(useBreakpoint());
+  const breakpoint = useBreakpoint();
+  // Kept while it is open: the other kind would lose what is picked in it.
+  const [isLarge] = useState(isLargeScreen(breakpoint));
+  const { handleCloseAutoFocus } = useReturnFocus(true, false);
+  const panel = usePersonPanel(props);
   const title = personName(props.member);
 
   function handleOpenChange(open: boolean) {
-    if (!open) props.onClose();
+    if (!open && !panel.isSaving) props.onClose();
   }
 
   if (isLarge) {
@@ -47,10 +52,11 @@ export function PersonPanel(props: Props) {
       <Sheet open onOpenChange={handleOpenChange}>
         <SheetContent
           aria-describedby={undefined}
+          onCloseAutoFocus={handleCloseAutoFocus}
           className="w-[26rem] max-w-none overflow-y-auto sm:max-w-none"
         >
           <SheetTitle className="mb-5">{title}</SheetTitle>
-          <PersonBody {...props} />
+          <PersonBody {...props} panel={panel} />
         </SheetContent>
       </Sheet>
     );
@@ -58,28 +64,20 @@ export function PersonPanel(props: Props) {
   return (
     <Dialog title={title} controlled={{ isOpen: true, set: handleOpenChange }}>
       <Dialog.Content>
-        <PersonBody {...props} />
+        <PersonBody {...props} panel={panel} />
       </Dialog.Content>
     </Dialog>
   );
 }
 
-function PersonBody({
-  orgID,
-  team,
-  member,
-  isOnlyAdmin,
-  onClose,
-  onRemove,
-}: Props) {
+interface BodyProps extends Props {
+  panel: ReturnType<typeof usePersonPanel>;
+}
+
+function PersonBody({ team, member, isOnlyAdmin, onRemove, panel }: BodyProps) {
   const id = useId();
   const now = useNowMinute();
-  const { isAdmin, setIsAdmin, isChanged, isSaving, save } = usePersonPanel({
-    orgID,
-    team,
-    member,
-    onClose,
-  });
+  const { isAdmin, setIsAdmin, isChanged, isSaving, save } = panel;
   const first = firstName(member);
   const teamName = teamInSentence(team.name);
   const roles = [
