@@ -495,18 +495,39 @@ def _validate_dependency_bijection(
         snapshot_map[b_key] = a_key
         reverse_map[a_key] = b_key
 
+    for b_key, a_key in snapshot_map.items():
+        if a_key != b_key and a_key in snapshot_map:
+            return (
+                f"snapshot {b_key!r} remapped to existing canonical snapshot "
+                f"key {a_key!r}"
+            )
+
     for b_entry, a_entry in paired_entries:
         for section, before_map in b_entry.deps.items():
             after_map = a_entry.deps[section]
             for alias, before_val in before_map.items():
                 after_val = after_map[alias]
                 if before_val == after_val:
+                    try:
+                        k_a = _canonical_variant_key(parse_dep_ref(alias, before_val))
+                    except ValueError:
+                        continue
+                    if k_a in snapshot_map and snapshot_map[k_a] != k_a:
+                        return (
+                            f"dependency {alias!r} in snapshot {b_entry.raw_key!r} "
+                            f"still references remapped snapshot {k_a!r}"
+                        )
                     continue
                 node_a = parse_dep_ref(alias, before_val)
                 node_b = parse_dep_ref(alias, after_val)
                 k_a = _canonical_variant_key(node_a)
                 k_b = _canonical_variant_key(node_b)
                 if k_a == k_b:
+                    if k_a in snapshot_map and snapshot_map[k_a] != k_a:
+                        return (
+                            f"dependency {alias!r} in snapshot {b_entry.raw_key!r} "
+                            f"still references remapped snapshot {k_a!r}"
+                        )
                     continue
                 if (k_a in snapshot_map or k_b in reverse_map) and (
                     snapshot_map.get(k_a) != k_b
@@ -540,8 +561,10 @@ def compare_lockfiles(before_text: str, after_text: str) -> str | None:
         return f"snapshot count changed: {len(before_entries)} -> {len(after_entries)}"
 
     snapshot_variants: dict[str, list[DepNode]] = {}
+    before_canonical_keys: set[str] = set()
     for entry in before_entries:
         snapshot_variants.setdefault(entry.node.base, []).append(entry.node)
+        before_canonical_keys.add(_canonical_variant_key(entry.node))
     graph = _build_dependency_graph(before_entries)
 
     after_by_raw = {entry.raw_key: entry for entry in after_entries}
@@ -594,12 +617,18 @@ def compare_lockfiles(before_text: str, after_text: str) -> str | None:
 
         next_diff: list[SnapshotEntry] = []
         for b_entry in diff_key_pending:
+            b_canon = _canonical_variant_key(b_entry.node)
             candidates = remaining_after_by_base.get(b_entry.node.base, [])
             match_index = next(
                 (
                     idx
                     for idx, a_entry in enumerate(candidates)
-                    if _entries_equivalent(
+                    if (
+                        _canonical_variant_key(a_entry.node) == b_canon
+                        or _canonical_variant_key(a_entry.node)
+                        not in before_canonical_keys
+                    )
+                    and _entries_equivalent(
                         b_entry, a_entry, snapshot_variants, graph, verified_rewrites
                     )
                 ),

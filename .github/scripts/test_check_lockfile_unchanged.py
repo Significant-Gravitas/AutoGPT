@@ -651,6 +651,131 @@ class CheckLockfileUnchangedTests(unittest.TestCase):
                     )
                 )
 
+    def test_rejects_quoted_key_variant_body_swap(self) -> None:
+        # Two existing w variants must not swap leaf dependencies when raw keys
+        # change quoting while snapshot and importer references stay unchanged.
+        def lock(
+            *, quoted_w: bool, swap_leaves: bool, include_importer: bool = False
+        ) -> str:
+            q = "'" if quoted_w else ""
+            leaf1, leaf2 = ("2.0.0", "1.0.0") if swap_leaves else ("1.0.0", "2.0.0")
+            importers = (
+                "importers:\n"
+                "  .:\n"
+                "    dependencies:\n"
+                "      w:\n"
+                "        specifier: 1.0.0\n"
+                "        version: 1.0.0(x@1.0.0)\n"
+                "\n"
+                if include_importer
+                else ""
+            )
+            return (
+                "lockfileVersion: '9.0'\n"
+                "\n"
+                f"{importers}"
+                "snapshots:\n"
+                "\n"
+                "  root@1.0.0:\n"
+                "    dependencies:\n"
+                "      w: 1.0.0(x@1.0.0)\n"
+                "\n"
+                f"  {q}w@1.0.0(x@1.0.0){q}:\n"
+                "    dependencies:\n"
+                f"      leaf: {leaf1}\n"
+                "\n"
+                f"  {q}w@1.0.0(x@1.0.0(y@1.0.0)){q}:\n"
+                "    dependencies:\n"
+                f"      leaf: {leaf2}\n"
+                "\n"
+                "  x@1.0.0(w@1.0.0)(y@1.0.0):\n"
+                "    dependencies:\n"
+                "      w: 1.0.0(x@1.0.0)\n"
+                "\n"
+                "  y@1.0.0:\n"
+                "    dependencies:\n"
+                "      w: 1.0.0(x@1.0.0(y@1.0.0))\n"
+                "\n"
+                "  leaf@1.0.0: {}\n"
+                "  leaf@2.0.0: {}\n"
+            )
+
+        for include_importer in (False, True):
+            with self.subTest(include_importer=include_importer):
+                before = lock(
+                    quoted_w=True, swap_leaves=False, include_importer=include_importer
+                )
+                after = lock(
+                    quoted_w=False, swap_leaves=True, include_importer=include_importer
+                )
+                self.assertIsNotNone(compare_lockfiles(before, after))
+                self.assertIsNotNone(compare_lockfiles(after, before))
+
+        # Quote-only change without swapping bodies must still be accepted.
+        self.assertIsNone(
+            compare_lockfiles(
+                lock(quoted_w=True, swap_leaves=False, include_importer=True),
+                lock(quoted_w=False, swap_leaves=False, include_importer=True),
+            )
+        )
+
+    def test_validate_dependency_bijection_rejects_remap_and_stale_ref(self) -> None:
+        # Defense-in-depth checks directly against _validate_dependency_bijection.
+        parse = check_lockfile_unchanged.parse_snapshots
+        before = parse(
+            [
+                "  w@1.0.0(x@1.0.0):\n",
+                "    dependencies:\n",
+                "      leaf: 1.0.0\n",
+                "  w@1.0.0(x@1.0.0(y@1.0.0)):\n",
+                "    dependencies:\n",
+                "      leaf: 2.0.0\n",
+                "  root@1.0.0:\n",
+                "    dependencies:\n",
+                "      w: 1.0.0(x@1.0.0)\n",
+            ]
+        )
+        swapped_after = parse(
+            [
+                "  w@1.0.0(x@1.0.0(y@1.0.0)):\n",
+                "    dependencies:\n",
+                "      leaf: 1.0.0\n",
+                "  w@1.0.0(x@1.0.0):\n",
+                "    dependencies:\n",
+                "      leaf: 2.0.0\n",
+                "  root@1.0.0:\n",
+                "    dependencies:\n",
+                "      w: 1.0.0(x@1.0.0)\n",
+            ]
+        )
+        reason = check_lockfile_unchanged._validate_dependency_bijection(
+            list(zip(before, swapped_after))
+        )
+        self.assertIsNotNone(reason)
+        self.assertIn("existing canonical snapshot key", reason or "")
+
+        stale_before = parse(
+            [
+                "  a@1.0.0(b@1.0.0): {}\n",
+                "  root@1.0.0:\n",
+                "    dependencies:\n",
+                "      a: 1.0.0(b@1.0.0)\n",
+            ]
+        )
+        stale_after = parse(
+            [
+                "  a@1.0.0(b@1.0.0(c@1.0.0)): {}\n",
+                "  root@1.0.0:\n",
+                "    dependencies:\n",
+                "      a: 1.0.0(b@1.0.0)\n",
+            ]
+        )
+        stale_reason = check_lockfile_unchanged._validate_dependency_bijection(
+            list(zip(stale_before, stale_after))
+        )
+        self.assertIsNotNone(stale_reason)
+        self.assertIn("still references remapped snapshot", stale_reason or "")
+
     def test_rejects_duplicate_transitive_peer_dependencies_section(self) -> None:
         single = (
             "lockfileVersion: '9.0'\n"
