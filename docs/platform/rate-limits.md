@@ -306,6 +306,7 @@ Whoever has an invitation's link can see who sent it, and to which organization,
 | Visitor, by IP address      | 20 an hour |
 
 - The hour starts on the clock hour.
+- A request that comes through the frontend counts by the address of the frontend's server for now, so everybody who uses that server shares the 20.
 - **What you see:** `429`, with "Rate limit exceeded (5 requests per 3600s). Try again shortly." (20 for the visitor's own limit) and a `Retry-After` header.
 - **When tries can't be counted**, because Redis can't be reached, the request is refused with `503`, "This can't be checked right now. Try again in a few minutes." and a `Retry-After` header.
 - Not configurable. See [Client IP Addresses](client-ip.md) for how a visitor's address is found.

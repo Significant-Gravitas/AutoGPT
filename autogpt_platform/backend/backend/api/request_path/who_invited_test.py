@@ -6,7 +6,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -27,14 +27,6 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 LINK_TRIES = 5
 VISITOR_TRIES = 20
 NUMBERED = "x-request-id"
-
-
-class _MidHour(datetime):
-    """So that no test's tries fall into two hours."""
-
-    @classmethod
-    def now(cls, tz=None) -> datetime:
-        return datetime.now(tz).replace(minute=30)
 
 
 class Visitor(BaseModel):
@@ -61,7 +53,9 @@ class Invited(BaseModel):
 @pytest.fixture(autouse=True)
 def organizations_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
-    monkeypatch.setattr(rate_limit, "datetime", _MidHour)
+    # One moment for the whole test, so that its tries can't fall into two hours.
+    moment = datetime.now(UTC).replace(minute=30)
+    monkeypatch.setattr(rate_limit, "datetime", MagicMock(now=lambda _: moment))
 
 
 @pytest.fixture
