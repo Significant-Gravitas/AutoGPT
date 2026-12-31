@@ -1,15 +1,15 @@
 import { ViewOffSlashIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import type { ChatPlace } from "../chatPlace";
-import { SlottedText } from "./SlottedText";
-import { PlaceTile } from "./PlaceTile";
+import { PlaceTile } from "@/components/contextual/TeamPicker/PlaceTile";
+import type { WorkPlace } from "@/components/contextual/TeamPicker/workPlace";
+import { SlottedText } from "@/components/atoms/SlottedText/SlottedText";
 
 interface Props {
   id: string;
   /** Where the chat goes. Null while that isn't known: the line then says
    *  only what holds everywhere. */
-  place: ChatPlace | null;
+  place: WorkPlace | null;
 }
 
 const PRIVACY = "Only you see this chat.";
