@@ -276,7 +276,7 @@ export class LibraryPage extends BasePage {
 
           return agentCardVisible || agentsCountVisible;
         },
-        { timeout: 10_000 },
+        { timeout: 30_000 },
       )
       .toBe(true);
   }

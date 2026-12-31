@@ -139,6 +139,7 @@ _MADE_WITH: dict[str, Callable[[str], BaseException]] = {
             message, {"node-1": {"field": "bad"}}
         )
     ),
+    "CodedError": lambda message: shared_errors.CodedError(message, "a_code"),
     "ExpertRunPausedError": (
         lambda message: shared_errors.ExpertRunPausedError(message, "expert-1")
     ),

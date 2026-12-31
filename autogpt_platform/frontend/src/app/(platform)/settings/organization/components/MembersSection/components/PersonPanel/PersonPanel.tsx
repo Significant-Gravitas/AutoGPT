@@ -6,6 +6,7 @@ import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import Avatar, { AvatarFallback } from "@/components/atoms/Avatar/Avatar";
 
 import { formatDate, memberRoleLabel, personName } from "../../helpers";
+import { hasBilling } from "../../plan";
 import { SidePanel } from "../SidePanel";
 import { ContactPerson } from "./components/ContactPerson";
 import { ManagePerson } from "./components/ManagePerson";
@@ -17,8 +18,11 @@ interface Props {
   currentMember: OrgMemberResponse;
   ownerName: string;
   plan: OrgPlanResponse | undefined;
+  isAlone: boolean;
   isOpen: boolean;
   onClose: () => void;
+  onHandOver: () => void;
+  onLeave: () => void;
   onRemove: () => void;
 }
 
@@ -28,8 +32,11 @@ export function PersonPanel({
   currentMember,
   ownerName,
   plan,
+  isAlone,
   isOpen,
   onClose,
+  onHandOver,
+  onLeave,
   onRemove,
 }: Props) {
   const name = personName(member);
@@ -58,7 +65,9 @@ export function PersonPanel({
           orgName={org.name}
           member={member}
           ownerName={ownerName}
-          hasBilling={plan?.state !== "not_required"}
+          hasBilling={hasBilling(plan)}
+          isAlone={isAlone}
+          onLeave={onLeave}
         />
       ) : isManager ? (
         <ManagePerson
@@ -67,6 +76,7 @@ export function PersonPanel({
           isOwner={currentMember.is_owner}
           ownerName={ownerName}
           onRoleSaved={onClose}
+          onHandOver={onHandOver}
           onRemove={onRemove}
         />
       ) : (
