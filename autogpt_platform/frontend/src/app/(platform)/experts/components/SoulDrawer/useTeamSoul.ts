@@ -5,7 +5,7 @@ import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateTeamExpert } from "@/services/experts/invalidate-team-experts";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 interface Args {
   expert: TeamExpert;
@@ -20,6 +20,14 @@ export function useTeamSoul({ expert, onClose }: Args) {
     voice_preferences: expert.voice_preferences,
     boundaries: expert.boundaries,
   });
+  // Closed while it saved, another Soul may be open by the time it is done.
+  const isOpen = useRef(true);
+  useEffect(() => {
+    isOpen.current = true;
+    return () => {
+      isOpen.current = false;
+    };
+  }, []);
   const { mutateAsync, isPending } = useUpdateTeamExpertProfile({
     request: getTenantRequestInit(expert.organization_id, null),
   });
@@ -35,11 +43,13 @@ export function useTeamSoul({ expert, onClose }: Args) {
       });
       await invalidateTeamExpert(queryClient, expert);
       toast({ title: "Soul saved", variant: "success" });
-      onClose();
+      if (isOpen.current) onClose();
     } catch {
       toast({
         title: "Couldn't save Soul",
-        description: "Your edits are still here. Please try again.",
+        description: isOpen.current
+          ? "Your edits are still here. Please try again."
+          : "Please try again.",
         variant: "destructive",
       });
     }

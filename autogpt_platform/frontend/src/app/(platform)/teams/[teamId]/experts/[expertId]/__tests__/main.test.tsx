@@ -454,6 +454,58 @@ describe("A team's expert's page", () => {
     expect(screen.queryByText("Not found")).toBeNull();
   });
 
+  it("fires nobody while a pause is on its way", async () => {
+    let answer = () => {};
+    server.use(
+      http.post(`${EXPERT_URL}/pause`, async () => {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        expert = { ...MARIA, paused_at: new Date("2026-12-29T00:00:00Z") };
+        return HttpResponse.json({ expert, permissions });
+      }),
+    );
+    onTestFinished(() => answer());
+    renderPage();
+    const fire = await screen.findByRole("button", { name: "Fire Maria" });
+    await userEvent.click(screen.getByRole("button", { name: "Pause" }));
+    await waitFor(() => expect(fire.hasAttribute("disabled")).toBe(true));
+
+    answer();
+    expect(await screen.findByRole("button", { name: "Resume" })).toBeDefined();
+    await waitFor(() => expect(fire.hasAttribute("disabled")).toBe(false));
+  });
+
+  it("leaves a Soul open that was opened while an earlier save went on", async () => {
+    expert = { ...MARIA, identity: "You find pages that should rank." };
+    let answer = () => {};
+    server.use(
+      http.patch(`${EXPERT_URL}/profile`, async () => {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return HttpResponse.json({ expert, permissions });
+      }),
+    );
+    onTestFinished(() => answer());
+    renderPage();
+    const edit = await screen.findByRole("button", { name: "Edit Soul" });
+    await userEvent.click(edit);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Save Soul" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByLabelText("Voice")).toBeNull());
+    await userEvent.click(edit);
+    await userEvent.type(await screen.findByLabelText("Voice"), "Crisp.");
+
+    answer();
+    expect(await screen.findByText("Soul saved")).toBeDefined();
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Voice").value).toBe(
+      "Crisp.",
+    );
+  });
+
   it("gives the expert another of our own pictures", async () => {
     const saved: unknown[] = [];
     server.use(
