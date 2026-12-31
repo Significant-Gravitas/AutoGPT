@@ -85,7 +85,7 @@ Not configurable.
 | Counts                                                | You | A team in a company organization |
 | ----------------------------------------------------- | --- | -------------------------------- |
 | Experts at work, so not archived                      | 20  | 50                               |
-| Experts you made yourself, archived ones included     | 100 | 500                              |
+| Experts made from scratch, archived ones included     | 100 | 500                              |
 
 Another one is refused with `409 Conflict`. Archiving an Expert makes room for one at work, not for one more that you make yourself; hiring from the marketplace doesn't count towards that. Not configurable.
 

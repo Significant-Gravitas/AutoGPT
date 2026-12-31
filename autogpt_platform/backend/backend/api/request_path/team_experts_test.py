@@ -835,11 +835,15 @@ async def test_two_raises_at_once_take_one_last_place(
         "code": "active_expert_limit",
         "limit": TEAM_EXPERT_LIMITS["at_work"],
     }
-    # The team's cap, not the person's: the lead may still hire for themselves.
     assert (
         await prisma.expert.count(where={"teamId": scene.squad})
         == TEAM_EXPERT_LIMITS["at_work"]
     )
+    # The team's cap, not the person's: the lead may still make their own.
+    own = await api.post(
+        "/api/experts/raise", json={"name": "Cy"}, headers=scene.headers(scene.lead)
+    )
+    assert own.status_code == 200, own.text
 
 
 async def test_hiring_again_brings_the_archived_expert_back_at_work(
