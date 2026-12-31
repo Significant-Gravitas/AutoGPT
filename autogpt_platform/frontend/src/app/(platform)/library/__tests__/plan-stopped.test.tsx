@@ -1,4 +1,5 @@
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -15,10 +16,16 @@ import {
   signOut,
   workflow,
 } from "@/app/(platform)/teams/[teamId]/__tests__/place";
+import {
+  DESIGN,
+  GENERAL,
+  ORG_ID,
+} from "@/app/(platform)/teams/__tests__/fixtures";
 import { getGetV2ListLibraryFoldersMockHandler } from "@/app/api/__generated__/endpoints/folders/folders.msw";
 import { getGetV2ListFavoriteLibraryAgentsMockHandler } from "@/app/api/__generated__/endpoints/library/library.msw";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { server } from "@/mocks/mock-server";
+import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { render, screen, within } from "@/tests/integrations/test-utils";
 
 import LibraryPage from "../page";
@@ -108,6 +115,47 @@ describe("Workflows once the plan has stopped", () => {
           .disabled,
       ).toBe(false);
       expect(screen.queryByTestId("read-only-reason")).toBeNull();
+    },
+  );
+
+  test.each([
+    ["ended", true],
+    ["paid", false],
+  ] as const)(
+    "a workflow another team shared, with the plan %s: Run is off: %s",
+    async (state, isOff) => {
+      syncMemberTeams(ORG_ID, [GENERAL, DESIGN]);
+      server.use(
+        http.get("/api/proxy/api/orgs/:orgId/grants/received", () =>
+          HttpResponse.json([
+            {
+              id: "grant-1",
+              agent_graph_id: "graph-ops",
+              agent_graph_version: 1,
+              follow_latest: true,
+              principal_id: DESIGN.id,
+              capability: "EXECUTE",
+              credential_mode: "CONSUMER",
+              graph_name: "Ops report",
+              created_at: "2026-12-01T00:00:00Z",
+            },
+          ]),
+        ),
+      );
+      openPage([AUDIT], state);
+      const row = within(await screen.findByTestId("shared-with-teams-row"));
+
+      if (isOff) {
+        const run = await row.findByRole<HTMLButtonElement>("button", {
+          name: "Run Ops report",
+        });
+        expect(run.disabled).toBe(true);
+      } else {
+        expect(row.getByRole("link", { name: "Run Ops report" })).toBeDefined();
+      }
+      expect(
+        row.getAllByRole("link", { name: "Look inside Ops report" }).length,
+      ).toBeGreaterThan(0);
     },
   );
 

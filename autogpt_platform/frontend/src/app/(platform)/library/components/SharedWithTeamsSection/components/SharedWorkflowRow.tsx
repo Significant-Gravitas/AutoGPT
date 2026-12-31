@@ -6,7 +6,9 @@ import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/recei
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { getBuilderHref } from "@/services/org-team/builder";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
+import { ReadOnlyReasonTooltip } from "../../../agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { GrantCapability } from "../../ShareAgentDialog/helpers";
 
 interface Props {
@@ -25,6 +27,7 @@ export function SharedWorkflowRow({
   mark,
   line,
 }: Props) {
+  const { offReason } = useOrgWork(organizationId);
   const name = grant.graph_name || "Shared workflow";
   // One that starts by itself has nothing to press.
   const canRun =
@@ -81,16 +84,31 @@ export function SharedWorkflowRow({
               >
                 Look inside
               </Button>
-              <Button
-                as="NextLink"
-                href={runHref}
-                size="small"
-                leadingIcon={PlayIcon}
-                aria-label={`Run ${name}`}
-                className="relative"
-              >
-                Run
-              </Button>
+              {offReason ? (
+                <div className="relative">
+                  <ReadOnlyReasonTooltip reason={offReason}>
+                    <Button
+                      size="small"
+                      leadingIcon={PlayIcon}
+                      aria-label={`Run ${name}`}
+                      disabled
+                    >
+                      Run
+                    </Button>
+                  </ReadOnlyReasonTooltip>
+                </div>
+              ) : (
+                <Button
+                  as="NextLink"
+                  href={runHref}
+                  size="small"
+                  leadingIcon={PlayIcon}
+                  aria-label={`Run ${name}`}
+                  className="relative"
+                >
+                  Run
+                </Button>
+              )}
             </>
           ) : (
             <Button
