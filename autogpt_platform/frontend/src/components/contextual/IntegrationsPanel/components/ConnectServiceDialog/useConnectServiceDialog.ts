@@ -1,11 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useGetV1ListProviders } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import { JUST_YOU, type ConnectOwner } from "./owner/ConnectOwner";
+import {
+  sayStillYours,
+  useGiveNewConnection,
+} from "./owner/useGiveNewConnection";
 import {
   filterConnectableProviders,
   popularProviders,
@@ -22,6 +27,8 @@ interface Args {
   initialProviderId?: string | null;
   /** Opens with the service search already filled in. */
   initialQuery?: string;
+  askWhose?: { orgID: string; preset: ConnectOwner | null };
+  onGiven?: (credential: CredentialsMetaResponse, owner: ConnectOwner) => void;
 }
 
 export function useConnectServiceDialog({
@@ -30,11 +37,31 @@ export function useConnectServiceDialog({
   onConnected,
   initialProviderId,
   initialQuery,
+  askWhose,
+  onGiven,
 }: Args) {
   const [query, setQuery] = useState("");
   const debouncedQuery = useDebouncedValue(query, 250);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [direction, setDirection] = useState<1 | -1>(1);
+  // Until somebody else is chosen, whoever the page it opens from is about.
+  const [chosenOwner, setOwner] = useState<ConnectOwner | null>(null);
+  const owner = chosenOwner ?? askWhose?.preset ?? JUST_YOU;
+  const [running, setRunning] = useState(0);
+  // What the person sees now. A connection that was being made meanwhile is
+  // for whoever was chosen when it began, and only while that still stands.
+  const [opening, setOpening] = useState(0);
+  const shown = useRef<{ opening: number; ownerID: string } | null>(null);
+  useEffect(() => {
+    shown.current = open ? { opening, ownerID: owner.id } : null;
+    return () => {
+      shown.current = null;
+    };
+  }, [open, opening, owner.id]);
+  const giveNewConnection = useGiveNewConnection({
+    orgID: askWhose?.orgID ?? null,
+    isOpen: open,
+  });
 
   const providersQuery = useGetV1ListProviders({
     query: {
@@ -47,6 +74,8 @@ export function useConnectServiceDialog({
     if (open) {
       setSelectedId(initialProviderId ?? null);
       setQuery(initialQuery ?? "");
+      setOwner(null);
+      setOpening((count) => count + 1);
     } else {
       setQuery("");
       setSelectedId(null);
@@ -73,6 +102,7 @@ export function useConnectServiceDialog({
 
   function handleSelect(providerId: string) {
     setDirection(1);
+    setOwner(null);
     setSelectedId(providerId);
   }
 
@@ -84,7 +114,24 @@ export function useConnectServiceDialog({
   // Report the credential this dialog created before closing, so callers act
   // on the one they asked for rather than on whatever else appeared meanwhile.
   function handleSuccess(credential?: CredentialsMetaResponse) {
-    if (credential) onConnected?.(credential);
+    if (!askWhose || owner.kind === "you") {
+      if (credential) onConnected?.(credential);
+    } else if (
+      shown.current?.opening !== opening ||
+      shown.current.ownerID !== owner.id
+    ) {
+      sayStillYours();
+      return;
+    } else if (credential) {
+      void giveNewConnection({
+        credential,
+        orgID: askWhose.orgID,
+        owner,
+        onGiven,
+      });
+    } else {
+      sayStillYours();
+    }
     onOpenChange(false);
   }
 
@@ -103,5 +150,9 @@ export function useConnectServiceDialog({
     handleSelect,
     handleBack,
     handleSuccess,
+    owner,
+    setOwner,
+    running,
+    setRunning,
   };
 }

@@ -212,7 +212,7 @@ describe("A team's expert's page", () => {
       await screen.findByRole("heading", { level: 1, name: "Maria" }),
     ).toBeDefined();
     const team = screen.getByRole("link", { name: "Design's expert" });
-    expect(team.getAttribute("href")).toBe("/teams/design");
+    expect(team.getAttribute("href")).toBe("/teams/design?tab=experts");
     expect(screen.getByText("· 5 members")).toBeDefined();
     expect(tabTitle()).toBe("Experts · Acme – AutoGPT Platform");
     expect(screen.getByLabelText("Private team")).toBeDefined();
@@ -444,7 +444,7 @@ describe("A team's expert's page", () => {
 
   it.each([
     ["Experts", "team_admin" as const, "/experts"],
-    ["the team, from outside it", "view" as const, "/teams/design"],
+    ["the team, from outside it", "view" as const, "/teams/design?tab=experts"],
   ])("goes back to %s after firing", async (_, access, href) => {
     permissions = { ...MANAGER, access, can_manage: access !== "view" };
     let reads = 0;

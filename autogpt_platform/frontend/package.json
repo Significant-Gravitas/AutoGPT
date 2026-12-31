@@ -1,6 +1,6 @@
 {
   "name": "frontend",
-  "version": "0.12.28",
+  "version": "0.12.31",
   "private": true,
   "engines": {
     "node": "24.x"

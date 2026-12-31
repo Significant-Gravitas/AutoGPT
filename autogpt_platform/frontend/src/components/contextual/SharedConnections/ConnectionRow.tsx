@@ -1,0 +1,55 @@
+import type { ReactNode } from "react";
+
+import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
+import { Text } from "@/components/atoms/Text/Text";
+import {
+  serviceIcon,
+  serviceName,
+} from "@/components/contextual/IntegrationsPanel/helpers";
+import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/IntegrationLogo";
+
+interface Props {
+  connection: Pick<
+    SharedCredentialMeta,
+    "provider" | "service" | "service_name" | "service_icon"
+  >;
+  detail: string;
+  /** At the end of the row, such as a switch or its three dots. */
+  children?: ReactNode;
+}
+
+/** A connection a team or an organization owns: the service, then which
+ *  account it is and who uses it. */
+export function ConnectionRow({ connection, detail, children }: Props) {
+  const name = serviceName(connection);
+  return (
+    <li aria-label={name} className="flex items-center gap-3 p-3">
+      <span
+        aria-hidden
+        className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-separator bg-surface"
+      >
+        <IntegrationLogo provider={serviceIcon(connection)} size={20} />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <Text
+          as="span"
+          variant="body"
+          weight="medium"
+          tone="primary"
+          className="truncate"
+        >
+          {name}
+        </Text>
+        <Text
+          as="span"
+          variant="small"
+          tone="secondary"
+          className="break-words"
+        >
+          {detail}
+        </Text>
+      </span>
+      {children}
+    </li>
+  );
+}

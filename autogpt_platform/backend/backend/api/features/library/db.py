@@ -942,7 +942,7 @@ async def get_library_agent_refs_by_graph_ids(
     )
     agents.sort(
         key=lambda agent: (
-            agent.userId not in (None, user_id),
+            not shared_entries.is_usable_entry(agent, user_id),
             agent.isDeleted,
             *graph_db.nearest_entry_first(agent, user_id),
         )
@@ -963,7 +963,7 @@ def _ref_of(
     """How *user_id* names and opens *entry*'s workflow. A teammate's own entry only
     lends the workflow's name: they can't open it, and its picture and the name it was
     given are the teammate's."""
-    opens = entry.userId in (None, user_id)
+    opens = shared_entries.is_usable_entry(entry, user_id)
     return library_model.LibraryAgentRef(
         id=entry.id if opens else None,
         graph_id=entry.agentGraphId,
@@ -984,19 +984,23 @@ def _as_its_reader_has_it(
     user_id: str,
 ) -> library_model.LibraryAgent:
     """*entry* as *user_id* sees it. What a teammate did with their own is theirs: its
-    folder, its marks, when they added and last ran it. Nor does anybody run with a
-    teammate's settings. Each is as a workflow has it without any."""
-    if entry.userId in (None, user_id):
+    name, picture and description, its folder, its marks, when they added and last ran
+    it. Nor does anybody run with a teammate's settings. Each is as a workflow has it
+    without any."""
+    if shared_entries.is_usable_entry(entry, user_id):
         return shown
     workflow = entry.AgentGraph
     return shown.model_copy(
         update={
             "settings": GraphSettings(),
+            "image_url": None,
             "folder_id": None,
             "folder_name": None,
             "is_favorite": False,
             "is_hidden": False,
             "last_run_at": None,
+            "name": (workflow and workflow.name) or "",
+            "description": (workflow and workflow.description) or "",
             **(
                 {
                     "created_at": workflow.createdAt,

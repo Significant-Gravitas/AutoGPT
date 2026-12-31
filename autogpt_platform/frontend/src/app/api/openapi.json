@@ -28651,6 +28651,13 @@
             },
             "type": "object",
             "title": "Credential Inputs"
+          },
+          "step_credential_fields": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Step Credential Fields"
           }
         },
         "type": "object",
@@ -49983,13 +49990,16 @@
         "properties": {
           "detail": { "type": "string", "title": "Detail" },
           "code": {
-            "type": "string",
-            "const": "only_one_in_team",
-            "title": "Code"
+            "anyOf": [
+              { "type": "string", "const": "only_one_in_team" },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Absent when something changed meanwhile, and trying again may work."
           }
         },
         "type": "object",
-        "required": ["detail", "code"],
+        "required": ["detail"],
         "title": "TeamNotLeft",
         "description": "The body when somebody can't leave a team, or be removed from it, as nobody could\ntake over what others use of theirs there."
       },

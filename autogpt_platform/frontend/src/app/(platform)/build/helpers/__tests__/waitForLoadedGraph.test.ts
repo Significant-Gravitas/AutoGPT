@@ -39,6 +39,20 @@ describe("waitForLoadedGraph", () => {
     await expect(loaded).resolves.toBe(graph);
   });
 
+  test("keeps waiting when the save's URL update requests the target version", async () => {
+    loadCanvas(1, { ...graph, version: 1 });
+    const loaded = waitForLoadedGraph("graph-1", 2);
+    loadCanvas(2);
+    await expect(loaded).resolves.toBe(graph);
+  });
+
+  test("still cancels on navigation after the saved version is requested", async () => {
+    const loaded = waitForLoadedGraph("graph-1", 2);
+    useGraphStore.getState().requestLoad("graph-1", 2);
+    useGraphStore.getState().requestLoad("graph-2", 2);
+    expect(isSaveCancelled(await loaded.catch((error) => error))).toBe(true);
+  });
+
   test("with no version asked for, waits for a load made for the latest version", async () => {
     loadCanvas(1, { ...graph, version: 1 });
     useGraphStore.getState().requestLoad("graph-1", null);
