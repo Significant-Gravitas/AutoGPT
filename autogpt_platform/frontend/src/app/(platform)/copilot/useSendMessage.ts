@@ -118,6 +118,8 @@ export function useSendMessage({
         timing: send.timing,
       })
       .catch((error: unknown) => {
+        // A kickoff is no one's message to hand back.
+        if (send.metadata?.kind === "expert_kickoff") return;
         recoverFailedDeferredSend(send.text, parts, error, chatOrganizationId);
       });
   }, [isSessionScopeReady, isTierKnown, sessionId, chatOrganizationId]);

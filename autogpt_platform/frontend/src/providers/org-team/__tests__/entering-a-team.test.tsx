@@ -691,12 +691,18 @@ describe("reloading inside a team", () => {
     },
   );
 
-  it("asks nothing in a saved team the person has left", async () => {
+  it("asks a saved organization the person has left only whether they are in it", async () => {
     orgs = [PERSONAL];
     await reload();
 
     await until(() => expect(screen.getByText("My own report")).toBeDefined());
-    expect(sent.filter((request) => request.org === TEAM.id)).toEqual([]);
+    await until(() =>
+      expect(
+        sent
+          .filter((request) => request.org === TEAM.id)
+          .map(({ path }) => path),
+      ).toEqual([`/api/orgs/${TEAM.id}`]),
+    );
     expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL.id);
   });
 

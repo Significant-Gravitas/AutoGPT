@@ -1,5 +1,6 @@
 import { http, HttpResponse, type RequestHandler } from "msw";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
+import type { ReactNode } from "react";
 import { expect, vi } from "vitest";
 
 import {
@@ -149,6 +150,8 @@ interface OpenArgs {
   madeAt?: Date;
   // Answers of the test's own, in place before the page first asks.
   handlers?: RequestHandler[];
+  // Billing unless given.
+  page?: ReactNode;
 }
 
 export const addressChanged = vi.fn<(event: UrlUpdateEvent) => void>();
@@ -166,6 +169,7 @@ export function openOrgBilling({
   beforeRender,
   madeAt = new Date("2026-03-03T00:00:00Z"),
   handlers = [],
+  page = <SettingsBillingPage />,
 }: OpenArgs) {
   useAuthStore.setState({
     user: { id: viewer.user_id, email: viewer.email } as User,
@@ -222,7 +226,7 @@ export function openOrgBilling({
       onUrlUpdate={addressChanged}
       hasMemory
     >
-      <SettingsBillingPage />
+      {page}
     </NuqsTestingAdapter>,
   );
 }
