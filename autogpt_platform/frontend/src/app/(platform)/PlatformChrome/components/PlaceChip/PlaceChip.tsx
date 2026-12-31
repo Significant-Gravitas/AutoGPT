@@ -34,7 +34,7 @@ function Chip({ pathname }: { pathname: string }) {
   const { active, organizations, isInOrganization, isInOwnPlace } =
     useOrganizationPlaces();
   const { data: profile } = useOwnProfile();
-  const pageName = getPageName(pathname, useExpertsLabels().name);
+  const pageName = getPageName(pathname, useExpertsLabels().name, isInOwnPlace);
   if (!active) return null;
   // Its own name while the server hasn't said it is the person's.
   const placeName = isInOwnPlace ? "Personal" : active.name;

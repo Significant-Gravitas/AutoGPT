@@ -203,17 +203,17 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
   },
   "/settings/organization": {
     reason:
-      "Organizations: only a person with them on has the page, and anyone else gets the not-found page. The crawl's people have them off: hosted-flags.json leaves SHOW_ORG_SETTINGS out, because CI also hands that file to the backend as FORCE_FLAG_ overrides, and one for this flag would switch every admin's grant off",
+      "Organizations: only a person with them on has the page, and anyone else gets the not-found page. In their own place it sends them to Home. The crawl's people have them off: hosted-flags.json leaves SHOW_ORG_SETTINGS out, because CI also hands that file to the backend as FORCE_FLAG_ overrides, and one for this flag would switch every admin's grant off",
     onlyWithFlag: "SHOW_ORG_SETTINGS",
   },
   "/teams": {
     reason:
-      "All teams: only a person with organizations on, in a company organization, has the page (useTeamPagesGate), and anyone else gets the not-found page. The crawl's people have organizations off, as at Organization settings. With them on, a personal account still gets the not-found page, so a crawl serving them on would need a company's member",
+      "All teams: only a person with organizations on has the page (useTeamPagesGate), and anyone else gets the not-found page. The crawl's people have organizations off, as at Organization settings. With them on, a personal account gets the page that says where teams are, so a crawl of the teams themselves would need a company's member",
     onlyWithFlag: "SHOW_ORG_SETTINGS",
   },
   "/teams/[teamId]": {
     reason:
-      "a team's place: as with All teams, only a person with organizations on, in a company organization, has it (useTeamPagesGate), and anyone else, the crawl's people included, gets the not-found page",
+      "a team's place: as with All teams, only a person with organizations on has it (useTeamPagesGate), and anyone else, the crawl's people included, gets the not-found page",
     onlyWithFlag: "SHOW_ORG_SETTINGS",
   },
   "/profile/dashboard": {

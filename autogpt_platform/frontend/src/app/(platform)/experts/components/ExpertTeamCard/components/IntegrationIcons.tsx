@@ -15,13 +15,19 @@ const VISIBLE_LOGOS = 3;
 interface Props {
   expertName: string;
   providers: string[];
+  /** A team's expert: the accounts aren't the reader's own. */
+  isTeams?: boolean;
 }
 
 /** The services an expert can reach, as the logos the connections dialog
  *  uses. Each logo says on hover whose account it is; past three, a "+N more"
  *  names the rest. It all sits inside the card link, so nothing is focusable
  *  itself and the hidden names are also given to screen readers inline. */
-export function IntegrationIcons({ expertName, providers }: Props) {
+export function IntegrationIcons({
+  expertName,
+  providers,
+  isTeams = false,
+}: Props) {
   if (providers.length === 0) return null;
   const shown = providers.slice(0, VISIBLE_LOGOS);
   const hidden = providers.slice(VISIBLE_LOGOS);
@@ -38,8 +44,9 @@ export function IntegrationIcons({ expertName, providers }: Props) {
               </span>
             </TooltipTrigger>
             <TooltipContent>
-              {expertName} has access to your {serviceLabelFromIcon(provider)}{" "}
-              account
+              {isTeams
+                ? `${expertName} can use ${serviceLabelFromIcon(provider)}`
+                : `${expertName} has access to your ${serviceLabelFromIcon(provider)} account`}
             </TooltipContent>
           </Tooltip>
         </li>

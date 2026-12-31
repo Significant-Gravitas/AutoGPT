@@ -67,6 +67,15 @@ async def _no_lock(*_):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_page_is_kept(monkeypatch):
+    """``browser_page_test`` has the tests of that."""
+    monkeypatch.setattr("backend.copilot.gate.seen_page.keep", AsyncMock())
+    monkeypatch.setattr(
+        "backend.copilot.gate.seen_page.last", AsyncMock(return_value=None)
+    )
+
+
 async def _call(patches, **kwargs):
     for p in patches:
         p.start()
@@ -490,10 +499,10 @@ async def test_a_call_that_only_reads_runs_like_a_read(actions, reads):
     subject = await DesktopBrowserTool().gate_subject(
         "u-1", _session(), {"actions": actions}
     )
-    if reads:
-        assert subject is not None and subject.effect is Effect.READ
-    else:
-        assert subject is None
+    assert subject is not None
+    assert subject.effect is (Effect.READ if reads else Effect.EXTERNAL)
+    # No page is open here, so there is nothing to tell a judge.
+    assert subject.told is None
 
 
 @pytest.mark.asyncio

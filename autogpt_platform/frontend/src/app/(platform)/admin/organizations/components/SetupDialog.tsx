@@ -5,21 +5,45 @@ import { CancelSetupDialog } from "./CustomerSetups/components/CancelSetupDialog
 import { ChangeSetupDialog } from "./CustomerSetups/components/ChangeSetupDialog/ChangeSetupDialog";
 import type { SetupFix } from "./CustomerSetups/states";
 import { SetupFixDialog } from "./SetupFixes/SetupFixDialog";
+import type { OnSaved } from "./SetupFixes/useSaveSetup";
 import type { SetupAction } from "./SetupRecord/SetupRecord";
 
 interface Props {
   setup: PendingCustomerSetup;
   job: Exclude<SetupFix, "open-account"> | SetupAction;
+  onSaved: OnSaved;
+  onCanceled: () => void;
   onClose: () => void;
 }
 
-export function SetupDialog({ setup, job, onClose }: Props) {
+export function SetupDialog({
+  setup,
+  job,
+  onSaved,
+  onCanceled,
+  onClose,
+}: Props) {
   switch (job) {
     case "change":
-      return <ChangeSetupDialog setup={setup} onClose={onClose} />;
+      return (
+        <ChangeSetupDialog setup={setup} onSaved={onSaved} onClose={onClose} />
+      );
     case "cancel":
-      return <CancelSetupDialog setup={setup} onClose={onClose} />;
+      return (
+        <CancelSetupDialog
+          setup={setup}
+          onCanceled={onCanceled}
+          onClose={onClose}
+        />
+      );
     default:
-      return <SetupFixDialog setup={setup} fix={job} onClose={onClose} />;
+      return (
+        <SetupFixDialog
+          setup={setup}
+          fix={job}
+          onSaved={onSaved}
+          onClose={onClose}
+        />
+      );
   }
 }
