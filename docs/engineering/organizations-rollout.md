@@ -167,7 +167,7 @@ change to a running plan:
    invitee join, not start one;
    `GET /api/orgs/default` says which with `can_create_organization`.
 2. The buyer creates the team organization.
-3. Find it on the same page, under **Find a customer**
+3. Find it on the same page by typing the buyer's address in the search box
    (`GET /api/admin/org-plans/orgs?email=<buyer>`), and set its plan in its record
    with **More → Set only a plan…** (`PUT /api/admin/org-plans/orgs/{org_id}`):
    `tier` (BASIC, PRO, MAX, BUSINESS or ENTERPRISE), `seats`, `ends_at`
