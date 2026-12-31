@@ -3,6 +3,7 @@ through the real app and Postgres: what the work there needs, or everything our 
 can use while nothing there uses the service yet."""
 
 from collections.abc import AsyncIterator, Iterator
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -23,6 +24,7 @@ from backend.blocks.stripe_link.mpp import StripeLinkMPPPayBlock
 from backend.data import graph as graph_db
 from backend.data.db import prisma
 from backend.integrations.oauth.google import GoogleOAuthHandler
+from backend.integrations.providers import ProviderName
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -142,6 +144,22 @@ async def test_counts_what_the_teams_experts_do(
 
     assert await _google(api, scene) == (READ | SEND, True)
 
+    # A colleague's own expert there isn't the team's.
+    own = await _workflow(scene, GoogleCalendarReadEventsBlock, owner=scene.member)
+    await prisma.expert.create(
+        data={
+            "name": "Maria",
+            "role": "Marketing",
+            "identity": "You are Maria.",
+            "ownerType": OwnerType.USER,
+            "ownerUserId": scene.member.user_id,
+            "organizationId": scene.org_id,
+            "teamId": scene.squad,
+            "Workflows": {"create": [{"libraryAgentId": own}]},
+        }
+    )
+    assert await _google(api, scene) == (READ | SEND, True)
+
     # Once they are fired, their work doesn't count.
     await prisma.expert.update(where={"id": expert_id}, data={"isArchived": True})
     assert await _google(api, scene) == (READ, True)
@@ -203,6 +221,41 @@ async def test_counts_an_older_version_that_a_saved_input_runs(
 
     await prisma.agentpreset.update(where={"id": preset.id}, data={"isDeleted": True})
     assert await _google(api, scene) == (READ, True)
+
+
+async def test_a_team_that_is_gone_needs_nothing(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    await _workflow(scene, GmailReadBlock)
+    await _workflow(scene, GmailSendBlock, team_id=scene.other_squad)
+    entry = await _workflow(
+        scene, GoogleCalendarReadEventsBlock, team_id=scene.other_squad
+    )
+    await _expert(scene, entry, team_id=scene.other_squad)
+    everywhere = (READ | SEND | CALENDAR, True)
+    assert await _google(api, scene, scene.owner, team_id=None) == everywhere
+
+    await prisma.team.update(
+        where={"id": scene.other_squad}, data={"archivedAt": datetime.now(timezone.utc)}
+    )
+
+    assert await _google(api, scene, scene.owner, team_id=None) == (READ, True)
+
+
+def test_a_step_that_takes_one_of_several_services_counts_for_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    [field] = GmailReadBlock().input_schema.get_credentials_fields_info().values()
+    either = field.model_copy(
+        update={"provider": frozenset({ProviderName.GOOGLE, ProviderName.GITHUB})}
+    )
+    monkeypatch.setattr(
+        GmailReadBlock.Input,
+        "get_credentials_fields_info",
+        classmethod(lambda _: {"credentials": either}),
+    )
+
+    assert sign_in_scopes.scopes_of_steps([GmailReadBlock().id]) == {}
 
 
 @pytest.mark.parametrize(
@@ -330,8 +383,8 @@ async def _workflow(
     return await _entry(scene, graph, deleted=deleted, archived=archived)
 
 
-async def _expert(scene: Scene, entry_id: str) -> str:
-    """One of Squad's experts, with that workflow."""
+async def _expert(scene: Scene, entry_id: str, *, team_id: str | None = None) -> str:
+    """One of Squad's experts, or of *team_id*'s, with that workflow."""
     expert = await prisma.expert.create(
         data={
             "name": "Quinn",
@@ -340,7 +393,7 @@ async def _expert(scene: Scene, entry_id: str) -> str:
             "ownerType": OwnerType.TEAM,
             "visibility": ResourceVisibility.TEAM,
             "organizationId": scene.org_id,
-            "teamId": scene.squad,
+            "teamId": team_id or scene.squad,
             "Workflows": {"create": [{"libraryAgentId": entry_id}]},
         }
     )

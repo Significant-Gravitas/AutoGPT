@@ -12,7 +12,7 @@ knows it, and isn't asked here.
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 
-from prisma.enums import OwnerType
+from prisma.enums import OwnerType, ResourceVisibility
 from prisma.models import AgentGraph
 from prisma.types import (
     AgentGraphWhereInput,
@@ -99,11 +99,12 @@ async def scopes_of_graphs(
 
 def scopes_of_steps(block_ids: Iterable[str]) -> dict[str, frozenset[str]]:
     """By service, every scope one of these steps needs of a sign-in there. A service
-    is left out when none of them signs in to it, or needs a scope to."""
+    is left out when none of them signs in to it, or needs a scope to. So is one that
+    only a step switched off here uses: nobody can sign in to it."""
     found: defaultdict[str, set[str]] = defaultdict(set)
     for block_id in set(block_ids):
         block = get_block_definition(block_id)
-        if block is None:
+        if block is None or block.disabled:
             continue
         for field in block.input_schema.get_credentials_fields_info().values():
             if "oauth2" not in field.supported_types or not field.required_scopes:
@@ -118,11 +119,7 @@ def scopes_of_steps(block_ids: Iterable[str]) -> dict[str, frozenset[str]]:
 @cached(ttl_seconds=3600)
 def scopes_of_every_step() -> Mapping[str, frozenset[str]]:
     """For every service our steps sign in to, all they can need there."""
-    return scopes_of_steps(
-        block_id
-        for block_id in get_blocks()
-        if (block := get_block_definition(block_id)) and not block.disabled
-    )
+    return scopes_of_steps(get_blocks())
 
 
 def _default_scopes(provider: str) -> frozenset[str]:
@@ -169,7 +166,9 @@ def _workflows_that_count(
     }
     expert: ExpertWhereInput = {
         "ownerType": OwnerType.TEAM,
+        "ownerUserId": None,
         "organizationId": organization_id,
+        "visibility": ResourceVisibility.TEAM,
         "isTemplate": False,
         "isArchived": False,
     }
@@ -182,7 +181,17 @@ def _workflows_that_count(
         entry["teamId"] = team_id
         expert["teamId"] = team_id
         pinned["teamId"] = team_id
+    else:
+        # A team that is gone does nothing any more.
+        expert["Team"] = {"is": {"archivedAt": None}}
+        entry["AND"] = [
+            {"OR": [{"teamId": None}, {"Team": {"is": {"archivedAt": None}}}]}
+        ]
+        pinned["AND"] = [
+            {"OR": [{"teamId": None}, {"Team": {"is": {"archivedAt": None}}}]}
+        ]
     experts_entry: LibraryAgentWhereInput = {
+        "organizationId": organization_id,
         "isDeleted": False,
         "ExpertWorkflows": {"some": {"Expert": {"is": expert}}},
     }
