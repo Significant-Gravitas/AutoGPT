@@ -255,7 +255,7 @@ describe("Connecting for a team with a sign-in", () => {
       await userEvent.click(justYou);
       expect(
         dialog
-          .getByRole("radio", { name: /Design/ })
+          .getByRole("radio", { name: /^Design/ })
           .getAttribute("aria-checked"),
       ).toBe("true");
     } finally {
