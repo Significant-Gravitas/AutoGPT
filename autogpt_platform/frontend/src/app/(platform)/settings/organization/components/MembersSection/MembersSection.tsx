@@ -24,6 +24,7 @@ import { PlanAction } from "./components/PlanAction";
 import { PersonDialogs } from "./components/PersonDialogs";
 import { MEMBERS_SECTION_ID, membersHeading } from "./helpers";
 import { canTakeInvitations, isPlanStopped } from "./plan";
+import { useInviteAddress } from "./useInviteAddress";
 import { useLastSeenOwner } from "./useLastSeenOwner";
 import { useMembersSection } from "./useMembersSection";
 import { useOpened } from "./useOpened";
@@ -56,6 +57,13 @@ export function MembersSection({
   const doesPlanAllow = canTakeInvitations(plan);
   // Who is invited already decides what an address gets, so it comes first.
   const canInviteNow = doesPlanAllow && list.hasInvitations;
+  useInviteAddress({
+    canInvite:
+      isAdmin && (list.isPlanLoading || list.isLoadingInvitations)
+        ? null
+        : isAdmin && canInviteNow,
+    onInvite: () => inviting.open(true),
+  });
   const isAlone =
     members.length === 1 &&
     list.invitedCount === 0 &&

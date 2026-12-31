@@ -30,6 +30,7 @@ import {
   DEFAULT_TEAM,
   ENGINEERING_TEAM,
   MARKETING_TEAM,
+  PLAIN_MEMBER,
   TEAM_ORG,
   TEAM_PLAN,
   membersViewedAs,
@@ -39,9 +40,10 @@ import {
 
 const toastSpy = vi.hoisted(() => vi.fn());
 
+const address = vi.hoisted(() => ({ params: "tab=members" }));
 vi.mock("next/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/navigation")>()),
-  useSearchParams: () => new URLSearchParams({ tab: "members" }),
+  useSearchParams: () => new URLSearchParams(address.params),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
   usePathname: () => "/settings/organization",
   useParams: () => ({}),
@@ -678,6 +680,47 @@ describe("Sending", () => {
     );
     expect(field(dialog).value).toBe("");
     expect(dialog.queryByRole("list", { name: "Email addresses" })).toBeNull();
+  });
+});
+
+describe("The address of the invite dialog", () => {
+  beforeEach(() => {
+    address.params = "invite=1";
+    window.history.replaceState(null, "", "/settings/organization?invite=1");
+  });
+  afterEach(() => {
+    address.params = "tab=members";
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("opens it once, and is gone from the address by then", async () => {
+    mockOrg();
+    const { rerender } = render(<OrganizationSettingsPage />);
+    const dialog = within(
+      await screen.findByRole("dialog", { name: /^Invite people/ }),
+    );
+    expect(window.location.search).toBe("");
+    expect(field(dialog)).toBeDefined();
+
+    await userEvent.click(dialog.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    address.params = "";
+    rerender(<OrganizationSettingsPage />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    ["somebody who may not invite", { members: membersViewedAs(PLAIN_MEMBER) }],
+    [
+      "an owner without a free seat",
+      { plan: { ...TEAM_PLAN, seats: 2, seats_in_use: 2 } },
+    ],
+  ])("shows %s the list", async (_, org) => {
+    mockOrg(org);
+    render(<OrganizationSettingsPage />);
+    expect(await screen.findByTestId("org-members-section")).toBeDefined();
+    await waitFor(() => expect(window.location.search).toBe(""));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 
