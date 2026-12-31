@@ -1,3 +1,4 @@
+import { tabTitle } from "@/tests/integrations/tab-title";
 import {
   getGetV1ListGraphExecutionsMockHandler,
   getGetV1ListGraphExecutionsResponseMock,
@@ -108,8 +109,10 @@ test("the tab is named after the workflow once it has loaded", async () => {
 
   renderPage();
 
+  expect(tabTitle()).toBe(LIBRARY_TITLE);
+  await waitFor(() => expect(tabTitle()).toBe(WORKFLOW_TITLE));
+  // What the analytics and ads tags read.
   expect(document.title).toBe(LIBRARY_TITLE);
-  await waitFor(() => expect(document.title).toBe(WORKFLOW_TITLE));
 });
 
 test("the tab keeps the Library's title when the workflow can't be loaded", async () => {
@@ -119,7 +122,7 @@ test("the tab keeps the Library's title when the workflow can't be loaded", asyn
   renderPage();
 
   expect(await screen.findByText("Something went wrong")).toBeDefined();
-  expect(document.title).toBe(LIBRARY_TITLE);
+  expect(tabTitle()).toBe(LIBRARY_TITLE);
 });
 
 test("the tab has a title while the page loads too", async () => {
@@ -127,8 +130,8 @@ test("the tab has a title while the page loads too", async () => {
 
   render(<AgentLibraryLoading />);
 
-  expect(document.title).toBe(LIBRARY_TITLE);
-  await waitFor(() => expect(document.title).toBe(WORKFLOW_TITLE));
+  expect(tabTitle()).toBe(LIBRARY_TITLE);
+  await waitFor(() => expect(tabTitle()).toBe(WORKFLOW_TITLE));
 });
 
 test("Next gives the route no title that could replace the workflow's", () => {
