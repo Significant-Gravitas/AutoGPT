@@ -237,6 +237,7 @@ async def test_command_tells_the_model_when_a_shared_file_is_missing(
             side_effect=skills.SkillPackageLoadError(
                 "skill_shared_missing",
                 "This skill uses shared file(s) that do not exist: gone.md.",
+                user_facing=True,
             )
         ),
     )

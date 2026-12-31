@@ -438,7 +438,9 @@ async def test_a_skill_over_the_size_cap_is_reported_and_not_recorded(
         "materialise_skill_package",
         AsyncMock(
             side_effect=si.skill_registry.SkillPackageLoadError(
-                "skill_package_too_large", "The skill is too large to load."
+                "skill_package_too_large",
+                "The skill is too large to load.",
+                user_facing=True,
             )
         ),
     )

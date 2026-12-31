@@ -295,6 +295,7 @@ class _FakeWorkspaceManager:
         self.files[path] = content
         self.metadata[path] = metadata or {}
         self.scanned[path] = frozenset(scanned_checksums)
+        return await self.get_file_info_by_path(path)
 
     async def write_skill_package(
         self,
@@ -376,6 +377,7 @@ class _FakeWorkspaceManager:
         info = MagicMock()
         info.path = path
         info.id = f"id-{path}"
+        info.size_bytes = len(self.files[path])
         info.metadata = self.metadata.get(path, {})
         info.checksum = hashlib.sha256(self.files[path]).hexdigest()
         return info

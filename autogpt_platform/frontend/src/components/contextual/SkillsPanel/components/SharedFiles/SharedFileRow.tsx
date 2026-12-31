@@ -9,7 +9,11 @@ import { Delete02Icon } from "@hugeicons/core-free-icons";
 import { formatSize } from "./helpers";
 import { useSharedFileRow } from "./useSharedFileRow";
 
-export function SharedFileRow({ file }: { file: CopilotSharedFile }) {
+interface Props {
+  file: CopilotSharedFile;
+}
+
+export function SharedFileRow({ file }: Props) {
   const { isDeleteOpen, setIsDeleteOpen, isDeleting, handleDelete } =
     useSharedFileRow(file.path);
   const usedBy = file.used_by ?? [];

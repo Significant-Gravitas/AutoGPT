@@ -35,23 +35,26 @@ from backend.api.features.skills.model import (
     UploadCopilotSkillRequest,
 )
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
+from backend.copilot.tools.skill_shared import (
+    SharedFileInUseError,
+    SharedUsageUnavailableError,
+    delete_shared_file,
+    list_shared_files,
+    store_shared_file,
+)
 from backend.copilot.tools.skills import (
     MAX_PACKAGE_FILE_BYTES,
     BuiltInSkillError,
     ParsedSkill,
-    SharedFileInUseError,
-    SharedUsageUnavailableError,
     SkillFile,
     SkillLimitError,
     SkillNotFoundError,
     SkillPackageError,
     SkillVersionConflictError,
     SkillWriteLockError,
-    delete_shared_file,
     delete_user_skill,
     get_default_skill_with_body,
     invocation_frontmatter,
-    list_shared_files,
     list_user_skill_files,
     list_user_skills,
     parse_skill_markdown,
@@ -60,7 +63,6 @@ from backend.copilot.tools.skills import (
     shared_refs,
     skill_folder,
     skill_markdown_error,
-    store_shared_file,
     store_user_skill,
 )
 from backend.data.entitlement import enforce_payment_paywall

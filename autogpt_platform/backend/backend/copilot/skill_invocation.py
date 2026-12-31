@@ -277,10 +277,7 @@ async def resolve_invocable_skill(
             # takes it over the size cap: the caller tells the model why.
             # Other package failures (changed while loading, listing down)
             # pass the command through as typed.
-            if (
-                exc.error.startswith("skill_shared")
-                or exc.error == "skill_package_too_large"
-            ):
+            if exc.user_facing:
                 raise
             return None
         except (

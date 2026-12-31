@@ -29,7 +29,8 @@ export function SharedFiles() {
           </Text>
           <Text variant="small" tone="muted">
             References and scripts that several skills use. Skills point at them
-            as ../_shared/ followed by the file&apos;s path.
+            as ../_shared/ followed by the file&apos;s path, or list the paths
+            under shared: in the SKILL.md frontmatter.
           </Text>
         </div>
         <SharedFilesUpload />

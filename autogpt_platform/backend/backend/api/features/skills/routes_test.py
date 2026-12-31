@@ -14,12 +14,11 @@ from backend.api.features.skills.routes import router
 from backend.api.features.store.exceptions import VirusDetectedError
 from backend.api.rest_api import app as real_app
 from backend.api.utils.exceptions import add_exception_handlers
+from backend.copilot.tools.skill_shared import SharedFile, SharedFileInUseError
 from backend.copilot.tools.skills import (
     MAX_PACKAGE_FILES,
     BuiltInSkillError,
     ParsedSkill,
-    SharedFile,
-    SharedFileInUseError,
     SkillFile,
     SkillLimitError,
     SkillNotFoundError,
