@@ -1,6 +1,6 @@
 import type { CreditTransactionItem } from "@/app/api/__generated__/models/creditTransactionItem";
 import { beautifyString } from "@/lib/utils";
-import { formatCents } from "../../../helpers";
+import { formatCents } from "@/lib/money";
 
 export type Transaction = CreditTransactionItem & {
   id: string;

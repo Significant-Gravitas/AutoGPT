@@ -5,8 +5,8 @@ import {
   formatComingPlanDay,
   formatPlanDay,
 } from "@/services/org-team/plan-status";
+import { formatCents } from "@/lib/money";
 
-import { formatCents } from "../../helpers";
 import {
   BLANK_LINE,
   firstName,
