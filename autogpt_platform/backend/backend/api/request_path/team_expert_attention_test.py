@@ -3,11 +3,12 @@ and how it is gone for all once one has seen to it. Through the real app."""
 
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
-from backend.api.features.experts import spend_approval
+from backend.api.features.experts import spend_approval, team_experts
 from backend.api.features.experts.scheduling import WEEKLY_PAUSE_REASON_PREFIX
 from backend.api.features.experts.team_routine_runs import (
     ROUTINE_GOES_ON,
@@ -298,8 +299,20 @@ async def test_a_pause_is_told_with_its_reason_until_it_ends(
         assert item["priority"] == "normal"
         assert item["team_expert"]["action"] == "resume"
         assert item["team_expert"]["paused_by_a_person"] is True
+        by_hand = {
+            "why": "by_hand",
+            "used": None,
+            "weekly_budget": None,
+            "paused_by_user_id": person.user_id,
+            "paused_by_name": name,
+            "from_outside_the_team": bool(where),
+        }
+        assert await _pauses(api, scene, expert_id) == dict.fromkeys(
+            ("lead", "member", "owner"), by_hand
+        ) | {"outsider": None}
         await _post(api, scene, expert_id, "/resume")
     assert await _needs(api, scene, second) == []
+    assert set((await _pauses(api, scene, expert_id)).values()) == {None}
 
     # Somebody without a name, and a pause that the log doesn't know, though it still
     # knows of those before.
@@ -316,6 +329,8 @@ async def test_a_pause_is_told_with_its_reason_until_it_ends(
     for _ in range(2):
         [item] = await _needs(api, scene, second)
         assert item["description"] == "Someone paused it."
+        unknown = (await _pauses(api, scene, expert_id))["member"]
+        assert (unknown["why"], unknown["paused_by_user_id"]) == ("by_hand", None)
         await db.expertpauseevent.create(
             data={"expertId": expert_id, "reason": "Paused by hand"}
         )
@@ -334,8 +349,55 @@ async def test_a_pause_is_told_with_its_reason_until_it_ends(
     assert item["description"] == "Weekly budget reached: 60 of 40 credits."
     assert item["priority"] == "high"
     assert item["team_expert"]["paused_by_a_person"] is False
+    by_its_budget = (await _pauses(api, scene, expert_id))["member"]
+    assert by_its_budget == {
+        "why": "weekly_budget",
+        "used": 60,
+        "weekly_budget": 40,
+        "paused_by_user_id": None,
+        "paused_by_name": None,
+        "from_outside_the_team": False,
+    }
     await _post(api, scene, expert_id, "/resume")
     assert await _needs(api, scene, second) == []
+
+
+async def test_a_pause_is_read_only_for_who_is_told(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expert_id = str((await _on(api, scene)).expertId)
+    paused = await api.post(
+        scene.experts(f"/{expert_id}/pause"), headers=scene.headers(scene.lead)
+    )
+    assert paused.status_code == 200, paused.text
+    read = AsyncMock(side_effect=team_experts.pause_of)
+    monkeypatch.setattr(team_experts, "pause_of", read)
+
+    told = await _pauses(api, scene, expert_id)
+
+    assert told["outsider"] is None and told["owner"] is not None
+    # The page and the list, for the three others.
+    assert read.await_count == 6
+
+
+async def _pauses(
+    api: httpx.AsyncClient, scene: Scene, expert_id: str
+) -> dict[str, Any]:
+    """Why it is paused as each reads it, the same in the list as on its own page. The
+    team is open meanwhile, so that the outsider reads it too, by looking at it."""
+    team = {"id": scene.squad}
+    await db.team.update(where=team, data={"joinPolicy": "OPEN"})
+    told = {}
+    for name in ("lead", "member", "owner", "outsider"):
+        headers = scene.headers(scene.people()[name])
+        page = await api.get(scene.experts(f"/{expert_id}"), headers=headers)
+        listed = await api.get(scene.experts(), headers=headers)
+        assert (page.status_code, listed.status_code) == (200, 200), page.text
+        told[name] = page.json()["expert"]["pause"]
+        [same] = [e for e in listed.json()["experts"] if e["id"] == expert_id]
+        assert same["pause"] == told[name]
+    await db.team.update(where=team, data={"joinPolicy": "PRIVATE"})
+    return told
 
 
 async def test_managers_set_when_it_waits_for_approval(

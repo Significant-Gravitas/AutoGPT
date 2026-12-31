@@ -69,7 +69,10 @@ import {
 import { QueryClient } from "@tanstack/react-query";
 import { format, subDays } from "date-fns";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { heldRead } from "@/app/(platform)/copilot/components/ApprovalQueue/__tests__/fixtures";
+import {
+  heldRead,
+  realCard,
+} from "@/app/(platform)/copilot/components/ApprovalQueue/__tests__/fixtures";
 import ExpertDetailPage from "../page";
 import { RECENT_CONVERSATIONS_LIMIT } from "../components/ExpertOverview/useExpertOverview";
 
@@ -1938,6 +1941,78 @@ describe("ExpertDetailPage", () => {
     expect(
       within(section).queryByText(/this content contains instructions/),
     ).toBeNull();
+  });
+
+  test("a held command's card says what it does", async () => {
+    const review = realCard("Explained Command");
+    server.use(
+      getGetHomeDashboardMockHandler(
+        getGetHomeDashboardResponseMock200({
+          attention: [
+            {
+              ...attentionItem("att-1", "expert-maria", "Run a command"),
+              kind: "approval",
+              description: "Otto is waiting for your approval.",
+              review,
+            },
+          ],
+        }),
+      ),
+    );
+
+    render(<ExpertDetailPage />);
+
+    const section = await screen.findByRole("region", { name: "Needs you" });
+    const { title } = (review.payload as { plain_words: { title: string } })
+      .plain_words;
+    expect(
+      within(section).getByText(`Automatic summary: ${title}`),
+    ).toBeDefined();
+    expect(
+      within(section).queryByText("Otto is waiting for your approval."),
+    ).toBeNull();
+    // Why it asks and the command are only on the card, so it is answered there.
+    expect(within(section).queryByRole("button", { name: /^Approve/ })).toBe(
+      null,
+    );
+    expect(
+      within(section).getByRole("button", { name: "Decline: Run a command" }),
+    ).toBeDefined();
+  });
+
+  test("a held command without a summary is still approved on its card", async () => {
+    const user = userEvent.setup();
+    const review = realCard("Checked Command");
+    const answers: { reviews: Record<string, unknown>[] }[] = [];
+    server.use(
+      getGetHomeDashboardMockHandler(
+        getGetHomeDashboardResponseMock200({
+          attention: [
+            {
+              ...attentionItem("att-1", "expert-maria", "Run a command"),
+              kind: "approval",
+              review,
+            },
+          ],
+        }),
+      ),
+      http.post("*/api/review/action", async ({ request }) => {
+        answers.push((await request.json()) as (typeof answers)[number]);
+        return HttpResponse.json({ processed_count: 1, failed_count: 0 });
+      }),
+    );
+
+    render(<ExpertDetailPage />);
+
+    const section = await screen.findByRole("region", { name: "Needs you" });
+    await user.click(
+      within(section).getByRole("button", { name: "Approve: Run a command" }),
+    );
+
+    await waitFor(() => expect(answers).toHaveLength(1));
+    expect(answers[0].reviews).toMatchObject([
+      { node_exec_id: review.node_exec_id, approved: true },
+    ]);
   });
 
   test("leaves setup items to the Team page's Setup needed card", async () => {

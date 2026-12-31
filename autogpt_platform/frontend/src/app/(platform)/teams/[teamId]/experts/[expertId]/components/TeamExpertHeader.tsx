@@ -41,6 +41,7 @@ export function TeamExpertHeader({
 }: Props) {
   const cover = getExpertCover(expert);
   const topic = expert.categories[0];
+  const isInTeam = permissions.access !== "view";
 
   return (
     <header className="relative flex flex-col sm:grid sm:grid-cols-1">
@@ -89,7 +90,7 @@ export function TeamExpertHeader({
           onFired={onFired}
         />
       </div>
-      {expert.budgets ? (
+      {isInTeam && expert.budgets ? (
         <TeamBudgetCard
           name={expert.name}
           weekly={expert.budgets.weekly}

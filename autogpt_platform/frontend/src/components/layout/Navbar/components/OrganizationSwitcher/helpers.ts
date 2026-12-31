@@ -10,6 +10,9 @@ import type { Org } from "@/services/org-team/store";
 
 export const JUST_YOU = "Personal · just you";
 
+/** What the orange dot says, for those who can't see it. */
+export const INVITATION_WAITS = "An invitation is waiting";
+
 /** What someone is in the organization: "You're" and this. */
 export function roleOf(member: OrgMemberResponse) {
   if (member.is_owner) return "the owner";
@@ -43,7 +46,12 @@ interface Standing {
  *  server doesn't tell of seats. */
 export function planLine({ plan, endsSoonAt, memberCount }: Standing) {
   const { words, hasDay } = planWords(plan, endsSoonAt);
-  const hasSeats = !hasDay && plan?.seats != null && plan.seats_in_use != null;
+  // Seats of a plan that is over aren't paid for any more.
+  const hasSeats =
+    !hasDay &&
+    plan?.state === "active" &&
+    plan.seats != null &&
+    plan.seats_in_use != null;
   return joined([
     words,
     hasSeats

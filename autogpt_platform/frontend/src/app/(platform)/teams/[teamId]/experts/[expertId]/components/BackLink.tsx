@@ -1,6 +1,5 @@
 import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
 
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -14,19 +13,17 @@ interface Props {
   isInTeam: boolean;
 }
 
-/** Where the page was opened from. */
-export function useWayBack(team: TeamResponse | null, isInTeam: boolean) {
-  const isFromTeam = useSearchParams().get("from") === "team";
-  return team !== null && (isFromTeam || !isInTeam)
+/** Experts, or the team for somebody from outside it: they don't see its experts
+ *  there. */
+export function getWayBack(team: TeamResponse | null, isInTeam: boolean) {
+  return team !== null && !isInTeam
     ? { team, href: getTeamExpertsHref(team.id) }
     : { team: null, href: "/experts" };
 }
 
-/** Back to where the page was opened from: the team's page says so in the
- *  link. Somebody from outside the team doesn't see it on Experts. */
 export function BackLink({ team, isInTeam }: Props) {
   const labels = useExpertsLabels();
-  const back = useWayBack(team, isInTeam);
+  const back = getWayBack(team, isInTeam);
 
   return (
     <Link

@@ -10,9 +10,8 @@ import {
 } from "@/services/org-team/org-wallet";
 import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
 
-// The tab and its balance card read this one query (one request): in a team
-// organization it is the organization's wallet, and a 403 means the viewer
-// isn't its owner or a billing manager.
+// The open wallet's balance: the person's own, or in a team organization the
+// organization's, which the server shows its owner and billing managers alone.
 export function useAutomationCreditsBalance({ enabled = true } = {}) {
   const wallet = useActiveOrgWallet();
   const scoped = getOrgWalletQueryOptions(
@@ -33,7 +32,6 @@ export function useAutomationCreditsBalance({ enabled = true } = {}) {
   });
 
   return {
-    isTeamOrg: wallet.isTeamOrg,
     balanceCents: query.data ?? null,
     isLoading: query.isLoading,
     isError: query.isError,

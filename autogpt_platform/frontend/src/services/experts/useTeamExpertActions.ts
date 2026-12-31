@@ -9,10 +9,7 @@ import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import {
-  invalidateTeamExpert,
-  invalidateTeamExpertLists,
-} from "./invalidate-team-experts";
+import { invalidateTeamExpert } from "./invalidate-team-experts";
 
 interface Options {
   /** Its own page has nothing left to show then. */
@@ -31,12 +28,7 @@ export function useTeamExpertActions(
   const target = { ...place, expertId: expert.id };
   const request = getTenantRequestInit(expert.organization_id, null);
 
-  function change(
-    whatFailed: string,
-    invalidate:
-      | typeof invalidateTeamExpertLists
-      | typeof invalidateTeamExpert = invalidateTeamExpert,
-  ) {
+  function change(whatFailed: string, refetchType?: "none") {
     return {
       request,
       mutation: {
@@ -49,16 +41,14 @@ export function useTeamExpertActions(
           });
         },
         // Also after a failure: somebody else may have done it already.
-        onSettled: () => invalidate(queryClient, expert),
+        onSettled: () => invalidateTeamExpert(queryClient, expert, refetchType),
       },
     };
   }
 
   const pause = usePauseTeamExpert(change("pause"));
   const resume = useResumeTeamExpert(change("resume"));
-  const archive = useArchiveTeamExpert(
-    change("fire", invalidateTeamExpertLists),
-  );
+  const archive = useArchiveTeamExpert(change("fire", "none"));
   // Hiring the same expert again retries what didn't install.
   const setup = useHireTeamExpert(change("set up"));
 

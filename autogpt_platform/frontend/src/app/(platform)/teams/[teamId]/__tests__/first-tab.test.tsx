@@ -1,12 +1,20 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SESSION_LIST_REFETCH_INTERVAL_MS } from "@/app/(platform)/copilot/useSessionList";
 import { getGetV2GetOrganizationPlanStatusMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL, ORG_ID, SECRET } from "../../__tests__/fixtures";
 import TeamPlacePage from "../page";
@@ -98,20 +106,87 @@ describe("Only you", () => {
 
     const box = await openBox("Only you");
     expect(box.getByText("Your chats and files in Design")).toBeDefined();
-    const first = await box.findByRole("link", { name: /Launch page copy/ });
+    const first = await box.findByRole("link", { name: /^Launch page copy/ });
     expect(within(first).getByText("Otto")).toBeDefined();
     expect(within(first).getByText("2h")).toBeDefined();
     expect(first.getAttribute("href")).toContain("sessionId=a");
-    const second = box.getByRole("link", { name: /Untitled chat/ });
+    const second = box.getByRole("link", { name: /^Untitled chat/ });
     expect(await within(second).findByText("Alex")).toBeDefined();
     expect(within(second).getByText("1d")).toBeDefined();
     expect(
-      within(box.getByRole("link", { name: /Old posts/ })).getByText("Working"),
+      within(box.getByRole("link", { name: /^Old posts/ })).getByText(
+        "Working",
+      ),
     ).toBeDefined();
     expect(box.queryByText("With others")).toBeNull();
-    const files = box.getByRole("link", { name: /Your files here/ });
+    const files = box.getByRole("link", { name: /^Your files here/ });
     expect(within(files).getByText("2")).toBeDefined();
     expect(files.getAttribute("href")).toBe("/artifacts?teamId=team-design");
+  });
+
+  it("asks for the latest chats, pinned or not, and again while one works", async () => {
+    vi.useFakeTimers({ now: NOW, shouldAdvanceTime: true });
+    const asked: URLSearchParams[] = [];
+    let isWorking = true;
+    serveTeam();
+    server.use(
+      http.get("/api/proxy/api/chat/sessions", ({ request }) => {
+        asked.push(new URL(request.url).searchParams);
+        return HttpResponse.json({
+          sessions: [chat({ id: "a", title: "Q1", is_processing: isWorking })],
+          total: 1,
+        });
+      }),
+    );
+    render(<TeamPlacePage />);
+
+    const box = await openBox("Only you");
+    expect(await box.findByText("Working")).toBeDefined();
+    expect(asked[0].get("pinned_first")).toBe("false");
+
+    isWorking = false;
+    act(() => {
+      vi.advanceTimersByTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+    });
+    await waitFor(() => expect(box.queryByText("Working")).toBeNull());
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * SESSION_LIST_REFETCH_INTERVAL_MS);
+    });
+    expect(asked).toHaveLength(2);
+  });
+
+  it("links to the files even when the newest ones are all hidden", async () => {
+    serveTeam({ files: [file("agent.json")], hasMoreFiles: true });
+    render(<TeamPlacePage />);
+
+    const box = await openBox("Only you");
+    expect(
+      (await box.findByRole("link", { name: /^Your files here/ })).textContent,
+    ).toBe("Your files here");
+    expect(box.queryByText(/Nothing here yet/)).toBeNull();
+  });
+
+  it("says the person's experts couldn't be read, and reads them again", async () => {
+    let failures = 1;
+    serveTeam({ experts: [expert("Alex")] });
+    server.use(
+      http.get("/api/proxy/api/experts", () => {
+        if (failures-- > 0) {
+          return HttpResponse.json({ detail: "no" }, { status: 500 });
+        }
+      }),
+    );
+    render(<TeamPlacePage />);
+
+    const box = await openBox("Only you");
+    expect(
+      await box.findByText("We couldn't load your experts in Design."),
+    ).toBeDefined();
+    expect(box.getByRole("button", { name: "Otto" })).toBeDefined();
+    await userEvent.click(box.getByRole("button", { name: "Try again" }));
+
+    expect(await box.findByText("Alex")).toBeDefined();
   });
 
   it("shows four chats, and the rest when asked", async () => {
@@ -179,13 +254,13 @@ describe("Only you", () => {
     const box = await openBox("Only you");
     expect(getLastUsedTeam(ORG_ID)).toBeNull();
 
-    await userEvent.click(await box.findByRole("button", { name: /Alex/ }));
+    await userEvent.click(await box.findByRole("button", { name: "Alex" }));
     expect(route.push).toHaveBeenLastCalledWith(
       "/home?expertId=expert-alex&new=1",
     );
     expect(getLastUsedTeam(ORG_ID)).toBe(DESIGN.id);
 
-    await userEvent.click(box.getByRole("button", { name: /Otto/ }));
+    await userEvent.click(box.getByRole("button", { name: "Otto" }));
     expect(route.push).toHaveBeenLastCalledWith("/home");
   });
 
@@ -198,7 +273,7 @@ describe("Only you", () => {
     render(<TeamPlacePage />);
 
     const box = await openBox("Only you");
-    const row = await box.findByRole("link", { name: /Old one/ });
+    const row = await box.findByRole("link", { name: /^Old one/ });
     expect(await within(row).findByText("Alex")).toBeDefined();
     expect(box.getByRole("button", { name: "Otto" })).toBeDefined();
     expect(box.queryByRole("button", { name: "Alex" })).toBeNull();
@@ -224,7 +299,9 @@ describe("Only you", () => {
     expect(list.getByText("Your own experts")).toBeDefined();
     expect(list.queryByText(/Hire for/)).toBeNull();
 
-    await userEvent.click(list.getByRole("button", { name: /Casey/ }));
+    await userEvent.click(
+      list.getByRole("button", { name: "Casey Casey's job" }),
+    );
     expect(route.push).toHaveBeenLastCalledWith(
       "/home?expertId=expert-casey&new=1",
     );
@@ -256,10 +333,10 @@ describe("Only you", () => {
       ),
     ).toBeDefined();
     expect(
-      box.getByRole<HTMLButtonElement>("button", { name: /Otto/ }).disabled,
+      box.getByRole<HTMLButtonElement>("button", { name: "Otto" }).disabled,
     ).toBe(true);
     expect(
-      await box.findByRole("link", { name: /Launch page copy/ }),
+      await box.findByRole("link", { name: /^Launch page copy/ }),
     ).toBeDefined();
   });
 
@@ -287,7 +364,7 @@ describe("Only you", () => {
     await userEvent.click(box.getByRole("button", { name: "Try again" }));
 
     expect(
-      await box.findByRole("link", { name: /Launch page copy/ }),
+      await box.findByRole("link", { name: /^Launch page copy/ }),
     ).toBeDefined();
   });
 
@@ -311,7 +388,7 @@ describe("Only you", () => {
 
     await userEvent.click(box.getByRole("button", { name: "Try again" }));
 
-    const files = await box.findByRole("link", { name: /Your files here/ });
+    const files = await box.findByRole("link", { name: /^Your files here/ });
     expect(within(files).getByText("1+")).toBeDefined();
   });
 
@@ -416,7 +493,7 @@ describe("Everyone in the team", () => {
 
     const box = await openBox("Everyone in Design");
     expect(
-      await screen.findByRole("link", { name: "Team settings" }),
+      await screen.findByRole("button", { name: "Team settings" }),
     ).toBeDefined();
     expect(await box.findByText(admins)).toBeDefined();
     expect(box.queryByText(/to add someone/)).toBeNull();
@@ -428,13 +505,16 @@ describe("Everyone in the team", () => {
   ])("tells %s whom to ask", async (_who, person) => {
     signInAs(person);
     serveTeam();
-    render(<TeamPlacePage />);
+    const queryClient = new QueryClient();
+    render(<TeamPlacePage />, { queryClient });
 
     const box = await openBox("Everyone in Design");
     expect(
       await box.findByText("Team admin: Nadia. Ask Nadia to add someone."),
     ).toBeDefined();
-    expect(screen.queryByRole("link", { name: "Team settings" })).toBeNull();
+    // Until the organization's roles are read, nobody may change anything.
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByRole("button", { name: "Team settings" })).toBeNull();
   });
 
   it("counts the people behind five initials, and opens Members", async () => {
@@ -450,11 +530,9 @@ describe("Everyone in the team", () => {
     render(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Design");
-    const row = await box.findByRole("button", { name: /8 members/ });
-    expect(within(row).getByText("+3")).toBeDefined();
-    expect(
-      within(row).getByText("Team admins: Person and 2 others"),
-    ).toBeDefined();
+    const row = await box.findByRole("button", { name: "8 members" });
+    expect(box.getByText("+3")).toBeDefined();
+    expect(box.getByText("Team admins: Person and 2 others")).toBeDefined();
 
     await userEvent.click(row);
 

@@ -75,27 +75,34 @@ function sayWhyStopped(
 }
 
 interface TileArgs {
-  routines: Pick<TeamExpertRoutine, "enabled">[];
+  routines: Pick<TeamExpertRoutine, "enabled" | "stopped_by">[];
   expertName: string;
   isPaused: boolean;
 }
 
-/** The Overview's figure. */
+/** The Overview's figure: how many are on and would run. */
 export function describeRoutineTile({
   routines,
   expertName,
   isPaused,
 }: TileArgs) {
-  const on = routines.filter(({ enabled }) => enabled).length;
-  const off = routines.length - on;
-  const detail = isPaused
-    ? `Nothing runs while ${expertName} is paused`
-    : routines.length === 0
-      ? "None yet"
-      : off === 0
-        ? "All are on"
-        : off === 1
-          ? "1 is switched off"
-          : `${off} are switched off`;
-  return { value: `${on} on`, detail };
+  const enabled = routines.filter((routine) => routine.enabled);
+  const stopped = enabled.filter(({ stopped_by }) => stopped_by).length;
+  const off = routines.length - enabled.length;
+
+  function getDetail() {
+    if (isPaused) return `Nothing runs while ${expertName} is paused`;
+    if (routines.length === 0) return "None yet";
+    if (stopped > 0) {
+      return stopped === 1 ? "1 isn't running" : `${stopped} aren't running`;
+    }
+    if (off === 0) return "All are on";
+    return off === 1 ? "1 is switched off" : `${off} are switched off`;
+  }
+
+  return {
+    value: `${enabled.length - stopped} on`,
+    detail: getDetail(),
+    isWarning: stopped > 0 && !isPaused,
+  };
 }

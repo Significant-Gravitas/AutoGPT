@@ -5,7 +5,7 @@ import { useGetV2GetWorkspaceDetails } from "@/app/api/__generated__/endpoints/o
 import { okData } from "@/app/api/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
-import { retryUnless } from "@/services/experts/team-experts-closed";
+import { retryUnless } from "@/lib/react-query/retry-unless";
 
 interface Args {
   orgID: string;
@@ -30,14 +30,13 @@ export function useTeamExpertView({ orgID, teamID, expertID }: Args) {
   const teamQuery = useGetV2GetWorkspaceDetails(orgID, teamID, {
     query: { select: okData, retry },
   });
-  const error = expertQuery.error ?? teamQuery.error;
 
   return {
     expert: expertQuery.data?.expert ?? null,
     permissions: expertQuery.data?.permissions ?? null,
     team: teamQuery.data ?? null,
-    isHidden: isHidden(error),
-    isError: error !== null,
+    isHidden: isHidden(expertQuery.error) || isHidden(teamQuery.error),
+    isError: expertQuery.isError || teamQuery.isError,
     refetch: () =>
       void Promise.all([expertQuery.refetch(), teamQuery.refetch()]),
   };

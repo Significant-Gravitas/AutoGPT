@@ -1,3 +1,4 @@
+import { getGetTeamExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
 import {
   getListExpertSetupItemsMockHandler,
   getListExpertsMockHandler,
@@ -15,6 +16,7 @@ import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemb
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { useHireTargetStore } from "@/services/experts/hire-target";
 import { type Team, useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
@@ -157,6 +159,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  useHireTargetStore.getState().forget();
   leaveCompany();
   setScreenWidth(COMPUTER);
 });
@@ -276,7 +279,7 @@ describe("One team's experts on the Experts page", () => {
     ).toBeDefined();
   });
 
-  it("says that a team has none, without sending anybody to hire for it", async () => {
+  it("invites whoever may to hire the first one, for that team", async () => {
     experts = {};
     renderPage();
 
@@ -284,8 +287,34 @@ describe("One team's experts on the Experts page", () => {
     expect(
       await within(section).findByText("Design has no experts yet"),
     ).toBeDefined();
-    expect(within(section).queryByText(/hire|create/i)).toBeNull();
+    expect(
+      within(section).getByText("Hire one and everyone in Design will see it."),
+    ).toBeDefined();
+    const hire = within(section).getByRole("link", { name: "Hire expert" });
+    hire.addEventListener("click", (event) => event.preventDefault());
+    await userEvent.click(hire);
+    expect(useHireTargetStore.getState().chosen).toEqual({
+      orgID: "org-acme",
+      ids: ["design"],
+    });
   });
+
+  it.each([
+    ["the person may not hire for", "design", MEMBER],
+    ["nobody can be hired for", "general", MANAGER],
+  ])(
+    "leaves the Marketplace its own start from a team that %s",
+    async (_, shown, may) => {
+      permissions = may;
+      setLastUsedTeam("org-acme", shown);
+      renderPage();
+      await screen.findByRole("region", { name: /experts$/ });
+      await userEvent.click(
+        screen.getAllByRole("link", { name: "Hire expert" })[0],
+      );
+      expect(useHireTargetStore.getState().chosen).toBeNull();
+    },
+  );
 
   it("pauses, then offers to resume", async () => {
     server.use(
@@ -394,6 +423,73 @@ describe("One team's experts on the Experts page", () => {
     );
     expect(await screen.findByText("Soul saved")).toBeDefined();
   });
+
+  it.each([
+    ["pausing it", "Pause", null],
+    ["changing its limits", "Edit budget", "Save budget"],
+    ["firing it", "Fire Maria", "Fire Maria"],
+  ])(
+    "has the expert's own page read it anew after %s",
+    async (_, item, confirm) => {
+      experts.design = [
+        teamExpert("Maria", {
+          budgets: {
+            weekly: 1000,
+            daily: null,
+            five_hour: null,
+            approval_threshold: null,
+          },
+        }),
+      ];
+      const answer = () =>
+        HttpResponse.json({ expert: experts.design[0], permissions });
+      server.use(
+        http.post(`${EXPERTS_URL}/:expertID/pause`, answer),
+        http.patch(`${EXPERTS_URL}/:expertID/budget`, answer),
+        http.delete(
+          `${EXPERTS_URL}/:expertID`,
+          () => new HttpResponse(null, { status: 204 }),
+        ),
+        http.get(`${EXPERTS_URL}/:expertID/routines`, () =>
+          HttpResponse.json({ routines: [], permissions }),
+        ),
+      );
+      // As left behind by a visit to its page.
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const own = getGetTeamExpertQueryKey(
+        "org-acme",
+        "design",
+        "expert-maria",
+      );
+      queryClient.setQueryData(own, { status: 200, data: {} });
+      render(<ExpertsPage />, { queryClient });
+
+      const section = await findSection("Design");
+      await userEvent.click(
+        within(section).getByRole("button", { name: "Maria actions" }),
+      );
+      await userEvent.click(
+        await screen.findByRole("menuitem", { name: item }),
+      );
+      if (confirm) {
+        const dialog = await screen.findByRole("dialog");
+        if (item === "Edit budget") {
+          await userEvent.type(
+            within(dialog).getByLabelText("Weekly budget"),
+            "0",
+          );
+        }
+        await userEvent.click(
+          within(dialog).getByRole("button", { name: confirm }),
+        );
+      }
+      await waitFor(() =>
+        expect(queryClient.getQueryState(own)?.isInvalidated).toBe(true),
+      );
+    },
+  );
 
   it("lets someone who may only stop a paused expert do no more than fire it", async () => {
     permissions = { ...MEMBER, can_stop: true };
@@ -676,9 +772,65 @@ describe("One team's experts on the Experts page", () => {
     ).toBeDefined();
 
     await userEvent.type(search, "xyz");
+    const section = await findSection("Design");
     expect(
-      await screen.findByText("No experts match that search or filter."),
+      await within(section).findByText(
+        "None of Design's experts match that search or filter.",
+      ),
     ).toBeDefined();
+    // The heading stays, without a count.
+    expect(within(section).getByRole("heading").textContent).toBe(
+      "DDesignexperts",
+    );
+    expect(section.textContent).not.toMatch(/\d|sees these/);
+    expect(
+      screen.queryByText("No experts match that search or filter."),
+    ).toBeNull();
+  });
+
+  it("leads to another team while a search finds nobody in this one", async () => {
+    experts.sales = [teamExpert("Zara", { team_id: "sales" })];
+    renderPage();
+    const section = await findSection("Design");
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Search experts" }),
+      "zara",
+    );
+    await within(section).findByText(/^None of Design's experts match/);
+
+    await userEvent.click(
+      within(section).getByRole("button", {
+        name: "Design. Show another team's experts",
+      }),
+    );
+    const list = await screen.findByRole("radiogroup", {
+      name: "Show experts for",
+    });
+    await userEvent.click(within(list).getAllByRole("radio")[1]);
+    const sales = await findSection("Sales");
+    expect(
+      await within(sales).findByRole("article", { name: "Zara" }),
+    ).toBeDefined();
+  });
+
+  it.each([
+    ["Design", "None of Design's experts match that search or filter."],
+    [
+      "Customer onboarding and renewals",
+      "None of this team's experts match that search or filter.",
+    ],
+  ])("says that nobody of %s is paused", async (name, line) => {
+    useOrgTeamStore.setState({ teams: [team("design", name)] });
+    renderPage();
+    const section = await findSection(name);
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Filter experts/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitemradio", { name: "Paused" }),
+    );
+    expect(await within(section).findByText(line)).toBeDefined();
+    expect(within(section).queryByRole("article")).toBeNull();
   });
 
   it("is a row on a phone, and the list of teams a drawer", async () => {

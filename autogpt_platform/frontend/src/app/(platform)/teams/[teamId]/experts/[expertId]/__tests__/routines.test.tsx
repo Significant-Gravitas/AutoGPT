@@ -342,4 +342,22 @@ describe("The Routines tab of a team's expert", () => {
       await screen.findByRole("region", { name: "Routines" }),
     ).toBeDefined();
   });
+
+  it.each([
+    [1, "2 on", "1 isn't running"],
+    [2, "1 on", "2 aren't running"],
+  ])("doesn't count %i without anybody responsible as on", async (count, value, detail) => {
+    routines = [routine("One"), routine("Two"), routine("Three")];
+    for (const stopped of routines.slice(0, count)) {
+      stopped.stopped_by = "nobody_responsible";
+      stopped.responsible_user_id = null;
+    }
+    // Beside it, one that is switched off isn't worth a word.
+    routines.push(routine("Four", { enabled: false }));
+    renderPage("");
+    const tile = await screen.findByRole("button", {
+      name: new RegExp(`^Routines\\s*${value}`),
+    });
+    expect(tile.textContent).toBe(`Routines${value}${detail}`);
+  });
 });

@@ -9,6 +9,8 @@ interface Props {
   icon: IconSvgElement;
   value: number | string | null;
   detail?: string;
+  /** The detail is something to see to. */
+  isWarning?: boolean;
   isLoading?: boolean;
   /** Makes the whole tile a button, to where the figure comes from. */
   onOpen?: () => void;
@@ -23,6 +25,7 @@ export function StatTile({
   icon,
   value,
   detail,
+  isWarning,
   isLoading,
   onOpen,
 }: Props) {
@@ -42,7 +45,7 @@ export function StatTile({
         </p>
       )}
       {detail ? (
-        <Text variant="small" tone="muted">
+        <Text variant="small" tone={isWarning ? "warning" : "muted"}>
           {detail}
         </Text>
       ) : null}

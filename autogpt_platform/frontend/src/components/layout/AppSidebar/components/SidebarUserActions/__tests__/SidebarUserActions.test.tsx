@@ -11,7 +11,7 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => mockUseAuth(),
 }));
 
-const sidebar = vi.hoisted(() => ({ state: "expanded" }));
+const sidebar = vi.hoisted(() => ({ state: "expanded", isMobile: false }));
 vi.mock("@/components/molecules/Sidebar/Sidebar", async (importOriginal) => {
   const actual = await importOriginal<object>();
   return { ...actual, useSidebar: () => sidebar };
@@ -43,6 +43,7 @@ beforeEach(() => {
 
 afterEach(() => {
   sidebar.state = "expanded";
+  sidebar.isMobile = false;
   vi.clearAllMocks();
   server.resetHandlers();
 });
@@ -88,4 +89,27 @@ describe("SidebarUserActions", () => {
     expect(wallet.closest('[class*="collapsible=icon]:hidden"]')).toBeNull();
     expect(wallet.closest('[data-tour-target="wallet"]')).not.toBeNull();
   });
+
+  // The tooltip's wrapper around the menu keeps a long name from being cut,
+  // which pushes the wallet out of the drawer.
+  it.each([
+    { isMobile: true, isWrapped: false },
+    { isMobile: false, isWrapped: true },
+  ])(
+    "wraps the menu in a tooltip only on a folded rail (phone: $isMobile)",
+    async ({ isMobile, isWrapped }) => {
+      Object.assign(sidebar, { state: "collapsed", isMobile });
+      mockUseAuth.mockReturnValue({
+        user: { id: "u1", email: "alice@example.com", role: "user" },
+        isLoggedIn: true,
+        isUserLoading: false,
+      });
+      render(<SidebarUserActions />);
+
+      const wallet = await screen.findByTestId("wallet");
+      const row = wallet.closest('[data-tour-target="wallet"]')?.parentElement;
+      const isInRow = screen.getByTestId("account-menu").parentElement === row;
+      expect(isInRow).toBe(!isWrapped);
+    },
+  );
 });

@@ -8,7 +8,7 @@ import { useExpertsLabels } from "@/services/experts/experts-label";
 export default function TeamExpertNotFound() {
   const labels = useExpertsLabels();
   return (
-    <main className="mx-auto flex w-full max-w-[1180px] flex-col px-4 pt-6 pb-16 sm:px-8 md:px-12">
+    <div className="mx-auto flex w-full max-w-[1180px] flex-col px-4 pt-6 pb-16 sm:px-8 md:px-12">
       <section className="flex flex-col items-start gap-3 rounded-2xl border border-separator bg-surface p-6">
         <Text variant="h4" as="h1">
           Expert not found
@@ -17,6 +17,6 @@ export default function TeamExpertNotFound() {
           Back to {labels.name}
         </Button>
       </section>
-    </main>
+    </div>
   );
 }

@@ -14,6 +14,7 @@ from backend.data.model import APIKeyCredentials, Credentials
 from backend.data.redis_client import get_redis_async
 from backend.integrations.providers import ProviderName
 from backend.integrations.webhooks._base import BaseWebhooksManager
+from backend.integrations.webhooks.cleanup import WebhookCleanup
 from backend.util.exceptions import WebhookSetupUnavailableError
 from backend.util.request import Requests
 from backend.util.url_redaction import mask_credential
@@ -156,12 +157,12 @@ class Slant3DWebhooksManager(BaseWebhooksManager):
 
     async def _deregister_webhook(
         self, webhook: integrations.Webhook, credentials: Credentials
-    ) -> None:
+    ) -> WebhookCleanup | None:
         if webhook.config.get("api_version") != 2:
             logger.warning(
                 f"Manual deregistration required for legacy Slant3D webhook {mask_credential(webhook.id)}"
             )
-            return
+            return WebhookCleanup.UNCONFIRMED
         platform = await self._platform_request("GET", webhook.resource, credentials)
         if platform["data"].get("webhookURL") == webhook.config["endpoint"]:
             await self._platform_request(

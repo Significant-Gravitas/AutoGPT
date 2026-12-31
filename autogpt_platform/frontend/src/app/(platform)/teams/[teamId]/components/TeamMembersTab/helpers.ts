@@ -1,14 +1,110 @@
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
+import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 
-export function memberLabel(member: TeamMemberResponse) {
-  return member.name?.trim() || member.email;
-}
+import { formatDay } from "../../../helpers";
+import { firstName, joinNames, personName } from "../../../people";
 
-/** Admins first, then by name. */
-export function sortMembers(members: TeamMemberResponse[]) {
+/** Past this many members a search takes the count's place. */
+export const SEARCH_FROM = 11;
+export const ROWS_SHOWN = 20;
+export const GENERAL_ROWS_SHOWN = 5;
+
+const MINUTE = 60_000;
+const DAY_MINUTES = 24 * 60;
+
+/** You first, then the team admins, then by name. */
+export function sortMembers(
+  members: TeamMemberResponse[],
+  userID: string | null,
+) {
   return [...members].sort(
     (a, b) =>
+      Number(b.user_id === userID) - Number(a.user_id === userID) ||
       Number(b.is_admin) - Number(a.is_admin) ||
-      memberLabel(a).localeCompare(memberLabel(b)),
+      personName(a).localeCompare(personName(b)),
+  );
+}
+
+interface MemberLine {
+  member: TeamMemberResponse;
+  isYou: boolean;
+  // The team as a sentence names it.
+  teamName: string;
+  // The organization's name, on its owner's line.
+  ownerOf: string | null;
+  now: number;
+}
+
+/** The grey line under a member's name. */
+export function describeMember({
+  member,
+  isYou,
+  teamName,
+  ownerOf,
+  now,
+}: MemberLine) {
+  const day = formatDay(member.joined_at, now);
+  if (isYou) {
+    return `${member.is_admin ? "Team admin" : "Member"} · in ${teamName} since ${day}`;
+  }
+  return [
+    member.is_admin ? `Team admin · since ${day}` : `Since ${day}`,
+    ownerOf ? `owner of ${ownerOf}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Whom a member asks for a change: up to two of the team's admins, or the
+ *  organization's when the team has none. */
+export function whomToAsk(members: TeamMemberResponse[], orgName: string) {
+  const admins = members.filter((member) => member.is_admin).map(firstName);
+  if (!admins.length) return `${orgName}'s owner or an admin`;
+  return admins.length === 1 || admins.length === 2
+    ? joinNames(admins, "or")
+    : "a team admin";
+}
+
+export function describeInvitation(
+  invitation: InvitationResponse,
+  teamName: string,
+  now: number,
+) {
+  // Whole minutes, as `now` is up to one behind: a new one has 7 days, not 8.
+  const minutes = Math.floor(
+    (new Date(invitation.expires_at).getTime() - now) / MINUTE,
+  );
+  const left = Math.max(1, Math.ceil(minutes / DAY_MINUTES));
+  const days = `${left} ${left === 1 ? "day" : "days"}`;
+  return `${invitation.email} is invited, with ${days} left. They join ${teamName} when they accept.`;
+}
+
+export function orgRole(member: OrgMemberResponse) {
+  if (member.is_owner) return "Owner";
+  if (member.is_admin) {
+    return member.is_billing_manager ? "Admin & billing" : "Admin";
+  }
+  return member.is_billing_manager ? "Billing manager" : "Member";
+}
+
+const ORG_ROLE_ORDER = [
+  "Owner",
+  "Admin",
+  "Admin & billing",
+  "Billing manager",
+  "Member",
+];
+
+/** You first, then by what each does for the organization, then by name. */
+export function sortByOrgRole(
+  members: OrgMemberResponse[],
+  userID: string | null,
+) {
+  return [...members].sort(
+    (a, b) =>
+      Number(b.user_id === userID) - Number(a.user_id === userID) ||
+      ORG_ROLE_ORDER.indexOf(orgRole(a)) - ORG_ROLE_ORDER.indexOf(orgRole(b)) ||
+      personName(a).localeCompare(personName(b)),
   );
 }

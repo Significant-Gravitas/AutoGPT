@@ -1,6 +1,6 @@
 import { safeHumanizeCronExpression } from "@/lib/cron-expression-utils";
+import { describeOnce } from "@/services/experts/routine-once";
 
-import { formatDay } from "./helpers";
 
 const DAYS = [
   "Sundays",
@@ -20,27 +20,17 @@ interface RoutineTimes {
   run_at: Date | string | null;
 }
 
-/** "Weekdays at 9:00 AM", "Once, on Thu, Dec 31 at 9:00 AM". The time zone
+/** "Weekdays at 9:00 AM", "Once, on Dec 31 at 9:00 AM". The time zone
  *  stands behind it when it isn't the reader's. */
 export function describeTimes(
   { crons, timezone, run_at }: RoutineTimes,
   readerTimezone: string,
   now = new Date(),
 ) {
-  if (run_at) {
-    const at = new Date(run_at);
-    return `Once, on ${formatDay(at, now)} at ${formatClock(at)}`;
-  }
+  if (run_at) return describeOnce(new Date(run_at), now);
   const times = LIST.format(crons.map(describeCron));
   const isElsewhere = timezone !== null && timezone !== readerTimezone;
   return isElsewhere ? `${times} (${timezone})` : times;
-}
-
-export function formatClock(at: Date) {
-  return at.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-  });
 }
 
 // What a routine repeats at is mostly a time on some days of the week. The rest

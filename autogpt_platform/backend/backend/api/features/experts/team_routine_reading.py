@@ -31,6 +31,7 @@ from backend.copilot.session_permissions import is_unwatched_run
 from backend.copilot.sharing.db import messages_for_readers
 from backend.copilot.sharing.models import SharedChatMessagesPage
 from backend.data.activity_event import ActivityEvent
+from backend.data.db import query_raw_with_schema
 from backend.data.expert_access import (
     ExpertAccess,
     team_expert_at_work_where,
@@ -77,6 +78,52 @@ class TeamExpertRunList(BaseModel):
     )
 
 
+class TeamExpertRunCount(BaseModel):
+    runs: int = Field(description="As many as the list has since then.")
+    did_not_run: int = Field(
+        description="Those of them that never started, for a reason the list gives."
+    )
+
+
+async def count_team_runs(
+    user_id: str,
+    organization_id: str,
+    team_id: str,
+    expert_id: str,
+    since: datetime,
+) -> TeamExpertRunCount:
+    """How many runs of the expert began at *since* or later, or should have.
+
+    Raises:
+        NotFoundError: no such team or expert, or *user_id* may not see it.
+        NotAuthorizedError: they aren't in the team.
+    """
+    await _require_reader(user_id, organization_id, team_id, expert_id)
+    [counted] = await query_raw_with_schema(
+        _COUNT_RUNS,
+        expert_id,
+        since.timestamp(),
+        RUN_STARTED,
+        RUN_FINISHED,
+        model=TeamExpertRunCount,
+    )
+    return counted
+
+
+# The entries `list_team_runs` lists, without those it can't read.
+_COUNT_RUNS = """
+    SELECT COUNT(*)::int AS runs,
+        (COUNT(*) FILTER (WHERE "eventType" = $4))::int AS did_not_run
+    FROM {schema_prefix}"ActivityEvent"
+    WHERE "expertId" = $1
+      AND "createdAt" >= (to_timestamp($2::float8) AT TIME ZONE 'UTC')
+      AND "category" = 'RUN'
+      AND ("eventType" = $3 OR ("eventType" = $4 AND "sessionId" IS NULL))
+      AND "objectId" IS NOT NULL
+      AND "data"->>'turn_id' IS NOT NULL
+"""
+
+
 async def list_team_runs(
     user_id: str,
     organization_id: str,
@@ -99,6 +146,7 @@ async def list_team_runs(
         "expertId": expert_id,
         "category": ActivityEventCategory.RUN,
         # One entry for each run: its start, or its end if it never had a chat.
+        # `_COUNT_RUNS` counts the same ones: change both together.
         "OR": [
             {"eventType": RUN_STARTED},
             {"eventType": RUN_FINISHED, "sessionId": None},

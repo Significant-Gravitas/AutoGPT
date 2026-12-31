@@ -48,11 +48,13 @@ describe("describeTimes", () => {
     const now = new Date(2026, 11, 29, 12);
     const at = (run_at: Date) =>
       describeTimes({ crons: [], timezone: null, run_at }, LONDON, now);
-    expect(at(new Date(2026, 11, 31, 9))).toBe(
-      "Once, on Thu, Dec 31 at 9:00 AM",
-    );
+    expect(at(new Date(2026, 11, 31, 9))).toBe("Once, on Dec 31 at 9:00 AM");
     expect(at(new Date(2027, 1, 7, 15, 30))).toBe(
       "Once, on Feb 7, 2027 at 3:30 PM",
+    );
+    // Whether it ran then isn't said here.
+    expect(at(new Date(2026, 11, 28, 9))).toBe(
+      "Was due once, on Dec 28 at 9:00 AM",
     );
   });
 });
