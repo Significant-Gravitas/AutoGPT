@@ -11,7 +11,7 @@ import {
   getFeaturedUsagePercent,
   getUsageStatus,
 } from "@/services/usageExperience/helpers";
-import { formatCents } from "../../helpers";
+import { formatCents } from "@/lib/money";
 import {
   ENTERPRISE_CONTACT_URL,
   TEAM_UPGRADE_URL,

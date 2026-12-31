@@ -1,7 +1,7 @@
 import type { TransactionHistoryView } from "@/app/api/__generated__/models/transactionHistoryView";
+import { formatCents } from "@/lib/money";
 import { differenceInCalendarDays } from "date-fns";
 
-import { formatCents } from "../../../../helpers";
 import {
   COMPANY_WIDE,
   NOBODY,

@@ -1,4 +1,5 @@
-import { formatCents } from "../../../../helpers";
+import { formatCents } from "@/lib/money";
+
 import { DaysButton } from "./components/DaysButton";
 import { NothingUsedCard, SpendFrame } from "./components/SpendFrame";
 import { SpendRow } from "./components/SpendRow";

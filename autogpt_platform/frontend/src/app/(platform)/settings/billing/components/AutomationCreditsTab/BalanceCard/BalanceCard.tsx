@@ -9,8 +9,9 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { InformationTooltip } from "@/components/molecules/InformationTooltip/InformationTooltip";
+import { formatCents } from "@/lib/money";
 
-import { formatCents, getSectionMotionProps } from "../../../helpers";
+import { getSectionMotionProps } from "../../../helpers";
 import { useBalanceCard } from "./useBalanceCard";
 
 interface Props {
