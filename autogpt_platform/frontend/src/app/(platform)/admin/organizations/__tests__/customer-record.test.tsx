@@ -868,12 +868,12 @@ describe("Taking a setup back", () => {
         [],
         status(["Acme"], { hasGrant: true, through: ["Acme"] }),
       ),
-      "Organizations were turned off for Acme, but somebody turned them on again meanwhile. Its record shows how it is now.",
+      `Organizations were turned off for Acme and for ${EMAIL}, but somebody turned them on again meanwhile. Its record shows how it is now.`,
     ],
     [
       "is on again by their own switch alone",
       decided("turned_off", [], status(["Acme"], { hasGrant: true })),
-      "Organizations were turned off for Acme, but somebody turned them on again meanwhile. Its record shows how it is now.",
+      `${OFF} Organizations were turned off for ${EMAIL}, but somebody turned them on again meanwhile. Admin > Users shows how it is now.`,
     ],
     [
       "is kept, and the organization is on again",
