@@ -1317,21 +1317,26 @@ def test_high_stakes_effect_maps_name_exactly_the_published_tools(name, publishe
 
 
 SMALL_BUSINESS_SERVERS = [
+    "mcp_7shifts",
     "mcp_activecampaign",
     "mcp_albi",
     "mcp_billy",
     "mcp_buffer",
     "mcp_cal_com",
+    "mcp_cisco_meraki",
     "mcp_databox",
     "mcp_deel",
     "mcp_dial",
     "mcp_drata",
+    "mcp_efax",
+    "mcp_ergo_next",
     "mcp_evernote",
     "mcp_fieldcamp",
     "mcp_found",
     "mcp_givebutter",
     "mcp_godaddy",
     "mcp_harvest",
+    "mcp_highergov",
     "mcp_highlevel",
     "mcp_hospitable",
     "mcp_ignition",
@@ -1341,6 +1346,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_kit",
     "mcp_lawnpro",
     "mcp_lili",
+    "mcp_limble",
     "mcp_lofty",
     "mcp_loop_returns",
     "mcp_mailchimp",
@@ -1350,6 +1356,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_pandadoc",
     "mcp_pipedrive",
     "mcp_planning_center",
+    "mcp_point_of_rental",
     "mcp_proposify",
     "mcp_quo",
     "mcp_recruit_crm",
@@ -1361,6 +1368,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_smartsheet",
     "mcp_spectora",
     "mcp_stack",
+    "mcp_stax",
     "mcp_syncro",
     "mcp_tax1099",
     "mcp_tiktok_ads",
@@ -1372,7 +1380,7 @@ SMALL_BUSINESS_SERVERS = [
 ]
 # These publish no tool names, but their vendors document that nothing on the
 # server can create, change or delete data.
-DOCUMENTED_READ_ONLY_SERVERS = {"mcp_minut", "mcp_wisk"}
+DOCUMENTED_READ_ONLY_SERVERS = {"mcp_minut", "mcp_point_of_rental", "mcp_wisk"}
 SMALL_BUSINESS_EFFECT_MAPS = [
     name for name in SMALL_BUSINESS_SERVERS if name not in DOCUMENTED_READ_ONLY_SERVERS
 ]
@@ -1416,6 +1424,7 @@ READ_WORDS = {
 # record or an earlier version, change records in bulk without notifying anyone,
 # or report feedback to the vendor.
 RISKY_SOUNDING_SAFE_TOOLS = {
+    ("mcp_7shifts", "send-feedback"),
     ("mcp_activecampaign", "add_form_blocked_email_domains"),
     ("mcp_activecampaign", "bulk_import_status_list"),
     ("mcp_activecampaign", "create_form_optin_email"),
@@ -1442,6 +1451,7 @@ RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_kit", "bulk_create_tags"),
     ("mcp_kit", "bulk_update_subscriber_custom_field_values"),
     ("mcp_slack", "slack_send_message_draft"),
+    ("mcp_stax", "Terminal-void-or-refund-routing"),
 }
 
 

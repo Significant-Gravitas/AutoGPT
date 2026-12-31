@@ -5252,5 +5252,87 @@
       "reset_project",
       "submit_ci_job_input"
     ]
+  },
+  "mcp_7shifts": {
+    "source": "https://developers.7shifts.com/docs/mcp-server",
+    "read": [
+      "fetch",
+      "get-endpoint",
+      "list-endpoints",
+      "search",
+      "search-endpoints"
+    ],
+    "external": [
+      "execute-request",
+      "send-feedback"
+    ]
+  },
+  "mcp_cisco_meraki": {
+    "source": "https://developer.cisco.com/meraki/api-v1/mcp-server/",
+    "read": [
+      "execute_api",
+      "semantic_search"
+    ]
+  },
+  "mcp_efax": {
+    "source": "https://www.efax.com/integrations/fax-api",
+    "read": [
+      "get-fax-content",
+      "get-fax-status",
+      "list-cover-pages",
+      "list-faxes"
+    ],
+    "irreversible": [
+      "send-fax"
+    ]
+  },
+  "mcp_ergo_next": {
+    "source": "https://www.nextinsurance.com/mcp/",
+    "external": [
+      "get_early_quote"
+    ]
+  },
+  "mcp_highergov": {
+    "source": "https://docs.highergov.com/import-and-export/highergov-mcp",
+    "read": [
+      "get_awardee_detail",
+      "get_opportunity_documents",
+      "search_awardees",
+      "search_federal_contracts",
+      "search_federal_grants",
+      "search_federal_idvs",
+      "search_federal_subcontracts",
+      "search_federal_subgrants",
+      "search_labor_pricing",
+      "search_nsn",
+      "search_opportunities",
+      "search_state_local_awards"
+    ]
+  },
+  "mcp_limble": {
+    "source": "https://help.limblecmms.com/en/articles/12902567-limble-mcp-user-setup-guide",
+    "read": [
+      "get_current_customer_info",
+      "get_tasks",
+      "help",
+      "list_mcp_tools"
+    ]
+  },
+  "mcp_stax": {
+    "source": "https://docs.staxpayments.com/docs/mcp",
+    "read": [
+      "Integrating-cnp-payment",
+      "Integrating-terminal-payment",
+      "Terminal-void-or-refund-routing",
+      "fetch",
+      "get-endpoint",
+      "get_application_status",
+      "list-endpoints",
+      "search",
+      "search-endpoints"
+    ],
+    "irreversible": [
+      "execute-request"
+    ]
   }
 }
