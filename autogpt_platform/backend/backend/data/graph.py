@@ -56,6 +56,8 @@ from pydantic import (
     PrivateAttr,
     TypeAdapter,
     ValidationError,
+    ValidationInfo,
+    field_validator,
 )
 from pydantic.fields import computed_field
 
@@ -65,7 +67,11 @@ from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 from backend.blocks.own_model_lists import own_model_replacements
 from backend.data import ownership
-from backend.data.grants import grant_covers_version, resolve_graph_grants
+from backend.data.grants import (
+    grant_covers_version,
+    resolve_graph_grants,
+    version_it_opens,
+)
 from backend.data.llm_registry.llm_models import (
     LEGACY_MODEL_MAPPINGS,
     LLMModel,
@@ -99,6 +105,7 @@ from backend.util.text_limits import (
     MAX_GRAPH_NAME_LENGTH,
     MAX_INSTRUCTIONS_LENGTH,
     MAX_LIST_ENTRIES,
+    UNSAVEABLE_CHARACTER,
 )
 
 from .block import BlockInput
@@ -367,6 +374,18 @@ class GraphBaseMeta(BaseDbModel):
     recommended_schedule_cron: str | None = None
     forked_from_id: str | None = None
     forked_from_version: GraphVersion | None = None
+
+    # Unlike the length bound above, this can live on the model: Postgres
+    # text columns cannot store NUL, so no stored row read through
+    # `GraphMeta`/`GraphModel` can carry one. Rejecting it here turns a
+    # create/update into a 422 instead of a 500 from the database.
+    # `instructions` is left out: a save doesn't write it.
+    @field_validator("name", "description")
+    @classmethod
+    def _text_must_not_contain_nul(cls, value: str, info: ValidationInfo) -> str:
+        if "\x00" in value:
+            raise ValueError(f"Workflow {info.field_name} {UNSAVEABLE_CHARACTER}")
+        return value
 
 
 class _SharedSubGraphMemo(BaseModel):
@@ -2019,18 +2038,8 @@ async def get_graph(
         if version is not None:
             grants = [grant for grant in grants if grant_covers_version(grant, version)]
         for grant in grants:
-            # Constrain to the grant's org: a followLatest grant must not
-            # follow a graph that has since moved to a different organization.
-            grant_where: AgentGraphWhereInput = {
-                "id": graph_id,
-                "organizationId": grant.organizationId,
-            }
-            if grant.followLatest:
-                grant_where["isActive"] = True
-            else:
-                grant_where["version"] = grant.agentGraphVersion
             candidate = await AgentGraph.prisma().find_first(
-                where=grant_where,
+                where=version_it_opens(grant),
                 include=AGENT_GRAPH_INCLUDE,
                 order={"version": "desc"},
             )

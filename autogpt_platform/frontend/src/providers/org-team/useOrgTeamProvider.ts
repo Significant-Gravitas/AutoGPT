@@ -13,6 +13,7 @@ import {
   useOrgTeamStore,
 } from "@/services/org-team/store";
 import { useEffect, useRef, useState } from "react";
+import { useLostOrganizationMessage } from "./useLostOrganizationMessage";
 import { useMemberTeams } from "./useMemberTeams";
 import { usePageChange } from "./usePageChange";
 import { useResetOnScopeSwitch } from "./useResetOnScopeSwitch";
@@ -62,8 +63,8 @@ export function useOrgTeamProvider() {
   const isSessionUnknown = useAuthStore(selectIsSessionUnknown);
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const awaitingPersonalOrg = useOrgTeamStore(
-    (state) => state.awaitingPersonalOrg,
+  const needsPersonalOrg = useOrgTeamStore(
+    (state) => state.awaitingPersonalOrg || state.missesPersonalOrg,
   );
   const otherOrgOpen = useOrgTeamStore(isOtherOrgActive);
   const retry = useOrgTeamStore((state) => state.lookupRetries);
@@ -120,6 +121,7 @@ export function useOrgTeamProvider() {
     // open was the last one's, so it closes before anything is asked.
     if (openedFor.current !== null && openedFor.current !== userID) {
       personalScope.current = null;
+      personalLookup.current = null;
       useOrgTeamStore.getState().dropScope();
       useOrgTeamStore.getState().clearContext();
     }
@@ -250,14 +252,16 @@ export function useOrgTeamProvider() {
   ]);
 
   // A lost organization closed before the server had named the personal one
-  // (a device that never needed to ask): its answer opens it. A lookup that
-  // failed, the start-up's included, is asked once more rather than leaving
-  // the app waiting until a reload; not one that refused the account itself
+  // (a device that never needed to ask): its answer opens it. A menu can miss
+  // it the same way, and its answer lists it there; a lookup under way serves
+  // both, however often either asks. A lookup that failed, the start-up's
+  // included, is asked once more rather than leaving the app waiting until a
+  // reload; not one that refused the account itself
   // (closed or banned), which has no workspace to ask for. When that fails
   // too nothing is waited for any more, so the screens that need an
   // organization can say so and offer a retry.
   useEffect(() => {
-    if (!awaitingPersonalOrg || !isLoggedIn || !userID) return;
+    if (!needsPersonalOrg || !isLoggedIn || !userID) return;
     const answer = lookUpPersonalWorkspace(lookupKey);
     const lookup = personalLookup.current;
     void answer.then((workspace) => {
@@ -271,7 +275,7 @@ export function useOrgTeamProvider() {
         useOrgTeamStore.getState().stopAwaitingPersonalOrg();
       });
     });
-  }, [awaitingPersonalOrg, isLoggedIn, userID, lookupKey]);
+  }, [needsPersonalOrg, isLoggedIn, userID, lookupKey]);
 
   useMemberTeams({
     enabled:
@@ -282,6 +286,7 @@ export function useOrgTeamProvider() {
   });
   useResetOnScopeSwitch();
   usePageChange();
+  useLostOrganizationMessage();
 
   return {
     showWorkspaceError:

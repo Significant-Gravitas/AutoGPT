@@ -268,12 +268,12 @@ test.describe("route crawl journey", () => {
           },
           expert
             ? {
-                route: "/team/[expertId]",
-                path: `/team/${expert.id}`,
+                route: "/experts/[expertId]",
+                path: `/experts/${expert.id}`,
                 shows: expert.name,
               }
             : unsampled(
-                "/team/[expertId]",
+                "/experts/[expertId]",
                 "no roster expert without a schedule",
               ),
           {

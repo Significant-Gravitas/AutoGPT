@@ -32,7 +32,8 @@ TEAM_NOT_FOUND = "Team not found"
 EXPERT_NOT_FOUND = "Expert not found"
 JOIN_FIRST = "Join this team to manage its experts."
 ROLE_REFUSES = (
-    "Your role in this team doesn't let you manage its experts. Ask one of its admins."
+    "Your role in this team doesn't let you manage its experts. Ask one of its "
+    "admins, or an owner or admin of your organization who is in the team."
 )
 
 # "stop" is pausing or archiving one, or switching a routine of its off, which

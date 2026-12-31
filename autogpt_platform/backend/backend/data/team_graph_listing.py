@@ -14,7 +14,7 @@ from prisma.models import AgentGraph
 from pydantic import BaseModel
 
 from backend.data.db import query_raw_with_schema
-from backend.data.grants import team_graph_grants
+from backend.data.grants import team_graph_grants, versions_opened
 from backend.data.graph import SUBMITTED_TO_MARKETPLACE, GraphMeta
 from backend.util.models import Pagination
 
@@ -119,39 +119,14 @@ async def _shared(
     user_id: str, organization_id: str, team_id: str
 ) -> list[tuple[str, int]]:
     """The workflows shared with the team, each at the version `get_graph`
-    opens: the active one for a grant that follows it, the granted one
-    otherwise, trying the grants in the order it does."""
+    opens (`grants.version_it_opens`), trying the grants in the order it does."""
     grants = await team_graph_grants(
         user_id, organization_id, team_id, capability=GrantCapability.VIEW
     )
-    active: dict[str, AgentGraph] = {}
-    if following := sorted({g.agentGraphId for g in grants if g.followLatest}):
-        for graph in await AgentGraph.prisma().find_many(
-            where={"id": {"in": following}, "isActive": True},
-            order={"version": "desc"},
-        ):
-            active.setdefault(graph.id, graph)
-    exact: dict[tuple[str, int], AgentGraph] = {}
-    if pinned := [g for g in grants if not g.followLatest]:
-        for graph in await AgentGraph.prisma().find_many(
-            where={
-                "OR": [
-                    {"id": g.agentGraphId, "version": g.agentGraphVersion}
-                    for g in pinned
-                ]
-            }
-        ):
-            exact[(graph.id, graph.version)] = graph
+    versions = await versions_opened(grants)
     opened: dict[str, int] = {}
     for grant in grants:
-        graph = (
-            active.get(grant.agentGraphId)
-            if grant.followLatest
-            else exact.get((grant.agentGraphId, grant.agentGraphVersion))
-        )
-        # As `get_graph`: a grant opens its workflow only in its own
-        # organization, so not one that has since moved to another.
-        if graph is not None and graph.organizationId == grant.organizationId:
+        if graph := versions.get(grant.id):
             opened.setdefault(grant.agentGraphId, graph.version)
     return list(opened.items())
 

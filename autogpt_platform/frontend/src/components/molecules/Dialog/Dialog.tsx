@@ -11,6 +11,8 @@ import { useDialogInternal } from "./useDialogInternal";
 
 interface Props extends PropsWithChildren {
   title?: React.ReactNode;
+  /** Names a dialog that shows no title. */
+  screenReaderTitle?: string;
   /** `compact` is the dense neutral style: smaller radius, tighter padding,
    *  sans title. */
   variant?: DialogVariant;
@@ -32,6 +34,7 @@ Dialog.Footer = BaseFooter;
 function Dialog({
   children,
   title,
+  screenReaderTitle = "Dialog",
   variant = "default",
   styling,
   className,
@@ -46,6 +49,7 @@ function Dialog({
     <DialogCtx.Provider
       value={{
         title: title || "",
+        screenReaderTitle,
         variant,
         styling,
         className,
@@ -81,6 +85,9 @@ function Dialog({
           // Tab walks controls hidden from screen readers. The drawer takes
           // focus as the modal above lg does, and Radix keeps it there.
           autoFocus
+          // Held open, it can't be swiped away either: vaul would leave it
+          // where the finger let go.
+          dismissible={!forceOpen}
           open={config.isOpen}
           onOpenChange={(open) => {
             if (!open && !forceOpen) {

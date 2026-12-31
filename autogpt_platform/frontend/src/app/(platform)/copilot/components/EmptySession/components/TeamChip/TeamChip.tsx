@@ -1,23 +1,24 @@
 "use client";
 
-import { ArrowDown01Icon, LockIcon } from "@hugeicons/core-free-icons";
-import { forwardRef, type ComponentPropsWithoutRef } from "react";
-import { Icon } from "@/components/atoms/Icon/Icon";
-import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/molecules/Popover/Popover";
+  ArrowDown01Icon,
+  SquareLock01Icon,
+  ViewOffSlashIcon,
+} from "@hugeicons/core-free-icons";
+import { useRef } from "react";
+import { Icon } from "@/components/atoms/Icon/Icon";
+import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
+import { Text } from "@/components/atoms/Text/Text";
+import { TeamMenu } from "@/components/contextual/TeamPicker/TeamMenu";
+import { isPrivateTeam } from "@/components/molecules/TeamRow/helpers";
 import { cn } from "@/lib/utils";
+import type { Team } from "@/services/org-team/store";
 import { CHIP_CLASS } from "../../../ChatInput/helpers";
-import { PlaceList } from "./components/PlaceList";
-import { PlaceTile } from "./components/PlaceTile";
-import type { ChatPlace, ChatPlaces } from "../../chatPlace";
-import { useTeamChip } from "./useTeamChip";
 
 interface Props {
-  places: ChatPlaces;
+  team: Team;
+  teams: Team[];
+  organizationName: string;
   onSelect: (teamID: string | null) => void;
   /** The field that takes focus after a pick. */
   composerID: string;
@@ -27,116 +28,86 @@ interface Props {
   className?: string;
 }
 
-const TITLE = "Start this chat in";
+const PRIVACY_NOTE = "Only you see the chat, wherever it starts.";
 
 /** Where a new chat starts, and the menu (a drawer below lg) that changes it. */
 export function TeamChip({
-  places,
+  team,
+  teams,
+  organizationName,
   onSelect,
   composerID,
   onOpenChange,
   isDisabled,
   className,
 }: Props) {
-  const {
-    isMobile,
-    isOpen,
-    setIsOpen,
-    handleSelect,
-    handleListClosed,
-    handleEscapeKeyDown,
-    handleCloseAutoFocus,
-  } = useTeamChip({ onSelect, composerID, onOpenChange });
+  const hasPickedRef = useRef(false);
 
-  const list = (
-    <PlaceList
-      label={TITLE}
-      places={places}
-      isDrawer={isMobile}
-      onSelect={handleSelect}
-      onClosed={handleListClosed}
-    />
-  );
-
-  if (isMobile) {
-    return (
-      <>
-        <ChipButton
-          place={places.selected}
-          className={className}
-          disabled={isDisabled}
-          aria-haspopup="dialog"
-          aria-expanded={isOpen}
-          data-state={isOpen ? "open" : "closed"}
-          onClick={() => setIsOpen(true)}
-        />
-        <Dialog
-          title={TITLE}
-          variant="compact"
-          controlled={{ isOpen, set: setIsOpen }}
-        >
-          <Dialog.Content>{list}</Dialog.Content>
-        </Dialog>
-      </>
-    );
+  // Once the closing animation ends, not at the pick: until then the page
+  // behind the drawer is hidden from screen readers.
+  function handleListClosed() {
+    if (hasPickedRef.current) document.getElementById(composerID)?.focus();
   }
 
   return (
-    <Popover open={isOpen} onOpenChange={setIsOpen}>
-      <PopoverTrigger asChild>
-        <ChipButton
-          place={places.selected}
-          className={className}
+    <TeamMenu
+      title="Start this chat in"
+      teams={teams}
+      selectedId={team.id}
+      organizationName={organizationName}
+      note={PRIVACY_NOTE}
+      footer={
+        <div className="mt-2 flex items-center gap-1.5 border-t border-separator px-2 pt-2 pb-1">
+          <Icon icon={ViewOffSlashIcon} size={14} tone="secondary" />
+          <Text variant="small" tone="secondary">
+            {PRIVACY_NOTE}
+          </Text>
+        </div>
+      }
+      onSelect={(teamID) => {
+        hasPickedRef.current = true;
+        onSelect(teamID);
+      }}
+      onOpenChange={(isOpen) => {
+        if (isOpen) hasPickedRef.current = false;
+        onOpenChange?.(isOpen);
+      }}
+      onClosed={handleListClosed}
+      // Focus goes back to the chip, unless the composer has just taken it.
+      onCloseAutoFocus={(event) => {
+        if (document.activeElement?.id === composerID) event.preventDefault();
+      }}
+      trigger={(props) => (
+        <button
+          type="button"
+          aria-label={`Starting in ${team.name}. Change where this chat starts`}
           disabled={isDisabled}
-        />
-      </PopoverTrigger>
-      <PopoverContent
-        align="start"
-        aria-label={TITLE}
-        collisionPadding={16}
-        onEscapeKeyDown={handleEscapeKeyDown}
-        onCloseAutoFocus={handleCloseAutoFocus}
-        variant="menu"
-        className="max-h-(--radix-popover-content-available-height) w-[21rem] overflow-y-auto"
-      >
-        <div className="p-2">{list}</div>
-      </PopoverContent>
-    </Popover>
+          {...props}
+          className={cn(
+            CHIP_CLASS,
+            "group max-w-full min-w-0 transition-colors hover:bg-canvas disabled:pointer-events-none",
+            className,
+          )}
+        >
+          <TeamTile
+            teamId={team.id}
+            name={team.name}
+            isDefault={team.isDefault}
+          />
+          {isPrivateTeam(team) && (
+            <Icon icon={SquareLock01Icon} size={14} tone="secondary" />
+          )}
+          <span dir="auto" className="min-w-0 truncate">
+            {team.name}
+          </span>
+          <Icon
+            icon={ArrowDown01Icon}
+            tone="secondary"
+            motion="transform"
+            className="size-3.5 shrink-0 group-aria-expanded:rotate-180"
+          />
+        </button>
+      )}
+    />
   );
 }
-
-interface ChipButtonProps extends ComponentPropsWithoutRef<"button"> {
-  place: ChatPlace;
-}
-
-const ChipButton = forwardRef<HTMLButtonElement, ChipButtonProps>(
-  function ChipButton({ place, className, ...props }, ref) {
-    return (
-      <button
-        ref={ref}
-        type="button"
-        aria-label={`Starting in ${place.name}. Change where this chat starts`}
-        {...props}
-        className={cn(
-          CHIP_CLASS,
-          "group max-w-full min-w-0 transition-colors hover:bg-canvas disabled:pointer-events-none",
-          className,
-        )}
-      >
-        <PlaceTile place={place} />
-        {place.kind === "private" && (
-          <Icon icon={LockIcon} size={14} tone="secondary" />
-        )}
-        <span dir="auto" className="min-w-0 truncate">
-          {place.name}
-        </span>
-        <Icon
-          icon={ArrowDown01Icon}
-          tone="secondary"
-          motion="transform"
-          className="size-3.5 shrink-0 group-data-[state=open]:rotate-180"
-        />
-      </button>
-    );
-  },
-);

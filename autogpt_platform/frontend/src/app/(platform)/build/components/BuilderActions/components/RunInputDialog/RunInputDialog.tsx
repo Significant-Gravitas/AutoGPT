@@ -75,7 +75,7 @@ export const RunInputDialog = ({
       >
         <Dialog.Content>
           <div
-            className="grid grid-cols-[1fr_auto] gap-10 p-1"
+            className="grid gap-6 p-1 md:grid-cols-[1fr_auto] md:gap-10"
             data-id="run-input-dialog-content"
           >
             <div className="space-y-6">
@@ -125,7 +125,7 @@ export const RunInputDialog = ({
             </div>
 
             <div
-              className="flex flex-col items-end justify-start"
+              className="flex flex-col items-stretch justify-start md:items-end"
               data-id="run-input-actions-section"
             >
               {purpose === "run" && (
