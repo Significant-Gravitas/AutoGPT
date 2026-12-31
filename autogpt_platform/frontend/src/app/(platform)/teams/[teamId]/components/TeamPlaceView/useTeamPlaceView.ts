@@ -9,6 +9,7 @@ import {
   useGetV2ListWorkspaces,
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
+import { useTeamExperts } from "@/services/experts/useTeamExperts";
 
 import { useTeamRights } from "../../../useTeamRights";
 import { TEAM_TABS, isTeamUnavailable } from "../../helpers";
@@ -43,6 +44,8 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
   );
   const listed = teams?.find((each) => each.id === teamID);
 
+  const { isClosed: areExpertsClosed, isLoading: areExpertsLoading } =
+    useTeamExperts(isMember ? orgID : null, teamID);
   const { canChange } = useTeamRights(orgID);
   const router = useRouter();
   const search = useSearchParams().toString();
@@ -58,8 +61,12 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
       workflow_count: team.workflow_count ?? listed?.workflow_count ?? null,
     },
     isMember,
-    tab,
+    tab: areExpertsClosed && tab === "experts" ? "chats" : tab,
     setTab,
+    // Not before it is known, or it goes again in front of whoever has none.
+    // A link that opens it has it at once.
+    hasExpertsTab:
+      !areExpertsClosed && (!areExpertsLoading || tab === "experts"),
     isLoading: teamQuery.isLoading,
     isUnavailable,
     // Once it has been read, a failed read in the background takes nothing

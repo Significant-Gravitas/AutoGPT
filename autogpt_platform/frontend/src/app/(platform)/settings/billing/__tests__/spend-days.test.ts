@@ -14,6 +14,7 @@ it("counts days as the reader's own clock does, not UTC's", () => {
     from: new Date("2026-11-01T04:00:00Z"),
     label: "Nov 1 to 30",
     when: "this month",
+    within: "from Nov 1 to 30",
   });
   expect(
     describeDays({

@@ -222,6 +222,17 @@ class BaseWebhooksManager(ABC, Generic[WT]):
             str: The event type associated with the payload
         """
 
+    @classmethod
+    def event_id(cls, payload: dict) -> str | None:
+        """
+        The provider's ID for the event in a validated `payload`, the same each time
+        it sends that event, so that a trigger runs once for it.
+
+        Default is None: every delivery starts a run. Override it for a provider that
+        may send an event again and gives it an ID to tell by.
+        """
+        return None
+
     async def trigger_ping(
         self, webhook: integrations.Webhook, credentials: Credentials | None
     ) -> None:

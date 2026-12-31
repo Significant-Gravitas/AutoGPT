@@ -2,6 +2,8 @@
 
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 
+import { Text } from "@/components/atoms/Text/Text";
+
 import {
   AuthType,
   type AuthMethod,
@@ -13,6 +15,8 @@ import { ChatGPTConnectExplainer } from "./ChatGPTConnectExplainer";
 import { InlineHostScopedForm } from "../ConnectMethodView/InlineHostScopedForm";
 import { InlineUserPasswordForm } from "../ConnectMethodView/InlineUserPasswordForm";
 import { OAuthConnectButton } from "./OAuthConnectButton";
+import { useIsForOthers } from "../../owner/ConnectOwner";
+import { ConnectOwnerField } from "../../owner/ConnectOwnerField";
 import { UnsupportedNotice } from "./UnsupportedNotice";
 
 const TAB_LABEL: Record<AuthMethod, string> = {
@@ -31,8 +35,19 @@ interface Props {
 
 export function MethodPanel({ method, provider, onSuccess }: Props) {
   const authProvider = getAuthProvider(provider, method);
+  const isForOthers = useIsForOthers();
   if (method === AuthType.oauth2) {
     const isChatGPT = authProvider === "codex";
+    // The server keeps this sign-in with the person's own account.
+    if (isChatGPT && isForOthers)
+      return (
+        <div className="flex flex-col gap-3">
+          <ConnectOwnerField isSignIn={false} />
+          <Text variant="body" tone="secondary">
+            A ChatGPT sign-in stays with the account that made it.
+          </Text>
+        </div>
+      );
     return (
       <div className="flex flex-col gap-4">
         {isChatGPT && <ChatGPTConnectExplainer />}
@@ -57,11 +72,14 @@ export function MethodPanel({ method, provider, onSuccess }: Props) {
   }
   if (method === AuthType.device_code) {
     return (
-      <DeviceAuthConnectButton
-        provider={provider.id}
-        providerName={provider.name}
-        onSuccess={onSuccess}
-      />
+      <div className="flex flex-col gap-4">
+        <ConnectOwnerField isSignIn />
+        <DeviceAuthConnectButton
+          provider={provider.id}
+          providerName={provider.name}
+          onSuccess={onSuccess}
+        />
+      </div>
     );
   }
   if (method === AuthType.host_scoped) {

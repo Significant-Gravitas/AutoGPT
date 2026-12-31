@@ -4,11 +4,11 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import { Button } from "@/components/atoms/Button/Button";
 import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 
-import { AskOwner } from "../../settings/billing/components/PlanContact/AskOwner";
-import type { EmailNeed } from "../../settings/billing/components/PlanContact/autogpt-message";
-import { EmailAutoGPTDialog } from "../../settings/billing/components/PlanContact/components/EmailAutoGPTDialog";
-import { emailButton } from "../../settings/billing/components/PlanContact/email-button";
-import { usePlanWriter } from "../../settings/billing/components/PlanContact/usePlanWriter";
+import { AskOwner } from "@/components/contextual/PlanContact/AskOwner";
+import type { EmailNeed } from "@/components/contextual/PlanContact/autogpt-message";
+import { EmailAutoGPTDialog } from "@/components/contextual/PlanContact/components/EmailAutoGPTDialog";
+import { emailButton } from "@/components/contextual/PlanContact/email-button";
+import { usePlanWriter } from "@/components/contextual/PlanContact/usePlanWriter";
 
 interface Props {
   plan: OrgPlanResponse;

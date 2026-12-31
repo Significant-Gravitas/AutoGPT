@@ -1,16 +1,34 @@
+interface OnceOptions {
+  now?: Date;
+  wasMissed?: boolean;
+  /** The browser's own without one. */
+  timeZone?: string;
+}
+
 /** When a routine runs that runs once: "Once, on Dec 31 at 6:00 AM", and "Was
- *  due once, …" when that is over. With the year when it is another one. */
-export function describeOnce(runAt: Date, now = new Date()) {
+ *  due once, …" for one that missed it. With the year when it is another one. */
+export function describeOnce(
+  runAt: Date,
+  {
+    now = new Date(),
+    wasMissed = hasPassed(runAt, now),
+    timeZone,
+  }: OnceOptions = {},
+) {
+  const yearOf = (date: Date) =>
+    date.toLocaleDateString("en-US", { timeZone, year: "numeric" });
   const day = runAt.toLocaleDateString("en-US", {
+    timeZone,
     month: "short",
     day: "numeric",
-    ...(runAt.getFullYear() !== now.getFullYear() && { year: "numeric" }),
+    ...(yearOf(runAt) !== yearOf(now) && { year: "numeric" }),
   });
   const hour = runAt.toLocaleTimeString("en-US", {
+    timeZone,
     hour: "numeric",
     minute: "2-digit",
   });
-  return `${hasPassed(runAt, now) ? "Was due once" : "Once"}, on ${day} at ${hour}`;
+  return `${wasMissed ? "Was due once" : "Once"}, on ${day} at ${hour}`;
 }
 
 export function hasPassed(time: Date, now = new Date()) {

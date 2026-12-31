@@ -566,8 +566,10 @@ async def test_a_pause_is_read_only_for_who_is_told(
     told = await _pauses(api, scene, expert_id)
 
     assert told["outsider"] is None and told["owner"] is not None
-    # The page and the list, for the three others.
-    assert read.await_count == 6
+    # The page and the list, for the three others. The list reads the team's other
+    # experts too.
+    rows = [call.args[0].id for call in read.await_args_list]
+    assert rows.count(expert_id) == 6
 
 
 async def _pauses(
