@@ -5,7 +5,6 @@ import {
 } from "@/services/experts/scoped-mutations";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { HireResult } from "@/app/api/__generated__/models/hireResult";
-import { Button } from "@/components/atoms/Button/Button";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import {
   buildVoicePreferences,
@@ -24,6 +23,7 @@ import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-exp
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
+import { SeeExpertsButton } from "./SeeExpertsButton";
 import { getCopilotExpertHref } from "@/services/org-team/builder";
 
 function celebrate(result: HireResult, labels: ExpertsLabels) {
@@ -34,17 +34,7 @@ function celebrate(result: HireResult, labels: ExpertsLabels) {
         ? "Their skills and workflows are installing."
         : undefined,
     variant: "success",
-    action: (
-      <Button
-        as="NextLink"
-        href="/experts"
-        variant="outline"
-        size="small"
-        className="border-surface text-foreground-on-color hover:border-surface hover:bg-surface/15 hover:text-foreground-on-color"
-      >
-        {labels.seeHired}
-      </Button>
-    ),
+    action: <SeeExpertsButton label={labels.seeHired} />,
   });
 }
 

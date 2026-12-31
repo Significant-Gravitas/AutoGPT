@@ -10,13 +10,15 @@ import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { readActiveLimit } from "@/services/experts/expert-limit";
 import { trackFunnel } from "@/services/experts/experts-analytics";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
+import { SeeExpertsButton } from "@/services/experts/SeeExpertsButton";
 import {
   pinnedResourceRequest,
   usePrivateResourceScope,
 } from "@/services/org-team/private-resource-scope";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { describeOutcome, type HireOutcome } from "./helpers";
 import { type HireTargets, useHireFor } from "./useHireFor";
 import type { HiringTeam } from "./useHiringTeams";
@@ -33,6 +35,7 @@ interface Args {
 export function useHiring({ expert, isYours, hireForYou }: Args) {
   const queryClient = useQueryClient();
   const hireFor = useHireFor({ templateID: expert.id, isYours });
+  const { seeHired } = useExpertsLabels();
   const [isHiring, setIsHiring] = useState(false);
   // Of this render, so trying again asks in the same organization, also after
   // the person has opened another one.
@@ -93,7 +96,14 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
       }),
     ]);
     setIsHiring(false);
-    return endHire(expert.name, outcomes, (again) => void hireForAll(again));
+    return endHire({
+      expertName: expert.name,
+      outcomes,
+      seeExperts: (
+        <SeeExpertsButton label={seeHired} teamID={targets.teams[0]?.team.id} />
+      ),
+      onRetry: (again) => void hireForAll(again),
+    });
   }
 
   return {
@@ -125,12 +135,16 @@ function getRefusal(error: unknown): Pick<HireOutcome, "status" | "limit"> {
   return full ? { status: "full", ...full } : { status: "failed" };
 }
 
-// Says how a hire for teams went, and offers to try again for those it failed for.
-function endHire(
-  expertName: string,
-  outcomes: HireOutcome[],
-  onRetry: (targets: HireTargets) => void,
-) {
+interface EndHireArgs {
+  expertName: string;
+  outcomes: HireOutcome[];
+  seeExperts: ReactNode;
+  onRetry: (targets: HireTargets) => void;
+}
+
+// Says how a hire for teams went, and leads to the expert, or offers to try again
+// for those it failed for.
+function endHire({ expertName, outcomes, seeExperts, onRetry }: EndHireArgs) {
   const { title, detail, isGood, retry } = describeOutcome(
     expertName,
     outcomes,
@@ -145,6 +159,8 @@ function endHire(
       <Button variant="secondary" size="small" onClick={() => onRetry(retry)}>
         Try again
       </Button>
+    ) : isGood ? (
+      seeExperts
     ) : undefined,
   });
   return isGood;

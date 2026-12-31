@@ -28,7 +28,15 @@ import {
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import ExpertsPage from "../page";
 
 const EXPERTS_URL = "*/api/orgs/org-acme/workspaces/:teamID/experts";
@@ -122,12 +130,23 @@ function setScreenWidth(width: number) {
 
 const COMPUTER = window.innerWidth;
 
-function renderPage() {
+function renderPage(search = "") {
   render(
-    <>
+    <NuqsTestingAdapter searchParams={search} hasMemory>
       <ExpertsPage />
       <Toaster />
-    </>,
+    </NuqsTestingAdapter>,
+  );
+}
+
+async function pickTeam(from: string, to: string) {
+  await userEvent.click(
+    within(await findSection(from)).getByRole("button", {
+      name: `${from}. Show another team's experts`,
+    }),
+  );
+  await userEvent.click(
+    await screen.findByRole("radio", { name: new RegExp(`${to}\\b`) }),
   );
 }
 
@@ -192,23 +211,131 @@ describe("One team's experts on the Experts page", () => {
   it.each([
     ["never picked", null],
     ["left", "gone"],
-  ])("starts on General when a team was %s", async (_, teamID) => {
-    setLastUsedTeam("org-acme", teamID);
-    renderPage();
+  ])(
+    "starts on General when a team was %s, and none has experts",
+    async (_, teamID) => {
+      setLastUsedTeam("org-acme", teamID);
+      experts = {};
+      renderPage();
 
-    const section = await findSection("General");
+      const section = await findSection("General");
+      expect(
+        await within(section).findByText("General has no experts yet"),
+      ).toBeDefined();
+      expect(
+        within(section).getByText(
+          "An expert for everyone at Acme is not possible yet.",
+        ),
+      ).toBeDefined();
+      expect(within(section).queryByText(/sees these/)).toBeNull();
+      expect(within(section).getByRole("heading").textContent).toBe(
+        "GGeneralexperts",
+      );
+    },
+  );
+
+  describe("when it would open on General", () => {
+    const maria = teamExpert("Maria");
+    const sasha = teamExpert("Sasha", { team_id: "sales" });
+
+    beforeEach(() => setLastUsedTeam("org-acme", "general"));
+
+    it.each([
+      [
+        "the first in the sidebar's order",
+        { sales: [sasha], design: [maria] },
+        "Sales",
+      ],
+      ["one after a team without any", { design: [maria] }, "Design"],
+    ])("opens on a team that has experts: %s", async (_, given, name) => {
+      experts = given;
+      renderPage();
+      expect(await findSection(name)).toBeDefined();
+      expect(useHireTargetStore.getState().chosen).toBeNull();
+    });
+
+    it("waits for the first team rather than show another, or General", async () => {
+      experts = { design: [maria], sales: [sasha] };
+      let answer = () => {};
+      const isHeld = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      onTestFinished(() => answer());
+      let designAnswered = false;
+      server.use(
+        http.get(EXPERTS_URL, async ({ params }) => {
+          if (params.teamID === "sales") await isHeld;
+          else designAnswered = true;
+          return HttpResponse.json({
+            experts: experts[String(params.teamID)] ?? [],
+            permissions,
+          });
+        }),
+      );
+      renderPage();
+      await waitFor(() => expect(designAnswered).toBe(true));
+      expect(screen.queryByRole("region", { name: / experts$/ })).toBeNull();
+
+      answer();
+      expect(await findSection("Sales")).toBeDefined();
+    });
+
+    it("isn't held up by a team that can't be asked", async () => {
+      server.use(
+        http.get("*/api/orgs/org-acme/workspaces/sales/experts", () =>
+          HttpResponse.json({ detail: "Down" }, { status: 500 }),
+        ),
+      );
+      renderPage();
+      expect(await findSection("Design")).toBeDefined();
+    });
+
+    it("shows General's own box to whoever picks it", async () => {
+      renderPage();
+      await pickTeam("Design", "General");
+      expect(
+        await within(await findSection("General")).findByText(
+          "General has no experts yet",
+        ),
+      ).toBeDefined();
+    });
+
+    it("ticks the team for a hire only once it was picked", async () => {
+      experts = { design: [maria], sales: [sasha] };
+      renderPage();
+      await findSection("Sales");
+      await userEvent.click(screen.getByRole("link", { name: "Hire expert" }));
+      expect(useHireTargetStore.getState().chosen).toBeNull();
+
+      await pickTeam("Sales", "Design");
+      await findSection("Design");
+      await userEvent.click(screen.getByRole("link", { name: "Hire expert" }));
+      expect(useHireTargetStore.getState().chosen).toEqual({
+        orgID: "org-acme",
+        ids: ["design"],
+      });
+    });
+  });
+
+  it("stays on the team the person works in, though it has no experts", async () => {
+    setLastUsedTeam("org-acme", "sales");
+    renderPage();
     expect(
-      await within(section).findByText("General has no experts yet"),
-    ).toBeDefined();
-    expect(
-      within(section).getByText(
-        "An expert for everyone at Acme is not possible yet.",
+      await within(await findSection("Sales")).findByText(
+        "Sales has no experts yet",
       ),
     ).toBeDefined();
-    expect(within(section).queryByText(/sees these/)).toBeNull();
-    expect(within(section).getByRole("heading").textContent).toBe(
-      "GGeneralexperts",
-    );
+  });
+
+  it("opens on the team a link names, until another is picked", async () => {
+    experts.sales = [teamExpert("Sasha", { team_id: "sales" })];
+    renderPage("?team=sales");
+    await findSection("Sales");
+    await userEvent.click(screen.getByRole("link", { name: "Hire expert" }));
+    expect(useHireTargetStore.getState().chosen?.ids).toEqual(["sales"]);
+
+    await pickTeam("Sales", "Design");
+    expect(await findSection("Design")).toBeDefined();
   });
 
   it("lists your teams with their experts, and shows the one you pick", async () => {

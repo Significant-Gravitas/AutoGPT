@@ -253,6 +253,9 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
 
     expect(await screen.findByText("Remy joined Platform")).toBeDefined();
     expect(await screen.findByText("Platform's")).toBeDefined();
+    expect(
+      screen.getByRole("link", { name: "See experts" }).getAttribute("href"),
+    ).toBe("/experts?team=Platform");
     // Only the other expert can still be hired for it.
     expect(
       screen.getAllByRole("button", { name: "Hire for Platform" }),
@@ -321,6 +324,8 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
       ),
     ).toBeDefined();
     expect([...asked].sort()).toEqual(["Design", "Platform"]);
+    // The whole hire didn't work: there is only the way to finish it.
+    expect(screen.queryByRole("link", { name: "See experts" })).toBeNull();
     // The panel stays, with only Design ticked.
     expect(
       await within(panel).findByRole("button", { name: "Hire for Design" }),
@@ -885,6 +890,10 @@ describe("Hiring for teams, on an expert's own page", () => {
     expect(
       await screen.findByText("Remy joined Platform, Design and Finance"),
     ).toBeDefined();
+    // To the first of them.
+    expect(
+      screen.getByRole("link", { name: "See experts" }).getAttribute("href"),
+    ).toBe("/experts?team=Platform");
     expect(await screen.findByText("3 teams'")).toBeDefined();
     // Nobody is ticked any more, and who has the expert can't be again.
     expect(screen.queryByRole("button", { name: /^Hire for/ })).toBeNull();
