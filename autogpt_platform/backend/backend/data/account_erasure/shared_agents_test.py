@@ -49,6 +49,8 @@ def db(monkeypatch):
     profiles.prisma.return_value.find_unique = AsyncMock(
         return_value=SimpleNamespace(id="profile-of-user")
     )
+    # Whoever takes a listing over has none, which never stops an erasure.
+    profiles.prisma.return_value.count = AsyncMock(return_value=0)
     execute = AsyncMock(return_value=3)
     hand_over = AsyncMock(return_value=3)
     leave = AsyncMock(return_value=2)

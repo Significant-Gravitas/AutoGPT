@@ -4,9 +4,7 @@ import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExe
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { Input } from "@/components/atoms/Input/Input";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
-import { CredentialsInput } from "../../../../../../../../../../components/contextual/CredentialsInput/CredentialsInput";
 import {
-  getAgentCredentialsFields,
   getAgentInputFields,
   getTriggerConfigFields,
 } from "../../modals/AgentInputsReadOnly/helpers";
@@ -16,6 +14,7 @@ import { RunDetailCard } from "../RunDetailCard/RunDetailCard";
 import { RunDetailHeader } from "../RunDetailHeader/RunDetailHeader";
 import { SelectedViewLayout } from "../SelectedViewLayout";
 import { SelectedTemplateActions } from "./components/SelectedTemplateActions";
+import { TemplateCredentialsCard } from "./components/TemplateCredentialsCard";
 import { WebhookTriggerCard } from "./components/WebhookTriggerCard";
 import { useSelectedTemplateView } from "./useSelectedTemplateView";
 
@@ -36,6 +35,11 @@ export function SelectedTemplateView({
   onSwitchToRunsTab,
   banner,
 }: Props) {
+  const view = useSelectedTemplateView({
+    templateId,
+    agent,
+    onRunCreated,
+  });
   const {
     template,
     isLoading,
@@ -49,22 +53,16 @@ export function SelectedTemplateView({
     triggerConfig,
     setTriggerConfigValue,
     hasTriggerConfig,
-    credentials,
-    setCredentialValue,
     handleSaveChanges,
     handleStartTask,
+    canStart,
+    credentialsOutdated,
     isSaving,
     isStarting,
-  } = useSelectedTemplateView({
-    templateId,
-    agent,
-    onRunCreated,
-  });
+  } = view;
 
   const agentInputFields = getAgentInputFields(agent);
-  const agentCredentialsFields = getAgentCredentialsFields(agent);
   const inputFields = Object.entries(agentInputFields);
-  const credentialFields = Object.entries(agentCredentialsFields);
   const triggerConfigFields = hasTriggerConfig
     ? Object.entries(getTriggerConfigFields(agent))
     : [];
@@ -95,7 +93,7 @@ export function SelectedTemplateView({
     );
   }
 
-  if (isLoading && !template) {
+  if (isLoading) {
     return <LoadingSelectedContent agent={agent} />;
   }
 
@@ -176,27 +174,10 @@ export function SelectedTemplateView({
               </RunDetailCard>
             )}
 
-            {credentialFields.length > 0 && (
-              <RunDetailCard title="Task Credentials">
-                <div className="flex flex-col gap-6">
-                  {credentialFields.map(([key, inputSubSchema]) => (
-                    <CredentialsInput
-                      key={key}
-                      schema={
-                        { ...inputSubSchema, discriminator: undefined } as any
-                      }
-                      selectedCredentials={
-                        credentials[key] ?? inputSubSchema.default
-                      }
-                      onSelectCredentials={(value) =>
-                        setCredentialValue(key, value!)
-                      }
-                      siblingInputs={{ ...inputs, ...triggerConfig }}
-                    />
-                  ))}
-                </div>
-              </RunDetailCard>
-            )}
+            <TemplateCredentialsCard
+              {...view}
+              siblingInputs={{ ...inputs, ...triggerConfig }}
+            />
           </div>
         </SelectedViewLayout>
       </div>
@@ -206,8 +187,9 @@ export function SelectedTemplateView({
             agent={agent}
             templateId={template.id}
             onDeleted={onClearSelectedRun}
-            onSaveChanges={handleSaveChanges}
+            onSaveChanges={credentialsOutdated ? undefined : handleSaveChanges}
             onStartTask={handleStartTask}
+            canStart={canStart}
             isSaving={isSaving}
             isStarting={isStarting}
             onSwitchToRunsTab={onSwitchToRunsTab}

@@ -1,13 +1,16 @@
 import { useGraphStore } from "@/app/(platform)/build/stores/graphStore";
 import { useNodeStore } from "@/app/(platform)/build/stores/nodeStore";
 import {
+  getBoundStepChoice,
+  getBoundStepInputs,
   getNodeCredentialsKey,
   getSavedNodeCredentials,
   getStepInputs,
+  toCredentialsInput,
 } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/node-credentials";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
-import { useCallback, useState } from "react";
-import { useShallow } from "zustand/react/shallow";
+import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
+import { useCallback, useContext, useState } from "react";
 
 type CredentialValues = Record<string, CredentialsMetaInput>;
 
@@ -24,18 +27,30 @@ interface Args {
  * the user picked stays, and so does a field they set to none.
  */
 export function useRunCredentials({ startsOnStepKeys }: Args) {
-  const subGraphs = useGraphStore((state) => state.loadedGraph?.sub_graphs);
-  // The keys picked on the steps, the sub-workflows' steps included
-  const stepCredentials = useNodeStore(
-    useShallow((state) =>
-      getSavedNodeCredentials([
-        ...state.nodes.map((node) => node.data.hardcodedValues),
-        ...getStepInputs(subGraphs ?? []),
-      ]),
-    ),
+  const subGraphs = useGraphStore((state) =>
+    startsOnStepKeys ? state.loadedGraph?.sub_graphs : undefined,
   );
+  const schema = useGraphStore((state) => state.credentialsInputSchema);
+  const providers = useContext(CredentialsProvidersContext);
+  // Run and Schedule stay mounted during canvas edits. Only the open Run
+  // dialog needs to follow the steps.
+  const nodes = useNodeStore((state) =>
+    startsOnStepKeys ? state.nodes : undefined,
+  );
+  const graphs = [
+    {
+      nodes: nodes?.map(({ id, data }) => ({
+        id:
+          typeof data.metadata?.backend_id === "string"
+            ? data.metadata.backend_id
+            : id,
+        input_default: data.hardcodedValues,
+      })),
+    },
+    ...(subGraphs ?? []),
+  ];
   const nodeCredentials = startsOnStepKeys
-    ? stepCredentials
+    ? getSavedNodeCredentials(getStepInputs(graphs))
     : NO_NODE_CREDENTIALS;
   const [credentialValues, setCredentialValues] = useState<CredentialValues>(
     {},
@@ -82,9 +97,46 @@ export function useRunCredentials({ startsOnStepKeys }: Args) {
     setCredentialValues(values);
   }
 
+  // A manual choice or clear wins over saved keys, even after reopening.
+  // Automatic defaults must never overwrite a step's own assignment.
+  const stepKeyStates = new Map<string, "per-step" | "incomplete">();
+  const restoreStepKeys = new Map<string, () => void>();
+  const runValues = { ...credentialValues };
+  if (startsOnStepKeys && schema) {
+    for (const [key, inputs] of getBoundStepInputs(graphs, schema)) {
+      const choice = getBoundStepChoice(
+        schema.properties[key],
+        inputs,
+        providers,
+      );
+      if (
+        clearedFields.includes(key) ||
+        (credentialValues[key] && !automaticFields.includes(key))
+      ) {
+        if (choice === "per-step") {
+          restoreStepKeys.set(key, () => {
+            setClearedFields((fields) =>
+              fields.filter((field) => field !== key),
+            );
+            setCredentialValues((values) => withoutFields(values, [key]));
+          });
+        }
+        continue;
+      }
+      if (choice === "per-step" || choice === "incomplete") {
+        stepKeyStates.set(key, choice);
+        delete runValues[key];
+      } else if (choice) {
+        runValues[key] = toCredentialsInput(choice);
+      }
+    }
+  }
+
   return {
     nodeCredentials,
-    credentialValues,
+    credentialValues: runValues,
+    stepKeyStates,
+    restoreStepKeys,
     clearedFields,
     handleCredentialFieldChange,
     handleAutoSelectCredential,
