@@ -4,7 +4,7 @@ import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { StoreAgent } from "@/app/api/__generated__/models/storeAgent";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
-import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
+import { fitsOnButton } from "@/components/layout/Navbar/components/OrganizationSwitcher/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateTeamExpert } from "@/services/experts/invalidate-team-experts";
 import { useQueryClient } from "@tanstack/react-query";
@@ -99,7 +99,8 @@ export function useInstallTeamWorkflowPicker({
           key: agent.id,
           name: agent.name,
           subtitle:
-            agent.description?.trim() || `Made in ${nameInSentence(teamName)}`,
+            agent.description?.trim() ||
+            `From ${fitsOnButton(teamName) ? teamName : "the team"}'s workflows`,
           imageUrl: agent.image_url,
           onInstall: () =>
             void install(agent.id, async () => ({
@@ -128,7 +129,7 @@ export function useInstallTeamWorkflowPicker({
   };
 }
 
-/** Made in the team. One it keeps from the Marketplace for another expert is
+/** The team's to change. One it keeps from the Marketplace for another expert is
  *  installed from there, so that the expert knows where it comes from. */
 function isTeamsOwn(agent: LibraryAgent) {
   return agent.owner_type === "TEAM" && agent.can_access_graph;

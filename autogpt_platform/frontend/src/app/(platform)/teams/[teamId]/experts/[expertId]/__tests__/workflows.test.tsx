@@ -285,7 +285,7 @@ describe("Adding a workflow to a team's expert", () => {
 
     expect(await within(picker).findByText("SEO report")).toBeDefined();
     expect(offered(picker)).toEqual(["SEO report"]);
-    expect(within(picker).getByText("Made in Design")).toBeDefined();
+    expect(within(picker).getByText("From Design's workflows")).toBeDefined();
     expect(
       within(picker).getByText(
         "Your own workflows can't be added. They would leave Design with you.",
@@ -406,18 +406,25 @@ describe("Adding a workflow to a team's expert", () => {
   });
 
   it.each([
-    ["Design", "Design's workflows", "from Design's own"],
+    [
+      "Design",
+      "Design's workflows",
+      "from Design's own",
+      "From Design's workflows",
+    ],
     [
       "Customer research",
       "The team's workflows",
       "from Customer research's own",
+      "From the team's workflows",
     ],
     [
       "Customer onboarding and renewals",
       "The team's workflows",
       "from the team's own",
+      "From the team's workflows",
     ],
-  ])("fits the name of %s", async (name, source, own) => {
+  ])("fits the name of %s", async (name, source, own, from) => {
     teamName = name;
     expert.workflows = [];
     const tab = await openTab();
@@ -426,6 +433,7 @@ describe("Adding a workflow to a team's expert", () => {
     ).toBeDefined();
     const picker = await openPicker();
     expect(within(picker).getByRole("button", { name: source })).toBeDefined();
+    expect((await within(picker).findAllByText(from)).length).toBe(2);
   });
 });
 
