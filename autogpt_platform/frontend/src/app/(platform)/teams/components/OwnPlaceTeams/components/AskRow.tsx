@@ -1,33 +1,36 @@
 import { ArrowRight01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
-import { useState } from "react";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import { CreateOrgDialog } from "@/components/contextual/CreateOrgDialog/CreateOrgDialog";
+import type { StartOffer } from "@/components/contextual/StartOrganization/helpers";
 
-/** The way into an organization for somebody in none who may make one. */
-export function AskRow() {
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
+interface Props {
+  offer: StartOffer;
+  onStart: () => void;
+}
 
+/** The way into an organization for somebody in none. */
+export function AskRow({ offer, onStart }: Props) {
   return (
     <li>
       <button
         type="button"
-        onClick={() => setIsCreateOpen(true)}
+        onClick={onStart}
         className="flex w-full items-center gap-3 rounded-2xl p-4 text-left transition-colors outline-none hover:bg-surface-hover focus-visible:ring-1 focus-visible:ring-focus focus-visible:ring-inset"
       >
         <span className="flex size-10 shrink-0 items-center justify-center rounded-full border border-dashed border-border-strong">
           <Icon icon={PlusSignIcon} size={16} tone="body" />
         </span>
-        <Text
-          as="span"
-          variant="body"
-          weight="medium"
-          tone="primary"
-          className="min-w-0 flex-1"
-        >
-          Create organization
-        </Text>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <Text as="span" variant="body" weight="medium" tone="primary">
+            {offer.name}
+          </Text>
+          {offer.line ? (
+            <Text as="span" variant="small" tone="secondary">
+              {offer.line}
+            </Text>
+          ) : null}
+        </span>
         <Icon
           icon={ArrowRight01Icon}
           size={16}
@@ -35,7 +38,6 @@ export function AskRow() {
           className="shrink-0"
         />
       </button>
-      <CreateOrgDialog open={isCreateOpen} onOpenChange={setIsCreateOpen} />
     </li>
   );
 }

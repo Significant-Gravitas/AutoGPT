@@ -407,6 +407,7 @@ async def enable_team_expert_routine(
             routine_id,
             connection_ids=request.connection_ids if request else None,
             version=request.version if request else None,
+            run_at=request.run_at if request else None,
         )
     except (RoutineUnansweredAsksError, RoutineChangedError) as e:
         raise HTTPException(409, detail=str(e)) from e

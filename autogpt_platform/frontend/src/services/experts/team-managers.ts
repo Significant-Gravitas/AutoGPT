@@ -13,7 +13,10 @@ export function listNames(names: string[]) {
 }
 
 /** Who to ask about a team's experts, or null when it isn't known. */
-export function whoManages(team: Team, members: TeamMemberResponse[]) {
+export function whoManages(
+  team: Pick<Team, "name">,
+  members: TeamMemberResponse[],
+) {
   const admins = members
     .filter((member) => member.is_admin)
     .map((member) => member.name?.trim() || member.email);

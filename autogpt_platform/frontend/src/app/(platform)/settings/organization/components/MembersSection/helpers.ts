@@ -10,6 +10,8 @@ export function personName(member: OrgMemberResponse) {
   return member.name?.trim() || member.email;
 }
 
+export const MEMBERS_SECTION_ID = "org-members";
+
 export function memberRowId(member: OrgMemberResponse) {
   return `org-member-${member.user_id}`;
 }
@@ -22,8 +24,7 @@ const LONGEST_NAME_SAID = 24;
 
 // How a button, and what stands under a title with the full name, speaks of
 // somebody: by their first name, or as "they" where that is a long address.
-export function wordsFor(member: OrgMemberResponse) {
-  const name = firstName(member);
+export function wordsFor(member: OrgMemberResponse, name = firstName(member)) {
   if (name.length > LONGEST_NAME_SAID)
     return {
       They: "They",
@@ -47,6 +48,24 @@ export function wordsFor(member: OrgMemberResponse) {
 
 export function memberRoleLabel(member: OrgMemberResponse) {
   return member.is_owner ? "Owner" : roleLabel(flagsToRole(member));
+}
+
+// The line of a removal's list about the invitations somebody sent. Only for
+// those who have some; for an admin also while that isn't known.
+export function sentInvitationsLine(
+  sender: OrgMemberResponse,
+  they: string,
+  waiting: InvitationResponse[] | null,
+) {
+  if (!waiting)
+    return sender.is_admin
+      ? `Any invitations ${they} sent that nobody has accepted`
+      : null;
+  return waiting.some(
+    (invitation) => invitation.invited_by_user_id === sender.user_id,
+  )
+    ? `Invitations ${they} sent that nobody has accepted`
+    : null;
 }
 
 const ROLE_ORDER: OrgRole[] = [
@@ -76,6 +95,12 @@ const NAMES = new Intl.ListFormat("en-GB", { type: "conjunction" });
 
 export function joinNames(names: string[]) {
   return NAMES.format(names);
+}
+
+const EITHER = new Intl.ListFormat("en-GB", { type: "disjunction" });
+
+export function anyOfNames(names: string[]) {
+  return EITHER.format(names);
 }
 
 // "Mar 3, 2026"

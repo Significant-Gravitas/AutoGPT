@@ -295,11 +295,7 @@ describe("The charges of an organization, by who reads them", () => {
       SAM,
       "Charges for your work in this organization will appear here.",
     ],
-    [
-      "teams",
-      SAM,
-      "Charges for work in your teams, and your own, will appear here.",
-    ],
+    ["teams", SAM, "Charges for work in your teams will appear here."],
     [
       "org",
       NICHOLAS,

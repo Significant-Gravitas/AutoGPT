@@ -10,17 +10,21 @@ import { JUST_YOU, type Person, rowLine } from "../helpers";
 import { useAskForOwnPlace } from "../useAskForOwnPlace";
 import { useOrganizationPlaces } from "../useOrganizationPlaces";
 import { useSwitchPlace } from "../useSwitchPlace";
-import { CreateOrganizationRow } from "./CreateOrganizationRow";
+import { StartOrganizationRow } from "./StartOrganizationRow";
+import { InvitationRows } from "./InvitationRows";
 import { PlaceRow } from "./PlaceRow";
 
 interface Props {
   person: Person;
   /** A place was picked: what holds the list closes. */
   onSwitch: () => void;
+  /** Opens the dialog that starts an organization. */
+  onStart: () => void;
 }
 
-/** Every place to switch to: the other organizations, then the person's own. */
-export function SwitchToList({ person, onSwitch }: Props) {
+/** Every place to switch to: those the person is invited to, the other
+ *  organizations, then their own. */
+export function SwitchToList({ person, onSwitch, onStart }: Props) {
   const labelID = useId();
   const { switchToOrganization, switchToOwnPlace } = useSwitchPlace();
   const { organizations, ownPlace, active, listState } =
@@ -45,6 +49,7 @@ export function SwitchToList({ person, onSwitch }: Props) {
       >
         Switch to
       </Text>
+      <InvitationRows onPick={onSwitch} />
       {listState === "loading" ? <LoadingRows /> : null}
       {listState === "failed" ? <CouldNotLoad /> : null}
       {listState === "ready" ? (
@@ -84,7 +89,7 @@ export function SwitchToList({ person, onSwitch }: Props) {
               onClick={() => handleSwitch(switchToOwnPlace, ownPlace)}
             />
           ) : null}
-          <CreateOrganizationRow />
+          <StartOrganizationRow onStart={onStart} />
         </div>
       ) : null}
     </div>

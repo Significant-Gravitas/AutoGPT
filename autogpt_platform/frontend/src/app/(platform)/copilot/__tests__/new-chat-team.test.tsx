@@ -306,7 +306,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     useOrgTeamStore.setState({ teams: [] });
     renderHost({ newChat: true });
 
-    await screen.findByText("We couldn't load your teams.");
+    await screen.findByText("Couldn't load your teams.");
     expect(screen.queryByRole("button", { name: /^Starting in/ })).toBeNull();
     expect(screen.queryByRole("status", { name: "Loading teams" })).toBeNull();
     expect(ownerLine()).toBe("Only you see this chat.");
@@ -341,7 +341,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     window.history.replaceState({}, "", "/copilot#prompt=Original");
     renderHost({ newChat: true });
 
-    await screen.findByText("We couldn't load your teams.");
+    await screen.findByText("Couldn't load your teams.");
     const composer = screen.getByLabelText(
       "Chat message input",
     ) as HTMLTextAreaElement;
@@ -363,12 +363,12 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     const user = userEvent.setup();
     useOrgTeamStore.setState({ teams: [] });
     renderHost({ newChat: true });
-    await screen.findByText("We couldn't load your teams.");
+    await screen.findByText("Couldn't load your teams.");
 
     await user.click(screen.getByRole("button", { name: /^Sending to Otto/ }));
     await user.click(await screen.findByRole("menuitem", { name: /^Maria/ }));
     await screen.findByRole("button", { name: /^Sending to Maria/ });
-    expect(screen.queryByText("We couldn't load your teams.")).toBeNull();
+    expect(screen.queryByText("Couldn't load your teams.")).toBeNull();
     await typeAndSend("send the invoices");
 
     await waitFor(() => expect(scopes).toHaveLength(1));
@@ -379,7 +379,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
   it("waits for the teams when the address names no expert after all", async () => {
     useOrgTeamStore.setState({ teams: [] });
     renderHost({ newChat: true, searchParams: "?expertId=" });
-    await screen.findByText("We couldn't load your teams.");
+    await screen.findByText("Couldn't load your teams.");
     await typeAndSend("send the invoices");
 
     expect(
@@ -456,6 +456,16 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     ).toEqual([false, false, true]);
   });
 
+  it("offers General alone to someone in no other team", async () => {
+    useOrgTeamStore.setState({ teams: [TEAMS[0]] });
+    renderHost({ newChat: true });
+    const rows = within(await openMenu("General")).getAllByRole("radio");
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0].getAttribute("aria-checked")).toBe("true");
+    expect(rows[0].textContent).toMatch(/^GGeneral/);
+  });
+
   it("moves with the arrows, picks with Enter and closes with Escape", async () => {
     const user = userEvent.setup();
     renderHost({ newChat: true });
@@ -515,18 +525,14 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     [
       "General",
       "team-home",
-      "Only you see this chat. Workflows Maria makes belong to General, the team everyone at Acme is in.",
+      "Workflows go to General. Only you see this chat.",
     ],
     [
       "another team",
       "team-c",
-      "Only you see this chat. Workflows Maria makes belong to Finance.",
+      "Workflows go to Finance. Only you see this chat.",
     ],
-    [
-      "no team",
-      null,
-      "Only you see this chat. Workflows Maria makes belong to all of Acme: anyone here can run and change them.",
-    ],
+    ["no team", null, "Workflows go to Acme. Only you see this chat."],
   ])(
     "says where an expert saved in %s works, and offers no team",
     async (_, teamID, line) => {
@@ -633,8 +639,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     );
   }
 
-  const RESEARCH_LINE =
-    "Only you see this chat. Workflows Otto makes belong to Research.";
+  const RESEARCH_LINE = "Workflows go to Research. Only you see this chat.";
 
   it("keeps the place a message was sent to while its chat is being created", async () => {
     await sendAndHoldCreate(() =>
@@ -708,7 +713,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     fireEvent.click(within(list).getByRole("radio", { name: /^Finance/ }));
     await screen.findByRole("button", startingIn("Finance"));
     expect(ownerLine()).toBe(
-      "Only you see this chat. Workflows Otto makes belong to Finance.",
+      "Workflows go to Finance. Only you see this chat.",
     );
     expect(composer.value).toBe("plan the launch");
   });
