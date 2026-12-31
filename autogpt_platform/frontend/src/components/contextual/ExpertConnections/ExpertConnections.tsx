@@ -122,7 +122,7 @@ export function ExpertConnections(props: Props) {
               name={team.name}
               sentence={
                 canConnect
-                  ? `A connection made for ${inSentence} can be used by everyone in it, and by the experts you choose.`
+                  ? `A connection made for ${inSentence} can be used by everyone in it${canChoose ? ", and by the experts you choose" : ""}.`
                   : `${whoConnects(team.name, orgName)}, can connect one.`
               }
             >

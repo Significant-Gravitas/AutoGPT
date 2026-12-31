@@ -355,11 +355,19 @@ describe("Connecting for a team with a sign-in", () => {
   });
 
   it.each([
-    ["says that it isn't new", { made_new: false }],
-    ["doesn't say whether it is new", {}],
+    [
+      "says that it isn't new",
+      { made_new: false },
+      "Design didn't get design@acme.test",
+    ],
+    [
+      "doesn't say whether it is new",
+      {},
+      "Connected, but it is still only yours",
+    ],
   ])(
     "gives nothing that isn't on their list from before when the server %s",
-    async (_, says) => {
+    async (_, says, title) => {
       // As after connecting the same account in another tab meanwhile.
       const other = account("made-elsewhere", "google", "design@acme.test");
       const { given } = serveSignIn([], other, [other]);
@@ -377,15 +385,7 @@ describe("Connecting for a team with a sign-in", () => {
       await userEvent.click(
         await dialog.findByRole("button", { name: "Sign in for Design" }),
       );
-      await waitFor(() =>
-        expect(toastSpy).toHaveBeenCalledWith(
-          expect.objectContaining({
-            title: "Connected, but it is still only yours",
-            description:
-              "We couldn't check whether you already had design@acme.test connected, so Design didn't get it. It is on your own list.",
-          }),
-        ),
-      );
+      await waitFor(() => expect(said()).toEqual([title]));
       expect(given).toEqual([]);
     },
   );

@@ -27,11 +27,12 @@ export function useMadeHere({ orgID, isOpen }: Args) {
     if (!orgID) return null;
     const [had, has] = await Promise.all([before.current, readOwn(orgID)]);
     if (!had || !has) return null;
+    if (credential.made_new === false) return false;
     if (had.some(({ id }) => id === credential.id)) return false;
     const gone = had.filter(({ id }) => !has.some((own) => own.id === id));
     if (gone.some(({ provider }) => provider === credential.provider))
       return false;
-    return gone.length === 0 && credential.made_new === true ? true : null;
+    return gone.length === 0 && credential.made_new ? true : null;
   }
 
   return {

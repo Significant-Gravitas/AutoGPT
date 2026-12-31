@@ -13,7 +13,7 @@ import { NamedRow, TeamRow } from "@/components/molecules/TeamRow/TeamRow";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 
 import { JUST_YOU, useConnectOwner } from "./ConnectOwner";
-import { whatItMeans } from "./helpers";
+import { whatItMeans, whoInOrgCanUseIt } from "./helpers";
 
 interface Props {
   isSignIn: boolean;
@@ -117,7 +117,7 @@ export function ConnectOwnerField({ isSignIn }: Props) {
                 <NamedRow
                   mark={<OrgTile name={org.name} avatarUrl={org.avatarUrl} />}
                   name={org.name}
-                  detail={`All ${org.memberCount} members of ${org.name}, and any team's expert that is given it.`}
+                  detail={whoInOrgCanUseIt(org)}
                 />
               </TeamChoice>
             ) : null}

@@ -54,3 +54,16 @@ export function whatItMeans(
     `Use one made for ${isTeam ? "the team" : name} if you have it${address ? `, like ${address}` : ""}.`,
   ].join(" ");
 }
+
+interface Org {
+  name: string;
+  memberCount: number | null;
+}
+
+/** Who can use what is connected for the whole organization. */
+export function whoInOrgCanUseIt({ name, memberCount }: Org) {
+  const experts = "any team's expert that is given it";
+  return memberCount !== null && memberCount > 1
+    ? `All ${memberCount} members of ${name}, and ${experts}.`
+    : `Everyone at ${name}, and ${experts}.`;
+}

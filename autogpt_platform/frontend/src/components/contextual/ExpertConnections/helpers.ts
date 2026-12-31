@@ -27,7 +27,10 @@ export function whatWaits(workflows: ExpertWorkflowRef[], provider: string) {
     .filter((workflow) => workflow.integration_providers?.includes(provider))
     .map((workflow) => workflow.name);
   if (waiting.length > 2) return `${waiting.length} workflows wait for it.`;
-  if (waiting.some((name) => !name)) return "A workflow waits for it.";
+  if (waiting.some((name) => !name))
+    return waiting.length === 1
+      ? "A workflow waits for it."
+      : `${waiting.length} workflows wait for it.`;
   return waiting.length === 2
     ? `${waiting[0]} and ${waiting[1]} wait for it.`
     : `${waiting[0]} waits for it.`;

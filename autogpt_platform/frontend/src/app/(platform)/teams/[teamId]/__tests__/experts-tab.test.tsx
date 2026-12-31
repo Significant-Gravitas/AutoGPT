@@ -101,6 +101,9 @@ describe("A team's Experts tab", () => {
     expect(page.getAttribute("href")).toBe(
       `/teams/${MARIA.team_id}/experts/${MARIA.id}`,
     );
+    expect(
+      screen.getByRole("link", { name: "Quinn" }).getAttribute("href"),
+    ).toBe(`/teams/${QUINN.team_id}/experts/${QUINN.id}`);
     expect(getTeamExpertsHref(MARIA.team_id)).toBe(
       `/teams/${MARIA.team_id}?tab=experts`,
     );
