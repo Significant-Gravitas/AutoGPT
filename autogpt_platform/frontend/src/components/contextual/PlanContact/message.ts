@@ -42,14 +42,27 @@ export function firstName(name: string | null | undefined) {
   return trimmed.split(/\s+/)[0];
 }
 
-// Empty where somebody has none: the server gives their address in its place.
+// Null where somebody has none: the server gives their address in its place.
 // They are then spoken of by their role wherever the address can be reached,
 // and greeted without it.
 export function nameOnRecord(name: string | null | undefined) {
   const first = firstName(name);
-  return first.includes("@") ? "" : first;
+  return first === "" || first.includes("@") ? null : first;
 }
 
-export function signOff(name: string) {
+// An organization's owner, by a name on record or without one.
+export function theOwner(name: string | null) {
+  return name ?? "the owner";
+}
+
+export function theOwnerAtStart(name: string | null) {
+  return name ?? "The owner";
+}
+
+export function itsOwnerAtStart(name: string | null) {
+  return name ? `${name}, its owner,` : "Its owner";
+}
+
+export function signOff(name: string | null) {
   return name ? `Thanks,\n${name}` : "Thanks,";
 }

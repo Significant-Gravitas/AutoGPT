@@ -527,7 +527,9 @@ describe("Asking the owner about the plan", () => {
     );
     expect(sentEmail().body).toMatch(/^Hi,\n/);
     expect(
-      screen.getByRole("dialog", { name: "Ask the billing manager to renew" }),
+      await screen.findByRole("dialog", {
+        name: "Ask the billing manager to renew",
+      }),
     ).toBeDefined();
   });
 

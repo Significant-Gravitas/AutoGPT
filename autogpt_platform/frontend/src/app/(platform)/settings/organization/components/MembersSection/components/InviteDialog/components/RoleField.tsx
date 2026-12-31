@@ -1,7 +1,7 @@
 import { Select } from "@/components/atoms/Select/Select";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
-import { THE_OWNER } from "@/components/contextual/PlanContact/owner-message";
+import { theOwner } from "@/components/contextual/PlanContact/message";
 
 import {
   ORG_ROLE_OPTIONS,
@@ -15,7 +15,7 @@ interface Props {
   role: OrgRole;
   onChange: (role: OrgRole) => void;
   isOwner: boolean;
-  ownerName: string;
+  ownerName: string | null;
   disabled: boolean;
 }
 
@@ -27,8 +27,7 @@ export function RoleField({
   disabled,
 }: Props) {
   if (!isOwner) {
-    const owner =
-      ownerName === THE_OWNER ? THE_OWNER : `${ownerName}, the owner,`;
+    const owner = ownerName ? `${ownerName}, the owner,` : theOwner(null);
     return (
       <div className="flex flex-col">
         <Text variant="body" weight="medium">

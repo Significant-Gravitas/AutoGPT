@@ -52,7 +52,7 @@ export function handoverMail({
     to: newOwner.email,
     subject: `You own ${orgName} on AutoGPT now`,
     lines: [
-      greeting(nameOnRecord(newOwner.name) && (newOwner.name ?? "")),
+      greeting(nameOnRecord(newOwner.name) ? newOwner.name : null),
       [
         `I've made you the owner of ${orgName} on AutoGPT. From now on you are the only one who can:`,
         ...only.filter((line) => line !== null),
@@ -67,15 +67,15 @@ export function handoverMail({
 }
 
 // Without a name nobody is greeted by their address.
-function greeting(name: string) {
+function greeting(name: string | null) {
   return name ? `Hi ${name},` : "Hi,";
 }
 
 interface LeaveMailArgs {
   orgName: string;
   ownerEmail: string;
-  // Empty where they have none on record.
-  ownerName: string;
+  // Null where they have none on record.
+  ownerName: string | null;
   senderName: string;
 }
 
@@ -100,7 +100,7 @@ interface PlanMailArgs {
   plan: OrgPlanResponse;
   orgName: string;
   ownerEmail: string;
-  ownerName: string;
+  ownerName: string | null;
   senderName: string;
 }
 

@@ -14,15 +14,13 @@ import {
   formatOpenUntil,
   INVITATION_DAYS,
 } from "@/services/org-team/invitation-words";
+import {
+  theOwner,
+  theOwnerAtStart,
+} from "@/components/contextual/PlanContact/message";
 
 import { flagsToRole, getRole } from "../../../../roleAccess";
-import {
-  atStart,
-  endsSoon,
-  formatDay,
-  isExpired,
-  joinNames,
-} from "../../helpers";
+import { endsSoon, formatDay, isExpired, joinNames } from "../../helpers";
 import { canTakeInvitations, seatCount } from "../../plan";
 import type { Fact } from "../Facts";
 
@@ -110,20 +108,21 @@ export function canSendAgain(
 
 interface WhoManagesArgs {
   invitation: InvitationResponse;
-  ownerName: string;
-  whoInvites: string;
+  ownerName: string | null;
+  hasAdmins: boolean;
 }
 
 // For somebody who may only read it. One that gives a role is the owner's.
 export function whoManagesLine({
   invitation,
   ownerName,
-  whoInvites,
+  hasAdmins,
 }: WhoManagesArgs) {
   const orTakeBack = isExpired(invitation) ? "" : " or take it back";
+  const orAdmins = hasAdmins ? " and the admins" : "";
   return flagsToRole(invitation) === "member"
-    ? `${atStart(whoInvites)} can send it again${orTakeBack}.`
-    : `Only ${ownerName} can send this again${orTakeBack}, because it gives a role.`;
+    ? `${theOwnerAtStart(ownerName)}${orAdmins} can send it again${orTakeBack}.`
+    : `Only ${theOwner(ownerName)} can send this again${orTakeBack}, because it gives a role.`;
 }
 
 export function sendAgainLine(

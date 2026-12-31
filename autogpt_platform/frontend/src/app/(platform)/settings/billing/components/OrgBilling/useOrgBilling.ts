@@ -6,7 +6,7 @@ import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 import { useManagedTeams } from "../../useManagedTeams";
 import { useSpendPart } from "../../useSpendPart";
 import { nameOnRecord } from "@/components/contextual/PlanContact/message";
-import { ITS_OWNER, type BillingSide } from "./helpers";
+import type { BillingSide } from "./helpers";
 
 export function useOrgBilling() {
   const { plan, orgName, updatedAt, isLoading, retry } = useOrgPlan();
@@ -29,9 +29,7 @@ export function useOrgBilling() {
     // old it is.
     isPlanError: !isLoading && !plan,
     retryPlan: () => void retry(),
-    ownerName: plan?.owner_name
-      ? nameOnRecord(plan.owner_name) || ITS_OWNER
-      : null,
+    owner: plan?.owner_name ? { name: nameOnRecord(plan.owner_name) } : null,
     // Whether the viewer looks after the plan, which decides the page's shape.
     isRoleKnown: plan !== undefined || !people.isLoading,
     looksAfterPlan,

@@ -82,7 +82,7 @@ export function writeToAutoGPT(args: Args): Message {
       paragraphs: [
         `Hi, I own ${orgName} on AutoGPT and would like it deleted, with everything in it.`,
         nameOnRecord(sender?.name),
-      ].filter(Boolean),
+      ].filter((paragraph) => paragraph !== null),
     };
   return {
     to: SALES_EMAIL,

@@ -647,6 +647,24 @@ describe("The end of the plan, to those who can't renew it", () => {
     },
   );
 
+  it("speaks of an owner without a name by their role two weeks ahead", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember({ owner_name: "nicholas@acme.com" }),
+      status: {
+        state: "ending",
+        ends_at: LAST_DAY_DEC_31,
+        full_access_until: LAST_DAY_DEC_31,
+      },
+    });
+
+    expect(
+      await screen.findByText(
+        "Acme's plan ends on Thu, Dec 31. After that it's read-only until renewed. Nothing you make will be deleted. Its owner looks after the plan.",
+      ),
+    ).toBeDefined();
+  });
+
   it.each([
     [
       planForMember({ owner_name: "nicholas@acme.com" }),

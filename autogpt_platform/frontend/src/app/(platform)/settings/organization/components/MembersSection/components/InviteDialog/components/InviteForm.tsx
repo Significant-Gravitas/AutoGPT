@@ -14,7 +14,7 @@ interface Props {
   invite: ReturnType<typeof useInviteDialog>;
   teams: TeamResponse[];
   isOwner: boolean;
-  ownerName: string;
+  ownerName: string | null;
 }
 
 export function InviteForm({ invite, teams, isOwner, ownerName }: Props) {

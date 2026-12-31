@@ -11,6 +11,7 @@ import {
   firstName,
   nameOnRecord,
   signOff,
+  theOwner,
   type Message,
 } from "./message";
 
@@ -40,12 +41,10 @@ export function displayName(member: OrgMemberResponse) {
   return firstName(member.name) || member.email;
 }
 
-export const THE_OWNER = "the owner";
-
 // "Ask {whom}", on every button and link, and in a sentence beside one.
 export function askedAs(member: OrgMemberResponse) {
-  const role = member.is_owner ? THE_OWNER : "the billing manager";
-  return nameOnRecord(member.name) || role;
+  const name = nameOnRecord(member.name);
+  return member.is_owner ? theOwner(name) : (name ?? "the billing manager");
 }
 
 export function recipientLabel(member: OrgMemberResponse) {

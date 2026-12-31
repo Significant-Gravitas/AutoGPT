@@ -13,11 +13,10 @@ import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { useNowMinute } from "@/hooks/useNowMinute";
 import { msUntilPlanStatusChanges } from "@/services/org-team/plan-status";
-import { nameOnRecord } from "@/components/contextual/PlanContact/message";
 import {
-  askedAs,
-  THE_OWNER,
-} from "@/components/contextual/PlanContact/owner-message";
+  nameOnRecord,
+  theOwner,
+} from "@/components/contextual/PlanContact/message";
 
 import { flagsToRole } from "../../roleAccess";
 import {
@@ -97,7 +96,7 @@ export function useMembersSection({
   const isSearching = search.trim() !== "";
 
   const owner = members.find((member) => member.is_owner);
-  const ownerName = owner ? askedAs(owner) : THE_OWNER;
+  const ownerName = nameOnRecord(owner?.name);
   const hasAdmins = members.some(
     (member) => member.is_admin && !member.is_owner,
   );
@@ -147,15 +146,17 @@ export function useMembersSection({
       waiting.length + expired.length + shownMembers.length === 0,
     isPlainMember,
     ownerName,
-    whoInvites: hasAdmins ? `${ownerName} and the admins` : ownerName,
-    whomToAsk: hasAdmins ? `${ownerName} or an admin` : ownerName,
+    hasAdmins,
+    whomToAsk: hasAdmins
+      ? `${theOwner(ownerName)} or an admin`
+      : theOwner(ownerName),
     askOwnerHref:
       plan && isPlanStopped(plan) && owner && currentMember && isPlainMember
         ? planMailHref({
             plan,
             orgName: org.name,
             ownerEmail: owner.email,
-            ownerName: nameOnRecord(owner.name),
+            ownerName,
             senderName: personName(currentMember),
           })
         : null,

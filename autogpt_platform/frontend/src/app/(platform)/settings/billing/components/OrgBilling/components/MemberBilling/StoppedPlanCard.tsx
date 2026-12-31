@@ -6,7 +6,6 @@ import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 
 import { AskOwner } from "@/components/contextual/PlanContact/AskOwner";
 import { nameOnRecord } from "@/components/contextual/PlanContact/message";
-import { ITS_OWNER } from "../../helpers";
 import { describeStoppedPlan } from "../../member-words";
 import { StoppedAndKept } from "../PlanCard/StoppedAndKept";
 import { WhoCanRenew } from "./WhoCanRenew";
@@ -27,7 +26,7 @@ export function StoppedPlanCard({ plan, orgName }: Props) {
   );
   const isEnded = plan.state === "ended";
   const ownerName = nameOnRecord(plan.owner_name);
-  const owner = ownerName ? `${ownerName}, ${orgName}'s owner,` : ITS_OWNER;
+  const owner = ownerName ? `${ownerName}, ${orgName}'s owner,` : "Its owner";
 
   return (
     <section

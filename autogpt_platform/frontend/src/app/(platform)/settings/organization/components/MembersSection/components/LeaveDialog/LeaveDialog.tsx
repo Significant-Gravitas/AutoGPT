@@ -6,8 +6,10 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { Button } from "@/components/atoms/Button/Button";
-import { nameOnRecord } from "@/components/contextual/PlanContact/message";
-import { askedAs } from "@/components/contextual/PlanContact/owner-message";
+import {
+  nameOnRecord,
+  theOwner,
+} from "@/components/contextual/PlanContact/message";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
@@ -40,11 +42,11 @@ export function LeaveDialog({
   isOpen,
   onClose,
 }: Props) {
-  const ownerName = askedAs(owner);
+  const ownerName = nameOnRecord(owner.name);
   const mail = leaveMail({
     orgName: org.name,
     ownerEmail: owner.email,
-    ownerName: nameOnRecord(owner.name),
+    ownerName,
     senderName: personName(leaver),
   });
 
@@ -73,8 +75,8 @@ export function LeaveDialog({
         </div>
         <DialogFoot>
           <Text variant="small" tone="muted">
-            The button opens an email to {ownerName}. Nothing is removed until{" "}
-            {ownerName} does it.
+            The button opens an email to {theOwner(ownerName)}. Nothing is
+            removed until {theOwner(ownerName)} does it.
           </Text>
           <div className="flex flex-col gap-2 lg:flex-row-reverse">
             <Button
@@ -82,7 +84,7 @@ export function LeaveDialog({
               href={mailtoHref(mail)}
               leadingIcon={Mail01Icon}
             >
-              Ask {wordsFor(owner, ownerName).them} to remove you
+              Ask {wordsFor(owner, theOwner(ownerName)).them} to remove you
             </Button>
             <Button variant="secondary" onClick={onClose}>
               {stayWords(org.name).button}

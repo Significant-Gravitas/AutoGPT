@@ -10,15 +10,14 @@ import {
 
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
-import { nameOnRecord } from "@/components/contextual/PlanContact/message";
+import {
+  nameOnRecord,
+  theOwner,
+  theOwnerAtStart,
+} from "@/components/contextual/PlanContact/message";
 
 import { flagsToRole } from "../../../../roleAccess";
-import {
-  anyOfNames,
-  atStart,
-  sentInvitationsLine,
-  sortMembers,
-} from "../../helpers";
+import { anyOfNames, sentInvitationsLine, sortMembers } from "../../helpers";
 import type { Outcome } from "../Outcomes";
 
 const NAMED_ADMINS = 3;
@@ -34,18 +33,18 @@ export function stayWords(orgName: string) {
 export function whoCanRemove(
   leaver: OrgMemberResponse,
   members: OrgMemberResponse[],
-  ownerName: string,
+  ownerName: string | null,
 ) {
   if (flagsToRole(leaver) !== "member")
-    return `Only ${ownerName} can remove you, because you have a role.`;
+    return `Only ${theOwner(ownerName)} can remove you, because you have a role.`;
   const admins = sortMembers(members).filter(
     (member) => member.is_admin && !member.is_owner,
   );
-  const Owner = atStart(ownerName);
+  const Owner = theOwnerAtStart(ownerName);
   if (admins.length === 0) return `${Owner} can remove you.`;
   const names = admins
     .map((admin) => nameOnRecord(admin.name))
-    .filter((name) => name !== "");
+    .filter((name) => name !== null);
   if (names.length === 0 || admins.length > NAMED_ADMINS)
     return `${Owner} or an admin can remove you.`;
   return `${Owner} or an admin (${anyOfNames(names)}) can remove you.`;

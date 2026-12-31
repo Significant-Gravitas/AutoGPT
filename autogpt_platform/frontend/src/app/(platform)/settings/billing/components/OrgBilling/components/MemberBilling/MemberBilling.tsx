@@ -21,14 +21,14 @@ interface Props {
 // spend of the teams they manage beside it. The plan shows only once it needs
 // something of them.
 export function MemberBilling({ billing }: Props) {
-  const { plan, orgName, ownerName, managing, spend } = billing;
+  const { plan, orgName, owner, managing, spend } = billing;
   const now = new Date(useNowMinute());
   const { status } = useOrgPlanStatus();
   const { badge, sentence } = memberNotice({
     plan,
     status,
     orgName,
-    ownerName,
+    owner,
     now,
   });
 

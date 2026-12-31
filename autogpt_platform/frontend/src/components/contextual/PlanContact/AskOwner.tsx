@@ -5,8 +5,8 @@ import { hasPlanEnded } from "@/services/org-team/plan-status";
 
 import { AskOwnerDialog } from "./components/AskOwnerDialog";
 import { LOOKS, type PlanContactLook } from "./looks";
-import { nameOnRecord } from "./message";
-import { askedAs, THE_OWNER } from "./owner-message";
+import { nameOnRecord, theOwner } from "./message";
+import { askedAs } from "./owner-message";
 import { useAskOwner } from "./useAskOwner";
 
 interface Props {
@@ -30,7 +30,7 @@ export function AskOwner({ organizationID, look = "button" }: Props) {
 
   const owner = recipients[0]
     ? askedAs(recipients[0])
-    : nameOnRecord(plan.owner_name) || THE_OWNER;
+    : theOwner(nameOnRecord(plan.owner_name));
   const { hasIcon, ...style } = LOOKS[look];
   return (
     <>
