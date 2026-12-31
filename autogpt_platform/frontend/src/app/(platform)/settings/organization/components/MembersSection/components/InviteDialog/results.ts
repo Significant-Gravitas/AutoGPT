@@ -5,7 +5,8 @@ export type Outcome =
   | { kind: "failed"; reason: string }
   | { kind: "no-seat"; reason: string }
   | { kind: "not-needed"; reason: string }
-  | { kind: "refused"; reason: string };
+  // `isForAll`: the organization can send no more now, whoever it is to.
+  | { kind: "refused"; reason: string; isForAll?: boolean };
 
 export interface Result {
   email: string;
