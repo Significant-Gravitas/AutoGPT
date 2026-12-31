@@ -2,6 +2,7 @@ import {
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspaceMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdate";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { Toaster } from "@/components/molecules/Toast/toaster";
@@ -632,6 +633,111 @@ describe("A team's expert's page", () => {
       await screen.findByRole("button", { name: "Edit Soul" }),
     );
     expect(voice().value).toBe("");
+  });
+
+  describe("a Soul that somebody else saves meanwhile", () => {
+    const CHANGED =
+      "Maria's Soul has changed since you wrote this. Save Soul puts your text in its place. Cancel shows the new one.";
+    const voice = () => screen.getByLabelText<HTMLTextAreaElement>("Voice");
+    const press = async (name: string | RegExp) =>
+      userEvent.click(await screen.findByRole("button", { name }));
+
+    beforeEach(() => {
+      expert = { ...MARIA, identity: "You find pages that should rank." };
+      server.use(
+        http.patch(`${EXPERT_URL}/profile`, async ({ request }) => {
+          const { voice_preferences } =
+            (await request.json()) as ExpertSoulUpdate;
+          expert = { ...expert, voice_preferences: voice_preferences.trim() };
+          return HttpResponse.json({ expert, permissions });
+        }),
+      );
+    });
+
+    async function leaveTextWaiting() {
+      renderPage();
+      await press("Edit Soul");
+      await userEvent.type(await screen.findByLabelText("Voice"), "Crisp.");
+      await press("Close Soul panel");
+      expert = { ...expert, voice_preferences: "Warm." };
+    }
+
+    it("is named over the waiting text, and cancelling shows the new one", async () => {
+      await leaveTextWaiting();
+      await press(/^Edit Soul/);
+      expect(await screen.findByText(CHANGED)).toBeDefined();
+      expect(screen.queryByText(/^Your changes are still here/)).toBeNull();
+      expect(voice().value).toBe("Crisp.");
+
+      await press("Cancel");
+      expect(voice().value).toBe("Warm.");
+      expect(screen.queryByText(CHANGED)).toBeNull();
+      // Still the same panel: a new one would say that this text was kept.
+      await userEvent.type(voice(), " Kind.");
+      await press("Edit Soul");
+      expect(voice().value).toBe("Warm. Kind.");
+      expect(screen.queryByText(/^Your changes are still here/)).toBeNull();
+      await press("Cancel");
+      await waitFor(() => expect(screen.queryByLabelText("Voice")).toBeNull());
+    });
+
+    it("gives way to the waiting text once that is saved", async () => {
+      await leaveTextWaiting();
+      await press(/^Edit Soul/);
+      await screen.findByText(CHANGED);
+      await press("Save Soul");
+      expect(await screen.findByText("Soul saved")).toBeDefined();
+      expect(expert.voice_preferences).toBe("Crisp.");
+      expect(
+        await screen.findByRole("button", { name: "Edit Soul" }),
+      ).toBeDefined();
+    });
+
+    it("shows in the fields while nothing was typed", async () => {
+      renderPage();
+      const edit = await screen.findByRole("button", { name: "Edit Soul" });
+      expert = { ...expert, voice_preferences: "Warm." };
+      await userEvent.click(edit);
+      await waitFor(() => expect(voice().value).toBe("Warm."));
+    });
+
+    it("isn't the person's own save, with more typed during it", async () => {
+      renderPage();
+      await press("Edit Soul");
+      const field = await screen.findByLabelText("Voice");
+      // The server saves it without the space.
+      await userEvent.type(field, "Crisp. ");
+      let answer = () => {};
+      const isHeld = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      onTestFinished(() => answer());
+      const seen = new Set<string>();
+      const observer = new MutationObserver(() => {
+        if (screen.queryByText(CHANGED)) seen.add("changed");
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      onTestFinished(() => observer.disconnect());
+      server.use(
+        http.patch(`${EXPERT_URL}/profile`, async () => {
+          await isHeld;
+          expert = { ...expert, voice_preferences: "Crisp." };
+          return HttpResponse.json({ expert, permissions });
+        }),
+      );
+      await press("Save Soul");
+      await userEvent.type(field, "Short.");
+      answer();
+      expect(await screen.findByText("Soul saved")).toBeDefined();
+      expect(voice().value).toBe("Crisp. Short.");
+      expect([...seen]).toEqual([]);
+
+      // From here on it is.
+      expert = { ...expert, voice_preferences: "Warm." };
+      await press("Close Soul panel");
+      await press(/^Edit Soul/);
+      expect(await screen.findByText(CHANGED)).toBeDefined();
+    });
   });
 
   it("opens the Soul anew while the last one still slides away", async () => {

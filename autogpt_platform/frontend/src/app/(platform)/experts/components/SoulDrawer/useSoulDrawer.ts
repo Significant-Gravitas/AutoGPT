@@ -16,15 +16,14 @@ export function useSoulDrawer({ expert, onClose }: Args) {
   const form = useSoulForm({
     expert,
     onClose,
-    send: async (soul) => {
-      await updateSoul({ expertId: expert.id, data: soul });
-      await Promise.all([
+    send: (soul) => updateSoul({ expertId: expert.id, data: soul }),
+    readAgain: () =>
+      Promise.all([
         invalidateExpertRosterQueries(queryClient),
         queryClient.invalidateQueries({
           queryKey: getGetExpertQueryKey(expert.id),
         }),
-      ]);
-    },
+      ]),
   });
   return { ...form, isPending };
 }

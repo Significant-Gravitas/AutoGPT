@@ -19,18 +19,30 @@ export function useKeptSoul(expertID: string | null) {
     key ? (state.souls[key] ?? null) : null,
   );
 
+  // As it is by now, also for a save whose panel has gone.
+  function read() {
+    return key ? useKeptSoulStore.getState().souls[key] : undefined;
+  }
+
   return {
     kept,
-    keep: (soul: ExpertSoulUpdate) => {
-      if (key) keepSoul(key, soul);
+    /** `saved` is what the server had when the first letter was typed. */
+    keep: (text: ExpertSoulUpdate, saved: ExpertSoulUpdate) => {
+      if (key) keepSoul(key, { text, basedOn: read()?.basedOn ?? [saved] });
     },
     drop: () => {
       if (key) dropSoul(key);
     },
+    /** What is being saved is no change of somebody else's. */
+    startSave: (sent: ExpertSoulUpdate) => {
+      const now = read();
+      if (key && now)
+        keepSoul(key, { ...now, basedOn: [...now.basedOn, sent] });
+    },
     /** Drops it unless something else was typed since. */
-    dropSaved: (saved: ExpertSoulUpdate) => {
-      const current = key && useKeptSoulStore.getState().souls[key];
-      if (current && isSameSoul(current, saved)) dropSoul(key);
+    endSave: (sent: ExpertSoulUpdate) => {
+      const now = read();
+      if (key && now && isSameSoul(now.text, sent)) dropSoul(key);
     },
   };
 }

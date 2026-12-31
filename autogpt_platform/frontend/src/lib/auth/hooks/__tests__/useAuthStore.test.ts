@@ -686,8 +686,8 @@ describe("useAuthStore unsaved Souls", () => {
       voice_preferences: "",
       boundaries: "",
     };
-    keepSoul(mine, soul);
-    keepSoul(theirs, soul);
+    keepSoul(mine, { text: soul, basedOn: [] });
+    keepSoul(theirs, { text: soul, basedOn: [] });
   });
 
   afterEach(async () => {

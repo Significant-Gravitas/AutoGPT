@@ -18,15 +18,14 @@ export function useTeamSoul({ expert, onClose }: Args) {
   const form = useSoulForm({
     expert,
     onClose,
-    send: async (soul) => {
-      await mutateAsync({
+    send: (soul) =>
+      mutateAsync({
         orgId: expert.organization_id,
         wsId: expert.team_id,
         expertId: expert.id,
         data: soul,
-      });
-      await invalidateTeamExpert(queryClient, expert);
-    },
+      }),
+    readAgain: () => invalidateTeamExpert(queryClient, expert),
   });
   return { ...form, isPending };
 }

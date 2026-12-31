@@ -1,9 +1,17 @@
 import type { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdate";
 import { create } from "zustand";
 
+interface KeptSoul {
+  /** What was typed into an expert's Soul and isn't saved. */
+  text: ExpertSoulUpdate;
+  /** What was saved when it was begun, and what the person saved since. Anything
+   *  else that is saved by now is somebody else's. */
+  basedOn: ExpertSoulUpdate[];
+}
+
 interface KeptSouls {
-  /** What was typed into an expert's Soul and isn't saved, by `soulKey`. */
-  souls: Record<string, ExpertSoulUpdate>;
+  /** By `soulKey`. */
+  souls: Record<string, KeptSoul>;
 }
 
 /** Only in memory: leaving the app or loading it anew loses it. */
@@ -17,7 +25,7 @@ export function soulKey(
   return [userID, orgID, expertID].join("/");
 }
 
-export function keepSoul(key: string, soul: ExpertSoulUpdate) {
+export function keepSoul(key: string, soul: KeptSoul) {
   useKeptSoulStore.setState(({ souls }) => ({
     souls: { ...souls, [key]: soul },
   }));
