@@ -10,13 +10,13 @@ self-hosted one), there are no seats to count.
 
 from datetime import datetime, timezone
 
-from fastapi import HTTPException
 from prisma import Prisma
 
 from backend.data.org_plan import OrgPlanSnapshot, read_org_plan_snapshot
 from backend.util.platform_payment import is_platform_payment_enabled
 
 from .db import lock_org_membership
+from .invitation_refusal import InvitationRefusedError
 
 NO_PLAN_REFUSAL = (
     "This organization has no active plan, so there are no seats to invite "
@@ -41,7 +41,7 @@ async def assert_free_seat(
     wanted = in_use if accepting else in_use + 1
     if wanted <= snapshot.seat_limit():
         return
-    raise HTTPException(status_code=409, detail=_refusal(snapshot))
+    raise _refusal(snapshot)
 
 
 async def seats_in_use(client: Prisma, org_id: str) -> int:
@@ -59,12 +59,14 @@ async def seats_in_use(client: Prisma, org_id: str) -> int:
     return members + pending
 
 
-def _refusal(snapshot: OrgPlanSnapshot) -> str:
+def _refusal(snapshot: OrgPlanSnapshot) -> InvitationRefusedError:
     plan = snapshot.counting_plan()
     if plan is None:
-        return NO_PLAN_REFUSAL
-    return (
+        return InvitationRefusedError(409, NO_PLAN_REFUSAL, "no_plan")
+    return InvitationRefusedError(
+        409,
         f"All {plan.seats} seats on this organization's plan are taken by "
         "members and pending invitations. Ask AutoGPT to add seats, or revoke "
-        "a pending invitation."
+        "a pending invitation.",
+        "no_free_seat",
     )
