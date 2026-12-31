@@ -561,6 +561,50 @@ def test_dial_is_connected_through_oauth_at_its_hosted_url():
 
 
 @pytest.mark.parametrize(
+    "name, url",
+    [
+        # Both Avalara servers are on one host, so only the path tells them apart.
+        ("mcp_avalara_avatax", "https://mcp.avalara.com/avatax"),
+        ("mcp_avalara_exemption_certificates", "https://mcp.avalara.com/ecm"),
+        ("mcp_bigcommerce", "https://api.bigcommerce.com/mcp"),
+        ("mcp_dext", "https://app.dext.com/mcp"),
+        ("mcp_dsers", "https://ai.dsers.com/mcp"),
+        ("mcp_flexport", "https://mcp.flexport.com/mcp"),
+        ("mcp_ottimate", "https://mcp.ottimate.com/mcp"),
+        ("mcp_synder", "https://mcp.synder.com/mcp"),
+        ("mcp_tabs", "https://integrators.prod.api.tabsplatform.com/mcp"),
+        ("mcp_veeqo", "https://app.veeqo.com/mcp"),
+        ("mcp_zeffy", "https://api.zeffy.com/mcp"),
+    ],
+)
+def test_money_and_selling_services_sign_in_at_their_hosted_url(name, url):
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None and entry.name == name
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+
+
+def test_avalara_sign_in_asks_for_a_refresh_token():
+    # Its resource lists only avalara_mcp, and its authorization server gives a
+    # refresh token only when offline_access is asked for.
+    for url in ("https://mcp.avalara.com/avatax", "https://mcp.avalara.com/ecm"):
+        entry = get_mcp_catalog_entry_for_url(url)
+        assert entry is not None
+        assert entry.mcp_server.oauth_scopes == ["avalara_mcp", "offline_access"]
+
+
+def test_sellerboard_asks_which_of_its_two_sites_to_connect():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_sellerboard")
+    assert entry.mcp_server.connection_mode == "custom"
+    assert [option.url for option in entry.mcp_server.server_url_options] == [
+        "https://mcp.sellerboard.com/mcp",
+        "https://mcp.sellerboard.io/mcp",
+    ]
+    # Each site lists its own scopes, and only sellerboard.com has a write one.
+    assert entry.mcp_server.oauth_scopes is None
+
+
+@pytest.mark.parametrize(
     "name",
     [
         # Their authorization servers register only named clients or apps made
@@ -679,6 +723,13 @@ def test_stripe_key_connections_name_the_kind_of_key_to_create():
                 "https://mcp.smartsheet.com",
                 "https://mcp.smartsheet.eu",
                 "https://mcp.smartsheet.au",
+            ],
+        ),
+        (
+            "mcp_sellerboard",
+            [
+                "https://mcp.sellerboard.com/mcp",
+                "https://mcp.sellerboard.io/mcp",
             ],
         ),
     ],
