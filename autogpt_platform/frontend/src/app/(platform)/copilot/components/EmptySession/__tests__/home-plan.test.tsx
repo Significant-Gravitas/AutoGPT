@@ -448,7 +448,7 @@ describe("a plan that has ended", () => {
     openHome();
 
     await screen.findByRole("region", { name: "Acme's plan ended on Jan 15" });
-    expect(said.at(-1)).toBe(true);
+    await waitFor(() => expect(said.at(-1)).toBe(true));
     expect(said).not.toContain(false);
   });
 
