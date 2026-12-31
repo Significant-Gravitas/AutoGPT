@@ -1,4 +1,4 @@
-import { CredentialsInput } from "@/components/contextual/CredentialsInput/CredentialsInput";
+import { useState } from "react";
 import {
   Accordion,
   AccordionContent,
@@ -6,12 +6,13 @@ import {
   AccordionTrigger,
 } from "@/components/molecules/Accordion/Accordion";
 import { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
-import { CredentialField } from "./helpers";
+import type { CredentialField } from "./helpers";
+import { getProviderLabels } from "../RunCredentialField/helpers";
 import {
   PickerField,
   useCredentialsGroupedView,
 } from "./useCredentialsGroupedView";
-import { ProviderKeyNotice } from "./components/ProviderKeyNotice";
+import { RunCredentialField } from "../RunCredentialField/RunCredentialField";
 import { SlidersHorizontalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
@@ -20,7 +21,16 @@ const NO_NODE_CREDENTIALS: CredentialsMetaInput[] = [];
 const NO_CLEARED_FIELDS: string[] = [];
 const NO_FIELDS_TO_PICK: Record<string, string> = {};
 
+export type ProviderChoices = Record<
+  string,
+  { name: string; autoSelect: boolean }
+>;
+
 type Props = {
+  providerState?: [
+    ProviderChoices,
+    React.Dispatch<React.SetStateAction<ProviderChoices>>,
+  ];
   credentialFields: CredentialField[];
   requiredCredentials: Set<string>;
   inputCredentials: Record<string, CredentialsMetaInput | undefined>;
@@ -35,6 +45,8 @@ type Props = {
   onPickerChange?: (key: string, value?: CredentialsMetaInput) => void;
   /** The credentials picked on the workflow's steps; a field starts on the user's own key among them. */
   nodeCredentials?: CredentialsMetaInput[];
+  stepKeyStates?: ReadonlyMap<string, "per-step" | "incomplete">;
+  restoreStepKeys?: ReadonlyMap<string, () => void>;
   /** The steps' keys couldn't be read: a field the user has a key of their own for is left for them to pick. */
   nodeCredentialsUnknown?: boolean;
   /** Fields the user set to none: nothing fills them again. */
@@ -44,6 +56,7 @@ type Props = {
 };
 
 export function CredentialsGroupedView({
+  providerState,
   credentialFields,
   requiredCredentials,
   inputCredentials,
@@ -52,6 +65,8 @@ export function CredentialsGroupedView({
   onAutoSelect,
   onPickerChange,
   nodeCredentials = NO_NODE_CREDENTIALS,
+  stepKeyStates,
+  restoreStepKeys,
   nodeCredentialsUnknown = false,
   clearedFields = NO_CLEARED_FIELDS,
   fieldsToPick = NO_FIELDS_TO_PICK,
@@ -69,28 +84,60 @@ export function CredentialsGroupedView({
     onCredentialChange,
     onAutoSelect,
     nodeCredentials,
+    stepKeyStates,
     nodeCredentialsUnknown,
     clearedFields,
     fieldsToPick,
   });
 
+  // A picker remounts when it moves out of the collapsed section.
+  const localProviders = useState<ProviderChoices>({});
+  const [providers, setProviders] = providerState ?? localProviders;
+  const providerLabels = getProviderLabels(credentialFields);
+
   function renderField({ key, schema, pickerSchema, autoSelect }: PickerField) {
     const isOptional = !requiredCredentials.has(key);
-    if (!pickerSchema) {
-      return (
-        <ProviderKeyNotice
-          key={key}
-          providers={schema.credentials_provider ?? []}
-          isOptional={isOptional}
-        />
-      );
-    }
+    const restore = restoreStepKeys?.get(key);
+    const choice = providers[key];
     return (
-      <CredentialsInput
+      <RunCredentialField
         key={key}
-        schema={pickerSchema}
+        usesStepKeys={stepKeyStates?.get(key) === "per-step"}
+        incomplete={stepKeyStates?.get(key) === "incomplete"}
+        onRestoreStepKeys={
+          restore &&
+          (() => {
+            setProviders((current) => {
+              const next = { ...current };
+              delete next[key];
+              return next;
+            });
+            restore();
+          })
+        }
+        providerLabel={providerLabels.get(key)}
+        schema={{ ...schema, discriminator: undefined }}
+        fallbackProvider={
+          stepKeyStates?.has(key)
+            ? undefined
+            : (choice?.name ?? pickerSchema?.credentials_provider[0])
+        }
+        onProviderChange={(provider) => {
+          // An explicit provider also wins over late step keys on an empty
+          // field. Its own picker can still select a sole matching key.
+          setProviders((current) => ({
+            ...current,
+            [key]: { name: provider, autoSelect: true },
+          }));
+          handleFieldChange(key, undefined);
+        }}
         selectedCredentials={inputCredentials?.[key]}
         onSelectCredentials={(value) => {
+          if (choice)
+            setProviders((current) => ({
+              ...current,
+              [key]: { ...choice, autoSelect: false },
+            }));
           handleFieldChange(key, value);
         }}
         onAutoSelectCredentials={
@@ -98,7 +145,7 @@ export function CredentialsGroupedView({
         }
         siblingInputs={inputValues}
         isOptional={isOptional}
-        autoSelect={autoSelect}
+        autoSelect={choice?.autoSelect ?? autoSelect}
       />
     );
   }

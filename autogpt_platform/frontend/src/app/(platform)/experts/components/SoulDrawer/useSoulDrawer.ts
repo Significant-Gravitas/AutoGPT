@@ -5,7 +5,7 @@ import { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdat
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
 import { useQueryClient } from "@tanstack/react-query";
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 
 interface Args {
   expert: Expert | null;
@@ -24,10 +24,22 @@ export function useSoulDrawer({ expert, onClose }: Args) {
   const [soul, setSoul] = useState<ExpertSoulUpdate>(() =>
     expert ? soulFromExpert(expert) : EMPTY_SOUL,
   );
+  // What stands in the fields by the time a save is done.
+  const latest = useRef(soul);
   const { mutateAsync: updateSoul, isPending } = useUpdateExpertSoul();
+  // Each opening is a drawer of its own: one that was closed while it saved must
+  // not close the next.
+  const isCurrent = useRef(true);
+  useEffect(() => {
+    isCurrent.current = true;
+    return () => {
+      isCurrent.current = false;
+    };
+  }, []);
 
   function updateField(field: keyof ExpertSoulUpdate, value: string) {
-    setSoul((current) => ({ ...current, [field]: value }));
+    latest.current = { ...latest.current, [field]: value };
+    setSoul(latest.current);
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -43,11 +55,14 @@ export function useSoulDrawer({ expert, onClose }: Args) {
         }),
       ]);
       toast({ title: "Soul saved", variant: "success" });
-      onClose();
+      // It stays open for what was typed since.
+      if (isCurrent.current && isSameSoul(latest.current, soul)) onClose();
     } catch {
       toast({
         title: "Couldn't save Soul",
-        description: "Your edits are still here. Please try again.",
+        description: isCurrent.current
+          ? "Your edits are still here. Please try again."
+          : `Your changes weren't saved. Open ${expert.name}'s Soul to try again.`,
         variant: "destructive",
       });
     }
@@ -60,6 +75,11 @@ export function useSoulDrawer({ expert, onClose }: Args) {
     isPending,
     canSave: Boolean(soul.name.trim() && soul.identity.trim()),
   };
+}
+
+function isSameSoul(one: ExpertSoulUpdate, other: ExpertSoulUpdate) {
+  const fields = Object.keys(one) as (keyof ExpertSoulUpdate)[];
+  return fields.every((field) => one[field] === other[field]);
 }
 
 function soulFromExpert(expert: Expert): ExpertSoulUpdate {

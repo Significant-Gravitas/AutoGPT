@@ -15,6 +15,8 @@ interface Props {
   label: string;
   check: AddressCheckState;
   disabled?: boolean;
+  /** In the question whose account it is. */
+  nothingYet?: string;
   /** After the check itself keeps that it is theirs. */
   onConfirm?: () => void;
   /** Opens the setup that waits for the address already. */
@@ -26,6 +28,7 @@ export function AddressCheck({
   label,
   check,
   disabled = false,
+  nothingYet,
   onConfirm,
   onShowWaiting,
 }: Props) {
@@ -48,7 +51,12 @@ export function AddressCheck({
       />
       <div aria-live="polite" className="flex flex-col gap-3">
         {check.isFailed ? (
-          <CheckFailed onRetry={check.check} disabled={disabled} />
+          <CheckFailed
+            onRetry={check.isRefused ? undefined : check.check}
+            disabled={disabled}
+          >
+            {check.failure}
+          </CheckFailed>
         ) : null}
         {check.isKnown && !check.account ? (
           <NoAccount address={check.checked ?? ""} />
@@ -68,6 +76,7 @@ export function AddressCheck({
         {check.isKnown && check.account && !waiting && !check.isConfirmed ? (
           <AccountQuestion
             disabled={disabled}
+            nothingYet={nothingYet}
             onConfirm={() => {
               check.confirm();
               onConfirm?.();

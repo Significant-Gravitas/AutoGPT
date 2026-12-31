@@ -3,10 +3,14 @@
 import { Mail01Icon } from "@hugeicons/core-free-icons";
 
 import { Button } from "@/components/atoms/Button/Button";
+import { hasStopped } from "@/services/org-team/plan-status";
 
-import { AskOwner } from "./AskOwner";
-import { EmailAutoGPTDialog } from "./components/EmailAutoGPTDialog";
-import { emailButton, needsAttention } from "./email-button";
+import { AskOwner } from "@/components/contextual/PlanContact/AskOwner";
+import { EmailAutoGPTDialog } from "@/components/contextual/PlanContact/components/EmailAutoGPTDialog";
+import {
+  emailButton,
+  needsAttention,
+} from "@/components/contextual/PlanContact/email-button";
 import { usePlanContact } from "./usePlanContact";
 
 interface Props {
@@ -29,7 +33,7 @@ export function PlanContact({ isPlanCardShown }: Props) {
   } = usePlanContact();
 
   if (!plan || plan.state === "not_required") return null;
-  if (!plan.can_renew) return <AskOwner />;
+  if (!plan.can_renew) return hasStopped(plan) ? null : <AskOwner />;
   if (!isEmailReady) return null;
 
   const { label, need: usualNeed } = emailButton(plan);
@@ -44,6 +48,7 @@ export function PlanContact({ isPlanCardShown }: Props) {
           variant="secondary"
           size="small"
           leadingIcon={Mail01Icon}
+          className="shrink-0"
           onClick={() => openEmail(isOutOfCredits ? "credits" : usualNeed)}
         >
           {label}

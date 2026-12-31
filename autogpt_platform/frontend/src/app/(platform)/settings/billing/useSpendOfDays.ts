@@ -1,10 +1,11 @@
 import { isSameMonth } from "date-fns";
+import { useState } from "react";
 
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 
 import { sumOf } from "./components/OrgBilling/components/SpendCard/spend-scope";
 import { sameDaysLastMonth } from "./spend-days";
-import { useOrgSpend } from "./useOrgSpend";
+import { useOrgSpend } from "@/services/org-team/useOrgSpend";
 import type { useSpendDays } from "./useSpendDays";
 
 interface Args {
@@ -34,9 +35,18 @@ export function useSpendOfDays({ spendDays, rowsOf }: Args) {
 
   const isEmpty = rows?.length === 0;
   const ever = useOrgSpend({ enabled: isEmpty });
+  const isLoading = query.isLoading || (isEmpty && ever.isLoading);
+
+  // Whose charges to ask for, and of which days, follows from the first answer.
+  // Once there was one, or it failed, the charges stay while others are read.
+  const [isReady, setIsReady] = useState(false);
+  const hasFailed = query.failureCount > 0 || ever.failureCount > 0;
+  if (!isReady && (!isLoading || hasFailed)) setIsReady(true);
 
   return {
     spend: query.data ?? null,
+    // Of all days, asked for only where the days picked hold nothing.
+    everSpend: ever.data ?? null,
     cents: rows ? sumOf(rows) : null,
     isFirstMonth,
     before:
@@ -46,7 +56,8 @@ export function useSpendOfDays({ spendDays, rowsOf }: Args) {
     isEmpty,
     isNeverUsed:
       isEmpty && ever.data !== undefined && rowsOf(ever.data).length === 0,
-    isLoading: query.isLoading || (isEmpty && ever.isLoading),
+    isLoading,
+    isReady,
     isError: query.isError,
     retry: () => void query.refetch(),
   };

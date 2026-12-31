@@ -17,6 +17,7 @@ import { msUntilPlanStatusChanges } from "@/services/org-team/plan-status";
 import { flagsToRole } from "../../roleAccess";
 import {
   firstName,
+  invitedTeamNames,
   matchesSearch,
   personName,
   sortMembers,
@@ -41,8 +42,9 @@ export function useMembersSection({
   isAdmin,
 }: Args) {
   const [search, setSearch] = useState("");
+  const seesInvitations = isAdmin || Boolean(currentMember?.is_billing_manager);
   // An invitation runs out while the page is open.
-  useNowMinute(isAdmin);
+  useNowMinute(seesInvitations);
 
   const planQuery = useGetV2GetOrganizationPlan(org.id, {
     query: {
@@ -61,7 +63,7 @@ export function useMembersSection({
     { include_expired: true },
     {
       query: {
-        enabled: isAdmin,
+        enabled: seesInvitations,
         select: (res) => res.data as InvitationResponse[],
       },
     },
@@ -69,7 +71,7 @@ export function useMembersSection({
 
   const teamsQuery = useGetV2ListWorkspaces(org.id, undefined, {
     query: {
-      enabled: isAdmin,
+      enabled: seesInvitations,
       select: (res) => res.data as TeamResponse[],
     },
   });
@@ -115,6 +117,8 @@ export function useMembersSection({
     plan,
     isPlanLoading: planQuery.isLoading,
     teams,
+    teamNamesOf: (invitation: InvitationResponse) =>
+      invitedTeamNames(invitation, teams),
     hasInvitations: invitationsQuery.data !== undefined,
     isLoadingInvitations,
     hasInvitationsFailed,
@@ -139,6 +143,7 @@ export function useMembersSection({
       waiting.length + expired.length + shownMembers.length === 0,
     isPlainMember,
     ownerName,
+    whoInvites: hasAdmins ? `${ownerName} and the admins` : ownerName,
     whomToAsk: hasAdmins ? `${ownerName} or an admin` : ownerName,
     askOwnerHref:
       plan && isPlanStopped(plan) && owner && currentMember && isPlainMember

@@ -3,7 +3,7 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 import { generalPurpose } from "../helpers";
 
-export const TEAM_TABS = ["chats", "workflows", "members"] as const;
+export const TEAM_TABS = ["chats", "experts", "workflows", "members"] as const;
 export type TeamTab = (typeof TEAM_TABS)[number];
 
 export function isTeamTab(value: string): value is TeamTab {
@@ -41,7 +41,7 @@ export function countMembers(count: number) {
 
 const MOST_LETTERS_ON_A_BUTTON = 28;
 
-/** The button from the person's own place to a team of the organization. */
+/** The button from another place to a team of the organization. */
 export function switchAndOpenLabel(orgName: string, teamName: string) {
   const letters = [...orgName].length + [...teamName].length;
   return letters > MOST_LETTERS_ON_A_BUTTON

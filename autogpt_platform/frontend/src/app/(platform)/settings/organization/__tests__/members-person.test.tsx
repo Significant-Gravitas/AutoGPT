@@ -257,7 +257,7 @@ describe("The owner opens a person", () => {
     ]);
     expect(
       await dialog.findByText(
-        /^This frees a seat: \d+ of \d+ will be taken\. They keep their own AutoGPT account and aren't told by email\.$/,
+        "This frees a seat: 1 of 15 will be taken. They keep their own AutoGPT account and aren't told by email.",
       ),
     ).toBeDefined();
     expect(dialog.getByRole("button", { name: "Keep them" })).toBeDefined();
@@ -554,28 +554,36 @@ describe("Removing someone", () => {
     expect(dialog.queryByText(/nvitations Adam sent/)).toBeNull();
   });
 
-  it("names no number while the invitations aren't known", async () => {
-    mockOrg({
-      members: [OWNER_MEMBER, ADMIN_MEMBER],
-      plan: { ...TEAM_PLAN, seats: 15, seats_in_use: 14 },
-    });
-    server.use(
-      http.get("*/api/orgs/:orgId/invitations", () =>
-        HttpResponse.json({ detail: "Down" }, { status: 400 }),
-      ),
-    );
-    render(<OrganizationSettingsPage />);
-    const dialog = await askToRemove("Adam");
+  it.each([
+    ["Adam", ADMIN_MEMBER],
+    ["Bob", PLAIN_MEMBER],
+  ])(
+    "names no number while %s's invitations aren't known",
+    async (name, member) => {
+      mockOrg({
+        members: [OWNER_MEMBER, member],
+        plan: { ...TEAM_PLAN, seats: 15, seats_in_use: 14 },
+      });
+      server.use(
+        http.get("*/api/orgs/:orgId/invitations", () =>
+          HttpResponse.json({ detail: "Down" }, { status: 400 }),
+        ),
+      );
+      render(<OrganizationSettingsPage />);
+      const dialog = await askToRemove(name);
 
-    expect(
-      dialog.getByText("Any invitations Adam sent that nobody has accepted"),
-    ).toBeDefined();
-    expect(
-      await dialog.findByText(
-        "This frees Adam's seat, and one more for each invitation taken back. Adam keeps their own AutoGPT account and isn't told by email.",
-      ),
-    ).toBeDefined();
-  });
+      expect(
+        dialog.getByText(
+          `Any invitations ${name} sent that nobody has accepted`,
+        ),
+      ).toBeDefined();
+      expect(
+        await dialog.findByText(
+          `This frees ${name}'s seat, and one more for each invitation taken back. ${name} keeps their own AutoGPT account and isn't told by email.`,
+        ),
+      ).toBeDefined();
+    },
+  );
 
   it("leaves the seats out once the plan has ended", async () => {
     mockOrg({
@@ -791,6 +799,41 @@ describe("Removing someone", () => {
   );
 });
 
+it.each([
+  ["one team", [{ ...MARKETING_TEAM, is_member: false }]],
+  [
+    "several teams",
+    [MARKETING_TEAM, { ...ENGINEERING_TEAM, is_member: false }],
+  ],
+])("leads whoever isn't in %s to the Teams tab", async (_, teams) => {
+  mockOrg();
+  server.use(
+    getGetV2ListWorkspacesMockHandler(
+      teams.map((team) => ({
+        ...team,
+        admins: [
+          {
+            user_id: PLAIN_MEMBER.user_id,
+            name: "Bob",
+            email: "bob@acme.test",
+          },
+        ],
+      })),
+    ),
+    http.delete("*/api/orgs/:orgId/members/:uid", () =>
+      HttpResponse.json(
+        { detail: "They are the last admin of a workspace." },
+        { status: 400 },
+      ),
+    ),
+  );
+  render(<OrganizationSettingsPage />);
+  const dialog = await askToRemove("Bob");
+  await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
+  const link = await dialog.findByRole("link", { name: "Go to Teams" });
+  expect(link.getAttribute("href")).toBe("/settings/organization?tab=teams");
+});
+
 it("shows another refusal as it is, though the person is a team's only admin", async () => {
   mockOrg();
   server.use(
@@ -1002,11 +1045,16 @@ describe("Your own row", () => {
     expect(email.getAttribute("href")).toBe("/settings/billing?email=delete");
   });
 
-  it("doesn't send the owner to AutoGPT where payments are off", async () => {
+  it("sends the owner to whoever runs the server where payments are off", async () => {
     mockOrg({ plan: { ...TEAM_PLAN, state: "not_required" } });
     render(<OrganizationSettingsPage />);
     const panel = await open("Jane");
     expect(panel.getByText("You own Acme Inc")).toBeDefined();
-    expect(panel.queryByText(/To delete/)).toBeNull();
+    expect(
+      await panel.findByText(
+        "To delete Acme Inc, ask whoever runs this AutoGPT server.",
+      ),
+    ).toBeDefined();
+    expect(panel.queryByRole("link", { name: "email AutoGPT" })).toBeNull();
   });
 });

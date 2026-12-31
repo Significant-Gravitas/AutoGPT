@@ -8,22 +8,15 @@ import {
 
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
-import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 
 import {
-  daysStillOpen,
+  endsShortly,
   formatOpenUntil,
   INVITATION_DAYS,
 } from "@/services/org-team/invitation-words";
 
 import { flagsToRole, getRole } from "../../../../roleAccess";
-import {
-  endsSoon,
-  formatDay,
-  invitedTeamNames,
-  isExpired,
-  joinNames,
-} from "../../helpers";
+import { endsSoon, formatDay, isExpired, joinNames } from "../../helpers";
 import { canTakeInvitations, seatCount } from "../../plan";
 import type { Fact } from "../Facts";
 
@@ -45,11 +38,8 @@ function endText(invitation: InvitationResponse) {
   if (isExpired(invitation))
     return `Expired ${formatDay(invitation.expires_at)}, after ${INVITATION_DAYS} days with no answer`;
   const day = formatOpenUntil(invitation.expires_at);
-  const days = daysStillOpen(invitation.expires_at);
-  if (days <= 0) return `Ends today, ${day}`;
-  return days === 1
-    ? `Ends tomorrow, ${day}`
-    : `${days} days left, until ${day}`;
+  const shortly = endsShortly(invitation.expires_at);
+  return shortly ? `${shortly}, ${day}` : `Open until ${day}`;
 }
 
 export function isPlanGone(plan: OrgPlanResponse | undefined) {
@@ -58,20 +48,19 @@ export function isPlanGone(plan: OrgPlanResponse | undefined) {
 
 interface FactsArgs {
   invitation: InvitationResponse;
-  teams: TeamResponse[];
+  teamNames: string[];
   plan: OrgPlanResponse | undefined;
   orgName: string;
 }
 
 export function invitationFacts({
   invitation,
-  teams,
+  teamNames,
   plan,
   orgName,
 }: FactsArgs): Fact[] {
   const isOver = isExpired(invitation);
   const seats = seatCount(plan);
-  const names = invitedTeamNames(invitation, teams);
   const facts: Fact[] = [];
   if (isPlanGone(plan))
     facts.push({
@@ -91,10 +80,10 @@ export function invitationFacts({
         ? "Holds no seat now"
         : `Holds 1 of your ${seats.total} seats until then`,
     });
-  if (names.length > 0)
+  if (teamNames.length > 0)
     facts.push({
       icon: UserMultiple02Icon,
-      text: `${isOver ? "Would join" : "Joins"} ${joinNames(names)}`,
+      text: `${isOver ? "Would join" : "Joins"} ${joinNames(teamNames)}`,
     });
   if (flagsToRole(invitation) !== "member")
     facts.push({
@@ -111,6 +100,24 @@ export function canSendAgain(
   plan: OrgPlanResponse | undefined,
 ) {
   return !isExpired(invitation) || canTakeInvitations(plan);
+}
+
+interface WhoManagesArgs {
+  invitation: InvitationResponse;
+  ownerName: string;
+  whoInvites: string;
+}
+
+// For somebody who may only read it. One that gives a role is the owner's.
+export function whoManagesLine({
+  invitation,
+  ownerName,
+  whoInvites,
+}: WhoManagesArgs) {
+  const orTakeBack = isExpired(invitation) ? "" : " or take it back";
+  return flagsToRole(invitation) === "member"
+    ? `${whoInvites} can send it again${orTakeBack}.`
+    : `Only ${ownerName} can send this again${orTakeBack}, because it gives a role.`;
 }
 
 export function sendAgainLine(

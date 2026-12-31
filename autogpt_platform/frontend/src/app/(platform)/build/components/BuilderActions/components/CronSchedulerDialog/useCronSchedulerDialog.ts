@@ -13,7 +13,8 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import { useEffect, useState } from "react";
-import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
+import { useWorkPlace } from "@/components/contextual/TeamPicker/useWorkPlace";
+import { useGraphStore } from "@/app/(platform)/build/stores/graphStore";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
 
@@ -46,22 +47,33 @@ export function useCronSchedulerDialog({
 
   const userTimezone = useUserTimezone();
   const timezoneDisplay = getTimezoneDisplayName(userTimezone || "UTC");
-  const teamSelection = useCreateTeamSelection(tenantScope.organizationId);
+  // The schedule goes with its workflow: the server runs it only there.
+  const teamId = useGraphStore((state) =>
+    flowID && state.loadedGraph?.id === flowID
+      ? (state.loadedGraph.team_id ?? null)
+      : tenantScope.teamId,
+  );
+  const place = useWorkPlace(
+    flowID
+      ? {
+          organizationId: tenantScope.organizationId,
+          teamId,
+        }
+      : null,
+  );
 
   const { mutateAsync: createSchedule, isPending: isCreatingSchedule } =
     usePostV1CreateExecutionSchedule({
-      request: flowID
-        ? getTenantRequestInit(
-            tenantScope.organizationId,
-            tenantScope.teamId,
-            tenantScope.isReady,
-          )
-        : teamSelection.teamRequestInit,
+      request: getTenantRequestInit(
+        tenantScope.organizationId,
+        teamId,
+        tenantScope.isReady,
+      ),
       mutation: {
         onSuccess: (response, create) => {
           forgetScheduleCreateKey({ userId, create });
           if (response.status === 200) {
-            handleOpenChange(false);
+            setOpen(false);
             toast({
               title: "Schedule created",
               description: "Schedule created successfully",
@@ -85,7 +97,7 @@ export function useCronSchedulerDialog({
       },
     });
 
-  const isReady = flowID ? tenantScope.isReady : teamSelection.isReady;
+  const isReady = flowID !== null && tenantScope.isReady;
 
   useEffect(() => {
     if (open) {
@@ -99,11 +111,6 @@ export function useCronSchedulerDialog({
       setScheduleNameError("");
     }
   }, [open]);
-
-  function handleOpenChange(isOpen: boolean) {
-    if (!isOpen) teamSelection.forgetCompanyWide();
-    setOpen(isOpen);
-  }
 
   function handleScheduleNameChange(name: string) {
     setScheduleName(name);
@@ -155,14 +162,12 @@ export function useCronSchedulerDialog({
     setCronExpression,
     userTimezone,
     timezoneDisplay,
-    handleOpenChange,
     handleCreateSchedule,
     setScheduleName: handleScheduleNameChange,
     scheduleName,
     scheduleNameError,
     isCreatingSchedule,
-    // A saved workflow's schedule goes with it.
-    teamSelection: flowID ? null : teamSelection,
+    place,
     isReady,
   };
 }

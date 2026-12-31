@@ -2,7 +2,16 @@ import { server } from "@/mocks/mock-server";
 import { screen, within } from "@/tests/integrations/test-utils";
 import { fireEvent } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { expect } from "vitest";
+import { afterEach, expect } from "vitest";
+
+// No request of these pages has anybody's address in its own: every test that
+// imports this file checks it.
+const withAddress: string[] = [];
+server.events.on("request:start", ({ request }) => {
+  const url = decodeURIComponent(request.url);
+  if (url.includes("@")) withAddress.push(url);
+});
+afterEach(() => expect(withAddress.splice(0)).toEqual([]));
 
 export const EMAIL = "nicholas@acme.test";
 export const SETUPS = "*/api/admin/org-customer-setups";
@@ -58,6 +67,7 @@ export const ORGANIZATION = {
   seats_in_use: 1,
   balance: 250_000,
   access_enabled: true,
+  from_setup: true,
 };
 
 const LISTED = {
@@ -168,22 +178,40 @@ interface Account {
 export function accounts(...known: Account[]) {
   const checked: string[] = [];
   server.use(
-    http.get("*/api/auth/admin/list-users", ({ request }) => {
-      const email = new URL(request.url).searchParams.get("filterValue") ?? "";
+    http.post(`${SETUPS}/check-address`, async ({ request }) => {
+      const { email } = (await request.json()) as { email: string };
       checked.push(email);
-      const users = known
-        .filter((account) => account.email === email)
-        .map((account) => ({
-          id: account.id ?? "user-1",
-          email,
-          name: "",
-          image: null,
-          role: "user",
-          emailVerified: account.emailVerified ?? true,
-          createdAt: "2025-03-04T10:00:00Z",
-          banned: account.banned ?? false,
-        }));
-      return HttpResponse.json({ users, total: users.length });
+      const account = known.find((one) => one.email === email);
+      return HttpResponse.json({
+        account: account
+          ? {
+              id: account.id ?? "user-1",
+              name: null,
+              created_at: "2025-03-04T10:00:00Z",
+              sign_in_methods: ["credential"],
+              last_signed_in_at: null,
+              is_verified: account.emailVerified ?? true,
+              is_banned: account.banned ?? false,
+              is_closed: false,
+              has_access: false,
+              organizations: [],
+            }
+          : null,
+        waiting_setup_id: null,
+      });
+    }),
+    http.get("*/api/auth/admin/get-user", ({ request }) => {
+      const id = new URL(request.url).searchParams.get("id");
+      const account = known.find((one) => (one.id ?? "user-1") === id);
+      return account
+        ? HttpResponse.json({
+            id,
+            email: account.email,
+            name: "",
+            emailVerified: account.emailVerified ?? true,
+            createdAt: "2025-03-04T10:00:00Z",
+          })
+        : HttpResponse.json({ message: "No" }, { status: 404 });
     }),
     http.get("*/api/admin/org-plans/orgs", ({ request }) => {
       const id = new URL(request.url).searchParams.get("user_id");

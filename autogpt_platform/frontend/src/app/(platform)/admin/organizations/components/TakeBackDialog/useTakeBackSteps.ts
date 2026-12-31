@@ -4,7 +4,7 @@ import {
   getAdminGetATeamOrganizationSPlan,
   getAdminGetOrganizationAccess,
   useDeleteAdminDisableATeamOrganizationSAccess,
-  useDeleteAdminDisableOrganizationAccess,
+  usePostAdminDisableOrganizationAccessIfNothingElseNeedsIt,
   usePutAdminSetATeamOrganizationSPlan,
 } from "@/app/api/__generated__/endpoints/admin/admin";
 import { OrgPlanInputStatus } from "@/app/api/__generated__/models/orgPlanInputStatus";
@@ -14,34 +14,39 @@ import { okData } from "@/app/api/helpers";
 import { useRef } from "react";
 import { describeFailure, isRefusal } from "../../failures";
 import { isCanceled, keepPlan } from "../../plan";
-import { loadWaitingSetups } from "../CustomerSetups/useWaitingSetups";
-import { getOwnerAccess } from "./helpers";
+import {
+  describeOff,
+  describeOwner,
+  describeOwnerOff,
+  type TakenBack,
+} from "./helpers";
 
 type Step = "plan" | "organization" | "account";
 
 interface Args {
   org: OrgPlanSummary;
   plan: OrgPlanView;
-  ownerGoesToo: boolean;
 }
 
 /** The steps of taking a setup back, one after the other. */
-export function useTakeBackSteps({ org, plan, ownerGoesToo }: Args) {
+export function useTakeBackSteps({ org, plan }: Args) {
   const planMutation = usePutAdminSetATeamOrganizationSPlan();
   const orgMutation = useDeleteAdminDisableATeamOrganizationSAccess();
-  const accountMutation = useDeleteAdminDisableOrganizationAccess();
+  const accountMutation =
+    usePostAdminDisableOrganizationAccessIfNothingElseNeedsIt();
   // Sent and not refused, in this try or in one before it. A step whose answer
   // was lost may be done, and a no to the next try doesn't undo it.
   const maybeDone = useRef(new Set<Step>());
 
-  async function take(step: Step, request: () => Promise<unknown>) {
+  async function take<T>(step: Step, request: () => Promise<T>) {
     try {
-      await request();
+      const answer = await request();
+      maybeDone.current.add(step);
+      return answer;
     } catch (error) {
       if (!isRefusal(error)) maybeDone.current.add(step);
       throw error;
     }
-    maybeDone.current.add(step);
   }
 
   // Whether a step that failed left things as they were for sure.
@@ -59,23 +64,16 @@ export function useTakeBackSteps({ org, plan, ownerGoesToo }: Args) {
     );
   }
 
-  // Why it was left on after all, if it was.
-  async function turnOwnerOff(userId: string) {
-    // Asked again: the owner may have made another organization meanwhile, or
-    // somebody else on the staff may have saved another setup for them.
-    const [answer, waiting] = await Promise.all([
-      getAdminGetOrganizationAccess(userId),
-      loadWaitingSetups(),
-    ]);
-    const status = okData(answer);
-    if (!status) throw new Error("The owner's access didn't load");
-    const { goesToo, why } = getOwnerAccess(
-      status,
-      org.org_id,
-      waiting.isWhole ? waiting.setups : undefined,
+  // The server decides under a lock whether anything else needs the owner's
+  // access, and leaves it on then.
+  async function takeFromOwner(userId: string) {
+    const answer = okData(
+      await take("account", () =>
+        accountMutation.mutateAsync({ userId, data: { org_id: org.org_id } }),
+      ),
     );
-    if (!goesToo) return why;
-    await take("account", () => accountMutation.mutateAsync({ userId }));
+    if (!answer) throw new Error("The owner's answer has no result");
+    return describeOwner(answer, org);
   }
 
   function describePlanFailure(error: unknown, now: OrgPlanSummary | null) {
@@ -90,9 +88,9 @@ export function useTakeBackSteps({ org, plan, ownerGoesToo }: Args) {
       : `${why} It isn't known whether the try before it canceled the plan.`;
   }
 
-  /** What was done and what wasn't, if a step failed, and why the owner keeps
-   * what was to go. A step that failed but reads as done counts as done. */
-  async function runSteps(): Promise<{ failed?: string; kept?: string }> {
+  /** For whom organizations are off now, or what was done and what wasn't if a
+   * step failed. A step that failed but reads as done counts as done. */
+  async function runSteps(): Promise<{ failed: string } | { done: TakenBack }> {
     try {
       await cancelPlan();
     } catch (error) {
@@ -109,11 +107,8 @@ export function useTakeBackSteps({ org, plan, ownerGoesToo }: Args) {
       const now = await read(getAdminGetATeamOrganizationSPlan(org.org_id));
       if (!now || now.access_enabled) {
         const isOn = changedNothing("organization", error, now !== null);
-        const forWhom = ownerGoesToo
-          ? `${org.name} and for ${org.owner_email}`
-          : org.name;
         return {
-          failed: `The plan is canceled, but organizations ${isOn ? "are still on" : "may still be on"} for ${forWhom}.`,
+          failed: `The plan is canceled, but organizations ${isOn ? "are still on" : "may still be on"} for ${org.name}.`,
         };
       }
       if (!isCanceled(now.plan)) {
@@ -122,15 +117,18 @@ export function useTakeBackSteps({ org, plan, ownerGoesToo }: Args) {
         };
       }
     }
-    if (!org.owner_user_id || !ownerGoesToo) return {};
+    if (!org.owner_user_id) return { done: { text: describeOff(org) } };
     try {
-      return { kept: await turnOwnerOff(org.owner_user_id) };
+      return { done: await takeFromOwner(org.owner_user_id) };
     } catch (error) {
       const now = await read(getAdminGetOrganizationAccess(org.owner_user_id));
-      if (now && !now.grant) return {};
-      const isOn = changedNothing("account", error, now !== null);
+      if (now && !now.grant) return { done: describeOwnerOff(now, org) };
+      const soFar = `The plan is canceled and organizations are off for ${org.name}`;
+      // Still on after a lost answer can be what the server decided, too.
       return {
-        failed: `The plan is canceled and organizations are off for ${org.name}, but they ${isOn ? "are still on" : "may still be on"} for ${org.owner_email}.`,
+        failed: changedNothing("account", error, now !== null)
+          ? `${soFar}, but they are still on for ${org.owner_email}.`
+          : `${soFar}. No answer came, so it isn't known whether ${org.owner_email} keeps them. Try again finds out.`,
       };
     }
   }

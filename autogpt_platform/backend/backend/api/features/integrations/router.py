@@ -167,6 +167,7 @@ from backend.integrations.webhooks.cleanup import (
     WebhookCleanup,
     local_record_removed,
 )
+from backend.integrations.webhooks.dedupe import EventStillStarting, one_run_per_event
 from backend.integrations.webhooks.utils import (
     loggable_event_type,
 )
@@ -506,6 +507,17 @@ class CredentialsMetaResponse(BaseModel):
         return None
 
 
+class ConnectedResponse(CredentialsMetaResponse):
+    """Returned when connecting an account is done."""
+
+    made_new: bool = Field(
+        default=False,
+        description="True only when this created a new connection, rather than renewing "
+        "or replacing one the person had. False when that isn't known; left out, it "
+        "means false.",
+    )
+
+
 def _is_mcp_credential(cred: Credentials) -> TypeGuard[OAuth2Credentials]:
     """Whether this is an MCP credential, across the provider spellings in use."""
     return isinstance(cred, OAuth2Credentials) and cred.provider in (
@@ -548,11 +560,15 @@ def to_meta_response(cred: Credentials) -> CredentialsMetaResponse:
     )
 
 
+def to_connected_response(cred: Credentials, *, made_new: bool) -> ConnectedResponse:
+    return ConnectedResponse(**to_meta_response(cred).model_dump(), made_new=made_new)
+
+
 async def _complete_codex_login(
     user_id: str,
     login_id: str,
     oauth_state: OAuthState,
-) -> CredentialsMetaResponse:
+) -> ConnectedResponse:
     expected_login_id = oauth_state.state_metadata.get(CODEX_LOGIN_STATE_KEY)
     if not isinstance(expected_login_id, str) or not secrets.compare_digest(
         login_id.encode(), expected_login_id.encode()
@@ -574,7 +590,8 @@ async def _complete_codex_login(
             detail="ChatGPT sign-in failed. Try again.",
         ) from None
 
-    return to_meta_response(credentials)
+    # It was saved as the sign-in ended, which doesn't say what it replaced.
+    return to_connected_response(credentials, made_new=False)
 
 
 @router.post(
@@ -590,7 +607,7 @@ async def callback(
     state_token: Annotated[str, Body(title="Anti-CSRF nonce")],
     user_id: Annotated[str, Security(credential_user_id)],
     request: Request,
-) -> CredentialsMetaResponse:
+) -> ConnectedResponse:
     logger.debug(f"Received OAuth callback for provider: {provider}")
 
     # Codex completes a ChatGPT device login here rather than a code exchange,
@@ -633,6 +650,7 @@ async def callback(
             }
 
         failure_class = "credential_merge"
+        signed_in_id = credentials.id
         # TODO: Allow specifying `title` to set on `credentials`
         async with oauth_credential_scope(user_id, valid_state):
             credentials = await _merge_or_create_credential(
@@ -663,7 +681,7 @@ async def callback(
         trigger="connect",
     )
 
-    return to_meta_response(credentials)
+    return to_connected_response(credentials, made_new=credentials.id == signed_in_id)
 
 
 def _bind_oauth_server(
@@ -859,7 +877,7 @@ class DeviceAuthPollResponse(BaseModel):
     # Literal, not `str`: this is what reaches the generated OpenAPI schema and
     # the frontend types, and the poll loop branches on exactly these values.
     status: Literal["pending", "slow_down", "approved", "denied", "expired"]
-    credentials: CredentialsMetaResponse | None = None
+    credentials: ConnectedResponse | None = None
 
 
 async def _throttle_upstream(
@@ -1142,11 +1160,15 @@ async def device_auth_poll(
             # would 400.
             return DeviceAuthPollResponse(status="approved")
         return DeviceAuthPollResponse(
-            status="approved", credentials=to_meta_response(stored)
+            status="approved",
+            # Found by the id of the one that was to be renewed, so never a new one. If
+            # the first request was allowed less, it saved a new one beside this.
+            credentials=to_connected_response(stored, made_new=False),
         )
 
     if result.status == "approved" and result.credentials:
         credentials = result.credentials
+        signed_in_id = credentials.id
 
         if len(credentials.scopes) == 1 and " " in credentials.scopes[0]:
             credentials.scopes = credentials.scopes[0].split(" ")
@@ -1198,7 +1220,9 @@ async def device_auth_poll(
         )
         return DeviceAuthPollResponse(
             status="approved",
-            credentials=to_meta_response(credentials),
+            credentials=to_connected_response(
+                credentials, made_new=credentials.id == signed_in_id
+            ),
         )
 
     # denied / expired
@@ -1412,7 +1436,7 @@ async def create_credentials(
         ProviderName, Path(title="The provider to create credentials for")
     ],
     credentials: Credentials,
-) -> CredentialsMetaResponse:
+) -> ConnectedResponse:
     check_new_credentials(provider, credentials)
     # The server makes the id, as for a team's connection.
     credentials = credentials.model_copy(update={"id": str(uuid4())})
@@ -1433,7 +1457,7 @@ async def create_credentials(
         method="manual",
     )
     resume_after_reconnect_in_background(user_id, provider.value)
-    return to_meta_response(credentials)
+    return to_connected_response(credentials, made_new=True)
 
 
 def check_new_credentials(provider: ProviderName, credentials: Credentials) -> None:
@@ -1886,10 +1910,11 @@ async def webhook_ingress_generic(
 
     await complete_onboarding_step(user_id, OnboardingStep.TRIGGER_WEBHOOK)
 
-    await asyncio.gather(
+    event_id = webhook_manager.event_id(payload)
+    outcomes = await asyncio.gather(
         *(
             _execute_webhook_node_trigger(
-                node, webhook, webhook_id, event_type, payload
+                node, webhook, webhook_id, event_type, payload, event_id=event_id
             )
             for node in await get_webhook_triggered_nodes(webhook_id)
         ),
@@ -1898,14 +1923,21 @@ async def webhook_ingress_generic(
     async for presets in iter_webhook_triggered_presets(
         webhook_id, WEBHOOK_TRIGGER_PAGE_SIZE
     ):
-        await asyncio.gather(
+        outcomes += await asyncio.gather(
             *(
                 _execute_webhook_preset_trigger(
-                    preset, webhook, webhook_id, event_type, payload
+                    preset, webhook, webhook_id, event_type, payload, event_id=event_id
                 )
                 for preset in presets
             ),
             return_exceptions=True,
+        )
+    if any(isinstance(outcome, EventStillStarting) for outcome in outcomes):
+        # Not acknowledged: the delivery that is starting the run may still fail, and
+        # after a 200 the provider never sends the event again.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Another delivery of this event is still being handled",
         )
 
 
@@ -2013,6 +2045,7 @@ async def _execute_webhook_node_trigger(
     webhook_id: str,
     event_type: str,
     payload: dict,
+    event_id: str | None = None,
 ) -> None:
     """Execute a webhook-triggered node."""
     logger.debug("Webhook-attached node: #%s", node.id)
@@ -2067,7 +2100,12 @@ async def _execute_webhook_node_trigger(
             return
         if not await _owner_may_start_a_run(webhook, webhook_id, org_id, ws_id):
             return
-        async with _live_node_webhook_trigger(node, webhook) as active:
+        async with (
+            one_run_per_event(webhook_id, node.id, event_id) as may_start,
+            _live_node_webhook_trigger(node, webhook) as active,
+        ):
+            if not may_start:
+                return
             if not active:
                 logger.info(
                     "Skipping detached webhook node %s for webhook %s",
@@ -2092,6 +2130,8 @@ async def _execute_webhook_node_trigger(
             graph_id=node.graph_id,
             graph_exec_id=graph_exec.id,
         )
+    except EventStillStarting:
+        raise  # The route answers for it.
     except GraphNotInLibraryError as e:
         logger.warning(
             f"Webhook #{mask_credential(webhook_id)} execution blocked for "
@@ -2114,6 +2154,7 @@ async def _execute_webhook_preset_trigger(
     webhook_id: str,
     event_type: str,
     payload: dict,
+    event_id: str | None = None,
 ) -> None:
     """Execute a webhook-triggered preset."""
     logger.debug("Webhook-attached preset: #%s", preset.id)
@@ -2229,7 +2270,12 @@ async def _execute_webhook_preset_trigger(
             return
         if not await _owner_may_start_a_run(webhook, webhook_id, org_id, ws_id):
             return
-        async with _live_preset_webhook_trigger(preset, webhook) as live_preset:
+        async with (
+            one_run_per_event(webhook_id, preset.id, event_id) as may_start,
+            _live_preset_webhook_trigger(preset, webhook) as live_preset,
+        ):
+            if not may_start:
+                return
             if live_preset is None:
                 logger.info(
                     "Skipping inactive or detached preset %s for webhook %s",
@@ -2267,6 +2313,8 @@ async def _execute_webhook_preset_trigger(
             expert_id=preset.expert_id,
             preset_id=preset.id,
         )
+    except EventStillStarting:
+        raise  # The route answers for it.
     except ExpertRunPausedError as e:
         # Expected steady-state while the expert is paused/over budget —
         # not an error worth a stack trace on every webhook delivery.
@@ -2373,6 +2421,9 @@ async def _merge_or_create_credential(
     401/403s on the missing scopes ("Otto keeps picking the old
     creds" symptom).  On a narrowing re-auth we keep the existing
     credential intact and persist the new one alongside it instead.
+
+    The id says which it was, and callers rely on it: that of *credentials* for a new
+    one, and the existing one's for an upgrade.
     """
     if credential_id:
         existing = await creds_manager.store.get_creds_by_id(user_id, credential_id)

@@ -54,7 +54,12 @@ export function leavingOutcomes(
   waiting: InvitationResponse[] | null,
 ): Outcome[] {
   const deleted = { fate: "deleted", badge: "Deleted" } as const;
-  const sentLine = sentInvitationsLine(leaver, "you", waiting);
+  // Invitations that couldn't be read are mentioned only for a role that can
+  // send them.
+  const mayHaveSent = waiting !== null || leaver.is_admin;
+  const sentLine = mayHaveSent
+    ? sentInvitationsLine(leaver, "you", waiting)
+    : null;
   const invitations: Outcome[] = sentLine
     ? [{ icon: Mail01Icon, title: sentLine, detail: "Taken back", ...deleted }]
     : [];

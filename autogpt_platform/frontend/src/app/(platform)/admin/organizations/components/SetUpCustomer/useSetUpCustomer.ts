@@ -10,7 +10,7 @@ import type { SetupChoice } from "@/app/api/__generated__/models/setupChoice";
 import { okData } from "@/app/api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { describeFailure } from "../../failures";
+import { describeFailure, getRefusalCode } from "../../failures";
 import { useSending } from "../../useSending";
 import {
   type CheckedAccount,
@@ -129,12 +129,17 @@ export function useSetUpCustomer({ setups, initialEmail, onSaved }: Args) {
     goTo("plan");
   }
 
-  function refuse(message: string) {
-    const place = placeRefusal(message);
+  function refuse(saveError: unknown) {
+    const place = placeRefusal(getRefusalCode(saveError));
     if (place.isCheckedAgain) checkAgain();
     setStep(place.step);
     setFocus(place.field ?? null);
-    setError(message);
+    setError(
+      describeFailure(
+        saveError,
+        "No answer came, so it isn't known whether this was saved. Look for it in the list before you try again.",
+      ),
+    );
   }
 
   function save() {
@@ -155,12 +160,7 @@ export function useSetUpCustomer({ setups, initialEmail, onSaved }: Args) {
         if (result.choice) answer(result.choice);
         else onSaved(email, result, sent);
       } catch (saveError) {
-        refuse(
-          describeFailure(
-            saveError,
-            "No answer came, so it isn't known whether this was saved. Look for it in the list before you try again.",
-          ),
-        );
+        refuse(saveError);
       } finally {
         refreshSetups(queryClient);
       }

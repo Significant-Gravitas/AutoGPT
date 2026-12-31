@@ -11,6 +11,8 @@ reaches the Prisma-less copilot executor as a retried ``HTTPServerError``
 instead of its own type.
 """
 
+from typing import Literal
+
 from backend.util.exceptions import (
     ExpertHireUnavailableError,
     ExpertLimitExceededError,
@@ -21,6 +23,7 @@ from backend.util.exceptions import (
 __all__ = [
     "ACTIVE_EXPERT_LIMIT",
     "LIFETIME_RAISED_EXPERT_LIMIT",
+    "TEAM_EXPERT_LIMITS",
     "BudgetResetFailedError",
     "ExpertHireUnavailableError",
     "ExpertLimitExceededError",
@@ -30,12 +33,21 @@ __all__ = [
     "ExpertTemplateNotFoundError",
     "ExpertScheduleCleanupError",
     "RaisedExpertLifetimeLimitExceededError",
+    "TeamExpertLimit",
 ]
 
 # The active cap bounds team-list fan-out. The lifetime raised-expert cap also
 # bounds durable rows when users repeatedly raise and archive experts.
 ACTIVE_EXPERT_LIMIT = 20
 LIFETIME_RAISED_EXPERT_LIMIT = 100
+
+# A team's own: at work, so not archived; and made by the team itself, archived ones
+# included.
+TeamExpertLimit = Literal["at_work", "made"]
+TEAM_EXPERT_LIMITS: dict[TeamExpertLimit, int] = {
+    "at_work": ACTIVE_EXPERT_LIMIT,
+    "made": LIFETIME_RAISED_EXPERT_LIMIT,
+}
 
 
 class ExpertScheduleCleanupError(RuntimeError):

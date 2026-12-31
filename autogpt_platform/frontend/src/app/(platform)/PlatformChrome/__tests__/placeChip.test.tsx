@@ -159,6 +159,7 @@ beforeEach(() => {
     getGetV2GetPersonalOrganizationContextMockHandler(
       getGetV2GetPersonalOrganizationContextResponseMock({
         can_create_organization: true,
+        team_plan_ready: false,
       }),
     ),
     http.get("*/api/store/profile", () =>
@@ -244,7 +245,7 @@ test("the chip goes as Home scrolls down, and comes back at its top", () => {
 });
 
 const SETTINGS = ["Acme settings", "/settings/organization?tab=members"];
-const INVITE = ["Invite people", "/settings/organization?tab=invitations"];
+const INVITE = ["Invite people", "/settings/organization?tab=members&invite=1"];
 const BILLING = ["Billing", "/settings/billing"];
 
 test.each([
@@ -353,7 +354,7 @@ test("a waiting invitation puts a dot on the chip and comes first in its sheet",
   openPage("/library");
   expect(
     await screen.findByRole("button", {
-      name: /^Acme ?An invitation is waiting$/,
+      name: "Acme. An invitation is waiting.",
     }),
   ).toBeDefined();
   const sheet = await openSheet();

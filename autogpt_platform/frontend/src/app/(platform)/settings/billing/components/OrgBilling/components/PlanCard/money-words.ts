@@ -3,9 +3,9 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 
 import { plural, roughSpan } from "../../../../org-dates";
-import type { CreditsPace } from "../../../../useCreditsPace";
 import { COMPANY_WIDE, teamName } from "../../../../org-places";
-import { displayName } from "../../../PlanContact/owner-message";
+import type { CreditsPace } from "@/services/org-team/useCreditsPace";
+import { displayName } from "@/components/contextual/PlanContact/owner-message";
 
 const DAY_MS = 24 * 60 * 60_000;
 const TOO_EARLY_DAYS = 7;

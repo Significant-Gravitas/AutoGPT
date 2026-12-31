@@ -2,9 +2,6 @@
 
 import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 import type { OrgPlanView } from "@/app/api/__generated__/models/orgPlanView";
-import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
-import { Button } from "@/components/atoms/Button/Button";
-import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { type ReactNode, useState } from "react";
 import { getPlanName, pluralize } from "../../../users/helpers";
@@ -20,22 +17,23 @@ import { useTakeBack } from "./useTakeBack";
 interface Props {
   org: OrgPlanSummary;
   plan: OrgPlanView;
-  setups: PendingCustomerSetup[] | undefined;
   /** The setup's invoice, when it was given just now. Otherwise the page can't
-   * tell whether a setup made this plan, or whether it gave credits. */
+   * tell whether it gave credits. */
   invoice?: string;
   onClose: () => void;
 }
 
-export function TakeBackDialog({ org, plan, setups, invoice, onClose }: Props) {
+export function TakeBackDialog({ org, plan, invoice, onClose }: Props) {
   const [isNameTyped, setIsNameTyped] = useState(false);
-  const back = useTakeBack({ org, plan, setups, onClose });
-  const { goesToo, why } = back.ownerAccess;
-  const isKnown = !back.isLoading && !back.isError;
+  const back = useTakeBack({ org, plan, onClose });
+  const what = org.from_setup ? "setup" : "plan";
+  const owner = org.owner_email
+    ? ` For ${org.owner_email} too, if nothing else needs them.`
+    : "";
 
   return (
     <StaffDialog
-      title={`Take back ${possessive(nameInTitle(org.name))} setup?`}
+      title={`Take back ${possessive(nameInTitle(org.name))} ${what}?`}
       maxWidth="34rem"
       error={back.error}
       keepLabel={back.error ? "Close" : "Keep it"}
@@ -43,11 +41,11 @@ export function TakeBackDialog({ org, plan, setups, invoice, onClose }: Props) {
         back.error
           ? "Try again"
           : fitsButton(org.name)
-            ? `Take back ${possessive(org.name)} setup`
-            : "Take back this setup"
+            ? `Take back ${possessive(org.name)} ${what}`
+            : `Take back this ${what}`
       }
       isDestructive
-      isOff={!isNameTyped || !isKnown}
+      isOff={!isNameTyped}
       isSending={back.isSending}
       onAction={back.takeBack}
       onClose={onClose}
@@ -67,34 +65,10 @@ export function TakeBackDialog({ org, plan, setups, invoice, onClose }: Props) {
             {`Cancels the ${getPlanName(plan.tier)} plan. Nobody can be invited or accept.`}
           </EffectLine>
         )}
-        {isKnown ? (
-          <EffectLine>
-            {`Turns organizations off for ${goesToo ? `${org.owner_email} and for ` : ""}${org.name}, within a minute. Its members stop seeing it, unless they have organizations another way.`}
-          </EffectLine>
-        ) : null}
+        <EffectLine>
+          {`Turns organizations off for ${org.name}, within a minute.${owner} Its members stop seeing it, unless they have organizations another way.`}
+        </EffectLine>
       </Effects>
-      {back.isLoading ? <Skeleton className="h-5 w-3/4 rounded" /> : null}
-      {back.isError ? (
-        <div className="flex items-center justify-between gap-3">
-          <Text variant="body" tone="secondary">
-            {"Couldn't load what else its owner has."}
-          </Text>
-          <Button
-            type="button"
-            variant="secondary"
-            size="small"
-            onClick={back.retry}
-            className="shrink-0"
-          >
-            Retry
-          </Button>
-        </div>
-      ) : null}
-      {why ? (
-        <Text variant="small" tone="muted" className="break-words">
-          {why}
-        </Text>
-      ) : null}
       {org.balance > 0 ? (
         <Effects title="It can't do this">
           <EffectLine isNot>
