@@ -1,6 +1,7 @@
 import {
   getListTeamExpertsQueryKey,
-  useHireTeamExpert,
+  hireExpert,
+  hireTeamExpert,
 } from "@/app/api/__generated__/endpoints/experts/experts";
 import { getGetHomeDashboardQueryKey } from "@/app/api/__generated__/endpoints/home/home";
 import { okData } from "@/app/api/helpers";
@@ -11,7 +12,10 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { trackFunnel } from "@/services/experts/experts-analytics";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
-import { useHireExpert } from "@/services/experts/scoped-mutations";
+import {
+  pinnedResourceRequest,
+  usePrivateResourceScope,
+} from "@/services/org-team/private-resource-scope";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { describeOutcome, type HireOutcome } from "./helpers";
@@ -31,20 +35,20 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
   const queryClient = useQueryClient();
   const hireFor = useHireFor({ templateID: expert.id, isYours });
   const [isHiring, setIsHiring] = useState(false);
-  const { mutateAsync: hireForTeam } = useHireTeamExpert({
-    request: getTenantRequestInit(hireFor.company?.id ?? null, null),
-  });
-  const { mutateAsync: hireOwn } = useHireExpert();
+  // Of this render, so trying again asks in the same organization, also after
+  // the person has opened another one.
+  const ownRequest = pinnedResourceRequest(usePrivateResourceScope());
 
   async function askForTeam(option: HiringTeam): Promise<HireOutcome> {
     const targets = { isYou: false, teams: [option] };
     const { team } = option;
     try {
-      const response = await hireForTeam({
-        orgId: team.orgId,
-        wsId: team.id,
-        data: { template_id: expert.id },
-      });
+      const response = await hireTeamExpert(
+        team.orgId,
+        team.id,
+        { template_id: expert.id },
+        getTenantRequestInit(team.orgId, null),
+      );
       const hired = okData(response)?.expert;
       const isUnfinished = hired?.setup_status === "failed";
       return {
@@ -69,7 +73,7 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
     try {
       // The person stays here. Without a surface the server starts the
       // expert, which the chat does that a hire for them alone opens.
-      await hireOwn({ data: { template_id: expert.id } });
+      await hireExpert({ template_id: expert.id }, ownRequest);
       return { targets, status: "joined", failures: [] };
     } catch {
       return { targets, status: "failed", failures: [] };

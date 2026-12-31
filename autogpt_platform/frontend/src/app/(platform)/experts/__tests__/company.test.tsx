@@ -14,6 +14,7 @@ import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoin
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import { server } from "@/mocks/mock-server";
+import { useHireTargetStore } from "@/services/experts/hire-target";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
@@ -336,6 +337,38 @@ describe("The Experts page in a company", () => {
     expect(screen.getByText(ofYourOwn)).toBeDefined();
     // One line, without the box that leads to hiring.
     expect(screen.queryByText(/^Hire one|not possible yet/)).toBeNull();
+  });
+
+  it("takes the team shown along to the Marketplace before it has answered", async () => {
+    serveTeams("General", "Design");
+    let answer = () => {};
+    server.use(
+      http.get("*/api/orgs/org-acme/workspaces/Design/experts", async () => {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return HttpResponse.json({ experts: [], permissions: {} });
+      }),
+      http.get("*/api/orgs/org-acme/workspaces/General/experts", () =>
+        HttpResponse.json({ experts: [], permissions: { can_manage: true } }),
+      ),
+    );
+    onTestFinished(() => {
+      answer();
+      useHireTargetStore.getState().forget();
+    });
+    render(<ExpertsPage />);
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "General. Show another team's experts",
+      }),
+    );
+    await userEvent.click(await screen.findByRole("radio", { name: /Design/ }));
+    await userEvent.click(screen.getByRole("link", { name: "Hire expert" }));
+    expect(useHireTargetStore.getState().chosen).toEqual({
+      orgID: "org-acme",
+      ids: ["Design"],
+    });
   });
 
   it("speaks of all experts once it is known that no team is shown", async () => {

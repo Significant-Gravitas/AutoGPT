@@ -51,8 +51,7 @@ export function useHireFor({ templateID, isYours }: Args) {
 
   function getWanted() {
     if (!company) return [JUST_YOU];
-    // A chosen team that hasn't answered never turns into a hire for the
-    // person alone.
+    // A team that hasn't answered never turns into a hire for the person alone.
     if (chosen?.orgID === company.id) {
       return mayHireForTeams ||
         chosen.ids.some((id) => unansweredIDs.includes(id))
@@ -60,11 +59,11 @@ export function useHireFor({ templateID, isYours }: Args) {
         : [JUST_YOU];
     }
     const last = getLastUsedTeam(company.id);
-    const isHiring = hiringTeams.some(
-      ({ team, mayHire, isLoading }) =>
-        (mayHire || isLoading) && team.id === last,
+    if (!last) return [JUST_YOU];
+    const mayHireForLast = hiringTeams.some(
+      ({ team, mayHire }) => mayHire && team.id === last,
     );
-    return last && isHiring ? [last] : [JUST_YOU];
+    return mayHireForLast || unansweredIDs.includes(last) ? [last] : [JUST_YOU];
   }
 
   return {

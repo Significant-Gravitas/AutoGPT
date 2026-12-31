@@ -467,11 +467,11 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
   });
 
   it.each([
-    ["are closed for the account", 403, 1],
-    ["can't be read", 500, 4],
+    ["are closed for the account", 403, 1, true],
+    ["can't be read", 500, 4, false],
   ])(
-    "hires for the person alone where teams' experts %s",
-    async (_, status, tries) => {
+    "asks whom to hire for only where teams' experts %s",
+    async (_, status, tries, isYou) => {
       const answers = vi.fn();
       server.use(
         http.get(EXPERTS_URL, ({ params }) => {
@@ -486,11 +486,42 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
       render(<ExpertsSection />, { queryClient });
 
       const [button] = await screen.findAllByRole("button", { name: "Hire" });
-      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       expect(answers).toHaveBeenCalledTimes(3 * tries);
+      // The team they work in may be wanted: nobody is hired in its place.
+      const choice = screen.queryAllByRole("button", { name: /^Choose who/ });
+      expect(choice).toHaveLength(isYou ? 0 : 2);
+      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(!isYou));
     },
   );
+
+  it("tries again in the company it began in", async () => {
+    const places: (string | null)[] = [];
+    let isRefused = true;
+    server.use(
+      http.post("*/api/experts", ({ request }) => {
+        places.push(request.headers.get("X-Org-Id"));
+        return isRefused
+          ? HttpResponse.json({ detail: "No" }, { status: 500 })
+          : HttpResponse.json({});
+      }),
+    );
+    renderList();
+    await screen.findAllByRole("button", { name: "Hire for Platform" });
+    await openList();
+    await tick("Just you");
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Hire for you and Platform",
+      }),
+    );
+    const again = await screen.findByRole("button", { name: "Try again" });
+
+    isRefused = false;
+    act(() => useOrgTeamStore.setState({ activeOrgID: "org-other" }));
+    await userEvent.click(again);
+    await waitFor(() => expect(places).toEqual(["org-acme", "org-acme"]));
+  });
 
   it("offers no choice to somebody who may hire for no team", async () => {
     mayHire = {};

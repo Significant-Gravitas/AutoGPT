@@ -48,9 +48,10 @@ export function useTeamSection(company: Org | null) {
     pick: setPickedID,
     /** The Marketplace then hires for the team shown here, if the person may. */
     chooseHire: () => {
-      if (!company || !team || !rest.permissions) return;
-      const id =
-        rest.permissions.can_manage && !team.isDefault ? team.id : JUST_YOU;
+      if (!company || !team || isClosed) return;
+      // Not known yet whether they may: the Marketplace finds out.
+      const mayHire = rest.permissions?.can_manage ?? true;
+      const id = mayHire && !team.isDefault ? team.id : JUST_YOU;
       chooseTarget({ orgID: company.id, ids: [id] });
     },
   };
