@@ -25,11 +25,14 @@ from backend.api.features.experts.routine_responsibility import (
 )
 from backend.api.features.experts.spend_approval import approval_needed_by_team
 from backend.api.features.experts.team_expert_models import (
+    PauseOfTeamExpert,
     TeamExpert,
     TeamExpertBudgetUpdate,
     TeamExpertDetail,
+    TeamExpertLimitsUsed,
     TeamExpertList,
     TeamExpertPermissions,
+    UsedOfALimit,
 )
 from backend.api.features.experts.team_expert_pause import pause_of
 from backend.api.features.experts.team_expert_writes import (
@@ -43,6 +46,7 @@ from backend.api.features.orgs.rollout import (
 )
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.copilot.scheduled_chats.forget import forget_failures
+from backend.data import expert_spend
 from backend.data.expert_access import (
     ROUTINES_WHEN_ARCHIVED,
     TeamExpertStanding,
@@ -71,7 +75,7 @@ async def list_team_experts(
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
     services = await _connected_services(standing, rows)
-    pauses = await asyncio.gather(*(pause_of(row) for row in rows))
+    pauses = await asyncio.gather(*(_pause_for(standing, row) for row in rows))
     waiting = await _need_someone_responsible(standing, rows)
     return TeamExpertList(
         experts=[
@@ -111,10 +115,11 @@ async def get_team_expert(
         needs_someone_responsible=bool(
             await _need_someone_responsible(standing, [row])
         ),
-        pause=await pause_of(row),
+        pause=await _pause_for(standing, row),
     )
     return TeamExpertDetail(
         expert=expert,
+        limits_used=await _limits_used(expert_id) if expert.budgets else None,
         permissions=await permissions_of(user_id, standing),
         # Said to those who see its limits.
         waits_for_spend_approval=(
@@ -309,6 +314,28 @@ async def _chat_refusal(user_id: str, expert_id: str, *, chats: bool) -> str | N
         "Approvals aren't on for your account yet, so you can't chat with it. Chat "
         "with Otto or one of your own experts instead."
     )
+
+
+async def _pause_for(
+    standing: TeamExpertStanding, row: prisma.models.Expert
+) -> PauseOfTeamExpert | None:
+    """Not read for somebody who isn't told."""
+    return None if standing.only_looks else await pause_of(row)
+
+
+async def _limits_used(expert_id: str) -> TeamExpertLimitsUsed:
+    now = expert_spend.spend_now()
+
+    async def used(window: expert_spend.SpendWindow) -> UsedOfALimit:
+        return UsedOfALimit(
+            used=await expert_spend.get_spend(expert_id, window, now),
+            from_zero_at=expert_spend.window_end(window, now),
+        )
+
+    weekly, daily, five_hour = await asyncio.gather(
+        used("week"), used("day"), used("fivehour")
+    )
+    return TeamExpertLimitsUsed(weekly=weekly, daily=daily, five_hour=five_hour)
 
 
 async def _connected_services(

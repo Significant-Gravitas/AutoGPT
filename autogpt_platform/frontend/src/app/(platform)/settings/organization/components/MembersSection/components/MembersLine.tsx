@@ -73,18 +73,9 @@ function SeatLine({ plan, canInvite, nextToEnd }: Props) {
     <>
       {allTaken}
       {comesBack}
-      {nextToEnd ? (
-        <>
-          {" "}
-          To invite sooner,{" "}
-          <InlineLink href="/settings/organization?tab=invitations">
-            take back an invitation
-          </InlineLink>{" "}
-          or{" "}
-        </>
-      ) : (
-        " To invite someone, "
-      )}
+      {nextToEnd
+        ? " To invite sooner, take back an invitation or "
+        : " To invite someone, "}
       <InlineLink href={ASK_FOR_SEATS_URL}>
         ask AutoGPT for more seats
       </InlineLink>
