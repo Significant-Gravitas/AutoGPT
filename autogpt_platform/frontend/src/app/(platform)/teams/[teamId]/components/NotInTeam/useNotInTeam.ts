@@ -17,10 +17,11 @@ import { whomToAsk } from "../TeamMembersTab/helpers";
 
 interface Args {
   orgID: string;
+  orgName: string;
   team: TeamResponse;
 }
 
-export function useNotInTeam({ orgID, team }: Args) {
+export function useNotInTeam({ orgID, orgName, team }: Args) {
   const { userID, ownerID } = useTeamRights(orgID);
   const { data: members } = useGetV2ListWorkspaceMembers(orgID, team.id, {
     query: { select: okData },
@@ -52,7 +53,7 @@ export function useNotInTeam({ orgID, team }: Args) {
     wasAdded,
     isLookingIn,
     isOwner: userID !== null && userID === ownerID,
-    askFor: whomToAsk(members ?? []),
+    askFor: members ? whomToAsk(members, orgName) : "a team admin",
     sharing: describeSharing(),
   };
 }

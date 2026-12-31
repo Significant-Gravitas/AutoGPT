@@ -26,6 +26,7 @@ interface Props {
 export function NotInTeam({ orgID, orgName, team, onAddPeople }: Props) {
   const { wasAdded, isLookingIn, isOwner, askFor, sharing } = useNotInTeam({
     orgID,
+    orgName,
     team,
   });
   const title = `Everyone in ${teamInSentence(team.name)}`;
