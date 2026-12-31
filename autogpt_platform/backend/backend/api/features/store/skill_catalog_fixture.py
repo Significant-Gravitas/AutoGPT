@@ -1,7 +1,6 @@
 """Build a skills catalog checkout on disk for tests: packages, expert files
-and a ``release.json`` whose hashes are computed the way the catalog's own
-``tools/release.py`` computes them. Test-only; imported by the loader,
-publisher and roster tests."""
+and a schema 2 ``release.json``. Test-only; imported by the loader, publisher
+and roster tests."""
 
 import hashlib
 import json

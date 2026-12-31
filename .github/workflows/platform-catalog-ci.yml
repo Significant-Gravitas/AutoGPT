@@ -23,7 +23,8 @@ concurrency:
 
 jobs:
   # The catalog's own checks: every skill and expert file the way the platform
-  # will read it, and the release manifest against every byte and file mode.
+  # will read it, and the release manifest against git's file modes and what
+  # the change removes.
   # Backend CI loads the same catalog with the publisher's own checks.
   check:
     permissions:
@@ -39,6 +40,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          # HEAD^ is the base branch: a PR is checked out as its merge commit.
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Set up Python 3.11
@@ -53,7 +56,7 @@ jobs:
         run: python tools/check.py
 
       - name: Check the release manifest
-        run: python tools/release.py check
+        run: python tools/release.py check --base HEAD^
 
       - name: Test the release tool
         run: python -m unittest discover -s tools -p "test_*.py"

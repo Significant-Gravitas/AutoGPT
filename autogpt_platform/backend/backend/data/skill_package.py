@@ -2,8 +2,8 @@
 
 A skill is a folder, not a file: ``SKILL.md`` plus whatever sits beside it
 (``references/``, ``scripts/``, a LICENSE). Two places need to agree on what
-"the same package" means without comparing bytes: the skills catalog, which
-records a ``tree_sha256`` per package in ``release.json``, and the workspace,
+"the same package" means without comparing bytes: the skills catalog, whose
+publisher computes a ``tree_sha256`` per package, and the workspace,
 which already stores a SHA-256 per file it writes. This module is the shared
 formula, so a hash computed from a catalog checkout, from a marketplace
 version's rows and from a user's folder listing is the same number.

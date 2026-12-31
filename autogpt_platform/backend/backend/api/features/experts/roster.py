@@ -2,8 +2,7 @@
 
 ``autogpt_platform/catalog`` holds ``experts/<key>.yml`` beside the skill
 packages. Each file is the whole template: persona, voice, day-one rows,
-preload workflows, routine proposals and the ordered skills it bundles. The
-catalog's ``release.json`` binds every file's hash into the release, and
+preload workflows, routine proposals and the ordered skills it bundles.
 ``store.skill_catalog`` publishes the roster together with the skills so a
 template never names a package the marketplace does not have.
 

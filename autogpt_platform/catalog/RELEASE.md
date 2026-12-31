@@ -1,70 +1,39 @@
 # Catalogue release contract
 
-`release.json` binds the complete catalogue and the whole expert roster to one
-release. It is not a record that an environment has applied it. Merging a change
-to this folder on `dev` publishes it to dev and production (see the README's
+`release.json` holds what the catalogue's files cannot say themselves: which files
+are executable and what is retired. The packages are the entries in `catalog.yml`
+with their folders in `skills/`, and the roster is the files in `experts/`.
+`release.json` is not a record that an environment has applied the release. Merging
+a change to this folder on `dev` publishes it to dev and production (see the README's
 Publishing section). Validation in this folder neither connects to a database nor
 publishes a release.
 
-## Schema version 2
+## Schema version 3
 
 `release.json` has exactly these top-level keys: `schema_version`, `release_key`,
-`provenance`, `catalog_sha256`, `packages`, `experts`, `retirements`,
-`retired_experts`, `system_packages`. Any other key is rejected.
+`provenance`, `executable_files`, `retirements`, `retired_experts`. The catalogue's
+check rejects any other key.
 
-- `schema_version`: integer `2`. The backend publisher accepts only this version
-  and fails closed on schema 1.
+- `schema_version`: integer `3`. The backend publisher also accepts schema 2, whose
+  manifest carries its own hashes, so an older commit can still be published.
 - `release_key`: lowercase kebab-case identifier for this reviewed release.
 - `provenance`: source and review information. It does not grant write authority.
-- `catalog_sha256`: SHA-256 of the exact `catalog.yml` bytes. This binds listing
-  metadata, attribution and licensing along with package contents.
-- `packages`: sorted by slug. Each object contains `slug`, `tree_sha256`, and
-  `files`. Every catalogue entry must appear exactly once, and no package folder
-  may be omitted. Every regular file in each package is included, including
-  `SKILL.md`, supporting documents, scripts and licences.
-- `experts`: sorted by `key`. Each object has exactly
-  `{"key": ..., "sha256": ..., "skills": [...]}`. `key` is the permanent expert
-  key and the name of its file, `experts/<key>.yml`. `sha256` is the SHA-256 of
-  the exact bytes of that file. `skills` is the ordered array of active package
-  slugs the expert bundles; it duplicates the file's `skills` list for readable
-  diffs and must equal it. Every file in `experts/` must be listed, and every
-  listed key must have a file. The array order is the marketplace assignment
-  order. A display-name change must not rename a key.
+- `executable_files`: sorted array of every executable package file, as
+  `<slug>/<path>`. It is maintained by hand and must equal the files under `skills/`
+  that git records with mode `100755`.
 - `retirements`: sorted array of explicitly retired slugs. A retired slug cannot
-  also be active or assigned. Absence from `packages` does not authorize deletion.
+  also be active or assigned. Absence from the catalogue does not authorize deletion.
 - `retired_experts`: sorted array of explicitly retired expert keys. A retired key
-  cannot also be in `experts`. The publisher archives these templates in every
-  environment. Absence from `experts` does not authorize archiving.
-- `system_packages`: must be empty. Nonempty values are rejected until the
-  system-package consumer and its schema extension are implemented together.
+  cannot also have a file in `experts/`. The publisher archives these templates in every
+  environment. Absence from `experts/` does not authorize archiving.
 
-Each package file is an object with exactly these fields:
+Package paths use `/` and cannot be hidden or traverse upward. Symlinks are rejected.
 
-```json
-{"path":"SKILL.md","sha256":"<64 lowercase hex characters>","executable":false}
-```
-
-`path` is relative to its package, uses `/`, and cannot be absolute, hidden or
-traverse upward. Symlinks are rejected. `sha256` hashes exact file bytes without
-newline conversion. `executable` represents Git mode `100755`; `100644` is false.
-Other Git file modes are unsupported. New files and mode changes must be staged
-before generating a release so Windows and Linux compute the same result.
-
-To compute `tree_sha256`, sort the file objects by `path`, encode that array as
-UTF-8 JSON with sorted object keys, separators `,` and `:`, and no ASCII escaping,
-then SHA-256 those bytes. In Python:
-
-```python
-hashlib.sha256(json.dumps(
-    sorted(files, key=lambda item: item["path"]),
-    sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-).encode("utf-8")).hexdigest()
-```
-
-This digest covers paths, contents and executable modes. It has no timestamp,
-environment identifier or dependency on the commit that contains the manifest.
-Package listing metadata is separately bound by `catalog_sha256`; the backend
-must include the relevant catalogue entry when choosing an immutable version.
+The publisher computes everything else from the files. A package's version is a
+SHA-256 over the path, exact bytes and executable flag of every file in its folder,
+so it changes when any of them does, and it has no timestamp, environment identifier
+or dependency on the commit. The release log records the commit and a hash of the
+whole release.
 
 ## Expert files
 
@@ -89,8 +58,7 @@ except the optional ones, and no others:
 | `status` | optional; `live` (the default) or `draft`, which only staff see |
 | `access_flag` | optional; a PostHog flag key (letters, digits, `-` and `_`) or null; only users that flag is on for see the expert |
 
-`python tools/check.py` enforces this schema; `python tools/release.py check`
-binds each file's bytes and `skills` into the manifest. The check also refuses
+`python tools/check.py` enforces this schema. The check also refuses
 roster text that tells an expert to wait for its owner's yes or approval before
 acting: the platform holds outward steps for approval itself, so the roster says
 what the expert does and who decides, never when to ask.
@@ -100,20 +68,13 @@ what the expert does and who decides, never when to ask.
 After deliberately editing packages, their metadata or expert files:
 
 ```sh
-git add catalog.yml skills/ experts/
-python tools/release.py refresh
 python tools/check.py
 python tools/release.py check
 python -m unittest discover -s tools -p "test_*.py"
 ```
 
-`refresh` regenerates `schema_version`, `catalog_sha256`, `packages` and `experts`
-from the working tree. It preserves the authored provenance, release key and
-retirement decisions (`retirements` and `retired_experts`), and fails if those
-references become inconsistent. `check` fails when any package byte, expert file
-byte or bundled skill list differs from the manifest. Review the manifest diff
-alongside the content diff. A changed release should carry its own release key;
-an applied key must never be repurposed for different content.
+A changed release should carry its own release key; an applied key must never be
+repurposed for different content.
 
 ## Publishing
 
