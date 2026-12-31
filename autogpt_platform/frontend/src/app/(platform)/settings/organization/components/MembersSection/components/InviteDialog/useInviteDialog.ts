@@ -1,7 +1,7 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
   useDeleteV2RevokeInvitation,
@@ -60,6 +60,7 @@ export function useInviteDialog({
   );
   const [retrying, setRetrying] = useState<string | null>(null);
   const [results, setResults] = useState<Result[] | null>(null);
+  const timesSent = useRef(0);
   // The answers hold the links, so nothing keeps them after the dialog.
   const { mutateAsync: createInvitation } = usePostV2CreateInvitation({
     mutation: { gcTime: 0 },
@@ -156,12 +157,15 @@ export function useInviteDialog({
       done.push({ email: address.email, outcome });
       if (outcome.kind === "refused" && outcome.isForAll) refusal = outcome;
     }
+    timesSent.current += 1;
+    const thisTime = timesSent.current;
     setResults(done);
     setSending(null);
     const refreshed = refreshPeople(queryClient, org.id);
     if (done.some(({ outcome }) => outcome.kind === "failed")) {
       await refreshed;
-      offerSeatsLeft();
+      // More may have been invited since: their own reading offers what is free.
+      if (thisTime === timesSent.current) offerSeatsLeft();
     }
   }
 
