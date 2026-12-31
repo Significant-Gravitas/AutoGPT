@@ -4,14 +4,11 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  getGetV2GetOrganizationDetailsMockHandler,
-  getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListOrganizationMembersMockHandler401,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 
 import OrganizationSettingsPage from "../page";
 import {
-  OWNER_MEMBER,
   PLAIN_MEMBER,
   TEAM_ORG,
   membersViewedAs,

@@ -122,23 +122,30 @@ describe.each(PAGES)(
         advanceTimers: (ms) => vi.advanceTimersByTime(ms),
       });
       let isDown = true;
+      let flagReads = 0;
       server.use(
-        http.get("*/api/feature-flags", () =>
-          isDown
+        http.get("*/api/feature-flags", () => {
+          flagReads += 1;
+          return isDown
             ? HttpResponse.json({ detail: "error" }, { status: 503 })
-            : flagsAnswer(false),
-        ),
+            : flagsAnswer(false);
+        }),
       );
       open(Page);
       expect(screen.queryByText(title)).toBeNull();
-      // As long as a page waits for the answer, and more.
+      // Longer than a page waits for the answer.
       await act(() => vi.advanceTimersByTimeAsync(6_000));
 
       expect(await screen.findByText(NOT_LOADED)).toBeDefined();
       expect(screen.queryByText(title)).toBeNull();
 
+      // The app asks again on its own too: after its second round of tries the
+      // next one is some seconds away.
+      await act(() => vi.advanceTimersByTimeAsync(16_000));
+      const readsBefore = flagReads;
       isDown = false;
       await user.click(screen.getByRole("button", { name: "Try Again" }));
+      await waitFor(() => expect(flagReads).toBeGreaterThan(readsBefore));
       expect(
         await screen.findByRole("heading", { level: 1, name: title }),
       ).toBeDefined();
@@ -164,7 +171,9 @@ it("opens once an invitation has switched organizations on", async () => {
   act(() => openCompany());
   await act(() => getQueryClient().invalidateQueries());
 
-  expect(await screen.findByRole("region", { name: "Your teams" })).toBeDefined();
+  expect(
+    await screen.findByRole("region", { name: "Your teams" }),
+  ).toBeDefined();
   expect(screen.queryByText(TEAMS)).toBeNull();
 });
 

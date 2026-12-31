@@ -101,18 +101,25 @@ describe("SettingsMobileNav", () => {
   it.each([
     ["are off", "false"],
     ["aren't known to be on", ""],
-  ])("names the section on the organization's page while they %s", async (_, flag) => {
-    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", flag);
-    onTestFinished(() => void vi.unstubAllEnvs());
-    usePathnameMock.mockReturnValue("/settings/organization");
-    render(<SettingsMobileNav />);
+  ])(
+    "names the section on the organization's page while they %s",
+    async (_, flag) => {
+      vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", flag);
+      onTestFinished(() => void vi.unstubAllEnvs());
+      usePathnameMock.mockReturnValue("/settings/organization");
+      render(<SettingsMobileNav />);
 
-    const trigger = screen.getByRole("button", { name: "Settings navigation" });
-    expect(trigger.textContent).toBe("Settings");
-    fireEvent.click(trigger);
-    expect(await screen.findByRole("link", { name: "Profile" })).toBeDefined();
-    expect(document.querySelector('[aria-current="page"]')).toBeNull();
-  });
+      const trigger = screen.getByRole("button", {
+        name: "Settings navigation",
+      });
+      expect(trigger.textContent).toBe("Settings");
+      fireEvent.click(trigger);
+      expect(
+        await screen.findByRole("link", { name: "Profile" }),
+      ).toBeDefined();
+      expect(document.querySelector('[aria-current="page"]')).toBeNull();
+    },
+  );
 
   it("opens popover listing all 6 sections on click", async () => {
     render(<SettingsMobileNav />);
