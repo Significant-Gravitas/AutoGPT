@@ -15,8 +15,8 @@ interface Props {
   className?: string;
   variant?: keyof typeof variants;
   /** `roomy`: 32px inside, for a card that is the whole page (an auth or
-   *  error screen). */
-  size?: "roomy";
+   *  error screen). `page`: the same, and 24px on a phone. */
+  size?: "roomy" | "page";
 }
 
 export function Card({
@@ -28,7 +28,12 @@ export function Card({
   return (
     <div
       data-slot="card"
-      className={cn(variants[variant], size === "roomy" && "p-8", className)}
+      className={cn(
+        variants[variant],
+        size === "roomy" && "p-8",
+        size === "page" && "md:p-8",
+        className,
+      )}
     >
       {children}
     </div>

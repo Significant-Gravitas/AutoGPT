@@ -44,6 +44,7 @@ from .model import (
     UpdateMemberRequest,
     UpdateOrgData,
     UpdateOrgRequest,
+    WaitingPlanTerms,
 )
 from .rollout import (
     org_collaboration_enabled,
@@ -138,40 +139,50 @@ async def get_default_org(
     can_create, covering = await asyncio.gather(
         org_creation_enabled(user_id), _covering_org_id(user_id, org.id)
     )
-    # Only someone about to meet the paywall is told of a plan that waits, so
-    # nobody else's page load asks.
-    is_waiting, waiting = (
-        await _setup_waiting(user_id, org.id)
-        if can_create and covering is None
-        else (False, None)
-    )
+    # One read by an indexed column for an account that may create, and none for
+    # anyone else: this answers every page load.
+    is_ready, setup = await _team_plan_ready(user_id) if can_create else (False, None)
+    is_waiting: bool | None = False
+    if covering is None:
+        is_waiting = await _meets_the_paywall(user_id, org.id) if is_ready else is_ready
     return DefaultOrgResponse(
         **org.model_dump(),
         default_team=default_team,
         can_create_organization=can_create,
         covering_org_id=covering,
+        team_plan_ready=is_ready,
         team_plan_waiting=is_waiting,
-        team_plan_organization_name=waiting.organizationName if waiting else None,
-        team_plan_about=waiting.about if waiting else None,
+        team_plan_organization_name=setup.organizationName if setup else None,
+        team_plan_about=setup.about if setup else None,
+        team_plan_terms=WaitingPlanTerms.of(setup) if setup else None,
     )
 
 
-async def _setup_waiting(
-    user_id: str, personal_org_id: str
-) -> tuple[bool | None, OrgCustomerSetup | None]:
-    """Whether a plan waits, and which. Not for someone their own plan lets in,
-    who meets no paywall; None when it can't be read."""
+async def _team_plan_ready(user_id: str) -> tuple[bool | None, OrgCustomerSetup | None]:
+    """Whether a team plan starts with the organization *user_id* creates next,
+    and which; None when it can't be read."""
     try:
-        waiting = await setup_awaiting_creation(user_id)
-        if waiting is None or not await is_user_paywalled(user_id, personal_org_id):
-            return False, None
-        return True, waiting
+        setup = await setup_awaiting_creation(user_id)
+        return setup is not None, setup
     except Exception:
         logger.warning(
             f"Could not read whether a plan waits for user {user_id[:8]}",
             exc_info=True,
         )
         return None, None
+
+
+async def _meets_the_paywall(user_id: str, personal_org_id: str) -> bool | None:
+    """Whether *user_id*'s personal organization would ask them for a plan;
+    None when it can't be read."""
+    try:
+        return await is_user_paywalled(user_id, personal_org_id)
+    except Exception:
+        logger.warning(
+            f"Could not read whether user {user_id[:8]} meets the paywall",
+            exc_info=True,
+        )
+        return None
 
 
 async def _covering_org_id(user_id: str, personal_org_id: str) -> str | None:
