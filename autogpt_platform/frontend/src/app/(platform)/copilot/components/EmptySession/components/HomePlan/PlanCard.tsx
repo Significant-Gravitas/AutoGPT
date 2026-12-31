@@ -6,7 +6,6 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { AskOwner } from "@/components/contextual/PlanContact/AskOwner";
 import { EmailAutoGPT } from "@/components/contextual/PlanContact/EmailAutoGPT";
-
 import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 

@@ -649,6 +649,7 @@ describe("a new chat of somebody who can ask for the organization's plan", () =>
 
 describe("Home's bar, in an organization without a plan", () => {
   const BAR = /^You're invited to join Globex/;
+  const DAY = 24 * 60 * 60_000;
 
   function openHome(team: ReturnType<typeof usage>) {
     organizations.on = true;
@@ -673,8 +674,8 @@ describe("Home's bar, in an organization without a plan", () => {
             is_admin: false,
             is_billing_manager: false,
             invited_by: "Dana",
-            expires_at: "2027-01-12T17:00:00Z",
-            created_at: "2027-01-05T12:00:00Z",
+            expires_at: new Date(Date.now() + 7 * DAY).toISOString(),
+            created_at: new Date().toISOString(),
           },
         ]),
       ),
