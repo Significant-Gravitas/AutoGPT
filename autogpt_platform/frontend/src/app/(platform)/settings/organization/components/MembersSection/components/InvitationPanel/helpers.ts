@@ -9,9 +9,13 @@ import {
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 
+import {
+  daysStillOpen,
+  formatOpenUntil,
+} from "@/services/org-team/invitation-words";
+
 import { flagsToRole, getRole } from "../../../../roleAccess";
 import {
-  daysUntil,
   endsSoon,
   formatDay,
   isExpired,
@@ -36,10 +40,10 @@ export function sentLine(invitation: InvitationResponse) {
 }
 
 function endText(invitation: InvitationResponse) {
-  const day = formatDay(invitation.expires_at);
   if (isExpired(invitation))
-    return `Expired ${day}, after ${INVITATION_DAYS} days with no answer`;
-  const days = daysUntil(invitation.expires_at);
+    return `Expired ${formatDay(invitation.expires_at)}, after ${INVITATION_DAYS} days with no answer`;
+  const day = formatOpenUntil(invitation.expires_at);
+  const days = daysStillOpen(invitation.expires_at);
   if (days <= 0) return `Ends today, ${day}`;
   return days === 1
     ? `Ends tomorrow, ${day}`
@@ -115,7 +119,7 @@ export function sendAgainLine(
     return isOver
       ? null
       : "Sending it again emails a new link, but they still can't join until the plan is renewed.";
-  const until = formatDay(new Date(Date.now() + INVITATION_DAYS * DAY));
+  const until = formatOpenUntil(new Date(Date.now() + INVITATION_DAYS * DAY));
   const start = `Sending it again emails a new link that works until ${until}`;
   if (!isOver) return `${start}. The link they have now stops working.`;
   const seats = seatCount(plan);

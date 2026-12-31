@@ -13,6 +13,7 @@ from backend.util.request import Requests, Response
 from backend.util.url_redaction import mask_credential
 
 from ._base import BaseWebhooksManager
+from .cleanup import WebhookCleanup
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +151,7 @@ class GithubWebhooksManager(BaseWebhooksManager):
 
     async def _deregister_webhook(
         self, webhook: integrations.Webhook, credentials: Credentials
-    ) -> None:
+    ) -> WebhookCleanup | None:
         webhook_type = self.WebhookType(webhook.webhook_type)
         if webhook.credentials_id != credentials.id:
             raise ValueError(
@@ -170,19 +171,49 @@ class GithubWebhooksManager(BaseWebhooksManager):
                 f"Unsupported webhook type '{webhook.webhook_type}'"
             )
 
-        response = await Requests().delete(delete_url, headers=headers)
+        # Read the status ourselves: with `raise_for_status` a 404 raises before
+        # it can be told apart from a real failure, and the caller then keeps
+        # the webhook's record. One attempt, as before.
+        response = await Requests(raise_for_status=False, retry_max_attempts=1).delete(
+            delete_url, headers=headers
+        )
 
-        if response.status not in [204, 404]:
-            # 204 means successful deletion, 404 means the webhook was already deleted
-            error_msg = extract_github_error_msg(response)
-            raise ValueError(f"Failed to delete GitHub webhook: {error_msg}")
+        if response.status == 204:
+            return
+        if response.status == 404:
+            # GitHub has no such hook for these credentials: it was deleted
+            # already (by hand, or with its repo), or the credentials can no
+            # longer see the repo, which GitHub also answers with 404. Either
+            # way these credentials can't remove anything, so let the caller
+            # drop the record instead of reusing it for a hook that won't fire.
+            # Warn, since in the second case the hook may still exist on
+            # GitHub; its deliveries are refused once the record is gone.
+            logger.warning(
+                f"GitHub hook {webhook.provider_webhook_id} for webhook "
+                f"#{mask_credential(webhook.id)} on '{webhook.resource}' was not "
+                "found with the given credentials (404). "
+                "If the credentials lost access to the repo, the hook may still "
+                "exist there and need removing in the repo's webhook settings"
+            )
+            return WebhookCleanup.UNCONFIRMED
 
-        # If we reach here, the webhook was successfully deleted or didn't exist
+        error_msg = extract_github_error_msg(response)
+        raise ValueError(
+            f"Failed to delete GitHub webhook (HTTP {response.status}): {error_msg}"
+        )
 
 
 def extract_github_error_msg(response: Response) -> str:
+    # A proxy in front of GitHub, or a 5xx page, may not answer with a JSON
+    # object; fall back to the status rather than masking the real failure.
+    try:
+        resp = response.json()
+    except ValueError:
+        resp = None
+    if not isinstance(resp, dict):
+        return f"HTTP {response.status}"
+
     error_msgs = []
-    resp = response.json()
     if resp.get("message"):
         error_msgs.append(resp["message"])
     if resp.get("errors"):
@@ -192,4 +223,4 @@ def extract_github_error_msg(response: Response) -> str:
             error_msgs.append(resp["error"].get("message", resp["error"]))
         else:
             error_msgs.append(resp["error"])
-    return "\n".join(error_msgs)
+    return "\n".join(str(msg) for msg in error_msgs) or f"HTTP {response.status}"
