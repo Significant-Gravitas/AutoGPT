@@ -7,7 +7,13 @@ import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useHireFlow } from "@/services/experts/useHireFlow";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { type ReactNode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -165,6 +171,14 @@ describe("useHireFlow", () => {
     expect(pushMock).toHaveBeenCalledWith(
       "/copilot?expertId=expert-maria&organizationId=__personal__&teamId=__org_home__&kickoff=1",
     );
+  });
+
+  test("closes the message once its button leads to the experts", async () => {
+    const { result } = renderHireFlow({ ...mariaTemplate, voice_samples: [] });
+    await act(() => result.current.hire());
+
+    fireEvent.click(await screen.findByRole("link"));
+    await waitFor(() => expect(screen.queryByRole("link")).toBeNull());
   });
 
   test("finishes straight away when the persona ships no writing samples", async () => {

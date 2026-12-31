@@ -304,6 +304,20 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     expect(screen.getByText("No team of yours matches “xyz”.")).toBeDefined();
   });
 
+  it("closes the message once its button leads to the expert", async () => {
+    renderList();
+    const [button] = await screen.findAllByRole("button", {
+      name: "Hire for Platform",
+    });
+    await userEvent.click(button);
+    await userEvent.click(
+      await screen.findByRole("link", { name: "See experts" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Remy joined Platform")).toBeNull(),
+    );
+  });
+
   it("keeps the message until its button can be reached", async () => {
     renderList();
     const [button] = await screen.findAllByRole("button", {
@@ -353,6 +367,10 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
 
     refuse = {};
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    // The first message goes, and its answer follows.
+    await waitFor(() =>
+      expect(screen.queryByText(/Hiring for Design didn't work/)).toBeNull(),
+    );
     expect(await screen.findByText("Remy joined Design")).toBeDefined();
     expect(asked.slice(2)).toEqual(["Design"]);
   });

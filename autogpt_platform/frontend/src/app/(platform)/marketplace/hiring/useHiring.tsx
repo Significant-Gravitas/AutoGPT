@@ -21,7 +21,7 @@ import {
   usePrivateResourceScope,
 } from "@/services/org-team/private-resource-scope";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { describeOutcome, type HireOutcome } from "./helpers";
 import { type HireTargets, useHireFor } from "./useHireFor";
 import type { HiringTeam } from "./useHiringTeams";
@@ -102,9 +102,8 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
     return endHire({
       expertName: expert.name,
       outcomes,
-      seeExperts: (
-        <SeeExpertsButton label={seeHired} teamID={targets.teams[0]?.team.id} />
-      ),
+      seeLabel: seeHired,
+      teamID: targets.teams[0]?.team.id,
       onRetry: (again) => void hireForAll(again),
     });
   }
@@ -141,28 +140,48 @@ function getRefusal(error: unknown): Pick<HireOutcome, "status" | "limit"> {
 interface EndHireArgs {
   expertName: string;
   outcomes: HireOutcome[];
-  seeExperts: ReactNode;
+  /** The button that leads to the expert, and whose experts it shows. */
+  seeLabel: string;
+  teamID?: string;
   onRetry: (targets: HireTargets) => void;
 }
 
 // Says how a hire for teams went, and leads to the expert, or offers to try again
 // for those it failed for.
-function endHire({ expertName, outcomes, seeExperts, onRetry }: EndHireArgs) {
+function endHire({
+  expertName,
+  outcomes,
+  seeLabel,
+  teamID,
+  onRetry,
+}: EndHireArgs) {
   const { title, detail, isGood, retry } = describeOutcome(
     expertName,
     outcomes,
   );
-  toast({
+  // Either button has it closed: its answer follows, or the page it leads to.
+  const message = toast({
     title,
     description: detail,
     variant: isGood ? "success" : "destructive",
     duration: retry || isGood ? TIME_TO_PRESS_MS : undefined,
     action: retry ? (
-      <Button variant="secondary" size="small" onClick={() => onRetry(retry)}>
+      <Button
+        variant="secondary"
+        size="small"
+        onClick={() => {
+          message.dismiss();
+          onRetry(retry);
+        }}
+      >
         Try again
       </Button>
     ) : isGood ? (
-      seeExperts
+      <SeeExpertsButton
+        label={seeLabel}
+        teamID={teamID}
+        onPress={() => message.dismiss()}
+      />
     ) : undefined,
   });
   return isGood;
