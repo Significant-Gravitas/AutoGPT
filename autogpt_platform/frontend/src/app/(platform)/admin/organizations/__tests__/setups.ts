@@ -60,8 +60,82 @@ export const ORGANIZATION = {
   access_enabled: true,
 };
 
-/** Answers the page's reads: the waiting setups, and no account with access. */
+const LISTED = {
+  org_id: "org-acme",
+  name: "Acme",
+  owner_user_id: "user-1",
+  owner_email: "nicholas@acme.test",
+  tier: "BUSINESS",
+  seats: 15,
+  seats_in_use: 14,
+  ends_at: "2027-07-01T00:00:00Z" as string | null,
+  full_access_until: null as string | null,
+  state: "active",
+  access_enabled: true,
+};
+
+/** A customer as the server lists one. */
+export function listed(name: string, more: Partial<typeof LISTED> = {}) {
+  const id = name.toLowerCase().replaceAll(" ", "-");
+  return {
+    ...LISTED,
+    org_id: `org-${id}`,
+    name,
+    owner_email: `owner@${id}.test`,
+    ...more,
+  };
+}
+
+type Listed = ReturnType<typeof listed>;
+
+/** Answers the list of customers as the server does; what was asked for lands
+ * in the returned list. */
+export function customers(all: () => Listed[]) {
+  const asked: Record<string, unknown>[] = [];
+  server.use(
+    http.post("*/api/admin/org-plans/search", async ({ request }) => {
+      const ask = (await request.json()) as {
+        name_or_email?: string;
+        states?: string[];
+        latest_first?: boolean;
+        page?: number;
+        page_size?: number;
+      };
+      asked.push(ask);
+      const { states = [], page = 1, page_size: size = 25 } = ask;
+      const part = (ask.name_or_email ?? "").toLowerCase();
+      const found = all().filter(({ name, owner_email: owner }) =>
+        `${name} ${owner}`.toLowerCase().includes(part),
+      );
+      const plans = found
+        .filter(({ state }) => !states.length || states.includes(state))
+        .sort((one, other) => {
+          if (!one.ends_at || !other.ends_at) {
+            return Number(!one.ends_at) - Number(!other.ends_at);
+          }
+          const days = Date.parse(one.ends_at) - Date.parse(other.ends_at);
+          return ask.latest_first ? -days : days;
+        });
+      const counts: Record<string, number> = {};
+      found.forEach(({ state }) => {
+        counts[state] = (counts[state] ?? 0) + 1;
+      });
+      return HttpResponse.json({
+        plans: plans.slice((page - 1) * size, page * size),
+        counts,
+        total: plans.length,
+        page,
+        page_size: size,
+      });
+    }),
+  );
+  return asked;
+}
+
+/** Answers the page's reads: the waiting setups, no account with access, and
+ * no customer until *customers* says so. */
 export function waiting(setups: () => (typeof SETUP)[]) {
+  customers(() => []);
   server.use(
     http.get("*/api/admin/org-access", () =>
       HttpResponse.json({ grants: [], total: 0, page: 1, page_size: 25 }),

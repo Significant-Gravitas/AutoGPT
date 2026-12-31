@@ -20,7 +20,10 @@ export function describeTooFewSeats(org: OrgPlanSummary, seats: number) {
 /** When the plan would stop if its last day moved a year on, or null when it
  * isn't up for that: it ends later than in 30 days, was canceled, or ended more
  * than a year ago. */
-export function getRenewedEnd(plan: OrgPlanView | null, now = new Date()) {
+export function getRenewedEnd(
+  plan: Pick<OrgPlanView, "ends_at" | "status"> | null,
+  now = new Date(),
+) {
   if (!plan?.ends_at || isCanceled(plan)) return null;
   if (-countDaysPast(plan.ends_at, now) > RENEW_DAYS_AHEAD) return null;
   const next = addYear(plan.ends_at);

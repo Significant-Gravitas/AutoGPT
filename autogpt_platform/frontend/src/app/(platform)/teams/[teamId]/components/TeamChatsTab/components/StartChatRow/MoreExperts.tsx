@@ -12,7 +12,7 @@ import {
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { getExpertTitle } from "@/services/experts/expert-role-label";
 
-import type { OwnExpert } from "../../../../useOwnExpertsHere";
+import type { OwnExpert } from "../../../../../useOwnExpertsHere";
 import { ChatFace } from "../ChatFace";
 
 interface Props {

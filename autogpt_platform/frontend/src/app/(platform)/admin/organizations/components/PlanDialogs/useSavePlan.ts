@@ -7,7 +7,7 @@ import { useStaffToast } from "../../useStaffToast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { describeFailure } from "../../failures";
-import { refreshOrganizations } from "../../refresh";
+import { refreshAccess } from "../../refresh";
 import { useSending } from "../../useSending";
 
 interface Args {
@@ -37,7 +37,7 @@ export function useSavePlan({ org, onClose }: Args) {
           ),
         );
       } finally {
-        refreshOrganizations(queryClient);
+        refreshAccess(queryClient);
       }
     });
   }

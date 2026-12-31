@@ -11,7 +11,8 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { isHiddenWorkspaceFile } from "@/lib/workspace-files";
 
-import { TEAM_FILE_LIMIT } from "./helpers";
+/** Files past this many are not counted one by one. */
+export const TEAM_FILE_LIMIT = 100;
 
 interface Args {
   orgID: string;
