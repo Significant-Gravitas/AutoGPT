@@ -56,7 +56,11 @@ export function CustomerRows({
     customers.isLoading ||
     customers.isLoadingMore;
   const isEmpty =
-    rows.length === 0 && !isLoading && !isMissingSetups && !customers.isError;
+    rows.length === 0 &&
+    !isLoading &&
+    !isMissingSetups &&
+    !customers.isError &&
+    !customers.lookUpRefusal;
 
   return (
     <>
@@ -73,6 +77,13 @@ export function CustomerRows({
           <FailedRow onRetry={customers.retry}>
             {"Couldn't load the customers."}
           </FailedRow>
+        ) : null}
+        {customers.lookUpRefusal ? (
+          <li className="px-4 py-4">
+            <Text variant="body" tone="secondary" className="break-words">
+              {customers.lookUpRefusal}
+            </Text>
+          </li>
         ) : null}
         {customers.didCountsFail && !customers.isError ? (
           <FailedRow onRetry={customers.retry}>
@@ -106,9 +117,11 @@ export function CustomerRows({
         {isLoading ? null : <MoreRow hidden={list.hidden} onMore={onMore} />}
         {isEmpty ? (
           <li className="px-4 py-4">
-            <Text variant="body" tone="secondary">
+            <Text variant="body" tone="secondary" className="break-words">
               {isSearching
-                ? "No company matches that."
+                ? customers.nobody
+                  ? `No account signs in with ${customers.nobody}.`
+                  : "No company matches that."
                 : TABS.find(({ id }) => id === tab)?.nothing}
               {tab === "all" && !isSearching ? (
                 <>

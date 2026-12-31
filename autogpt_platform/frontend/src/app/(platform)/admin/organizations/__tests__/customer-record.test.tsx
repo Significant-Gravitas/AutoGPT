@@ -87,7 +87,7 @@ function renderPage(account?: string) {
 async function openAcme(org = acme(), setups: (typeof SETUP)[] = []) {
   serve(() => org, setups);
   accounts({ email: EMAIL, organizations: [org] });
-  renderPage(EMAIL);
+  renderPage("user-1");
   const record = await openRecord("Acme");
   await record.findByText("Balance");
   return record;
@@ -210,7 +210,7 @@ describe("A customer's record", () => {
         return HttpResponse.json(acme());
       }),
     );
-    renderPage(EMAIL);
+    renderPage("user-1");
     function openTab(name: RegExp) {
       fireEvent.mouseDown(screen.getByRole("tab", { name }), { button: 0 });
     }
