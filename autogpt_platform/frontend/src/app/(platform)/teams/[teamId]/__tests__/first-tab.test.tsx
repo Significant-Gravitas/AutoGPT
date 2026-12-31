@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { SESSION_LIST_REFETCH_INTERVAL_MS } from "@/app/(platform)/copilot/useSessionList";
 import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
@@ -465,6 +466,7 @@ describe("Everyone in the team", () => {
   ])("tells %s whom to ask", async (_who, person) => {
     signInAs(person);
     serveTeam();
+    servePlan("active");
     const queryClient = new QueryClient();
     renderPage(<TeamPlacePage />, { queryClient });
 
