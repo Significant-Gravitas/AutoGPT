@@ -56,7 +56,7 @@ export function RemoveMemberDialog({
   return (
     <Dialog
       title={
-        <span className="flex flex-col gap-2 pr-10 [overflow-wrap:anywhere]">
+        <span className="flex flex-col gap-2 pr-10 leading-snug [overflow-wrap:anywhere]">
           <span>Remove {personName(member)}?</span>
           {member.name ? (
             <Text variant="small" as="span" tone="muted" className="break-all">
@@ -91,31 +91,34 @@ export function RemoveMemberDialog({
               {They} {verb("keeps", "keep")} their own AutoGPT account and{" "}
               {verb("isn't", "aren't")} told by email.
             </Text>
-            {refusal ? (
-              <Alert variant="error">
-                <AlertDescription>{refusal}</AlertDescription>
-              </Alert>
-            ) : null}
           </div>
         )}
-        <div className="flex flex-col-reverse gap-2 pt-6 lg:flex-row lg:justify-end">
-          <Button variant="secondary" disabled={isRemoving} onClick={onClose}>
-            Keep {them}
-          </Button>
-          {teamsToHandOver.length > 0 ? (
-            // Where a team's admins are changed.
-            <Button as="NextLink" href="/settings/organization?tab=teams">
-              Go to Teams
+        {/* On a phone the list is longer than the screen. */}
+        <div className="sticky bottom-0 flex flex-col gap-3 bg-surface pt-4 lg:static lg:gap-6 lg:pt-6">
+          {refusal && teamsToHandOver.length === 0 ? (
+            <Alert variant="error">
+              <AlertDescription>{refusal}</AlertDescription>
+            </Alert>
+          ) : null}
+          <div className="flex flex-col-reverse gap-2 lg:flex-row lg:justify-end">
+            <Button variant="secondary" disabled={isRemoving} onClick={onClose}>
+              Keep {them}
             </Button>
-          ) : (
-            <Button
-              variant="destructive"
-              loading={isRemoving}
-              onClick={handleRemove}
-            >
-              Remove {them}
-            </Button>
-          )}
+            {teamsToHandOver.length > 0 ? (
+              // Where a team's admins are changed.
+              <Button as="NextLink" href="/settings/organization?tab=teams">
+                Go to Teams
+              </Button>
+            ) : (
+              <Button
+                variant="destructive"
+                loading={isRemoving}
+                onClick={handleRemove}
+              >
+                Remove {them}
+              </Button>
+            )}
+          </div>
         </div>
       </Dialog.Content>
     </Dialog>
@@ -134,7 +137,7 @@ function OnlyTeamAdmin({
   return (
     <Alert variant="warning">
       <AlertTitle>
-        <span className="[overflow-wrap:anywhere]">
+        <span className="block leading-snug [overflow-wrap:anywhere]">
           {firstName(member)} is the only team admin of {teamNames}
         </span>
       </AlertTitle>
