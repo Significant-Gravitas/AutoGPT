@@ -31,6 +31,14 @@ ImageType = Literal["image/png", "image/jpeg", "image/gif", "image/webp"]
 MAX_IMAGES = 8
 MAX_BODY_LENGTH = 50_000
 
+DEFAULT_SENDER = "AutoGPT"
+WORKFLOW_SENDER = "your workflow"
+EXPERT_SENDER = "your expert"
+OWNER_EMAIL_FOOTER = (
+    "You requested this email from {sender_name}. "
+    "To stop a scheduled email, turn off its schedule."
+)
+
 
 class InlineImage(BaseModel):
     source: str

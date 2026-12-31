@@ -116,4 +116,31 @@ describe("useConnectedIntegrations", () => {
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(result.current).toEqual([]);
   });
+
+  it("preserves MCP service identity on expert-granted credentials for alias search", async () => {
+    server.use(
+      http.get("*/api/experts/:expertId/credentials", () =>
+        HttpResponse.json([
+          {
+            credential_id: "hl-grant",
+            provider: "mcp",
+            title: "MCP: services.leadconnectorhq.com",
+            type: "oauth2",
+            service: "highlevel",
+            service_name: "HighLevel",
+          },
+        ]),
+      ),
+    );
+    const { result } = renderHook(() => useConnectedIntegrations("expert-a"), {
+      wrapper: wrapperFor(createClient()),
+    });
+    await waitFor(() => expect(result.current).toHaveLength(1));
+    expect(result.current[0]).toMatchObject({
+      credentialId: "hl-grant",
+      provider: "mcp",
+      serviceId: "highlevel",
+      providerName: "HighLevel",
+    });
+  });
 });

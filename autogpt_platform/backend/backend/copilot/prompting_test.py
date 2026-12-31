@@ -23,6 +23,18 @@ class TestGetSdkSupplementStaticPlaceholder:
         result = prompting.get_sdk_supplement(use_e2b=False)
         assert "/tmp/copilot-<session-id>" in result
 
+    def test_github_instructions_match_the_shell(self):
+        offline = prompting.get_sdk_supplement(use_e2b=False)
+        assert "gh auth status" not in offline
+        assert "This shell has no network access" in offline
+        assert "Local PC" in offline
+        assert "enable a cloud sandbox" in offline
+        assert "E2B_API_KEY" not in offline
+        cloud = prompting.get_sdk_supplement(use_e2b=True)
+        assert "gh auth status" in cloud
+        for attached in (cloud, prompting.get_local_pc_sdk_supplement()):
+            assert "This shell has no network access" not in attached
+
     def test_local_mode_is_idempotent(self):
         first = prompting.get_sdk_supplement(use_e2b=False)
         second = prompting.get_sdk_supplement(use_e2b=False)

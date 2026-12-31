@@ -2,6 +2,7 @@
 // it is overtaken: page-wide, so it outlives the component that asked.
 let latestOpen: symbol | null = null;
 let stopWatching: (() => void) | null = null;
+let stopBeforeNextOpen: (() => void) | null = null;
 
 /**
  * Starts a switch, in place of any still under way. Answers whether it is
@@ -9,6 +10,8 @@ let stopWatching: (() => void) | null = null;
  */
 export function startPendingOpen() {
   dropPendingOpen();
+  stopBeforeNextOpen?.();
+  stopBeforeNextOpen = null;
   const open = Symbol();
   latestOpen = open;
   return () => latestOpen === open;
@@ -18,6 +21,12 @@ export function startPendingOpen() {
 export function stopWithPendingOpen(stop: () => void) {
   stopWatching?.();
   stopWatching = stop;
+}
+
+/** What goes on from page to page, but must give way to the next switch. */
+export function stopWithNextOpen(stop: () => void) {
+  stopBeforeNextOpen?.();
+  stopBeforeNextOpen = stop;
 }
 
 /**
