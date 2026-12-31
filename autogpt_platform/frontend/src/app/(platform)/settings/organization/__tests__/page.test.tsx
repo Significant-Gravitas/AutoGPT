@@ -51,7 +51,7 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
   }),
 }));
 
-async function goToTab(name: "Members" | "Teams" | "Spend") {
+async function goToTab(name: "Members" | "Teams") {
   await userEvent.click(await screen.findByRole("tab", { name }));
 }
 
@@ -84,10 +84,9 @@ describe("OrganizationSettingsPage", () => {
     expect(screen.queryByText(/danger zone|delete/i)).toBeNull();
 
     const tabs = screen.getAllByRole("tab").map((tab) => tab.textContent);
-    expect(tabs).toEqual(["Members", "Teams", "Spend"]);
+    expect(tabs).toEqual(["Members", "Teams"]);
     // Inactive tabs' sections stay unmounted until selected.
     expect(screen.queryByTestId("org-teams-section")).toBeNull();
-    expect(screen.queryByTestId("org-team-spend-section")).toBeNull();
   });
 
   it("shows a team org's owner no shared memory settings, which the rollout leaves out", async () => {
@@ -106,9 +105,8 @@ describe("OrganizationSettingsPage", () => {
     await screen.findByTestId("org-members-section");
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
 
-    // Every member sees the organization's teams, and their own spend.
+    // Every member sees the organization's teams.
     expect(screen.getByRole("tab", { name: "Teams" })).toBeDefined();
-    expect(screen.getByRole("tab", { name: "Spend" })).toBeDefined();
     expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
   });
 

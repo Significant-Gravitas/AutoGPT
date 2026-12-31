@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -607,6 +608,7 @@ describe("Adding credits", () => {
         body: {
           detail:
             "This payment reference was already used: its credits went to Pinecrest.",
+          code: "invoice_used",
         },
       },
     );
@@ -738,6 +740,26 @@ describe("Taking a setup back", () => {
     fireEvent.click(button);
   }
 
+  it("says plan instead of setup for one that no setup made", async () => {
+    serveSteps({}, decided("kept", ["turned_on_by_admin"]));
+    const record = await openAcme(acme({}, { from_setup: false }));
+    await choose(record, "Take back this plan…");
+    const dialog = await findDialog("Take back Acme's plan?");
+    type(dialog, "Type Acme to take it back", "Acme");
+    press(dialog, "Take back Acme's plan");
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Took back Acme's plan.",
+          description: expect.stringContaining(
+            `${EMAIL} keeps organizations: staff turned them on.`,
+          ),
+        }),
+      ),
+    );
+  });
+
   it("cancels the plan, turns the organization off, and leaves its owner to the server", async () => {
     const { steps, sent } = serveSteps();
     const dialog = await openTakeBack();
@@ -841,6 +863,33 @@ describe("Taking a setup back", () => {
       `${OFF} ${EMAIL} keeps organizations: they own another organization too.`,
     ],
     [
+      "is on again, turned on by somebody after the decision",
+      decided(
+        "turned_off",
+        [],
+        status(["Acme"], { hasGrant: true, through: ["Acme"] }),
+      ),
+      `Organizations were turned off for Acme and for ${EMAIL}, but somebody turned them on again meanwhile. Its record shows how it is now.`,
+    ],
+    [
+      "had none of their own, and is on with the organization now",
+      decided(
+        "was_off",
+        [],
+        status(["Acme"], { hasGrant: true, through: ["Acme"] }),
+      ),
+      "Organizations were turned off for Acme, but somebody turned them on again meanwhile. Its record shows how it is now.",
+    ],
+    [
+      "is kept, and the organization is on again",
+      decided(
+        "kept",
+        ["setup_waiting"],
+        status(["Acme"], { hasGrant: true, through: ["Acme"] }),
+      ),
+      "Organizations were turned off for Acme, but somebody turned them on again meanwhile. Its record shows how it is now.",
+    ],
+    [
       "is kept without a reason",
       decided("kept"),
       `${OFF} ${EMAIL} keeps organizations: something else needs them.`,
@@ -872,6 +921,40 @@ describe("Taking a setup back", () => {
           }),
         ),
       );
+    },
+  );
+
+  it.each([
+    [
+      "turned_off" as const,
+      `Organizations were turned off for ${EMAIL}, but somebody turned them on again meanwhile.`,
+    ],
+    [
+      "was_off" as const,
+      `They were off for ${EMAIL} already, but somebody turned them on meanwhile.`,
+    ],
+  ])(
+    "links to the owner's account when only their own access is on now (%s)",
+    async (outcome, sentence) => {
+      serveSteps(
+        {},
+        decided(outcome, [], status(["Acme"], { hasGrant: true })),
+      );
+      await takeBack(await openTakeBack());
+      await waitFor(() => expect(mockToast).toHaveBeenCalled());
+      const { description, duration } = mockToast.mock.lastCall?.[0];
+      const message = render(<p>{description}</p>).container;
+
+      expect(message.textContent).toBe(
+        `Its plan is canceled. ${OFF} ${sentence} Admin > Users shows how it is now. $2,174.40 of credits are still in its balance.`,
+      );
+      // By the account's id, and long enough to be pressed.
+      expect(
+        within(message)
+          .getByRole("link", { name: "Admin > Users" })
+          .getAttribute("href"),
+      ).toBe("/admin/users?user=user-1");
+      expect(duration).toBe(10_000);
     },
   );
 

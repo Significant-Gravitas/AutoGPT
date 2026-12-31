@@ -205,12 +205,13 @@ it("asks anew with another try while the first request still hangs", async () =>
 });
 
 it.each([
-  ["All teams", AllTeamsPage],
-  ["a team's expert", TeamExpertPage],
-])("names the tab of %s", async (_, Page) => {
+  ["All teams", AllTeamsPage, "Teams – AutoGPT Platform"],
+  ["a team", TeamPlacePage, "AutoGPT Platform"],
+  ["a team's expert", TeamExpertPage, "Teams – AutoGPT Platform"],
+])("names the tab of %s", async (_, Page, title) => {
   open(Page);
   await screen.findByText(TEAMS);
-  expect(tabTitle()).toBe("Teams – AutoGPT Platform");
+  expect(tabTitle()).toBe(title);
 });
 
 it("opens once an invitation has switched organizations on", async () => {

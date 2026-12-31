@@ -16,8 +16,8 @@ from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from backend.api.credential_scope import credential_user_id, oauth_credential_scope
 from backend.api.features.integrations.router import (
-    CredentialsMetaResponse,
-    to_meta_response,
+    ConnectedResponse,
+    to_connected_response,
 )
 from backend.api.features.mcp.oauth_registration import (
     MCPClientRegistration,
@@ -566,7 +566,7 @@ class MCPOAuthCallbackRequest(BaseModel):
 async def mcp_oauth_callback(
     request: MCPOAuthCallbackRequest,
     user_id: Annotated[str, Security(credential_user_id)],
-) -> CredentialsMetaResponse:
+) -> ConnectedResponse:
     """
     Exchange the authorization code for tokens and store the credential.
 
@@ -666,10 +666,12 @@ async def mcp_oauth_callback(
         credentials.title = f"MCP: {hostname}"
 
         # Remove old MCP credentials for the same server to prevent stale token buildup.
+        made_new = False
         try:
             old_creds = await manager.store.get_creds_by_provider(
                 user_id, ProviderName.MCP.value
             )
+            replaces = False
             for old in old_creds:
                 # Both URLs count. The new credential is filed under the tools
                 # URL, but ones stored before that change are under the sign-in
@@ -678,12 +680,14 @@ async def mcp_oauth_callback(
                 if isinstance(old, OAuth2Credentials) and (old.metadata or {}).get(
                     "mcp_server_url"
                 ) in {tools_url, meta["server_url"]}:
+                    replaces = True
                     await manager.store.delete_creds_by_id(user_id, old.id)
                     logger.info(
                         "Removed old MCP credential %s for %s",
                         old.id,
                         server_host(meta["server_url"]),
                     )
+            made_new = not replaces
         except Exception:
             logger.debug("Could not clean up old MCP credentials", exc_info=True)
 
@@ -697,7 +701,7 @@ async def mcp_oauth_callback(
             mcp_server_url=meta["server_url"],
         )
 
-        return to_meta_response(credentials)
+        return to_connected_response(credentials, made_new=made_new)
 
 
 # ======================== Manual Authentication ======================== #
@@ -731,7 +735,7 @@ class MCPStoreTokenRequest(BaseModel):
 async def mcp_store_token(
     request: MCPStoreTokenRequest,
     user_id: Annotated[str, Security(credential_user_id)],
-) -> CredentialsMetaResponse:
+) -> ConnectedResponse:
     """
     Store a Basic/Bearer credential or complete Authorization header for an MCP server.
 
@@ -880,7 +884,7 @@ async def mcp_store_token(
         except Exception:
             logger.debug("Could not clean up superseded MCP credential", exc_info=True)
 
-    return to_meta_response(credentials)
+    return to_connected_response(credentials, made_new=survivor is None)
 
 
 # ======================== Helpers ======================== #

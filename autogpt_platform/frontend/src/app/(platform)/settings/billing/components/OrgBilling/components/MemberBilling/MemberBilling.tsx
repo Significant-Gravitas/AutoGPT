@@ -21,14 +21,14 @@ interface Props {
 // spend of the teams they manage beside it. The plan shows only once it needs
 // something of them.
 export function MemberBilling({ billing }: Props) {
-  const { plan, orgName, ownerName, managing, spend } = billing;
+  const { plan, orgName, owner, managing, spend } = billing;
   const now = new Date(useNowMinute());
   const { status } = useOrgPlanStatus();
   const { badge, sentence } = memberNotice({
     plan,
     status,
     orgName,
-    ownerName,
+    owner,
     now,
   });
 
@@ -44,7 +44,12 @@ export function MemberBilling({ billing }: Props) {
       ) : managing.state === "none" || spend.state !== "shown" ? (
         <OwnSide billing={billing} />
       ) : (
-        <BillingSides billing={billing} label={teamTabLabel(managing)}>
+        <BillingSides
+          side={billing.side}
+          onSideChange={billing.setSide}
+          own={<OwnSide billing={billing} />}
+          label={teamTabLabel(managing)}
+        >
           <TeamSide billing={billing} managing={managing} />
         </BillingSides>
       )}

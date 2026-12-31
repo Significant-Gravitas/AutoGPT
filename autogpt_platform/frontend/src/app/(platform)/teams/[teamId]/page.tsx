@@ -3,7 +3,7 @@
 import { notFound, useParams, useSearchParams } from "next/navigation";
 
 import { OrganizationsOff } from "@/app/(platform)/components/OrganizationsOff/OrganizationsOff";
-
+import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { TeamPagesError } from "../components/TeamPagesError";
 import { useTeamPagesGate } from "../useTeamPagesGate";
 import { TeamElsewhere } from "./components/TeamElsewhere/TeamElsewhere";
@@ -21,10 +21,16 @@ export default function TeamPlacePage() {
     case "hidden":
       return notFound();
     case "off":
-      return <OrganizationsOff page="teams" />;
+      return (
+        <>
+          <OrganizationTabTitle page="Team" />
+          <OrganizationsOff page="teams" />
+        </>
+      );
     case "loading":
       return (
         <main className={MAIN_CLASS}>
+          <OrganizationTabTitle page="Team" />
           <TeamPlaceSkeleton />
         </main>
       );

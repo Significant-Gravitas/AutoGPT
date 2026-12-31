@@ -171,9 +171,12 @@ test("somebody added to the team since the list was read is told where it is, an
   );
   render(<TeamPlacePage />, { queryClient });
 
-  await waitFor(() => expect(asked).toContain("Northwind again"));
-  expect(screen.queryByText(NOT_AVAILABLE)).toBeNull();
-  answer();
+  try {
+    await waitFor(() => expect(asked).toContain("Northwind again"));
+    expect(screen.queryByText(NOT_AVAILABLE)).toBeNull();
+  } finally {
+    answer();
+  }
 
   expect(
     await screen.findByRole("heading", {

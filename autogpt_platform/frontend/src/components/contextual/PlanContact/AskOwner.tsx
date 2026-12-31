@@ -4,22 +4,15 @@ import { Button } from "@/components/atoms/Button/Button";
 import { hasPlanEnded } from "@/services/org-team/plan-status";
 
 import { AskOwnerDialog } from "./components/AskOwnerDialog";
-import { firstName } from "./message";
-import { displayName } from "./owner-message";
+import { LOOKS, type PlanContactLook } from "./looks";
+import { nameOnRecord, theOwner } from "./message";
+import { askedAs } from "./owner-message";
 import { useAskOwner } from "./useAskOwner";
 
 interface Props {
   organizationID?: string | null;
-  // Prominent in the card of a plan that has stopped, where it is the one
-  // thing to do; a link at the end of a sentence.
-  look?: "button" | "prominent" | "link";
+  look?: PlanContactLook;
 }
-
-const LOOKS = {
-  button: { variant: "secondary", size: "small", className: "shrink-0" },
-  prominent: { variant: "primary", size: "small", className: "max-sm:w-full" },
-  link: { variant: "link", size: "inline-xs", className: "whitespace-nowrap" },
-} as const;
 
 export function AskOwner({ organizationID, look = "button" }: Props) {
   const {
@@ -33,18 +26,18 @@ export function AskOwner({ organizationID, look = "button" }: Props) {
     stopAsking,
   } = useAskOwner(organizationID);
   if (!plan || isNobodyReachable) return null;
+  if (!recipients[0] && !plan.owner_name) return null;
 
-  const name = recipients[0]
-    ? displayName(recipients[0])
-    : firstName(plan.owner_name);
-  // An address in place of a name is too long for a link.
-  const owner = look === "link" && name.includes("@") ? "the owner" : name;
-  if (!owner) return null;
+  const owner = recipients[0]
+    ? askedAs(recipients[0])
+    : theOwner(nameOnRecord(plan.owner_name));
+  const { hasIcon, ...style } = LOOKS[look];
   return (
     <>
       <Button
-        {...LOOKS[look]}
-        leadingIcon={look === "link" ? undefined : Mail01Icon}
+        {...style}
+        type="button"
+        leadingIcon={hasIcon ? Mail01Icon : undefined}
         onClick={askOwner}
       >
         {hasPlanEnded(plan) ? `Ask ${owner} to renew` : `Ask ${owner}`}

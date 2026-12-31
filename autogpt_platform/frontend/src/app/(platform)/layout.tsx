@@ -11,6 +11,7 @@ import { cookies } from "next/headers";
 import { PushNotificationProvider } from "@/services/push-notifications/PushNotificationProvider";
 import { ReactNode } from "react";
 import { PlatformChrome } from "./PlatformChrome/PlatformChrome";
+import { PlanReturnNotice } from "@/services/org-team/PlanReturnNotice";
 import { ProActivationProvider } from "@/services/pro-activation/ProActivationProvider";
 import { TrialStatusSync } from "@/services/trials/TrialStatusSync";
 import { WebPresenceReporter } from "@/services/web-presence/WebPresenceReporter";
@@ -31,6 +32,7 @@ export default async function PlatformLayout({
       <PushNotificationProvider />
       <WebPresenceReporter />
       <TrialStatusSync />
+      <PlanReturnNotice />
       <ProActivationProvider>
         <PlatformChrome
           persistedSidebarOpen={parseSidebarCookie(sidebarCookie)}

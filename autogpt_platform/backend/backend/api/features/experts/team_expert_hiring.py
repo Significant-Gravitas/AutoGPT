@@ -2,7 +2,7 @@
 
 The team hires each roster template once: hiring it again brings the same
 expert back, or finishes a setup that failed. It counts against the team's
-own caps, the same numbers as a person's. Setup installs the template's
+own caps (`errors.TEAM_EXPERT_LIMITS`). Setup installs the template's
 workflows, and its routines switched off. Its skills and schedules need the team
 to own those too.
 """
