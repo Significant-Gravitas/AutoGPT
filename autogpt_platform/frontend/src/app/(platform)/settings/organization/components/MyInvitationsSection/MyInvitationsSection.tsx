@@ -6,6 +6,7 @@ import { Text } from "@/components/atoms/Text/Text";
 
 import { VerifyEmailAction } from "@/components/auth/VerifyEmailAction/VerifyEmailAction";
 import { needsVerifiedEmail } from "@/services/org-team/invitation-refusal";
+import { formatOpenUntil } from "@/services/org-team/invitation-words";
 
 import { useMyInvitationsSection } from "./useMyInvitationsSection";
 
@@ -47,7 +48,7 @@ export function MyInvitationsSection() {
                   {invitation.org_name}
                 </span>
                 <span className="text-caption text-foreground-tertiary">
-                  Expires {new Date(invitation.expires_at).toLocaleDateString()}
+                  Open until {formatOpenUntil(invitation.expires_at)}
                 </span>
               </div>
               {invitation.is_admin ? <Badge variant="info">Admin</Badge> : null}

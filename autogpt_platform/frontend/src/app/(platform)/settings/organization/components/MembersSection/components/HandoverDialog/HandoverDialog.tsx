@@ -21,6 +21,7 @@ import {
 } from "../../helpers";
 import { hasBilling } from "../../plan";
 import { useOrgBalance } from "../../useOrgBalance";
+import { DialogFoot } from "../DialogFoot";
 import { HANDED_OVER_CARD_ID } from "../HandedOverCard";
 import { Outcomes } from "../Outcomes";
 import { ReturnFocusTo } from "../ReturnFocusTo";
@@ -120,15 +121,8 @@ export function HandoverDialog({
                 : null,
             })}
           />
-          {hasFailed ? null : (
-            <Text variant="small" tone="muted">
-              It happens at once. {They} {verb("isn't", "aren't")} asked, and{" "}
-              {verb("gets", "get")} no email from us. You can send a note next.
-            </Text>
-          )}
         </div>
-        {/* On a phone the list is longer than the screen. */}
-        <div className="sticky bottom-0 flex flex-col gap-3 bg-surface pt-4 lg:static lg:gap-6 lg:pt-6">
+        <DialogFoot>
           {hasFailed ? (
             <Text
               variant="small"
@@ -141,7 +135,12 @@ export function HandoverDialog({
                 ? `We don't know whether ${org.name} was handed over.`
                 : `We couldn't hand ${org.name} over. Nothing has changed.`}
             </Text>
-          ) : null}
+          ) : (
+            <Text variant="small" tone="muted">
+              It happens at once. {They} {verb("isn't", "aren't")} asked, and{" "}
+              {verb("gets", "get")} no email from us. You can send a note next.
+            </Text>
+          )}
           <div className="flex flex-col gap-2 lg:flex-row-reverse">
             <Button
               loading={isHandingOver}
@@ -161,7 +160,7 @@ export function HandoverDialog({
               {isUnknown ? "Close" : "Stay the owner"}
             </Button>
           </div>
-        </div>
+        </DialogFoot>
       </Dialog.Content>
     </Dialog>
   );
