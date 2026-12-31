@@ -1,5 +1,6 @@
 "use client";
 
+import { getTeamHref, teamInSentence } from "@/app/(platform)/teams/helpers";
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
@@ -112,10 +113,7 @@ export function RemoveMemberDialog({
               Keep {them}
             </Button>
             {teamsToHandOver.length > 0 ? (
-              // Where a team's admins are changed.
-              <Button as="NextLink" href="/settings/organization?tab=teams">
-                Go to Teams
-              </Button>
+              <GoToTeams teams={teamsToHandOver} />
             ) : (
               <Button
                 variant="destructive"
@@ -129,6 +127,20 @@ export function RemoveMemberDialog({
         </DialogFoot>
       </Dialog.Content>
     </Dialog>
+  );
+}
+
+// Where a team's admins are changed.
+function GoToTeams({ teams }: { teams: TeamResponse[] }) {
+  const [team, ...others] = teams;
+  return others.length > 0 ? (
+    <Button as="NextLink" href="/teams">
+      Go to All teams
+    </Button>
+  ) : (
+    <Button as="NextLink" href={`${getTeamHref(team.id)}?tab=members`}>
+      Go to {teamInSentence(team.name, "the team")}
+    </Button>
   );
 }
 

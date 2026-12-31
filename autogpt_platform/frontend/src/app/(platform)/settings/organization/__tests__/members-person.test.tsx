@@ -491,9 +491,7 @@ describe("Removing someone", () => {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
     // Bob's row is gone, so whoever uses the keyboard goes on from the top.
-    await waitFor(() =>
-      expect(document.activeElement?.id).toBe("org-members"),
-    );
+    await waitFor(() => expect(document.activeElement?.id).toBe("org-members"));
   });
 
   const IN_DAYS = (days: number) => new Date(Date.now() + days * 86_400_000);
@@ -715,15 +713,19 @@ describe("Removing someone", () => {
       "one team",
       [bob, jane],
       "Bob is the only team admin of MarketingGive Marketing another team admin, then come back and remove Bob. Nothing has been deleted.",
+      "Go to Marketing",
+      `/teams/${MARKETING_TEAM.id}?tab=members`,
     ],
     [
       "several teams",
       [bob],
       "Bob is the only team admin of Marketing and EngineeringGive them another team admin, then come back and remove Bob. Nothing has been deleted.",
+      "Go to All teams",
+      "/teams",
     ],
   ])(
     "leads to %s that would be left without a team admin",
-    async (_, engineeringAdmins, text) => {
+    async (_, engineeringAdmins, text, button, href) => {
       mockOrg();
       server.use(
         getGetV2ListWorkspacesMockHandler([
@@ -747,8 +749,8 @@ describe("Removing someone", () => {
 
       expect((await dialog.findByRole("alert")).textContent).toBe(text);
       expect(
-        dialog.getByRole("link", { name: "Go to Teams" }).getAttribute("href"),
-      ).toBe("/settings/organization?tab=teams");
+        dialog.getByRole("link", { name: button }).getAttribute("href"),
+      ).toBe(href);
       expect(dialog.queryByRole("button", { name: "Remove Bob" })).toBeNull();
       expect(dialog.queryByText("Bob's chats and files")).toBeNull();
     },
@@ -784,7 +786,7 @@ it("shows another refusal as it is, though the person is a team's only admin", a
   expect((await dialog.findByRole("alert")).textContent).toBe(
     "They would be locked out.",
   );
-  expect(dialog.queryByRole("link", { name: "Go to Teams" })).toBeNull();
+  expect(dialog.queryByRole("link", { name: /^Go to/ })).toBeNull();
 });
 
 describe("Focus", () => {
