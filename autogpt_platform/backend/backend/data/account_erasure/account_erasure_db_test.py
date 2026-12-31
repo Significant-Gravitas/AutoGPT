@@ -1173,6 +1173,8 @@ async def test_agents_others_in_the_org_can_open_go_to_someone_there(
     )
     # Before: the colleague sees the org agent without any row of its own.
     assert await get_graph(org_home.id, None, colleague, organization_id=shared_org)
+    # Account setup never made the colleague's profile, which a listing names.
+    await prisma.models.Profile.prisma().delete_many(where={"userId": colleague})
 
     # Closed for a request made by email.
     assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)

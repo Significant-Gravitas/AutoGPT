@@ -547,7 +547,7 @@ describe("A team's address in your own place", () => {
   });
 
   it("leads on to the expert whose address it was, on the same tab", async () => {
-    route.search = "tab=workflows&from=team";
+    route.search = "tab=workflows";
     inOwnPlace({ organizations: [ACME] });
     teamIsIn(ACME.id);
     render(<TeamExpertPage />);
@@ -558,7 +558,7 @@ describe("A team's address in your own place", () => {
       }),
     );
     expect(route.replace).toHaveBeenCalledWith(
-      `/teams/${DESIGN.id}/experts/maria?tab=workflows&from=team`,
+      `/teams/${DESIGN.id}/experts/maria?tab=workflows`,
     );
   });
 

@@ -185,7 +185,7 @@ async def give_access(
 ) -> None:
     """Turn organizations on for *user_id* through *setup*, now theirs, and
     remember whether that is what turned them on."""
-    gave_access = await add_grant(tx, user_id, admin_id, ACCESS_NOTE)
+    gave_access = await add_grant(tx, user_id, admin_id, ACCESS_NOTE, from_setup=True)
     await OrgCustomerSetup.prisma(tx).update(
         where={"id": setup.id},
         data={"claimedByUserId": user_id, "gaveAccess": gave_access},

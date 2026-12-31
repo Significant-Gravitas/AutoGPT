@@ -8,6 +8,7 @@ import { ExpertAvatarRequestTilt } from "@/app/api/__generated__/models/expertAv
 import {
   DEFAULT_EXPERT_AVATAR_URL,
   MANAGED_IDENTITIES,
+  resolveExpertAvatarUrl,
 } from "../ExpertAvatar/helpers";
 
 export const ACCEPTED_AVATAR_TYPES = "image/png,image/jpeg,image/webp";
@@ -48,4 +49,22 @@ export function randomAvatarRequest(
 
 function pick<T>(values: readonly T[]): T {
   return values[Math.floor(Math.random() * values.length)];
+}
+
+/** Our own pictures, those of an expert's areas first. Without Otto's, and
+ *  without the one it shows, which isn't always at the address it has. */
+export function listBuiltInPictures(
+  categories: string[],
+  current: string | null,
+) {
+  const shown = resolveExpertAvatarUrl(current);
+  const others = MANAGED_IDENTITIES.filter(
+    ({ id, url }) => id !== "otto" && url !== shown,
+  );
+  const isNear = (identity: (typeof others)[number]) =>
+    identity.categories.some((category) => categories.includes(category));
+  return [
+    ...others.filter(isNear),
+    ...others.filter((identity) => !isNear(identity)),
+  ].map(({ url }) => url);
 }

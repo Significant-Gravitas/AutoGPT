@@ -32,7 +32,7 @@ export function canTakeInvitations(plan: OrgPlanResponse | undefined) {
 }
 
 // Pending invitations hold a seat each, so what the members don't take is
-// theirs: how many are invited, for a viewer who can't list them.
+// theirs: how many are invited, while they can't be listed.
 export function invitedFromSeats(
   plan: OrgPlanResponse | undefined,
   memberCount: number,
