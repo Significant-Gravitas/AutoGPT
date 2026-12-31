@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +7,12 @@ import { getGetV2GetOrganizationPlanStatusMockHandler } from "@/app/api/__genera
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL, ORG_ID, SECRET } from "../../__tests__/fixtures";
 import TeamPlacePage from "../page";
@@ -430,12 +436,15 @@ describe("Everyone in the team", () => {
   ])("tells %s whom to ask", async (_who, person) => {
     signInAs(person);
     serveTeam();
-    render(<TeamPlacePage />);
+    const queryClient = new QueryClient();
+    render(<TeamPlacePage />, { queryClient });
 
     const box = await openBox("Everyone in Design");
     expect(
       await box.findByText("Team admin: Nadia. Ask Nadia to add someone."),
     ).toBeDefined();
+    // Until the organization's roles are read, nobody may change anything.
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.queryByRole("button", { name: "Team settings" })).toBeNull();
   });
 

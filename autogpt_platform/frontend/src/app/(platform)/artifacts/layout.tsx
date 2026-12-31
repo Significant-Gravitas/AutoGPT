@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
-export const metadata: Metadata = { title: "Files – AutoGPT Platform" };
+// The page names its tab (OrganizationTabTitle).
+export const metadata: Metadata = { title: null };
 
 interface Props {
   children: ReactNode;

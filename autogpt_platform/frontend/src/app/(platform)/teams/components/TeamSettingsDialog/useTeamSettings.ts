@@ -25,6 +25,16 @@ interface Args {
   onClose: () => void;
 }
 
+/** Whether the server refused the name: another team has it, one this person
+ *  may not see among them, or it is General's. With more changes in the
+ *  request, only its sentence says which one it refused. */
+function isNameRefused(error: ApiError, changes: UpdateTeamRequest) {
+  if (!changes.name || error.status !== 400) return false;
+  return (
+    Object.keys(changes).length === 1 || /\b(name|called)\b/.test(error.message)
+  );
+}
+
 export function useTeamSettings({ orgID, team, onClose }: Args) {
   // The team as it was when the dialog opened: a later read of it must not turn
   // what nobody touched here into a change.
@@ -55,7 +65,7 @@ export function useTeamSettings({ orgID, team, onClose }: Args) {
   const purpose = values.purpose.trim();
   // Only what changed is sent, so a purpose the server hid is never emptied.
   const changes: UpdateTeamRequest = {
-    ...(name !== saved.name && { name }),
+    ...(name !== saved.name.trim() && { name }),
     ...(purpose !== saved.purpose.trim() && { description: purpose }),
     ...(values.joinPolicy !== saved.joinPolicy && {
       join_policy: values.joinPolicy,
@@ -74,9 +84,7 @@ export function useTeamSettings({ orgID, team, onClose }: Args) {
     try {
       await updateTeam({ orgId: orgID, wsId: team.id, data: changes });
     } catch (error) {
-      // The server refuses a name another team has, one this person may not
-      // see among them.
-      if (changes.name && error instanceof ApiError && error.status === 400) {
+      if (error instanceof ApiError && isNameRefused(error, changes)) {
         setRefusal(error.message);
         return;
       }

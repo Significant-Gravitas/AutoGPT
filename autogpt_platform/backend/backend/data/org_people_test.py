@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from prisma.enums import TeamJoinPolicy
 from prisma.models import Team
 
 from backend.data import org_people
@@ -13,7 +14,11 @@ async def test_a_team_is_named_only_within_its_organization(mocker):
     """A team id from another organization's ledger gets no name here."""
     teams = MagicMock()
     teams.find_many = AsyncMock(
-        return_value=[Team.model_construct(id="alpha", name="Alpha", orgId="org")]
+        return_value=[
+            Team.model_construct(
+                id="alpha", name="Alpha", orgId="org", joinPolicy=TeamJoinPolicy.OPEN
+            )
+        ]
     )
     mocker.patch.object(org_people.Team, "prisma", return_value=teams)
 
