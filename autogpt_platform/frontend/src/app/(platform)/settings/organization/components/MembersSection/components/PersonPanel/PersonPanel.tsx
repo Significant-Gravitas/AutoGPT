@@ -18,8 +18,10 @@ interface Props {
   currentMember: OrgMemberResponse;
   ownerName: string;
   plan: OrgPlanResponse | undefined;
+  isAlone: boolean;
   isOpen: boolean;
   onClose: () => void;
+  onHandOver: () => void;
   onLeave: () => void;
   onRemove: () => void;
 }
@@ -30,8 +32,10 @@ export function PersonPanel({
   currentMember,
   ownerName,
   plan,
+  isAlone,
   isOpen,
   onClose,
+  onHandOver,
   onLeave,
   onRemove,
 }: Props) {
@@ -62,6 +66,7 @@ export function PersonPanel({
           member={member}
           ownerName={ownerName}
           hasBilling={hasBilling(plan)}
+          isAlone={isAlone}
           onLeave={onLeave}
         />
       ) : isManager ? (
@@ -71,6 +76,7 @@ export function PersonPanel({
           isOwner={currentMember.is_owner}
           ownerName={ownerName}
           onRoleSaved={onClose}
+          onHandOver={onHandOver}
           onRemove={onRemove}
         />
       ) : (

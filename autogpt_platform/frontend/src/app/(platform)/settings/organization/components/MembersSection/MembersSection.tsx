@@ -1,7 +1,7 @@
 "use client";
 
 import { UserAdd01Icon } from "@hugeicons/core-free-icons";
-import { useId } from "react";
+import { useId, useState } from "react";
 
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
@@ -13,15 +13,18 @@ import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
 
 import { AloneCard } from "./components/AloneCard";
 import { GroupHeading } from "./components/GroupHeading";
+import { HandedOverCard } from "./components/HandedOverCard";
 import { InvitationGroups } from "./components/InvitationGroups";
 import { InvitationPanel } from "./components/InvitationPanel/InvitationPanel";
 import { InviteDialog } from "./components/InviteDialog/InviteDialog";
 import { MemberRow } from "./components/MemberRow";
 import { MembersLine } from "./components/MembersLine";
+import { NewOwnerCard } from "./components/NewOwnerCard/NewOwnerCard";
 import { PlanAction } from "./components/PlanAction";
 import { PersonDialogs } from "./components/PersonDialogs";
 import { membersHeading } from "./helpers";
 import { canTakeInvitations, isPlanStopped } from "./plan";
+import { useLastSeenOwner } from "./useLastSeenOwner";
 import { useMembersSection } from "./useMembersSection";
 import { useOpened } from "./useOpened";
 
@@ -46,6 +49,8 @@ export function MembersSection({
     isDroppedWhenClosed: true,
   });
   const inviting = useOpened<true>({ isDroppedWhenClosed: true });
+  const [handedTo, setHandedTo] = useState<OrgMemberResponse | null>(null);
+  const lastSeen = useLastSeenOwner({ orgId: org.id, members, currentMember });
   const { plan } = list;
   const lineID = useId();
   const doesPlanAllow = canTakeInvitations(plan);
@@ -58,6 +63,25 @@ export function MembersSection({
 
   return (
     <section className="flex flex-col gap-5" data-testid="org-members-section">
+      {currentMember && handedTo && !isOwner ? (
+        <HandedOverCard
+          orgName={org.name}
+          newOwner={handedTo}
+          currentMember={currentMember}
+          members={members}
+          plan={plan}
+          onDone={() => setHandedTo(null)}
+        />
+      ) : null}
+      {currentMember && lastSeen.isNewOwner ? (
+        <NewOwnerCard
+          org={org}
+          currentMember={currentMember}
+          previousOwner={lastSeen.previousOwner}
+          plan={plan}
+          onDone={lastSeen.dismiss}
+        />
+      ) : null}
       <div className="flex flex-col gap-4">
         <div className="flex items-start justify-between gap-4">
           <div className="flex min-w-0 flex-col gap-1">
@@ -195,6 +219,7 @@ export function MembersSection({
           ownerName={list.ownerName}
           plan={plan}
           panel={panel}
+          onHandedOver={setHandedTo}
         />
       ) : null}
     </section>

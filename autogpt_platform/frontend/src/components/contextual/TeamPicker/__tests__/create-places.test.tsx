@@ -20,6 +20,7 @@ import { AddToLibraryButton } from "@/app/(platform)/marketplace/components/AddT
 import { CreateAPIKeyDialog } from "@/app/(platform)/settings/api-keys/components/CreateAPIKeyDialog/CreateAPIKeyDialog";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import { server } from "@/mocks/mock-server";
+import { useMemberTeams } from "@/providers/org-team/useMemberTeams";
 import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
@@ -69,7 +70,8 @@ interface Place {
   shown: () => string | null | undefined;
   path: string;
   answer: () => JsonBodyType;
-  create: () => Promise<void>;
+  fill?: () => Promise<void>;
+  submit: string | RegExp;
 }
 
 const WORKFLOW_FILE = JSON.stringify({
@@ -83,7 +85,7 @@ function inPicker(name: string) {
   return () => screen.queryByRole("combobox", { name })?.textContent;
 }
 
-async function press(name: string) {
+async function press(name: string | RegExp) {
   const button = await screen.findByRole("button", { name });
   await waitFor(() => expect(button).toHaveProperty("disabled", false));
   await userEvent.click(button);
@@ -97,10 +99,10 @@ const PLACES: Place[] = [
     memory: "new-work",
     screen: <NewSaveControl />,
     shown: inPicker("Team"),
-    create: async () => {
+    fill: async () => {
       await userEvent.type(screen.getByLabelText("Name"), "Morning digest");
-      await press("Save Workflow");
     },
+    submit: "Save Workflow",
   },
   {
     name: "a duplicate in the builder",
@@ -110,7 +112,7 @@ const PLACES: Place[] = [
     searchParams: "?flowID=graph-1",
     screen: <ReadOnlyBanner />,
     shown: inPicker("Duplicate into team"),
-    create: () => press("Duplicate"),
+    submit: "Duplicate",
   },
   {
     name: "a schedule in the builder",
@@ -128,10 +130,10 @@ const PLACES: Place[] = [
       />
     ),
     shown: inPicker("Team"),
-    create: async () => {
+    fill: async () => {
       await userEvent.type(screen.getByLabelText("Schedule Name"), "Mornings");
-      await press("Done");
     },
+    submit: "Done",
   },
   {
     name: "a new folder",
@@ -141,13 +143,13 @@ const PLACES: Place[] = [
     screen: <LibraryFolderCreationDialog />,
     trigger: "Create folder",
     shown: inPicker("Team"),
-    create: async () => {
+    fill: async () => {
       await userEvent.type(screen.getByLabelText("Folder name"), "Invoices");
       fireEvent.click(screen.getByRole("combobox", { name: "Folder color" }));
       fireEvent.click(await screen.findByRole("option", { name: "Blue" }));
       await press("Pick 📁");
-      await press("Create");
     },
+    submit: "Create",
   },
   {
     name: "an imported workflow",
@@ -156,7 +158,7 @@ const PLACES: Place[] = [
     memory: "new-work",
     screen: <LibraryImportDialog isOpen onOpenChange={() => {}} />,
     shown: inPicker("Team"),
-    create: async () => {
+    fill: async () => {
       const input = document.querySelector<HTMLInputElement>(
         '[role="tabpanel"][data-state="active"] input[type="file"]',
       );
@@ -167,8 +169,8 @@ const PLACES: Place[] = [
           type: "application/json",
         }),
       );
-      await press("Upload");
     },
+    submit: "Upload",
   },
   {
     name: "an add from the marketplace",
@@ -187,13 +189,7 @@ const PLACES: Place[] = [
       screen
         .queryByRole("button", { name: /^Add Digest to/ })
         ?.textContent?.replace("Add to ", ""),
-    create: async () => {
-      const button = await screen.findByRole("button", {
-        name: /^Add Digest to/,
-      });
-      await waitFor(() => expect(button).toHaveProperty("disabled", false));
-      await userEvent.click(button);
-    },
+    submit: /^Add Digest to/,
   },
   {
     name: "a new API key",
@@ -202,11 +198,11 @@ const PLACES: Place[] = [
     memory: "api-key",
     screen: <CreateAPIKeyDialog open onOpenChange={() => {}} />,
     shown: inPicker("Restrict to team"),
-    create: async () => {
+    fill: async () => {
       await userEvent.type(screen.getByLabelText("Name"), "CI key");
       fireEvent.click(screen.getAllByRole("checkbox")[0]);
-      await press("Create Key");
     },
+    submit: "Create Key",
   },
 ];
 
@@ -271,7 +267,7 @@ afterEach(() => {
 });
 
 // Notes where the place sends what it makes.
-function open(place: Place) {
+function open(place: Place, workspace?: ReactElement) {
   server.use(
     http.post(`*/api/proxy/api/${place.path}`, ({ request }) => {
       sent.push({
@@ -283,7 +279,10 @@ function open(place: Place) {
   );
   render(
     <NuqsTestingAdapter searchParams={place.searchParams ?? ""}>
-      <TooltipProvider>{place.screen}</TooltipProvider>
+      <TooltipProvider>
+        {workspace}
+        {place.screen}
+      </TooltipProvider>
     </NuqsTestingAdapter>,
     { queryClient },
   );
@@ -297,18 +296,86 @@ async function shows(place: Place, name: string) {
 }
 
 async function createsIn(place: Place, org: string, teamId: string | null) {
-  await place.create();
+  await place.fill?.();
+  await press(place.submit);
   await waitFor(() => expect(sent).toEqual([{ org, team: teamId }]));
   // Nothing is left on its way when the test ends.
   await waitFor(() => expect(queryClient.isMutating()).toBe(0));
 }
 
+// Loads the open organization's teams, as the app does around every page.
+function Workspace() {
+  useMemberTeams({ enabled: true });
+  return null;
+}
+
+function answerTeams(answer: () => Response | Promise<Response>) {
+  server.use(http.get("*/api/orgs/org-1/workspaces", answer));
+}
+
+function listTeams() {
+  return HttpResponse.json(
+    [GENERAL, DESIGN].map(({ id, name, slug, isDefault, orgId }) => ({
+      id,
+      name,
+      slug,
+      description: null,
+      is_default: isDefault,
+      join_policy: "OPEN",
+      org_id: orgId,
+      member_count: 3,
+      is_member: true,
+      created_at: "2026-01-01T00:00:00Z",
+    })),
+  );
+}
+
+async function sendsNothing(place: Place) {
+  const button = await screen.findByRole("button", { name: place.submit });
+  expect(button).toHaveProperty("disabled", true);
+  fireEvent.click(button);
+  // The builder saves with this too.
+  fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  expect(sent).toEqual([]);
+}
+
 describe.each(PLACES)("$name", (place) => {
-  it("starts in the organization when no team was picked", async () => {
+  it("makes nothing while the teams load, nor when they can't be, until they are there", async () => {
+    setLastUsedTeam("org-1", DESIGN.id, place.memory);
+    useOrgTeamStore.setState({ teams: [], isLoaded: false, isOrgOpen: true });
+    let fail: (() => void) | undefined;
+    answerTeams(
+      () =>
+        new Promise((resolve) => {
+          fail = () => resolve(HttpResponse.json({}, { status: 500 }));
+        }),
+    );
+    open(place, <Workspace />);
+    await place.fill?.();
+    await sendsNothing(place);
+
+    await waitFor(() => expect(fail).toBeDefined());
+    fail?.();
+    const retry = await screen.findByRole("button", { name: /Try again$/ });
+    await sendsNothing(place);
+
+    answerTeams(listTeams);
+    await userEvent.click(retry);
+    await shows(place, "Design");
+    expect(screen.queryByRole("button", { name: /Try again$/ })).toBeNull();
+    await press(place.submit);
+    await waitFor(() =>
+      expect(sent).toEqual([{ org: "org-1", team: DESIGN.id }]),
+    );
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  });
+
+  it("starts in General when no team was picked", async () => {
     open(place);
 
-    await shows(place, "Organization");
-    await createsIn(place, "org-1", null);
+    await shows(place, "General");
+    await createsIn(place, "org-1", GENERAL.id);
   });
 
   it("goes to the team picked last, also when that changes while it is open", async () => {
@@ -345,24 +412,79 @@ describe.each(PLACES)("$name", (place) => {
     expect(getLastUsedTeam("org-1", place.memory)).toBe(DESIGN.id);
   });
 
-  it("goes to the organization after the person leaves the team", async () => {
+  it("goes to General after the person leaves the team", async () => {
     setLastUsedTeam("org-1", DESIGN.id, place.memory);
     open(place);
     await shows(place, "Design");
 
     act(() => useOrgTeamStore.getState().setTeams([GENERAL, FINANCE]));
 
-    await shows(place, "Organization");
-    await createsIn(place, "org-1", null);
+    await shows(place, "General");
+    await createsIn(place, "org-1", GENERAL.id);
   });
 
-  it("goes to the organization when the picked team no longer exists", async () => {
+  it("goes to General when the picked team no longer exists", async () => {
     setLastUsedTeam("org-1", "team-gone", place.memory);
     open(place);
 
-    await shows(place, "Organization");
-    await createsIn(place, "org-1", null);
+    await shows(place, "General");
+    await createsIn(place, "org-1", GENERAL.id);
     expect(getLastUsedTeam("org-1", place.memory)).toBeNull();
+  });
+});
+
+it("saves a workflow that has its team already, also when the teams can't be loaded", async () => {
+  useOrgTeamStore.setState({ teams: [], isOrgOpen: true });
+  const [save] = PLACES;
+  open({ ...save, searchParams: "?flowID=graph-1" });
+
+  expect(
+    await screen.findByRole("button", { name: save.submit }),
+  ).toHaveProperty("disabled", false);
+  expect(screen.queryByText("We couldn't load your teams.")).toBeNull();
+});
+
+describe("the save shortcut in the builder", () => {
+  const [save] = PLACES;
+
+  function pressShortcut() {
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+  }
+
+  beforeEach(() => useControlPanelStore.setState({ saveControlOpen: false }));
+
+  it("shows the team of a new workflow first, and saves there when pressed again", async () => {
+    setLastUsedTeam("org-1", DESIGN.id);
+    open(save);
+
+    pressShortcut();
+    await shows(save, "Design");
+    expect(sent).toEqual([]);
+
+    pressShortcut();
+    await waitFor(() =>
+      expect(sent).toEqual([{ org: "org-1", team: DESIGN.id }]),
+    );
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  });
+
+  it("saves at once in the person's own organization", async () => {
+    useOrgTeamStore.setState({
+      orgs: [{ ...organization("org-1", "Personal"), isPersonal: true }],
+      teams: [GENERAL],
+    });
+    open(save);
+
+    pressShortcut();
+    await waitFor(() => expect(sent).toEqual([{ org: "org-1", team: null }]));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  });
+
+  it("opens nothing for a workflow that is saved already", async () => {
+    open({ ...save, searchParams: "?flowID=graph-1" });
+
+    pressShortcut();
+    expect(useControlPanelStore.getState().saveControlOpen).toBe(false);
   });
 });
 
@@ -371,7 +493,7 @@ describe("a pick in one place", () => {
     const [save, duplicate] = PLACES;
     open(save);
     open(duplicate);
-    await shows(duplicate, "Organization");
+    await shows(duplicate, "General");
 
     fireEvent.click(await screen.findByRole("combobox", { name: "Team" }));
     fireEvent.click(await screen.findByRole("option", { name: "Design" }));
@@ -385,7 +507,7 @@ describe("a pick in one place", () => {
     const apiKey = PLACES[PLACES.length - 1];
     setLastUsedTeam("org-1", DESIGN.id);
     open(apiKey);
-    await shows(apiKey, "Organization");
+    await shows(apiKey, "General");
 
     fireEvent.click(screen.getByRole("combobox", { name: "Restrict to team" }));
     fireEvent.click(await screen.findByRole("option", { name: "Finance" }));
