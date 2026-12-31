@@ -6,7 +6,7 @@ import { usePostV1RequestCreditTopUp } from "@/app/api/__generated__/endpoints/c
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useCheckoutRedirect } from "@/hooks/useCheckoutRedirect";
 
-import { useAutomationCreditsBalance } from "../useAutomationCreditsBalance";
+import { useAutomationCreditsBalance } from "@/services/org-team/useAutomationCreditsBalance";
 
 export function useBalanceCard() {
   const { balanceCents, isLoading, isError, refetch } =

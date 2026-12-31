@@ -1,7 +1,7 @@
 import type { SpendDays } from "../../../../spend-days";
-import { asQueryDate } from "../../../../org-dates";
+import { asQueryDate } from "@/services/org-team/query-date";
 import type { HistoryPart } from "../../../AutomationCreditsTab/TransactionHistoryCard/useTransactionHistoryCard";
-import { firstName } from "../../../PlanContact/message";
+import { firstName } from "@/components/contextual/PlanContact/message";
 import type { Transaction } from "../../../AutomationCreditsTab/TransactionHistoryCard/helpers";
 import type { ManagedTeam } from "../../helpers";
 

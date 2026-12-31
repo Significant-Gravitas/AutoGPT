@@ -44,7 +44,12 @@ export function MemberBilling({ billing }: Props) {
       ) : managing.state === "none" || spend.state !== "shown" ? (
         <OwnSide billing={billing} />
       ) : (
-        <BillingSides billing={billing} label={teamTabLabel(managing)}>
+        <BillingSides
+          side={billing.side}
+          onSideChange={billing.setSide}
+          own={<OwnSide billing={billing} />}
+          label={teamTabLabel(managing)}
+        >
           <TeamSide billing={billing} managing={managing} />
         </BillingSides>
       )}

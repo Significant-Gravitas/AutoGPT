@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { isOnToast } from "../helpers";
 import { DialogCtx, DialogVariant } from "../useDialogCtx";
 import { compactStyles, modalStyles } from "./styles";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
@@ -51,7 +52,7 @@ export function DialogWrap({
   // Prevent dialog from closing when external picker is open or when forceOpen is true
   const handleInteractOutside = useCallback(
     (event: Event) => {
-      if (isExternalPickerOpen() || isForceOpen) {
+      if (isExternalPickerOpen() || isForceOpen || isOnToast(event)) {
         event.preventDefault();
         return;
       }

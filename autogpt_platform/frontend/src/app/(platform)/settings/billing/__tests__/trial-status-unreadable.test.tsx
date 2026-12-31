@@ -266,11 +266,7 @@ describe("Billing while the trial's status can't be read", () => {
     expect(screen.getByText("1 of 6 free")).toBeDefined();
     goOnline();
     expect(await offeredWhileRunning()).toEqual([]);
-    expect(
-      screen.queryByText(
-        "We had the following error when retrieving trial information:",
-      ),
-    ).toBeNull();
+    expect(screen.queryByText("Couldn't load trial information.")).toBeNull();
     expect(screen.queryByRole("region", { name: "AutoGPT trial" })).toBeNull();
 
     act(() => useOrgTeamStore.setState({ activeOrgID: PERSONAL.id }));

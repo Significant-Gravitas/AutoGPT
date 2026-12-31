@@ -14,18 +14,24 @@ import { useReactFlow } from "@xyflow/react";
 import type { CredentialField } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/helpers";
 import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import type { ProviderChoices } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/CredentialsGroupedView";
 import { useRunCredentials } from "./useRunCredentials";
 
 export const useRunInputDialog = ({
+  isOpen = true,
   setIsOpen,
   graphID,
   graphVersion,
   purpose = "run",
+  providerChoices,
 }: {
+  isOpen?: boolean;
   setIsOpen: (isOpen: boolean) => void;
   graphID?: string;
   graphVersion?: number | null;
   purpose?: "run" | "schedule";
+  /** Providers picked in the run form, which clears the field's key. */
+  providerChoices?: ProviderChoices;
 }) => {
   const tenantScope = useBuilderTenantScope();
   const credentialsSchema = useGraphStore(
@@ -38,12 +44,14 @@ export const useRunInputDialog = ({
   // key, which needs none.
   const {
     nodeCredentials,
+    stepKeyStates,
+    restoreStepKeys,
     credentialValues,
     clearedFields,
     handleCredentialFieldChange,
     handleAutoSelectCredential,
     replaceCredentialValues,
-  } = useRunCredentials({ startsOnStepKeys: purpose === "run" });
+  } = useRunCredentials({ startsOnStepKeys: isOpen && purpose === "run" });
 
   const [openCronSchedulerDialog, setOpenCronSchedulerDialog] = useState(false);
   const [inputValues, setInputValues] = useState<Record<string, any>>({});
@@ -154,7 +162,27 @@ export const useRunInputDialog = ({
     return new Set<string>(credentialsSchema?.required || []);
   }, [credentialsSchema]);
 
+  const canRun = credentialFields.every(([key, field]) => {
+    const selected = credentialValues[key];
+    if (!requiredCredentials.has(key)) {
+      // A provider picked on an optional field with no key of it yet would
+      // run without the field. Untouched fields and a picked None still run.
+      const choice = providerChoices?.[key];
+      return (
+        !choice?.autoSelect ||
+        (!!selected?.id && selected.provider === choice.name)
+      );
+    }
+    if (stepKeyStates.get(key) === "per-step") return true;
+    return (
+      !!selected?.id &&
+      (!field.credentials_provider?.length ||
+        field.credentials_provider.includes(selected.provider))
+    );
+  });
+
   const handleManualRun = async () => {
+    if (!canRun) return;
     // Filter out incomplete credentials (those without a valid id)
     // RJSF auto-populates const values (provider, type) but not id field
     const validCredentials = Object.fromEntries(
@@ -193,9 +221,12 @@ export const useRunInputDialog = ({
     credentialFields,
     requiredCredentials,
     nodeCredentials,
+    stepKeyStates,
+    restoreStepKeys,
     clearedFields,
     inputValues,
     credentialValues,
+    canRun,
     isExecutingGraph,
     handleInputChange,
     handleCredentialChange,

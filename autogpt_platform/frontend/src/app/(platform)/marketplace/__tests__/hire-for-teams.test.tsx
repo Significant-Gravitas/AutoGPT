@@ -677,7 +677,9 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
       return first;
     });
     await userEvent.click(button);
-    await waitFor(() => expect(own).toHaveBeenCalledOnce());
+    // The hire is over once it has led to the expert's chat.
+    await waitFor(() => expect(push).toHaveBeenCalledOnce());
+    expect(own).toHaveBeenCalledOnce();
     expect(asked).toEqual([]);
     expect(getStartedHires()).toEqual([
       [

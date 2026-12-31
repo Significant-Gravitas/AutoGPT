@@ -4,7 +4,7 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 import { useNowMinute } from "@/hooks/useNowMinute";
 
-import { useOrgSpend } from "./useOrgSpend";
+import { useOrgSpend } from "@/services/org-team/useOrgSpend";
 
 interface Args {
   plan: OrgPlanResponse | undefined;
@@ -37,6 +37,8 @@ export function useSpendPart({ plan, isPlanLoading }: Args) {
   return {
     // As much of the month's spend as the server gives this reader.
     month: month.data,
+    isMonthError: month.isError,
+    retryMonth: () => void month.refetch(),
     seesTeams,
     // Every team that ever used something, which the month alone can't say.
     ever: ever.data && everOrMonth,
