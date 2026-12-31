@@ -66,7 +66,10 @@ export function CustomerDialogs({
       />
     );
   }
-  return (
-    <ChangePlanDialog {...props} onCancelPlan={() => onJob("cancel-plan")} />
-  );
+  if (job === "change-plan") {
+    return (
+      <ChangePlanDialog {...props} onCancelPlan={() => onJob("cancel-plan")} />
+    );
+  }
+  return null;
 }

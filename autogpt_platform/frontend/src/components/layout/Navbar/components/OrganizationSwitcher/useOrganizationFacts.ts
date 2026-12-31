@@ -1,10 +1,10 @@
-import { useOrgPlan } from "@/app/(platform)/settings/billing/useOrgPlan";
 import { useGetV2ListOrganizationMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useIsBillingEnabled } from "@/hooks/useIsBillingEnabled";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import type { Org } from "@/services/org-team/store";
+import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { needsPlanToInvite, planLine, roleOf, sheetLine } from "./helpers";
 

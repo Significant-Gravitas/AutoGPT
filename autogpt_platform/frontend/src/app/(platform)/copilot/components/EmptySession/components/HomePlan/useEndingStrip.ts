@@ -22,9 +22,7 @@ export interface EndingStrip {
 
 /** The strip for a plan that ends within two weeks; null when there is
  *  nothing to say, or the person has closed it. */
-export function useEndingStrip(
-  status: OrgPlanStatus | null,
-): EndingStrip | null {
+export function useEndingStrip(status: OrgPlanStatus | null) {
   const isEnding = status?.state === "ending";
   const now = useNowMinute(isEnding);
   // Closing is written to the browser's storage, which React doesn't watch.
