@@ -1386,6 +1386,44 @@ async def mark_session_completed(
     return True
 
 
+async def notify_stopped_turn_saved(session_id: str, turn_id: str) -> None:
+    """Tell the chat's other tabs to read it again once a stopped turn's late
+    save has committed.
+
+    A Stop the worker doesn't confirm in time is completed by the cancel
+    endpoint instead, and that completion reaches the other tabs before the
+    worker has saved the stopped reply, so they read the chat without it
+    (#17373). Sending the same notice again, over the live connection only,
+    makes an idle tab read once more. Nothing is sent once a newer turn owns
+    the chat. Never raises: the turn has already ended.
+    """
+    try:
+        session = await get_session(session_id)
+        if (
+            session is None
+            or not session.user_id
+            or session.turn_id != turn_id
+            or session.status == "running"
+        ):
+            return
+        # publish_event, not publish: the owner was already pushed this end.
+        await _notification_bus.publish_event(
+            NotificationEvent(
+                user_id=session.user_id,
+                payload=CopilotCompletionPayload(
+                    type="copilot_completion",
+                    event="session_completed",
+                    session_id=session_id,
+                    status=session.status,
+                    cancelled=session.cancelled,
+                ),
+            ),
+            session.user_id,
+        )
+    except Exception as e:
+        logger.warning(f"Failed to tell other tabs session {session_id} was saved: {e}")
+
+
 async def _trim_to_last_checkpoint(
     redis: Any, turn_id: str, started_at: datetime
 ) -> None:
