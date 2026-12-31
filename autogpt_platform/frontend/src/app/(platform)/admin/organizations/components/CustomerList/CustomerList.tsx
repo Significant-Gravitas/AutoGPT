@@ -6,13 +6,12 @@ import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
 import {
   TabsLine,
   TabsLineContent,
-  TabsLineList,
-  TabsLineTrigger,
 } from "@/components/molecules/TabsLine/TabsLine";
 import { useState } from "react";
 import type { SetupFix } from "../CustomerSetups/states";
 import { NoPlanRows } from "./components/NoPlanRows";
 import { CustomerRows } from "./components/CustomerRows";
+import { CustomerTabs } from "./components/CustomerTabs";
 import type { Customer } from "./customers";
 import { isTabID, ROWS_AT_A_TIME, type TabID, TABS } from "./helpers";
 import { useListRows } from "./useListRows";
@@ -74,7 +73,6 @@ export function CustomerList({
     if (value === "no-plan") setWasNoPlanOpen(true);
   }
 
-  const isCounted = counts.all !== undefined && counts[tab] !== undefined;
   return (
     <TabsLine value={tab} onValueChange={changeTab} variant="compact">
       <div
@@ -82,19 +80,7 @@ export function CustomerList({
         className="ph-no-capture flex flex-col gap-4"
       >
         <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between md:gap-6">
-          <div className="-m-1 min-w-0 overflow-x-auto p-1 max-md:scroll-pr-8 max-md:[mask-image:linear-gradient(to_right,black_calc(100%_-_2rem),transparent)] max-md:pr-8">
-            {/* The underline is measured as the tabs appear, so they appear anew
-                once the open one's count is there. */}
-            <TabsLineList key={isCounted ? "counted" : "loading"}>
-              {TABS.map(({ id, label }) => (
-                <TabsLineTrigger key={id} value={id}>
-                  {[label, counts[id]]
-                    .filter((part) => part !== undefined)
-                    .join(" ")}
-                </TabsLineTrigger>
-              ))}
-            </TabsLineList>
-          </div>
+          <CustomerTabs tab={tab} counts={counts} />
           <SearchInput
             value={search}
             onChange={(value) => {

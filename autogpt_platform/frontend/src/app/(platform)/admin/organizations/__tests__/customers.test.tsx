@@ -395,3 +395,27 @@ describe("Every customer in the list", () => {
     expect(await record.findByText("Balance")).toBeDefined();
   });
 });
+
+describe("The row of tabs where it doesn't fit", () => {
+  it("fades only the sides that have more, and neither end's last tab", async () => {
+    waiting(() => []);
+    customers(() => ALL);
+    render(<TeamCustomers />);
+    await screen.findByRole("tab", { name: "All 6" });
+    const row = screen.getByTestId("customer-tabs");
+    expect(row.dataset.more).toBe("none");
+
+    // The tests have no layout of their own.
+    Object.defineProperty(row, "scrollWidth", { value: 600 });
+    Object.defineProperty(row, "clientWidth", { value: 350 });
+    for (const [left, more] of [
+      [0, "after"],
+      [100, "both"],
+      [250, "before"],
+    ] as const) {
+      row.scrollLeft = left;
+      fireEvent.scroll(row);
+      await waitFor(() => expect(row.dataset.more).toBe(more));
+    }
+  });
+});
