@@ -93,7 +93,7 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
             }}
             onRetry={() => refetch()}
           />
-        ) : isLoading || isWaiting ? (
+        ) : isLoading || (isWaiting && workflows.length > 0) ? (
           // The cards wait a moment for what was shared, which would push them
           // down when it comes.
           <Skeleton className="h-40 w-full" />
