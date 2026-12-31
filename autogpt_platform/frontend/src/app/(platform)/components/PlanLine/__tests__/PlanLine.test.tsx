@@ -308,11 +308,15 @@ describe("The line of a plan that has stopped", () => {
       const dialog = within(await screen.findByRole("dialog"));
 
       if (!isTold) {
-        expect(dialog.queryByRole("radio", { name: "More credits" })).toBeNull();
+        expect(
+          dialog.queryByRole("radio", { name: "More credits" }),
+        ).toBeNull();
         expect(balanceAsked).not.toHaveBeenCalled();
         return;
       }
-      await user.click(await dialog.findByRole("radio", { name: "More credits" }));
+      await user.click(
+        await dialog.findByRole("radio", { name: "More credits" }),
+      );
       expect(
         await dialog.findByText(/We have \$2,174\.40 in credits left/),
       ).toBeDefined();
@@ -338,6 +342,20 @@ describe("The line of a plan that has stopped", () => {
     }
     expect(
       await screen.findByText(/Chats and workflows start when it has one\./),
+    ).toBeDefined();
+  });
+
+  it("speaks of workflows alone when it can't be read what the reader's chats run on", async () => {
+    open({ plan: planForMember(NONE) });
+    server.use(
+      http.get("*/api/chat/connections", () =>
+        HttpResponse.json({ detail: "down" }, { status: 503 }),
+      ),
+    );
+    expect(
+      await screen.findByText(
+        /^Acme has no plan yet\. Workflows start when it has one\./,
+      ),
     ).toBeDefined();
   });
 

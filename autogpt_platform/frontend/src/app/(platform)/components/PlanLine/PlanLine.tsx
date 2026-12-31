@@ -28,14 +28,16 @@ export function PlanLine({
   isJoined = false,
 }: Props) {
   const { stoppedPlan: plan, orgName } = useOrgWork(organizationID);
-  const { startsWithoutPlan: doChatsWork, isLoading } = useChatWork(
-    organizationID,
-    { enabled: speaksOfChats(place) },
-  );
+  const chats = useChatWork(organizationID, { enabled: speaksOfChats(place) });
   // Without a plan, the sentence depends on what the person's chats run on.
-  if (!plan || isLoading) return null;
+  if (!plan || chats.isLoading) return null;
 
-  const sentence = planLineSentence({ plan, orgName, place, doChatsWork });
+  const sentence = planLineSentence({
+    plan,
+    orgName,
+    place,
+    areChatsOff: chats.offReason !== null,
+  });
   const link = <PlanLink plan={plan} organizationID={organizationID} />;
   const icon = (
     <Icon
