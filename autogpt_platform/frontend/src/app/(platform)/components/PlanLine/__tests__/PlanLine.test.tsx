@@ -20,6 +20,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@/tests/integrations/test-utils";
 
 import {
@@ -277,6 +278,76 @@ describe("The line of a plan that has stopped", () => {
       true,
     );
   });
+
+  it.each([
+    ["the open organization", ACME, true],
+    ["another organization than the open one", PERSONAL, false],
+  ])(
+    "for %s, sends the balance along only if it is that one's",
+    async (_, active, isTold) => {
+      const balanceAsked = vi.fn();
+      open({ viewer: NICHOLAS, plan: planOf(ENDED), active });
+      server.use(
+        http.get("*/api/credits", () => {
+          balanceAsked();
+          return HttpResponse.json({ credits: 217_440 });
+        }),
+      );
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole("button", { name: "Email AutoGPT to renew" }),
+      );
+      const dialog = within(await screen.findByRole("dialog"));
+
+      if (!isTold) {
+        expect(dialog.queryByRole("radio", { name: "More credits" })).toBeNull();
+        expect(balanceAsked).not.toHaveBeenCalled();
+        return;
+      }
+      await user.click(await dialog.findByRole("radio", { name: "More credits" }));
+      expect(
+        await dialog.findByText(/We have \$2,174\.40 in credits left/),
+      ).toBeDefined();
+    },
+  );
+
+  it("waits, without a plan, until it is known what the reader's chats run on", async () => {
+    const arrival = Promise.withResolvers<void>();
+    const asked = vi.fn();
+    open({ plan: planForMember(NONE) });
+    server.use(
+      http.get("*/api/chat/connections", async () => {
+        asked();
+        await arrival.promise;
+        return HttpResponse.json({ offers: [] });
+      }),
+    );
+    try {
+      await waitFor(() => expect(asked).toHaveBeenCalled());
+      expect(screen.queryByRole("status")).toBeNull();
+    } finally {
+      arrival.resolve();
+    }
+    expect(
+      await screen.findByText(/Chats and workflows start when it has one\./),
+    ).toBeDefined();
+  });
+
+  it.each(["connect", "switches"] as const)(
+    "by a %s doesn't ask what the reader's chats run on",
+    async (place) => {
+      const asked = vi.fn();
+      open({ plan: planForMember(NONE), place });
+      server.use(
+        http.get("*/api/chat/connections", () => {
+          asked();
+          return HttpResponse.json({ offers: [] });
+        }),
+      );
+      await screen.findByRole("button", { name: "Ask Nicholas" });
+      expect(asked).not.toHaveBeenCalled();
+    },
+  );
 
   it("asks the owner without naming them where only an address is known", async () => {
     open({
