@@ -1,14 +1,14 @@
 import { useState } from "react";
 
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { useOrgPeople } from "@/services/org-team/useOrgPeople";
+import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 
-import { useOrgPeople } from "../../useOrgPeople";
-import { useOrgPlan } from "../../useOrgPlan";
 import { whoToAsk } from "./owner-message";
 
-export function useAskOwner() {
-  const { plan, orgName } = useOrgPlan();
-  const { members, viewer, isLoading, refetch } = useOrgPeople();
+export function useAskOwner(organizationID?: string | null) {
+  const { plan, orgName } = useOrgPlan(organizationID);
+  const { members, viewer, isLoading, refetch } = useOrgPeople(organizationID);
   const [isAsking, setIsAsking] = useState(false);
 
   async function askOwner() {

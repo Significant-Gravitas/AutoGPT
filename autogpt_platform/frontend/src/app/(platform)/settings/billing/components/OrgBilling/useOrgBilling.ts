@@ -1,7 +1,8 @@
 import { parseAsString, useQueryState } from "nuqs";
 
-import { useOrgPeople } from "../../useOrgPeople";
-import { useOrgPlan } from "../../useOrgPlan";
+import { useOrgPeople } from "@/services/org-team/useOrgPeople";
+import { useOrgPlan } from "@/services/org-team/useOrgPlan";
+
 import { useOrgTeams } from "../../useOrgTeams";
 import { useSpendPart } from "../../useSpendPart";
 import { firstName } from "../PlanContact/message";
