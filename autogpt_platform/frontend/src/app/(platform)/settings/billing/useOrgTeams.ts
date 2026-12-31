@@ -6,14 +6,18 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 // told of a private team they aren't in, so its spend shows no padlock.
 export function useOrgTeams() {
   const organizationID = useOrgTeamStore((state) => state.activeOrgID);
-  const { data } = useGetV2ListWorkspaces(organizationID ?? "", undefined, {
-    request: getTenantRequestInit(organizationID, null),
-    query: {
-      enabled: Boolean(organizationID),
-      select: (response) =>
-        response.status === 200 ? response.data : undefined,
+  const { data, isError, refetch } = useGetV2ListWorkspaces(
+    organizationID ?? "",
+    undefined,
+    {
+      request: getTenantRequestInit(organizationID, null),
+      query: {
+        enabled: Boolean(organizationID),
+        select: (response) =>
+          response.status === 200 ? response.data : undefined,
+      },
     },
-  });
+  );
   const teams = data ?? [];
 
   function describeTeam(teamID: string | null) {
@@ -24,5 +28,10 @@ export function useOrgTeams() {
     };
   }
 
-  return { teams, describeTeam };
+  return {
+    teams,
+    describeTeam,
+    // Only while there are none to go by.
+    retryTeams: isError && !data ? () => void refetch() : undefined,
+  };
 }

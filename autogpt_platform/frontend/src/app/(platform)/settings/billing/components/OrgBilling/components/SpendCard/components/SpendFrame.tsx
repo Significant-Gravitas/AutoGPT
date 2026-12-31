@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
@@ -16,6 +17,8 @@ interface Props {
   onRetry: () => void;
   // In place of the rows.
   message?: string | null;
+  // Given while the teams couldn't be read, which say what is private.
+  onRetryTeams?: () => void;
   children: ReactNode;
 }
 
@@ -27,10 +30,20 @@ export function SpendFrame({
   isError,
   onRetry,
   message,
+  onRetryTeams,
   children,
 }: Props) {
   if (isError)
-    return <ErrorCard context="what used credits" onRetry={onRetry} />;
+    return (
+      <section
+        id={id}
+        tabIndex={-1}
+        aria-label={title}
+        className="scroll-mt-4 focus:outline-none"
+      >
+        <ErrorCard context="what used credits" onRetry={onRetry} />
+      </section>
+    );
   return (
     <section
       id={id}
@@ -68,6 +81,24 @@ export function SpendFrame({
           {children}
         </ul>
       )}
+      {onRetryTeams && line !== null && !message ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-separator px-5 py-2 sm:px-6"
+        >
+          <Text variant="small" tone="secondary">
+            We couldn&apos;t load the teams, so private ones aren&apos;t marked.
+          </Text>
+          <Button
+            variant="ghost"
+            size="small"
+            aria-label="Try again: the teams"
+            onClick={onRetryTeams}
+          >
+            Try again
+          </Button>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -93,16 +124,20 @@ export function TotalRow({ label, cents }: { label: string; cents: number }) {
 }
 
 export function NothingUsedCard({
+  id,
   title,
   message,
 }: {
+  id?: string;
   title: string;
   message: string;
 }) {
   return (
     <section
+      id={id}
+      tabIndex={-1}
       aria-label={title}
-      className="flex flex-col gap-1 rounded-2xl border border-border-base bg-surface px-5 py-4 sm:px-6"
+      className="flex scroll-mt-4 flex-col gap-1 rounded-2xl border border-border-base bg-surface px-5 py-4 focus:outline-none sm:px-6"
     >
       <Text variant="body" weight="medium" as="h2">
         {title}

@@ -18,7 +18,7 @@ interface Props {
 // The viewer's own use, by team.
 export function WorkCard({ orgName }: Props) {
   const spendDays = useSpendDays(orgName);
-  const { describeTeam } = useOrgTeams();
+  const { describeTeam, retryTeams } = useOrgTeams();
   const usage = useSpendOfDays({
     spendDays,
     rowsOf: yourTeams,
@@ -46,6 +46,7 @@ export function WorkCard({ orgName }: Props) {
       daysButton={<DaysButton orgName={orgName} spendDays={spendDays} />}
       isError={usage.isError}
       onRetry={usage.retry}
+      onRetryTeams={retryTeams}
       message={
         usage.isEmpty
           ? `No workflow runs or paid tools from ${days.label}.`

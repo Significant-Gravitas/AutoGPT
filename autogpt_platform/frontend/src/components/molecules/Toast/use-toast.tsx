@@ -12,6 +12,8 @@ export interface ToastProps {
   dismissable?: boolean;
   /** Reusing a key replaces the toast already showing under it. */
   replaceKey?: string;
+  /** Names somebody: kept out of what clicks and session replays record. */
+  isPrivate?: boolean;
 }
 
 type ToasterToast = ToastProps & {
@@ -34,6 +36,7 @@ function toast({
   action,
   dismissable = true,
   replaceKey,
+  isPrivate = false,
   ..._props
 }: Toast) {
   const message = title || description || "";
@@ -44,6 +47,7 @@ function toast({
     duration: dismissable ? duration : Infinity,
     action,
     description: descriptionText,
+    className: isPrivate ? "ph-no-capture" : undefined,
   };
 
   let toastId: string | number;

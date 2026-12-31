@@ -52,6 +52,9 @@ and admins on any team, and on an open team anyone whose org role covers
 workflows. They read a workflow as a shared copy (`reads_as_owner`), as
 anyone outside its owners does. Everything else there takes joining the team,
 and then their role in the team decides, the org's owner and admins included.
+They do read who is in any team, a private one too, since they add and remove its
+members; everybody else reads that of an open team or one they are in
+(`GET /api/orgs/{org_id}/workspaces/{ws_id}/members`).
 Two things follow their own rule: removing a connection (below), and
 sharing (`backend/api/features/orgs/grant_access.py`). A person may share
 their own workflow, and a team's admins may share the team's. The org's
@@ -187,8 +190,9 @@ An expert's team says nothing about its owner: a person's hire in a company
 sits in the General team and is still theirs alone. `ownerType` decides.
 
 - **Who may do what.** Everyone who may see the team reads its experts, prompts
-  included. The spending limits and who hired it are left out for someone who
-  only looks at the team, except the org's owner and admins. One team
+  included. The spending limits, who hired it and whether one of its routines needs
+  someone responsible are left out for someone who only looks at the team, except
+  the org's owner and admins. One team
   setting, `Team.expertManagers`, says who manages them, meaning hires, changes,
   pauses, resumes and archives them, runs their routines and gives them
   connections and workflows: the team's admins (the default) or every member.
