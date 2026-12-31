@@ -3,9 +3,8 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { TeamActionButton } from "@/components/contextual/TeamPicker/TeamActionButton";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
-import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
-interface FormProps {
+export interface DuplicateFormProps {
   workflowName: string;
   /** The team whose page it is on: a copy starts there. */
   startTeamId?: string;
@@ -14,34 +13,14 @@ interface FormProps {
   onDuplicate: (request: RequestInit) => void;
 }
 
-interface Props extends FormProps {
-  isOpen: boolean;
-  setIsOpen: (isOpen: boolean) => void;
-}
-
-/** In a company a copy can go to any of the person's teams, so it asks. */
-export function DuplicateWorkflowDialog({ isOpen, setIsOpen, ...form }: Props) {
-  return (
-    <Dialog
-      title="Duplicate workflow"
-      styling={{ maxWidth: "32rem" }}
-      controlled={{ isOpen, set: setIsOpen }}
-    >
-      <Dialog.Content>
-        <DuplicateForm {...form} />
-      </Dialog.Content>
-    </Dialog>
-  );
-}
-
-// Of its own, so that the team is worked out in an open dialog, not on every
-// card, and a company-wide pick goes with it.
+/** Asks where a copy goes. Of its own, so that the team is worked out in an open
+ *  dialog, not on every card, and a company-wide pick goes with it. */
 export function DuplicateForm({
   workflowName,
   startTeamId,
   isDuplicating,
   onDuplicate,
-}: FormProps) {
+}: DuplicateFormProps) {
   const selection = useCreateTeamSelection(undefined, undefined, startTeamId);
   return (
     <div className="flex flex-col gap-6">

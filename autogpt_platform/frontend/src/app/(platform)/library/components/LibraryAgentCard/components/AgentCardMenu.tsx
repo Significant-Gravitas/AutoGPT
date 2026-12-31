@@ -35,7 +35,7 @@ import { canShareWithATeam } from "../../ShareAgentDialog/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { getBuilderHref } from "@/services/org-team/builder";
 import { useDuplicateWorkflow } from "../../../hooks/useDuplicateWorkflow";
-import { DuplicateWorkflowDialog } from "./DuplicateWorkflowDialog";
+import { DuplicateWorkflowDialog } from "../../DuplicateWorkflowDialog/DuplicateWorkflowDialog";
 
 interface AgentCardMenuProps {
   agent: LibraryAgent;
@@ -315,6 +315,7 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
       {canShare && (
         <ShareAgentDialog
           agent={agent}
+          pageTeamId={pageTeamId}
           isOpen={showShareDialog}
           setIsOpen={setShowShareDialog}
         />

@@ -3,20 +3,27 @@
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
 import { useEffect, useState } from "react";
 
 import { useDuplicateWorkflow } from "../../hooks/useDuplicateWorkflow";
-import { DuplicateForm } from "../LibraryAgentCard/components/DuplicateWorkflowDialog";
+import { DuplicateForm } from "../DuplicateWorkflowDialog/DuplicateForm";
 import { ShareBox } from "./components/ShareBox/ShareBox";
 
 interface Props {
   agent: LibraryAgent;
+  /** On a team's own page, that team: a copy starts there. */
+  pageTeamId?: string;
   isOpen: boolean;
   setIsOpen: (open: boolean) => void;
 }
 
-export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
+export function ShareAgentDialog({
+  agent,
+  pageTeamId,
+  isOpen,
+  setIsOpen,
+}: Props) {
   const isEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const orgId = useOrgTeamStore((state) => state.activeOrgID);
 
@@ -30,11 +37,14 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
   }
   // A link can open one of an organization that isn't open: the teams to pick
   // from would be the open one's, and the server doesn't find it there.
-  const canDuplicate = agent.organization_id === orgId;
-  // This box shows only where there are teams to pick from.
+  const canDuplicate = useOrgTeamStore(
+    (state) =>
+      isTeamOrgActive(state) && state.activeOrgID === agent.organization_id,
+  );
   const { duplicate, isDuplicating } = useDuplicateWorkflow({
     agent,
-    asksForTeam: true,
+    asksForTeam: canDuplicate,
+    pageTeamId,
   });
 
   async function handleDuplicate(request: RequestInit) {
@@ -57,6 +67,7 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
         {isDuplicateShown ? (
           <DuplicateForm
             workflowName={agent.name}
+            startTeamId={pageTeamId}
             isDuplicating={isDuplicating}
             onDuplicate={handleDuplicate}
           />

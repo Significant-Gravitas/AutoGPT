@@ -246,8 +246,9 @@ it("names no team for a copy in the person's own organization", async () => {
   await waitFor(() => expect(sent).toEqual([null]));
 });
 
-it("gives focus back to the card's dots after duplicating from the share box", async () => {
+it("duplicates from the share box on a team's page as the menu does: from that team, and gives focus back to the dots", async () => {
   const user = userEvent.setup();
+  setLastUsedTeam("org-1", "team-design");
   const place = new ShareServer();
   place.listing = { failsWith: 404 };
   place.versions = { failsWith: 404 };
@@ -259,6 +260,7 @@ it("gives focus back to the card's dots after duplicating from the share box", a
         can_access_graph: false,
         store_listing_version_id: "listing-version-1",
       }}
+      pageTeamId="team-finance"
     />,
   );
   const dots = screen.getByRole("button", { name: "More actions" });
@@ -289,9 +291,10 @@ it("gives focus back to the card's dots after duplicating from the share box", a
   const sent = noteCopies();
   await openForm();
   await user.click(
-    screen.getByRole("button", { name: "Duplicate to General" }),
+    screen.getByRole("button", { name: "Duplicate to Finance" }),
   );
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(dots));
-  expect(sent).toEqual(["team-general"]);
+  expect(sent).toEqual(["team-finance"]);
+  expect(getLastUsedTeam("org-1")).toBe("team-finance");
 });
