@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { Text } from "@/components/atoms/Text/Text";
+import { SheetTitle } from "@/components/molecules/Sheet/Sheet";
 
 import { PrivateMark } from "./SpendRow";
 
@@ -24,9 +25,13 @@ export function PanelHeading({
       {tile}
       <div className="min-w-0">
         <div className="flex min-w-0 items-baseline gap-2">
-          <Text variant="h5" as="h2" className="truncate">
-            {name}
-          </Text>
+          <SheetTitle asChild>
+            <div className="min-w-0">
+              <Text variant="h5" as="h2" className="truncate">
+                {name}
+              </Text>
+            </div>
+          </SheetTitle>
           {isPrivate ? <PrivateMark /> : null}
           {note ? (
             <Text variant="small" tone="muted" as="span" className="shrink-0">
