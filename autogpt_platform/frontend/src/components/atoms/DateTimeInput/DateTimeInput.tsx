@@ -33,6 +33,8 @@ function parseISODateTimeString(s?: string): Date | undefined {
 export interface DateTimeInputProps {
   value?: string;
   onChange?: (value?: string) => void;
+  /** The calendar opened or closed: until it closes, the time isn't final. */
+  onOpenChange?: (isOpen: boolean) => void;
   disabled?: boolean;
   readonly?: boolean;
   placeholder?: string;
@@ -53,6 +55,7 @@ export interface DateTimeInputProps {
 export const DateTimeInput = ({
   value,
   onChange,
+  onOpenChange,
   disabled = false,
   readonly = false,
   placeholder,
@@ -70,7 +73,11 @@ export const DateTimeInput = ({
   "aria-describedby": ariaDescribedBy,
 }: DateTimeInputProps) => {
   const selected = React.useMemo(() => parseISODateTimeString(value), [value]);
-  const [open, setOpen] = React.useState(false);
+  const [open, setIsOpen] = React.useState(false);
+  const setOpen = (isOpen: boolean) => {
+    setIsOpen(isOpen);
+    onOpenChange?.(isOpen);
+  };
   const [timeValue, setTimeValue] = React.useState("");
   const timeInputId = React.useId();
 
@@ -125,7 +132,7 @@ export const DateTimeInput = ({
       }) +
       " " +
       selected.toLocaleTimeString(undefined, {
-        hour: "2-digit",
+        hour: "numeric",
         minute: "2-digit",
       })
     : placeholder || "Pick date and time";

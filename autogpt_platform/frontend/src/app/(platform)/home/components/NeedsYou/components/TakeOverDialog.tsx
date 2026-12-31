@@ -6,7 +6,13 @@ import { DateTimeInput } from "@/components/atoms/DateTimeInput/DateTimeInput";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { RoutineNotice } from "@/components/molecules/RoutineNotice/RoutineNotice";
 import { humanizeCronExpression } from "@/lib/cron-expression-utils";
+import {
+  describeOnce,
+  hasPassed,
+  proposeNewTime,
+} from "@/services/experts/routine-once";
 import { useState } from "react";
 import type { TakeOver } from "../useTeamExpertAction";
 
@@ -45,18 +51,20 @@ export function TakeOverDialog({
   const routine = query.data;
   const [refused, setRefused] = useState<string | null>(null);
   const hasChanged = !!refused && !!routine && routine.version !== refused;
-  const [picked, setPicked] = useState("");
+  const [picked, setPicked] = useState<string | null>(null);
+  const [isPicking, setIsPicking] = useState(false);
   // Also one whose time has passed since Home was read.
+  const runAt = routine?.run_at ? new Date(routine.run_at) : null;
   const needsNewTime =
-    !!routine?.run_at &&
-    (action.needs_a_new_time || hasPassed(new Date(routine.run_at)));
-  const newTime = needsNewTime && picked ? new Date(picked) : undefined;
+    runAt !== null && (action.needs_a_new_time || hasPassed(runAt));
+  const wanted = needsNewTime ? (picked ?? proposeNewTime(runAt)) : "";
+  const newTime = wanted ? new Date(wanted) : undefined;
   const isTooLate = !!newTime && hasPassed(newTime);
 
   function handleOpenChange(open: boolean) {
     if (!open) {
       setRefused(null);
-      setPicked("");
+      setPicked(null);
     }
     onOpenChange(open);
   }
@@ -97,17 +105,15 @@ export function TakeOverDialog({
                   {routine.crons.map(humanizeCronExpression).join(", ")}
                   {routine.timezone ? ` (${routine.timezone})` : ""}
                 </Text>
-              ) : routine.run_at ? (
+              ) : runAt ? (
                 <Text variant="small" tone="muted">
-                  Once, on {new Date(routine.run_at).toLocaleString()}
+                  {describeOnce(runAt)}
                 </Text>
               ) : null}
               <Text variant="body" weight="medium" className="mt-3">
                 What you take on
               </Text>
-              <Text variant="body" tone="secondary" className="break-words">
-                {routine.notice}
-              </Text>
+              <RoutineNotice notice={routine.notice ?? ""} />
             </div>
           ) : query.isLoading ? (
             <Skeleton className="h-24 w-full" />
@@ -120,10 +126,13 @@ export function TakeOverDialog({
             <DateTimeInput
               id={`new-time-${action.routine_id}`}
               label="New time"
-              value={picked}
+              value={wanted}
               onChange={(value) => setPicked(value ?? "")}
+              onOpenChange={setIsPicking}
+              // Its outline stands a pixel outside, where a drawer cuts it off.
+              wrapperClassName="mx-px"
               error={
-                isTooLate
+                isTooLate && !isPicking
                   ? "That time has already passed. Give a future one."
                   : undefined
               }
@@ -151,8 +160,4 @@ export function TakeOverDialog({
       </Dialog.Content>
     </Dialog>
   );
-}
-
-function hasPassed(time: Date) {
-  return time.getTime() <= Date.now();
 }

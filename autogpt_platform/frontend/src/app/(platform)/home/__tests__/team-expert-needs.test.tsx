@@ -1,7 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { useGetHomeDashboard } from "@/app/api/__generated__/endpoints/home/home";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import type { HomeTeamExpertAction } from "@/app/api/__generated__/models/homeTeamExpertAction";
@@ -250,7 +250,12 @@ test("a routine is taken over once its instructions have been shown", async () =
   await within(dialog).findByText("Take over “Digest”?");
   expect(within(dialog).getByText(/Sum up the week/).textContent).toBe(PROMPT);
   // The accounts it uses and the addresses it opens stand there as well.
-  expect(dialog.textContent).toContain(NOTICE);
+  // A sentence to a line.
+  expect(
+    within(dialog)
+      .getAllByRole("listitem")
+      .map((sentence) => sentence.textContent),
+  ).toEqual(NOTICE.split(/(?<=\.) (?=It)/));
   expect(dialog.textContent).toContain("Europe/Berlin");
   expect(calls).toHaveLength(0);
 
@@ -263,11 +268,13 @@ test("a routine is taken over once its instructions have been shown", async () =
 });
 
 test.each([
-  ["Home says so", true, "2026-01-05T09:00:00Z"],
-  ["it passed since Home was read", false, "2026-01-05T09:00:00Z"],
+  ["Home says so", true],
+  ["it passed since Home was read", false],
 ])(
   "a routine whose single time has passed is given a new one: %s",
-  async (_, needs_a_new_time, run_at) => {
+  async (_, needs_a_new_time) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 31, 12, 0) });
+    onTestFinished(() => void vi.useRealTimers());
     server.use(
       http.get(`${EXPERT}/routines`, () =>
         HttpResponse.json({
@@ -278,7 +285,7 @@ test.each([
               title: "Digest",
               prompt: PROMPT,
               crons: [],
-              run_at,
+              run_at: new Date(2026, 11, 31, 6, 0).toISOString(),
               asks: [],
               enabled: true,
               version: "first",
@@ -300,37 +307,38 @@ test.each([
       screen.getByRole("button", { name: /^Take it over/ }),
     );
     const dialog = await screen.findByRole("dialog");
-    const field = await within(dialog).findByLabelText("New time");
+    expect(
+      await within(dialog).findByText(/^Was due once, on Dec 31 at 6:00\sAM$/),
+    ).toBeDefined();
+    const field = within(dialog).getByLabelText("New time");
     const takeOver = within(dialog).getByRole("button", {
       name: "Take it over",
     });
+    const tooLate = "That time has already passed. Give a future one.";
+
+    // Tomorrow at the hour it had.
+    expect(field.textContent).toMatch(/Jan 1, 2027 6:00\sAM/);
+    expect(takeOver.hasAttribute("disabled")).toBe(false);
+
+    // A day keeps that hour, which is over today.
+    await userEvent.click(field);
+    await userEvent.click(await screen.findByRole("button", { name: /^Today/ }));
+    expect(await within(dialog).findByText(tooLate)).toBeDefined();
+    expect(field.textContent).toMatch(/Dec 31, 2026 6:00\sAM/);
     expect(takeOver.hasAttribute("disabled")).toBe(true);
 
-    // The day begins at midnight, which has passed.
+    // While it is being changed nothing is wrong yet.
     await userEvent.click(field);
+    expect(within(dialog).queryByText(tooLate)).toBeNull();
     await userEvent.click(
-      await screen.findByRole("button", { name: /^Today/ }),
+      await screen.findByRole("button", { name: /January 2nd, 2027/ }),
     );
-    expect(
-      await within(dialog).findByText(
-        "That time has already passed. Give a future one.",
-      ),
-    ).toBeDefined();
-    expect(takeOver.hasAttribute("disabled")).toBe(true);
-
-    await userEvent.click(field);
-    await userEvent.click(
-      await screen.findByRole("button", { name: /next month/i }),
-    );
-    const today = new Date();
-    const wanted = new Date(today.getFullYear(), today.getMonth() + 1, 15);
-    await userEvent.click(screen.getByRole("button", { name: / 15th, / }));
-    await waitFor(() => expect(takeOver.hasAttribute("disabled")).toBe(false));
+    expect(within(dialog).queryByText(tooLate)).toBeNull();
     await userEvent.click(takeOver);
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(await calls[0].json()).toEqual({
       version: "first",
-      run_at: wanted.toISOString(),
+      run_at: new Date(2027, 0, 2, 6, 0).toISOString(),
     });
   },
 );
@@ -358,6 +366,7 @@ test("one whose single time is still to come asks for none", async () => {
   await userEvent.click(screen.getByRole("button", { name: /^Take it over/ }));
   const dialog = await screen.findByRole("dialog");
   await within(dialog).findByText(/Sum up the week/);
+  expect(within(dialog).getByText(/^Once, on /)).toBeDefined();
   expect(within(dialog).queryByLabelText("New time")).toBeNull();
   expect(
     within(dialog)
