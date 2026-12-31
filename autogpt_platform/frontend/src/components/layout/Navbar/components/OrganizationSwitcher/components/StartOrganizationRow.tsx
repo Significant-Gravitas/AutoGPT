@@ -1,6 +1,7 @@
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { useStartOffer } from "@/components/contextual/StartOrganization/useStartOffer";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { useOrganizationPlaces } from "../useOrganizationPlaces";
 import { PlaceRow } from "./PlaceRow";
 
 interface Props {
@@ -11,8 +12,9 @@ interface Props {
 
 /** The way to an organization of one's own. */
 export function StartOrganizationRow({ onStart }: Props) {
+  const { hasStartRow } = useOrganizationPlaces();
   const offer = useStartOffer();
-  if (!offer) return null;
+  if (!offer || !hasStartRow) return null;
 
   return (
     <PlaceRow
