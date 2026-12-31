@@ -490,6 +490,31 @@ describe("the invitation's sheet", () => {
     expect(await screen.findByText("Turn on notifications")).toBeDefined();
   });
 
+  it.each(["accept", "decline"] as const)(
+    "takes an invitation away on %s though the list can't be read again",
+    async (answer) => {
+      mockAnswer(answer);
+      const dialog = await openAcme();
+      mockCompany([GENERAL], [NICHOLAS, MEI]);
+      server.use(
+        http.get("/api/proxy/api/invitations/pending", () =>
+          HttpResponse.json({ detail: "Down" }, { status: 500 }),
+        ),
+      );
+      if (answer === "accept") {
+        await press(dialog, "Join Acme");
+        await within(dialog).findByRole("heading", { name: "You're in Acme" });
+        await press(dialog, "Close");
+      } else {
+        await press(dialog, "Decline instead");
+        await press(dialog, "Decline");
+      }
+
+      expect(await screen.findByText("Turn on notifications")).toBeDefined();
+      expect(screen.queryByText(/You're invited to join/)).toBeNull();
+    },
+  );
+
   it("gives the server's reason when joining is refused, and can be tried again", async () => {
     const reason = "Invitation is no longer available";
     mockAnswer("accept", reason);

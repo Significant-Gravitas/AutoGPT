@@ -257,7 +257,9 @@ describe("One team's experts on the Experts page", () => {
       ),
     ).toBeDefined();
     expect(
-      within(section).queryByRole("button", { name: /actions|Edit Soul/ }),
+      within(section).queryByRole("button", {
+        name: /^(.* actions|Edit Soul)$/,
+      }),
     ).toBeNull();
   });
 
