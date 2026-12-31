@@ -42,7 +42,9 @@ export function useOrgBilling() {
       month.data?.view === "teams"
         ? managedTeams(teams, wholeTeams(month.data))
         : null,
-    isManagingKnown: !month.isLoading,
+    // Answered once, if only with an error: a card that then asks again must not
+    // send the page back to its loading state, which would take the card away.
+    isManagingKnown: month.isFetched,
     side: (tab === "you" ? "you" : "org") as BillingSide,
     setSide: (side: string) => void setTab(side === "you" ? "you" : null),
     // `?tab=automation-credits` links land on the charges.
