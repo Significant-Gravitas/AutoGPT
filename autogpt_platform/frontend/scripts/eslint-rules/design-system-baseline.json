@@ -256,9 +256,6 @@
   "src/app/(platform)/raise/components/NameStep/NameStep.tsx": {
     "no-restyle": 1
   },
-  "src/app/(platform)/settings/organization/components/DangerZoneSection/DangerZoneSection.tsx": {
-    "no-restyle": 3
-  },
   "src/app/(platform)/settings/organization/components/TeamsSection/TeamsSection.tsx": {
     "no-restyle": 8
   },
