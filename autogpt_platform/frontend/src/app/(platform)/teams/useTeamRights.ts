@@ -13,12 +13,14 @@ export function useTeamRights(orgID: string) {
     query: { select: okData },
   });
   const me = members?.find((member) => member.user_id === user?.id);
+  const owner = members?.find((member) => member.is_owner) ?? null;
   const isOrgAdmin = Boolean(me?.is_owner || me?.is_admin);
 
   return {
     userID: user?.id ?? null,
     isOrgAdmin,
-    ownerID: members?.find((member) => member.is_owner)?.user_id ?? null,
+    owner,
+    ownerID: owner?.user_id ?? null,
     canChange: (team: TeamResponse) => isOrgAdmin || !!team.is_team_admin,
   };
 }

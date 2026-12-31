@@ -215,18 +215,31 @@ describe("Leaving a team", () => {
     );
   });
 
-  it("promises no workflows to a team nobody else is in", async () => {
-    openPage({
-      team: { ...DESIGN, member_count: 1 },
-      members: [teamMember(GRACE)],
-    });
-    const dialog = await openLeave();
+  it.each([
+    [
+      "goes to the owner",
+      GRACE,
+      "Nobody else is in the team to keep them. Any that other people still use go to Nicholas, who owns Acme.",
+    ],
+    [
+      "isn't said to the owner",
+      NICHOLAS,
+      "Nobody else is in the team to keep them.",
+    ],
+  ])(
+    "keeps no workflows of a team nobody else is in: what others use %s",
+    async (_what, person, sentence) => {
+      signInAs(person);
+      openPage({
+        team: { ...DESIGN, member_count: 1 },
+        members: [teamMember(person)],
+      });
+      const dialog = await openLeave();
 
-    expect(
-      await dialog.findByText("Nobody else is in the team to keep them"),
-    ).toBeDefined();
-    expect(dialog.queryByText("Kept")).toBeNull();
-  });
+      expect(await dialog.findByText(sentence)).toBeDefined();
+      expect(dialog.queryByText("Kept")).toBeNull();
+    },
+  );
 
   it("doesn't name keys that go on working", async () => {
     openPage({

@@ -43,7 +43,7 @@ export function useNewTeam({ orgID, onClose }: Args) {
   const [name, setName] = useState("");
   const [purpose, setPurpose] = useState("");
   const [joinPolicy, setJoinPolicy] = useState<JoinPolicy>("OPEN");
-  const [ticked, setTicked] = useState<string[]>([]);
+  const [tickedIDs, setTicked] = useState<string[]>([]);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
 
@@ -55,6 +55,10 @@ export function useNewTeam({ orgID, onClose }: Args) {
   });
   const people = (everyone.data ?? []).filter(
     (person) => person.user_id !== user?.id,
+  );
+  // Somebody ticked may have left the organization since.
+  const ticked = tickedIDs.filter((id) =>
+    people.some((person) => person.user_id === id),
   );
   const { mutateAsync: createTeam } = usePostV2CreateWorkspace({
     request: getTenantRequestInit(orgID, null),
