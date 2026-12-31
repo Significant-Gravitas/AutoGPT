@@ -21,7 +21,9 @@ export function SpendCard({ orgName }: Props) {
   const card = useSpendCard(orgName);
   const { teams, cents, managedNames, describeTeam } = card;
   const onlyTeam =
-    card.seesEveryTeam === false && managedNames.length === 1
+    card.seesEveryTeam === false &&
+    managedNames.length === 1 &&
+    teams.length <= 1
       ? managedNames[0]
       : null;
   const title = onlyTeam
@@ -33,6 +35,7 @@ export function SpendCard({ orgName }: Props) {
   if (card.isNeverUsed)
     return (
       <NothingUsedCard
+        id={SPEND_CARD_ID}
         title={title}
         message={`When a workflow runs in ${orgName}, what it used shows here, by team and person.`}
       />
@@ -47,6 +50,7 @@ export function SpendCard({ orgName }: Props) {
         daysButton={<DaysButton orgName={orgName} spendDays={card.spendDays} />}
         isError={card.isError}
         onRetry={card.retry}
+        onRetryTeams={card.retryTeams}
         message={
           card.isEmpty
             ? `No workflow runs or paid tools from ${card.spendDays.days.label}.`

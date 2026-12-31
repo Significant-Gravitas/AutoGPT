@@ -15,7 +15,7 @@ Shared memory and shared chats stay off even then (see
    for development and tests only: it shows or hides the organization screens
    without asking the backend, so with it on and the backend's gate off for an
    account, those screens show and their requests fail with a 403.
-2. **An admin's grant.** **Admin → Organization Access** turns organizations on
+2. **An admin's grant.** **Admin → Team customers** turns organizations on
    for one account, found by its sign-in email, with an optional note such as the
    plan. The Users page shows the same switch for the account being looked up.
    The account may then create team organizations. Each one it creates, or
@@ -44,7 +44,7 @@ then an AutoGPT admin sets the plan up, in one step.
 
 ### Set up a customer
 
-**Admin → Organization Access → Set up a customer** (`/api/admin/org-customer-setups`)
+**Admin → Team customers → Set up a customer** (`/api/admin/org-customer-setups`)
 takes the buyer's email, tier, seats, and optionally a last day, credits with
 their payment reference, a note, an organization name and a text about the
 company ([What a company says about itself](#what-a-company-says-about-itself)).
@@ -358,7 +358,7 @@ and converting a personal organization, drop the cached copy at once.
   features to everyone in the organization at once. Memberships, data and the
   wallet are kept, and the organization stays visible: the plan decides paid
   features, the switch below decides who sees organizations.
-- Turning an account off (**Admin → Organization Access**, or
+- Turning an account off (**Admin → Team customers**, or
   `DELETE /api/admin/org-access/users/{user_id}`) hides organizations for that
   account and switches off the team organizations it owns at that moment, for
   everyone whose only access came through them. Organizations it only belongs

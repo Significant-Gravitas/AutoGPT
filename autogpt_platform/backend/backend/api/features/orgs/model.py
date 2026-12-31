@@ -385,7 +385,15 @@ def _one_address(email: str) -> bool:
     )
 
 
-class InvitationResponse(BaseModel):
+class InvitedTeam(BaseModel):
+    """A team an invitation is for, also to a reader who isn't in it."""
+
+    id: str
+    name: str
+    is_private: bool
+
+
+class _Invitation(BaseModel):
     id: str
     email: str
     is_admin: bool
@@ -394,6 +402,21 @@ class InvitationResponse(BaseModel):
     expires_at: datetime
     created_at: datetime
     team_ids: list[str]
+
+
+class InvitationResponse(_Invitation):
+    """One in the organization's list, which alone says who sent it and names its
+    teams."""
+
+    invited_by: str | None = Field(
+        default=None,
+        description="Who sent it, as the member list names them. Null once their "
+        "account is gone.",
+    )
+    teams: list[InvitedTeam] = Field(
+        default_factory=list,
+        description="The teams it is for, without those deleted since.",
+    )
 
     @staticmethod
     def from_db(inv) -> "InvitationResponse":
@@ -408,7 +431,7 @@ class InvitationResponse(BaseModel):
         )
 
 
-class InvitationCreateResponse(InvitationResponse):
+class InvitationCreateResponse(_Invitation):
     """Returned only by create and resend: includes the token, which the
     invitation's link carries."""
 
