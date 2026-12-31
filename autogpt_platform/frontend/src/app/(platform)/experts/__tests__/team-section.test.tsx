@@ -23,6 +23,7 @@ import { useHireTargetStore } from "@/services/experts/hire-target";
 import { type Team, useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -31,7 +32,10 @@ import {
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import {
+  NuqsTestingAdapter,
+  type OnUrlUpdateFunction,
+} from "nuqs/adapters/testing";
 import {
   afterEach,
   beforeEach,
@@ -133,9 +137,21 @@ function setScreenWidth(width: number) {
 
 const COMPUTER = window.innerWidth;
 
-function renderPage(search = "", queryClient?: QueryClient) {
+interface PageOptions {
+  queryClient?: QueryClient;
+  onUrlUpdate?: OnUrlUpdateFunction;
+}
+
+function renderPage(
+  search = "",
+  { queryClient, onUrlUpdate }: PageOptions = {},
+) {
   render(
-    <NuqsTestingAdapter searchParams={search} hasMemory>
+    <NuqsTestingAdapter
+      searchParams={search}
+      hasMemory
+      onUrlUpdate={onUrlUpdate}
+    >
       <ExpertsPage />
       <Toaster />
     </NuqsTestingAdapter>,
@@ -304,13 +320,28 @@ describe("One team's experts on the Experts page", () => {
         ),
       );
       // As in the app, it is asked again, and not at once.
-      renderPage(
-        "",
-        new QueryClient({
+      renderPage("", {
+        queryClient: new QueryClient({
           defaultOptions: { queries: { retry: 1, retryDelay: 60_000 } },
         }),
-      );
+      });
       expect(await findSection("Design")).toBeDefined();
+    });
+
+    it("drops a link to a team that isn't the open organization's", async () => {
+      const onUrlUpdate = vi.fn();
+      useOrgTeamStore.setState({ isLoaded: false });
+      renderPage("?team=elsewhere", { onUrlUpdate });
+      await screen.findByRole("heading", { level: 1 });
+      expect(onUrlUpdate).not.toHaveBeenCalled();
+
+      act(() => useOrgTeamStore.setState({ isLoaded: true }));
+      expect(await findSection("Design")).toBeDefined();
+      await waitFor(() =>
+        expect(onUrlUpdate).toHaveBeenCalledWith(
+          expect.objectContaining({ queryString: "" }),
+        ),
+      );
     });
 
     it("shows General's own box to whoever picks it", async () => {

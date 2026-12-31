@@ -179,9 +179,9 @@ describe("useHireFlow", () => {
     const { result } = renderHireFlow({ ...mariaTemplate, voice_samples: [] });
     await act(() => result.current.hire());
 
-    fireEvent.click(await screen.findByRole("link", { name: "See experts" }));
+    fireEvent.click(await screen.findByRole("link", { name: "View team" }));
     await waitFor(() =>
-      expect(screen.queryByRole("link", { name: "See experts" })).toBeNull(),
+      expect(screen.queryByRole("link", { name: "View team" })).toBeNull(),
     );
   });
 
@@ -189,10 +189,10 @@ describe("useHireFlow", () => {
     const { result } = renderHireFlow({ ...mariaTemplate, voice_samples: [] });
     await act(() => result.current.hire());
 
-    await screen.findByRole("link", { name: "See experts" });
+    await screen.findByRole("link", { name: "View team" });
     act(() => useOrgTeamStore.setState({ activeOrgID: "org-other" }));
     await waitFor(() =>
-      expect(screen.queryByRole("link", { name: "See experts" })).toBeNull(),
+      expect(screen.queryByRole("link", { name: "View team" })).toBeNull(),
     );
   });
 
