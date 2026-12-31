@@ -1,13 +1,11 @@
 import { useGetV2ListPendingInvitations } from "@/app/api/__generated__/endpoints/invitations/invitations";
-import {
-  useGetV2GetOrganizationPlan,
-  useGetV2ListOrganizationMembers,
-} from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { useGetV2ListOrganizationMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
 import { useOrganizationPlaces } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOrganizationPlaces";
 import { useNowMinute } from "@/hooks/useNowMinute";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
+import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 
 import { splitInvitations } from "../../organization/components/MembersSection/helpers";
 import { flagsToRole } from "../../organization/roleAccess";
@@ -43,9 +41,8 @@ export function useOrgAnswers(): OrgAnswers {
       },
     },
   );
-  const { data: plan } = useGetV2GetOrganizationPlan(orgId, {
-    query: { enabled: isShown, select: okData },
-  });
+  // It asks again when the plan ends.
+  const { plan } = useOrgPlan(isShown ? orgId : null);
 
   if (!org || !me || !members) return {};
   const invited = splitInvitations(invitations ?? []).waiting.length;
