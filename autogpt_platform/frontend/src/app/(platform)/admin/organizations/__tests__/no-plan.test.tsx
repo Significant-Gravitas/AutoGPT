@@ -344,6 +344,29 @@ describe("Turning an account off", () => {
 });
 
 describe("An account that is off and has organizations another way", () => {
+  it("is said to be on again when somebody turned it on meanwhile", async () => {
+    serve(() => [MIRA]);
+    server.use(
+      http.get(`${ACCESS}/users/mira`, () => HttpResponse.json(status())),
+      http.delete(`${ACCESS}/users/mira`, () =>
+        HttpResponse.json(status([], { grant: MIRA, has_access: true })),
+      ),
+    );
+    await openNoPlan();
+    press(within(await screen.findByTestId("no-plan-row")), "Turn off");
+    const dialog = await findDialog("Turn organizations off for this account?");
+    await dialog.findByText("They own no team organization that is on.");
+    press(dialog, "Turn off");
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith({
+        title: `Organizations were turned off for ${MIRA.email}, but somebody turned them on again meanwhile.`,
+        description: "Admin > Users shows how it is now.",
+        variant: "success",
+      }),
+    );
+  });
+
   function through(...names: string[]) {
     return names.map((org_name) => ({
       org_id: `org-${org_name}`,
