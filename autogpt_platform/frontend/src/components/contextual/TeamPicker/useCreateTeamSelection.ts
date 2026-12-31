@@ -8,6 +8,7 @@ import {
   setLastUsedTeam,
   type TeamMemory,
 } from "./helpers";
+import { useTeamsFailed } from "./useTeamsFailed";
 
 interface Selection {
   orgId: string | null;
@@ -23,6 +24,11 @@ interface Selection {
 // The store holds the active organization's teams only, so a surface creating
 // in another organization (a builder link scoped to one) offers no teams and
 // puts the work in that organization's home.
+//
+// Not ready means that nothing may be made: the teams are still loading, or,
+// with `teamsFailed`, could not be. Then the picked team can't be told from
+// one the person has left, and saving to the organization's home instead
+// would show the work to everyone in it.
 export function useCreateTeamSelection(
   destinationOrgId?: string | null,
   memory: TeamMemory = "new-work",
@@ -39,15 +45,13 @@ export function useCreateTeamSelection(
     teamId: activeOrgID ? getLastUsedTeam(activeOrgID, memory) : null,
   }));
   const orgTeams = teams.filter((team) => team.orgId === activeOrgID);
-  const isReady = isLoaded && activeOrgID !== null;
+  // A remembered team is neither used nor forgotten meanwhile.
+  const teamsFailed = useTeamsFailed() && picksTeam;
+  const isReady = isLoaded && activeOrgID !== null && !teamsFailed;
   // The team picked for the active organization. Between a switch and its
   // teams loading there is none, so the previous organization's never shows.
   const chosenTeamId =
     selection.orgId === activeOrgID ? selection.teamId : null;
-  // Every member of a team organization is in its default team, so a loaded
-  // workspace with no teams means their request failed. A remembered team is
-  // then neither used nor forgotten.
-  const teamsFailed = isLoaded && orgTeams.length === 0;
   // A team the person left, or that went away, reads as the organization's
   // home once the teams have loaded.
   const isStale =
@@ -102,6 +106,7 @@ export function useCreateTeamSelection(
     teamId,
     setTeamId,
     hasTeams: picksTeam && orgTeams.length > 0,
+    teamsFailed,
     isReady,
     teamRequestInit: getTenantRequestInit(orgId, teamId, isReady),
   };
