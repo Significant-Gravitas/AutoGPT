@@ -3,6 +3,7 @@ import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { CannotShareReason } from "@/app/api/__generated__/models/cannotShareReason";
 import type { GrantListResponse } from "@/app/api/__generated__/models/grantListResponse";
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { TeamToJoin } from "@/app/api/__generated__/models/teamToJoin";
 import { OwnerType } from "@/app/api/__generated__/models/ownerType";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
@@ -82,6 +83,8 @@ export type ShareView =
   /** Whether the server let them read which teams it was shared with before. */
   | { kind: "everyones"; canSeeShares: boolean }
   | { kind: "marketplace" }
+  /** The organization has no such workflow, or none any more. */
+  | { kind: "gone" }
   | { kind: "not-allowed" }
   | { kind: "loading" }
   | { kind: "error" }
@@ -92,13 +95,15 @@ export type ShareView =
 export function shareView(args: {
   isEveryones: boolean;
   isMarketplaces: boolean;
+  isNotFound: boolean;
   isNotAllowed: boolean;
   isLoading: boolean;
   isError: boolean;
   listing: GrantListResponse | undefined;
 }): ShareView {
   if (args.isLoading) return { kind: "loading" };
-  if (args.isMarketplaces) return { kind: "marketplace" };
+  if (args.isNotFound)
+    return { kind: args.isMarketplaces ? "marketplace" : "gone" };
   if (args.isNotAllowed)
     return args.isEveryones
       ? { kind: "everyones", canSeeShares: false }
@@ -132,6 +137,21 @@ export function cannotShareCopy(args: {
   if (args.reason === CannotShareReason.not_allowed)
     return whoMayShare(args.ownerType);
   return "You can’t share this workflow.";
+}
+
+/** Whether an entry is somebody else's workflow, added from the Marketplace.
+ *  Not being theirs to change isn't enough: a team's workflow isn't either.
+ *  The list of workflows sends only the version, a workflow's page both. */
+export function isFromMarketplace(
+  agent: Pick<
+    LibraryAgent,
+    "can_access_graph" | "marketplace_listing" | "store_listing_version_id"
+  >,
+) {
+  return (
+    !agent.can_access_graph &&
+    Boolean(agent.marketplace_listing || agent.store_listing_version_id)
+  );
 }
 
 /** Who can share it again, to someone who may stop a share but not make one,

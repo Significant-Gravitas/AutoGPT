@@ -74,6 +74,12 @@ export function ShareBox({ agent, orgId }: Props) {
           organizationName={organizationName}
           hasShares={box.grants.length > 0}
         />
+        {!view.canSeeShares && failure ? (
+          <Text variant="small" tone="error-strong" role="alert">
+            We couldn&apos;t change who has this. Only an owner or admin of{" "}
+            {organizationName} can.
+          </Text>
+        ) : null}
         {hasRows ? (
           <OwnConnections organizationName={organizationName} />
         ) : null}
@@ -89,6 +95,13 @@ export function ShareBox({ agent, orgId }: Props) {
           null
         }
       />
+    );
+  }
+  if (view.kind === "gone") {
+    return (
+      <PlainNote>
+        This workflow can&apos;t be shared. It may have been deleted.
+      </PlainNote>
     );
   }
   if (view.kind === "not-allowed") {

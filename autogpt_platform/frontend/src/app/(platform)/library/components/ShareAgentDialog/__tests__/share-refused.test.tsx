@@ -437,6 +437,9 @@ describe("a workflow nobody can share", () => {
       );
       await saysEveryoneHasIt();
       expect(screen.queryByText(/No longer has this workflow/)).toBeNull();
+      expect(screen.getByRole("alert").textContent).toBe(
+        "We couldn't change who has this. Only an owner or admin of Acme can.",
+      );
       expect(acme.stops).toEqual(["grant-sales"]);
     });
 
@@ -468,6 +471,7 @@ describe("a workflow nobody can share", () => {
     ...WORKFLOW,
     owner_type: "USER",
     can_access_graph: false,
+    store_listing_version_id: "listing-version-1",
   } as LibraryAgent;
 
   it.each([
@@ -491,14 +495,38 @@ describe("a workflow nobody can share", () => {
     offersNoSharing();
   });
 
-  it("doesn't call a deleted workflow of the organization a Marketplace one", async () => {
+  it("knows one from the Marketplace by its listing too, as its own page has it", async () => {
     acme.listing = { failsWith: 404 };
     acme.versions = { failsWith: 404 };
-    openBox();
+    openBox({
+      ...FROM_MARKETPLACE,
+      store_listing_version_id: null,
+      marketplace_listing: { id: "listing-1" },
+    } as LibraryAgent);
 
-    await waitFor(() =>
-      expect(screen.getByText("We couldn't load who has this.")).toBeDefined(),
-    );
-    expect(screen.queryByText("From the Marketplace")).toBeNull();
+    expect(await screen.findByText("From the Marketplace")).toBeDefined();
   });
+
+  it.each([
+    ["their own", WORKFLOW],
+    [
+      "a team's, which isn't theirs to change",
+      { ...WORKFLOW, can_access_graph: false } as LibraryAgent,
+    ],
+  ])(
+    "doesn't call one deleted meanwhile a Marketplace one: %s",
+    async (_whose, agent) => {
+      acme.listing = { failsWith: 404 };
+      acme.versions = { failsWith: 404 };
+      openBox(agent);
+
+      expect(
+        await screen.findByText(
+          "This workflow can't be shared. It may have been deleted.",
+        ),
+      ).toBeDefined();
+      expect(screen.queryByText("From the Marketplace")).toBeNull();
+      offersNoSharing();
+    },
+  );
 });
