@@ -286,6 +286,16 @@ export function filterProviders(
   return result;
 }
 
+const MANAGED_IN_META_BUSINESS = ["facebook", "instagram"];
+
+/** What to add once a login is disconnected that only the business can end at Meta. */
+export function getAccessLeftNotice(providers: string[]): string | undefined {
+  if (!providers.some((p) => MANAGED_IN_META_BUSINESS.includes(p))) {
+    return undefined;
+  }
+  return "Meta still allows the AutoGPT app for this business. To end that, remove it in Meta Business settings, under Connected apps. This also ends any other Facebook or Instagram connection of the business.";
+}
+
 /** What to add once a login is disconnected and a webhook of it is left. */
 export function getWebhooksLeftNotice(providers: string[]): string {
   const names = formatProviderList(providers);

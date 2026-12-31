@@ -7,6 +7,7 @@ import {
   filterProviders,
   formatMaskedValue,
   formatProviderName,
+  getAccessLeftNotice,
   getWebhooksLeftNotice,
   groupCredentialsByProvider,
   type CredentialView,
@@ -295,6 +296,17 @@ describe("filterProviders", () => {
 
   test("returns empty list when nothing matches", () => {
     expect(filterProviders(providers, "no-such-thing")).toEqual([]);
+  });
+});
+
+describe("getAccessLeftNotice", () => {
+  test("is only for logins that a business ends at Meta", () => {
+    expect(getAccessLeftNotice(["github", "facebook"])).toContain(
+      "remove it in Meta Business settings",
+    );
+    expect(getAccessLeftNotice(["instagram"])).toBeDefined();
+    expect(getAccessLeftNotice(["github"])).toBeUndefined();
+    expect(getAccessLeftNotice([])).toBeUndefined();
   });
 });
 
