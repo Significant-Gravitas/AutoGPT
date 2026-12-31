@@ -7,26 +7,28 @@ import {
 } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 
-import { FILES_TEAM_PARAM } from "@/app/(platform)/artifacts/useFilesScope";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 
-import { isLongTeamName } from "../../../../../helpers";
+import { getTeamFilesHref, isLongTeamName } from "../../../../../helpers";
 import { RowsSkeleton } from "../../../TeamPlaceSkeleton";
 import { BoxHeading } from "../BoxHeading";
 import { ChatRow } from "../ChatRow";
+import { LeaveFoot } from "./LeaveFoot";
 import { LoadFailed, ROW_CLASS, RowArrow, RowList } from "../RowList";
 import { StartChatRow } from "../StartChatRow/StartChatRow";
 import { useOnlyYouBox } from "./useOnlyYouBox";
 
 interface Props {
   orgID: string;
+  orgName: string;
   team: TeamResponse;
+  onLeave: () => void;
 }
 
 /** What only this person sees in the team: their chats and their files. */
-export function OnlyYouBox({ orgID, team }: Props) {
+export function OnlyYouBox({ orgID, orgName, team, onLeave }: Props) {
   const {
     now,
     ownExperts,
@@ -123,10 +125,7 @@ export function OnlyYouBox({ orgID, team }: Props) {
           ) : null}
           {hasFiles ? (
             <li>
-              <Link
-                href={`/artifacts?${FILES_TEAM_PARAM}=${encodeURIComponent(team.id)}`}
-                className={ROW_CLASS}
-              >
+              <Link href={getTeamFilesHref(team.id)} className={ROW_CLASS}>
                 <span className="flex size-8 shrink-0 items-center justify-center rounded-full border border-separator text-foreground-secondary">
                   <Icon icon={Folder01Icon} size={16} />
                 </span>
@@ -155,6 +154,12 @@ export function OnlyYouBox({ orgID, team }: Props) {
           in the sidebar.
         </Text>
       ) : null}
+      <LeaveFoot
+        orgID={orgID}
+        orgName={orgName}
+        team={team}
+        onLeave={onLeave}
+      />
     </section>
   );
 }
