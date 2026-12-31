@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -25,16 +25,19 @@ interface Props {
 /** Over the members of a team that was just made: who was picked for it and
  *  couldn't be added. */
 export function NotAddedStrip({ orgID, team, members }: Props) {
-  const { teamID, people, setNotAdded } = useNotAddedStore();
+  const { notAdded, setNotAdded } = useNotAddedStore();
   const refreshTeams = useRefreshTeams(orgID);
   const [isTrying, setIsTrying] = useState(false);
-  const missing =
-    teamID === team.id
-      ? people.filter(
-          (person) =>
-            !members.some((member) => member.user_id === person.user_id),
-        )
-      : [];
+  const picked = notAdded[team.id] ?? [];
+  const missing = picked.filter(
+    (person) => !members.some((member) => member.user_id === person.user_id),
+  );
+  const isSomebodyIn = missing.length < picked.length;
+
+  // Whoever got in another way is no longer missing, even once removed again.
+  useEffect(() => {
+    if (isSomebodyIn) setNotAdded(team.id, missing);
+  });
 
   if (!missing.length) return null;
 

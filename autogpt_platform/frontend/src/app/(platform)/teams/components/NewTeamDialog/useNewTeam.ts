@@ -13,7 +13,6 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 import { getTeamHref, teamNameProblem } from "../../helpers";
 import { useNotAddedStore } from "../../notAddedStore";
@@ -44,12 +43,15 @@ export function useNewTeam({ orgID, onClose }: Args) {
   const [purpose, setPurpose] = useState("");
   const [joinPolicy, setJoinPolicy] = useState<JoinPolicy>("OPEN");
   const [tickedIDs, setTicked] = useState<string[]>([]);
-  const [refusal, setRefusal] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
 
-  const { data: teams } = useGetV2ListWorkspaces(orgID, undefined, {
-    query: { select: okData },
-  });
+  const { data: teams, refetch: refetchTeams } = useGetV2ListWorkspaces(
+    orgID,
+    undefined,
+    {
+      query: { select: okData },
+    },
+  );
   const everyone = useGetV2ListOrganizationMembers(orgID, {
     query: { select: okData },
   });
@@ -65,8 +67,7 @@ export function useNewTeam({ orgID, onClose }: Args) {
   });
 
   const teamName = name.trim();
-  const nameError =
-    refusal ?? (teamName ? teamNameProblem(teamName, teams ?? []) : null);
+  const nameError = teamName ? teamNameProblem(teamName, teams ?? []) : null;
 
   async function makeTeam() {
     try {
@@ -80,9 +81,10 @@ export function useNewTeam({ orgID, onClose }: Args) {
       });
       return okData(response) ?? null;
     } catch (error) {
-      // The server refuses a name that was taken meanwhile.
-      if (error instanceof ApiError && error.status === 400) {
-        setRefusal(error.message);
+      // The server doesn't say whether it was the name. If somebody took it
+      // meanwhile, the teams say so, and it stands beside the name.
+      const { data: teamsNow } = await refetchTeams();
+      if (teamNameProblem(teamName, teamsNow ?? [])) {
         setStep("team");
         return null;
       }
@@ -123,10 +125,7 @@ export function useNewTeam({ orgID, onClose }: Args) {
     goToPeople: () => setStep("people"),
     goBack: () => setStep("team"),
     name,
-    setName: (next: string) => {
-      setRefusal(null);
-      setName(next);
-    },
+    setName,
     teamName,
     nameError,
     canGoOn: teamName !== "" && !nameError,

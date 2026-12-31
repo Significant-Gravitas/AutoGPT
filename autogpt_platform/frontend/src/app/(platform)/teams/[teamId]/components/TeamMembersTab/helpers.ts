@@ -35,7 +35,17 @@ interface MemberLine {
   ownerOf: string | null;
   // The team was made in the last minutes.
   isNewTeam: boolean;
+  // They were in it first, so they made it.
+  isMaker: boolean;
   now: number;
+}
+
+/** Who made the team: whoever has been in it longest. */
+export function findMaker(members: TeamMemberResponse[]) {
+  const [first] = [...members].sort(
+    (a, b) => new Date(a.joined_at).getTime() - new Date(b.joined_at).getTime(),
+  );
+  return first?.user_id ?? null;
 }
 
 /** Whether a team was made just now, by a clock that ticks once a minute. */
@@ -50,12 +60,13 @@ export function describeMember({
   teamName,
   ownerOf,
   isNewTeam,
+  isMaker,
   now,
 }: MemberLine) {
   if (isNewTeam) {
-    return isYou && member.is_admin
-      ? "Team admin · made it just now"
-      : "Added just now";
+    const line = isMaker ? "made it just now" : "added just now";
+    if (member.is_admin) return `Team admin · ${line}`;
+    return line[0].toUpperCase() + line.slice(1);
   }
   const day = formatDay(member.joined_at, now);
   if (isYou) {
