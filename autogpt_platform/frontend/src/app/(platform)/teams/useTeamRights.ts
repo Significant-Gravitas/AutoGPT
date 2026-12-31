@@ -9,7 +9,7 @@ import { useAuth } from "@/lib/auth/hooks/useAuth";
  *  change every team, a team's admins their own. */
 export function useTeamRights(orgID: string) {
   const { user } = useAuth();
-  const { data: members } = useGetV2ListOrganizationMembers(orgID, {
+  const { data: members, isLoading } = useGetV2ListOrganizationMembers(orgID, {
     query: { select: okData },
   });
   const me = members?.find((member) => member.user_id === user?.id);
@@ -19,6 +19,7 @@ export function useTeamRights(orgID: string) {
   return {
     userID: user?.id ?? null,
     isOrgAdmin,
+    isLoading,
     owner,
     ownerID: owner?.user_id ?? null,
     canChange: (team: TeamResponse) => isOrgAdmin || !!team.is_team_admin,

@@ -6,10 +6,8 @@ import type { ReactNode } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Input } from "@/components/atoms/Input/Input";
-import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
 import {
   MAX_TEAM_NAME_LENGTH,
@@ -44,9 +42,6 @@ export function NewTeamDialog({ orgID, orgName, onClose }: Props) {
     joinPolicy,
     setJoinPolicy,
     people,
-    isLoadingPeople,
-    isPeopleError,
-    refetchPeople,
     ticked,
     setTicked,
     isCreating,
@@ -126,17 +121,7 @@ export function NewTeamDialog({ orgID, orgName, onClose }: Props) {
           </form>
         ) : (
           <div className="flex flex-col gap-3">
-            {isPeopleError ? (
-              <ErrorCard
-                context="members"
-                responseError={{
-                  message: `We couldn't load ${orgName}'s members.`,
-                }}
-                onRetry={() => void refetchPeople()}
-              />
-            ) : isLoadingPeople ? (
-              <Skeleton className="h-48 w-full" />
-            ) : people.length ? (
+            {people.length ? (
               <PeopleTickList
                 orgName={orgName}
                 people={people}

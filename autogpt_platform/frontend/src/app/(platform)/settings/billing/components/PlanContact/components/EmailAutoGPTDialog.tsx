@@ -15,6 +15,7 @@ import {
   type CreditsLeft,
   type EmailNeed,
   type EmailTopic,
+  type LinkedEmail,
 } from "../autogpt-message";
 import { ChoicePills } from "./ChoicePills";
 import { MessageActions } from "./MessageActions";
@@ -22,7 +23,7 @@ import { MessagePreview } from "./MessagePreview";
 
 interface Props {
   // Null while it is closed.
-  need: EmailNeed | null;
+  need: LinkedEmail | null;
   seatCount: number | null;
   plan: OrgPlanResponse;
   orgName: string;
@@ -36,9 +37,10 @@ interface Props {
 
 export function EmailAutoGPTDialog({ need, onClose, ...writer }: Props) {
   // Kept while the dialog closes, so its words don't change on the way out.
-  const [shownNeed, setShownNeed] = useState<EmailNeed>(need ?? "seats");
+  const [shownNeed, setShownNeed] = useState<LinkedEmail>(need ?? "seats");
   if (need && need !== shownNeed) setShownNeed(need);
-  const topic = hasNoPlan(writer.plan) ? "setup" : shownNeed;
+  const topic =
+    hasNoPlan(writer.plan) && shownNeed !== "delete" ? "setup" : shownNeed;
 
   return (
     <Dialog
@@ -91,7 +93,7 @@ function WrittenEmail({
   return (
     <>
       <div className="flex flex-col gap-4">
-        {topic === "setup" ? null : (
+        {topic === "setup" || topic === "delete" ? null : (
           <ChoicePills
             label="What do you need?"
             name="email-need"

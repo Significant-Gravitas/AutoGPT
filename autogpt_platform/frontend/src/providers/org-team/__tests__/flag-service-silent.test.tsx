@@ -59,8 +59,8 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
 vi.mock("next-themes", () => ({
   ThemeProvider: ({ children }: { children: ReactNode }) => children,
 }));
-vi.mock("nuqs/adapters/next/app", () => ({
-  NuqsAdapter: ({ children }: { children: ReactNode }) => children,
+vi.mock("nuqs/adapters/next/app", async () => ({
+  NuqsAdapter: (await import("nuqs/adapters/testing")).NuqsTestingAdapter,
 }));
 
 // Past the app's 5 s wait for the flag service.
@@ -178,7 +178,7 @@ async function switchList() {
 async function expectPlainMenu() {
   expect(await switchList()).toBeNull();
   expect(screen.queryByTestId("account-menu-place")).toBeNull();
-  expect(screen.queryByTestId("create-organization-button")).toBeNull();
+  expect(screen.queryByTestId("start-organization-row")).toBeNull();
 }
 
 function picker() {

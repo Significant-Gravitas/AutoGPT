@@ -35,12 +35,24 @@ interface MemberLine {
   ownerOf: string | null;
   // The team was made in the last minutes.
   isNewTeam: boolean;
+  // They were in it first, so they made it.
+  isMaker: boolean;
   now: number;
 }
 
-/** Whether a team was made just now, by a clock that ticks once a minute. */
+/** Who made the team: whoever has been in it longest. */
+export function findMaker(members: TeamMemberResponse[]) {
+  const [first] = [...members].sort(
+    (a, b) => new Date(a.joined_at).getTime() - new Date(b.joined_at).getTime(),
+  );
+  return first?.user_id ?? null;
+}
+
+/** Whether a team was made just now. `now` is up to a minute behind; further
+ *  behind than that, the computer's clock is wrong and can't tell. */
 export function isJustMade(createdAt: Date, now: number) {
-  return now - new Date(createdAt).getTime() < 2 * MINUTE;
+  const age = now - new Date(createdAt).getTime();
+  return age > -MINUTE && age < 2 * MINUTE;
 }
 
 /** The grey line under a member's name. */
@@ -50,21 +62,26 @@ export function describeMember({
   teamName,
   ownerOf,
   isNewTeam,
+  isMaker,
   now,
 }: MemberLine) {
+  const owner = ownerOf && !isYou ? `owner of ${ownerOf}` : null;
   if (isNewTeam) {
-    return isYou && member.is_admin
-      ? "Team admin · made it just now"
-      : "Added just now";
+    const line = isMaker ? "made it just now" : "added just now";
+    return [
+      member.is_admin
+        ? `Team admin · ${line}`
+        : line[0].toUpperCase() + line.slice(1),
+      owner,
+    ]
+      .filter(Boolean)
+      .join(" · ");
   }
   const day = formatDay(member.joined_at, now);
   if (isYou) {
     return `${member.is_admin ? "Team admin" : "Member"} · in ${teamName} since ${day}`;
   }
-  return [
-    member.is_admin ? `Team admin · since ${day}` : `Since ${day}`,
-    ownerOf ? `owner of ${ownerOf}` : null,
-  ]
+  return [member.is_admin ? `Team admin · since ${day}` : `Since ${day}`, owner]
     .filter(Boolean)
     .join(" · ");
 }

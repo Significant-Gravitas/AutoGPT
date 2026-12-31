@@ -6,17 +6,21 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
-import { CHARGES_ID } from "../../helpers";
+import { CHARGES_ID, type ManagedTeam } from "../../helpers";
 import { chargesHeading, noCharges } from "./charge-words";
 import { ChargeRow } from "./ChargeRow";
 import { useChargesCard } from "./useChargesCard";
 
 interface Props {
   scrollsIntoView: boolean;
+  // On the side of the teams somebody manages: those teams' charges alone.
+  teams?: ManagedTeam[];
+  // On their own side: their own charges alone, in any team.
+  isYours?: boolean;
 }
 
 // The charges the viewer's role covers, as the server answers them.
-export function ChargesCard({ scrollsIntoView }: Props) {
+export function ChargesCard({ scrollsIntoView, teams, isYours }: Props) {
   const {
     cardRef,
     charges,
@@ -33,12 +37,15 @@ export function ChargesCard({ scrollsIntoView }: Props) {
     selectedID,
     toggleReceipt,
     openRelated,
-  } = useChargesCard({ scrollsIntoView });
+  } = useChargesCard({ scrollsIntoView, teams, isYours });
 
   if (isLoading) return <Skeleton className="h-96 w-full rounded-2xl" />;
   if (isError) return <ErrorCard context="the charges" onRetry={retry} />;
 
-  const heading = chargesHeading(view);
+  const onlyTeam = teams?.length === 1 ? teams[0].name : null;
+  const heading = chargesHeading(view, onlyTeam);
+  const isNarrowed = teams !== undefined || isYours === true;
+  const nothing = noCharges(view, isNarrowed && canShowMore);
   return (
     <section
       ref={cardRef}
@@ -57,9 +64,9 @@ export function ChargesCard({ scrollsIntoView }: Props) {
       </div>
       {charges.length === 0 ? (
         <div className="flex flex-col gap-1 py-4">
-          <Text variant="body">{noCharges(view).title}</Text>
+          <Text variant="body">{nothing.title}</Text>
           <Text variant="small" tone="secondary">
-            {noCharges(view).detail}
+            {nothing.detail}
           </Text>
         </div>
       ) : (
@@ -78,6 +85,7 @@ export function ChargesCard({ scrollsIntoView }: Props) {
                 key={charge.id}
                 charge={charge}
                 view={view}
+                isOneTeam={onlyTeam !== null}
                 isOpen={selectedID === charge.id}
                 onToggle={() => toggleReceipt(charge.id)}
                 loadedCharges={loadedCharges}

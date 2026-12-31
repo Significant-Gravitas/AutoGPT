@@ -38,7 +38,8 @@ from backend.data.payment_reference import (
     grant_key,
     setup_with_reference,
 )
-from backend.util.exceptions import NotFoundError, PrivateConflictError
+from backend.data.setup_refusals import PrivateSetupConflictError
+from backend.util.exceptions import NotFoundError
 from backend.util.json import SafeJson
 
 logger = logging.getLogger(__name__)
@@ -136,22 +137,24 @@ async def grant_org_credits(
     """Add *amount* credits to a team organization's wallet, once per reference.
 
     Raises:
-        PrivateConflictError: the reference added credits to another one, or
+        PrivateSetupConflictError: the reference added credits to another one, or
             a customer's setup waits to add them."""
     await _team_org(org_id)
     async with transaction() as tx:
         used_by = await credited_org(tx, reference)
         if used_by is not None and used_by.id != org_id:
-            raise PrivateConflictError(
+            raise PrivateSetupConflictError(
                 f"This payment reference was already used: its credits went to "
-                f"{used_by.name}."
+                f"{used_by.name}.",
+                "invoice_used",
             )
         waiting = await setup_with_reference(tx, reference)
         if used_by is None and waiting is not None:
             # Its plan would start without the credits bought with it.
-            raise PrivateConflictError(
+            raise PrivateSetupConflictError(
                 "This payment reference is on the setup waiting for "
-                f"{waiting.email}. Change or cancel that setup first."
+                f"{waiting.email}. Change or cancel that setup first.",
+                "invoice_on_a_setup",
             )
         result = await add_org_credits(
             tx, org_id, admin_user_id, amount, reference, note

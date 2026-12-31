@@ -164,7 +164,8 @@ async def test_one_that_runs_once_waits_until_it_could_start(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
     routine = await _on(api, scene, {"crons": None, "run_at": "2099-01-01T09:00:00Z"})
-    time = datetime.now(UTC) - timedelta(minutes=1)
+    # The database keeps milliseconds.
+    time = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
     await db.expertroutine.update(
         where={"id": routine.id}, data={"runAt": time, "nextRunAt": time}
     )
@@ -176,7 +177,7 @@ async def test_one_that_runs_once_waits_until_it_could_start(
     await _due(routine.id, minutes=1)
     assert routine.id in await claim_due_team_routines(ALL)
 
-    await start_team_routine_once(routine.id)
+    assert await start_team_routine_once(routine.id, time)
     done = await _row(routine.id)
     assert done.firedAt is not None and done.nextRunAt is None
     assert (await team_routine_to_run(routine.id)).not_now == "off"
@@ -257,7 +258,7 @@ async def test_starting_a_repeating_one_doesnt_end_it(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
     routine = await _on(api, scene)
-    await start_team_routine_once(routine.id)
+    assert await start_team_routine_once(routine.id, None)
     row = await _row(routine.id)
     assert (row.firedAt, row.nextRunAt) == (None, routine.nextRunAt)
 
@@ -374,6 +375,7 @@ async def test_a_run_is_for_whoever_is_responsible(
         "title": "Digest",
         "prompt": "Sum up the week.",
         "repeats": True,
+        "run_at": None,
         "connection_ids": [],
         "last_result": None,
     }
