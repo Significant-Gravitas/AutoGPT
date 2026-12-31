@@ -18,7 +18,7 @@ export function formatPlanDay(timestamp: Date | string, now = new Date()) {
 // The server warns of the end this long before (`org_plan_status.py`).
 const ENDING_WARNING_MS = 14 * 24 * 60 * 60_000;
 
-function isPlanEnding(endsAt: Date | string, now = new Date()) {
+export function isPlanEnding(endsAt: Date | string, now = new Date()) {
   return new Date(endsAt).getTime() - now.getTime() <= ENDING_WARNING_MS;
 }
 
@@ -68,20 +68,17 @@ const BOUNDARY_GRACE_MS = 1_000;
 
 // How long until the status should be asked again: just after the end date
 // or the end of the grace days, whichever comes next, and never later than
-// the poll.
+// the poll. A page that redraws in the second after a boundary still waits for
+// the rest of that second, not for the poll.
 export function msUntilPlanStatusChanges(
   status: Pick<OrgPlanStatus, "ends_at" | "full_access_until"> | null,
   now = Date.now(),
 ) {
   const boundaries = [status?.ends_at, status?.full_access_until]
     .filter((at): at is Date => at != null)
-    .map((at) => new Date(at).getTime() - now)
-    .filter((untilBoundary) => untilBoundary > 0);
-  if (boundaries.length === 0) return PLAN_STATUS_POLL_MS;
-  return Math.min(
-    PLAN_STATUS_POLL_MS,
-    Math.min(...boundaries) + BOUNDARY_GRACE_MS,
-  );
+    .map((at) => new Date(at).getTime() + BOUNDARY_GRACE_MS - now)
+    .filter((untilAsked) => untilAsked > 0);
+  return Math.min(PLAN_STATUS_POLL_MS, ...boundaries);
 }
 
 // Why Run, Schedule and Otto's chat are off while the organization is

@@ -71,8 +71,10 @@ export function describeLimits(budgets: NonNullable<TeamExpert["budgets"]>) {
     {
       name: "Approval needed",
       value:
-        say(budgets.approval_threshold, (money) => `Past ${money} in a week`) ??
-        "Never",
+        say(
+          budgets.approval_threshold,
+          (money) => `Past ${money} in a ${budgets.approval_window ?? "week"}`,
+        ) ?? "Never",
     },
   ];
 }

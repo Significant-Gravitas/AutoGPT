@@ -7,19 +7,20 @@ import { environment } from "@/services/environment";
 import * as React from "react";
 import { useIsPlaceChipShown } from "@/app/(platform)/PlatformChrome/components/PlaceChip/useHasPlaceChip";
 import { cn } from "@/lib/utils";
+import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
 import { MenuItemGroup } from "../../helpers";
 import { useOptionalSidebar } from "@/components/molecules/Sidebar/Sidebar";
 import { useOrganizationPlaces } from "../OrganizationSwitcher/useOrganizationPlaces";
 import { AccountLogoutOption } from "./components/AccountLogoutOption";
 import { AccountMenuActivityRow } from "./components/AccountMenuActivityRow";
-import { AccountMenuCreateRow } from "./components/AccountMenuCreateRow";
+import { AccountMenuAloneRows } from "./components/AccountMenuAloneRows";
+import { AccountMenuButton } from "./components/AccountMenuButton";
 import { AccountMenuFeedbackRow } from "./components/AccountMenuFeedbackRow";
 import { AccountMenuHeader } from "./components/AccountMenuHeader";
 import { AccountMenuPlaces } from "./components/AccountMenuPlaces";
 import { AccountMenuRow } from "./components/AccountMenuRow";
 import { AccountMenuTourRow } from "./components/AccountMenuTourRow";
 import { AccountMenuYourLine } from "./components/AccountMenuYourLine";
-import { InitialAvatar } from "./components/InitialAvatar";
 import { getAccountMenuIcon } from "./helpers";
 
 interface Props {
@@ -47,12 +48,16 @@ export function AccountMenu({
   const [isOpen, setIsOpen] = React.useState(false);
   const isPhone = useOptionalSidebar()?.isMobile ?? false;
   const { isOn, isAlone, listState } = useOrganizationPlaces();
+  const { invitations } = useWaitingInvitations();
   const isChipShown = useIsPlaceChipShown();
   // On a phone the chip on the page holds them, while it is there.
   const showsPlaces =
     isOn && (!isPhone || (!isChipShown && !isAlone && listState !== "loading"));
   // With no other place there is no chip.
   const isAloneOnPhone = isOn && isPhone && isAlone;
+  // The dot says what the menu holds: a phone's chip has both, where there is
+  // one, and while the places load neither does.
+  const holdsInvitations = showsPlaces || isAloneOnPhone;
   const person = {
     name: isLoading ? undefined : userName,
     handle: userHandle,
@@ -62,21 +67,12 @@ export function AccountMenu({
   return (
     <Popover open={isOpen} onOpenChange={setIsOpen}>
       <PopoverTrigger asChild>
-        <button
-          type="button"
-          className="flex cursor-pointer items-center space-x-3 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-border-strong"
-          aria-label="Open profile menu"
+        <AccountMenuButton
+          person={{ name: userName, handle: userHandle, avatarSrc }}
+          isInvited={holdsInvitations && invitations.length > 0}
           aria-controls={popupId}
           aria-haspopup="true"
-          data-testid="profile-popout-menu-trigger"
-        >
-          <InitialAvatar
-            src={avatarSrc}
-            name={userName}
-            username={userHandle}
-            className="h-8 w-8"
-          />
-        </button>
+        />
       </PopoverTrigger>
 
       <PopoverContent
@@ -87,9 +83,8 @@ export function AccountMenu({
         collisionPadding={{ top: 16 }}
         variant="menu"
         className={cn(
-          !showsPlaces
-            ? "w-72 overflow-hidden"
-            : "max-h-[var(--radix-popover-content-available-height)] w-80 overflow-y-auto",
+          "max-h-[var(--radix-popover-content-available-height)] overflow-y-auto",
+          showsPlaces ? "w-80" : "w-72",
         )}
         data-testid="account-menu-popover"
       >
@@ -111,7 +106,9 @@ export function AccountMenu({
               onSwitch={() => setIsOpen(false)}
             />
           )}
-          {isAloneOnPhone ? <AccountMenuCreateRow /> : null}
+          {isAloneOnPhone ? (
+            <AccountMenuAloneRows onPick={() => setIsOpen(false)} />
+          ) : null}
 
           {menuItemGroups.map((group, groupIndex) => {
             const isLogoutGroup = group.items.some(

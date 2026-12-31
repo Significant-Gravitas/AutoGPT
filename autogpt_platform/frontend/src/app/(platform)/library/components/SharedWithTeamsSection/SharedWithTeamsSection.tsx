@@ -1,14 +1,18 @@
 "use client";
 
 import { Button } from "@/components/atoms/Button/Button";
+import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
 
+import { organizationPossessive } from "../ShareAgentDialog/helpers";
+import { describeForReceiver, sharerNameIn } from "./helpers";
 import { SharedWorkflowRow } from "./components/SharedWorkflowRow";
 import { useSharedWithTeamsSection } from "./useSharedWithTeamsSection";
 
 export function SharedWithTeamsSection() {
   const {
     orgId,
+    organizationName,
     grants,
     shownGrants,
     teamOf,
@@ -20,6 +24,8 @@ export function SharedWithTeamsSection() {
   } = useSharedWithTeamsSection();
 
   if (!couldNotLoad && grants.length === 0) return null;
+
+  const now = new Date();
 
   return (
     <section
@@ -39,8 +45,9 @@ export function SharedWithTeamsSection() {
           )}
         </div>
         <Text variant="small" tone="muted">
-          Workflows shared with a team you&apos;re in. They run with your own
-          connections, or your team&apos;s.
+          Other teams&apos; workflows your teams can use. They run with your own
+          connections, your team&apos;s or{" "}
+          {organizationPossessive(organizationName)}.
         </Text>
       </div>
       {couldNotLoad ? (
@@ -60,14 +67,31 @@ export function SharedWithTeamsSection() {
       ) : (
         <div className="overflow-hidden rounded-2xl border border-border-base bg-surface">
           <ul className="divide-y divide-separator">
-            {shownGrants.map((grant) => (
-              <SharedWorkflowRow
-                key={grant.id}
-                grant={grant}
-                team={teamOf(grant)}
-                organizationId={orgId}
-              />
-            ))}
+            {shownGrants.map((grant) => {
+              const team = teamOf(grant);
+              const teamName = team?.name ?? "A team";
+              return (
+                <SharedWorkflowRow
+                  key={grant.id}
+                  grant={grant}
+                  organizationId={orgId}
+                  mark={
+                    <TeamTile
+                      teamId={grant.principal_id}
+                      name={teamName}
+                      isDefault={team?.isDefault ?? false}
+                      size="row"
+                    />
+                  }
+                  line={describeForReceiver({
+                    grant,
+                    teamName,
+                    sharer: sharerNameIn(grants, grant),
+                    now,
+                  })}
+                />
+              );
+            })}
           </ul>
           {hasMore ? (
             <div className="flex justify-center border-t border-separator p-2">

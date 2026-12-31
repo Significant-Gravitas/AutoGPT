@@ -33,7 +33,7 @@ import {
   type TeamExpertTab,
   useTeamExpertTab,
 } from "../../useTeamExpertTab";
-import { BackLink, useWayBack } from "../BackLink";
+import { BackLink, getWayBack } from "../BackLink";
 import { LimitsTab } from "../LimitsTab";
 import { NotInTeamBox } from "../NotInTeamBox";
 import { OverviewTab } from "../OverviewTab/OverviewTab";
@@ -41,7 +41,7 @@ import { TeamExpertHeader } from "../TeamExpertHeader";
 import { WorkflowsTab } from "../WorkflowsTab";
 import { useTeamExpertView } from "./useTeamExpertView";
 
-const MAIN_CLASS =
+const PAGE_CLASS =
   "container min-h-screen max-w-[1180px] space-y-5 px-4 pb-16 pt-6 sm:px-8 md:px-12";
 
 const TABS: Record<TeamExpertTab, { label: string; icon: IconSvgElement }> = {
@@ -66,14 +66,14 @@ export function TeamExpertView({ orgID, teamID, expertID }: Props) {
   }
   if (isError) {
     return (
-      <main className={MAIN_CLASS}>
+      <div className={PAGE_CLASS}>
         <BackLink team={team} isInTeam />
         <ErrorCard
           context="this expert"
           hint="We could not load this expert."
           onRetry={refetch}
         />
-      </main>
+      </div>
     );
   }
   return <TeamExpertSkeleton />;
@@ -81,11 +81,11 @@ export function TeamExpertView({ orgID, teamID, expertID }: Props) {
 
 export function TeamExpertSkeleton() {
   return (
-    <main className={MAIN_CLASS}>
+    <div className={PAGE_CLASS}>
       <Skeleton className="h-20 w-full rounded-xl" />
       <Skeleton className="h-10 w-full rounded-xl" />
       <Skeleton className="h-48 w-full rounded-xl" />
-    </main>
+    </div>
   );
 }
 
@@ -99,7 +99,7 @@ function Shown({ expert, permissions, team }: ShownProps) {
   const router = useRouter();
   const { tab, openTab } = useTeamExpertTab();
   const isInTeam = permissions.access !== "view";
-  const back = useWayBack(team, isInTeam);
+  const back = getWayBack(team, isInTeam);
   const [isSoulOpen, setIsSoulOpen] = useState(false);
   const overview = (
     <OverviewTab
@@ -112,7 +112,7 @@ function Shown({ expert, permissions, team }: ShownProps) {
 
   return (
     <div className="flex w-full">
-      <main className={cn(MAIN_CLASS, "min-w-0 flex-1")}>
+      <div className={cn(PAGE_CLASS, "min-w-0 flex-1")}>
         <BackLink team={team} isInTeam={isInTeam} />
         <TeamExpertHeader
           expert={expert}
@@ -160,7 +160,7 @@ function Shown({ expert, permissions, team }: ShownProps) {
             />
           </>
         )}
-      </main>
+      </div>
       <TeamSoulDrawer
         expert={isSoulOpen ? expert : null}
         canEdit={permissions.can_manage}

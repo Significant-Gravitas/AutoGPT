@@ -41,7 +41,8 @@ export function OnlyYouBox({ orgID, team }: Props) {
     isChatsError,
     refetchChats,
   } = useOnlyYouBox({ orgID, teamID: team.id });
-  const isEmpty = !chats.length && !files.count;
+  const hasFiles = files.count > 0 || files.isMore;
+  const isEmpty = !chats.length && !hasFiles;
   const hasFailed = isChatsError || files.isError;
 
   return (
@@ -58,7 +59,17 @@ export function OnlyYouBox({ orgID, team }: Props) {
             : `Your chats and files in ${team.name}`
         }
       />
-      <StartChatRow orgID={orgID} teamID={team.id} experts={ownExperts} />
+      <StartChatRow
+        orgID={orgID}
+        teamID={team.id}
+        experts={ownExperts.experts}
+      />
+      {ownExperts.isError ? (
+        <LoadFailed
+          message={`We couldn't load your experts in ${team.name}.`}
+          onRetry={() => void ownExperts.refetch()}
+        />
+      ) : null}
       {isChatsError ? (
         <LoadFailed
           message={`We couldn't load your chats in ${team.name}.`}
@@ -110,7 +121,7 @@ export function OnlyYouBox({ orgID, team }: Props) {
               </button>
             </li>
           ) : null}
-          {files.count ? (
+          {hasFiles ? (
             <li>
               <Link
                 href={`/artifacts?${FILES_TEAM_PARAM}=${encodeURIComponent(team.id)}`}
@@ -127,9 +138,11 @@ export function OnlyYouBox({ orgID, team }: Props) {
                 >
                   Your files here
                 </Text>
-                <Text as="span" variant="small" tone="muted" tabular>
-                  {files.isMore ? `${files.count}+` : files.count}
-                </Text>
+                {files.count ? (
+                  <Text as="span" variant="small" tone="muted" tabular>
+                    {files.isMore ? `${files.count}+` : files.count}
+                  </Text>
+                ) : null}
                 <RowArrow />
               </Link>
             </li>

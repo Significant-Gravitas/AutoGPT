@@ -72,14 +72,6 @@ export default function TeamPage() {
   const ownOnlyFilter = isOwnOnlyFilter(roster.filter)
     ? getFilterLabel(roster.filter)
     : null;
-  // Then nobody knows whether one of them matches.
-  const isTeamMissing = teamSection.isError && !teamSection.permissions;
-  const isTeamShown =
-    teamSection.team !== null &&
-    (!roster.isNarrowed ||
-      isTeamMissing ||
-      ownOnlyFilter !== null ||
-      visibleTeamExperts.length > 0);
   const isEmpty = !isLoading && !isError && hiredExperts.length === 0;
   const empty = isEmpty ? (
     <EmptyTeamState companyName={companyName} isReadOnly={isReadOnly} />
@@ -120,6 +112,7 @@ export default function TeamPage() {
           actions={
             <TeamHeaderActions
               isReadOnly={isReadOnly}
+              onHire={teamSection.chooseHire}
               search={
                 searchToggle && {
                   isOpen: searchToggle.isOpen,
@@ -160,7 +153,7 @@ export default function TeamPage() {
             experts={hiredExperts}
             visibleExperts={roster.visibleExperts}
             isNarrowed={roster.isNarrowed}
-            isTeamShown={isTeamShown}
+            isTeamShown={teamSection.team !== null || teamSection.isUnknown}
             heading={
               company && !isError ? (
                 <SectionHeading
@@ -183,12 +176,13 @@ export default function TeamPage() {
             onAutopilotChat={() => openChat(null)}
           />
 
-          {company && teamSection.team && isTeamShown ? (
+          {company && teamSection.team ? (
             <TeamSection
               company={company}
               team={teamSection.team}
               section={teamSection}
               visibleExperts={visibleTeamExperts}
+              isNarrowed={roster.isNarrowed}
               ownOnlyFilter={ownOnlyFilter}
               onEditSoul={(expert) => openSoul(expert.id)}
               isReadOnly={isReadOnly}

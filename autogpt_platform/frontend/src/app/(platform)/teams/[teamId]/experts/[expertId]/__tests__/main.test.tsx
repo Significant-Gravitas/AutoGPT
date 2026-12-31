@@ -20,7 +20,15 @@ import {
   type OnUrlUpdateFunction,
 } from "nuqs/adapters/testing";
 import { Component, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import TeamExpertNotFound from "../not-found";
 import TeamExpertPage from "../page";
 
@@ -189,7 +197,7 @@ describe("A team's expert's page", () => {
       await screen.findByRole("heading", { level: 1, name: "Maria" }),
     ).toBeDefined();
     const team = screen.getByRole("link", { name: "Design's expert" });
-    expect(team.getAttribute("href")).toBe("/teams/design?tab=experts");
+    expect(team.getAttribute("href")).toBe("/teams/design");
     expect(screen.getByText("· 5 members")).toBeDefined();
     expect(screen.getByLabelText("Private team")).toBeDefined();
     expect(
@@ -218,7 +226,21 @@ describe("A team's expert's page", () => {
     expect(
       await screen.findByText("I'm Maria. I find the pages that should rank."),
     ).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^I'm Maria/ })).toBeNull();
     expect(screen.getByText("You hired Maria on Nov 12, 2025.")).toBeDefined();
+  });
+
+  it("shortens the own words on a phone alone, and opens them there", async () => {
+    const width = window.innerWidth;
+    window.innerWidth = 390;
+    onTestFinished(() => {
+      window.innerWidth = width;
+    });
+    renderPage();
+    const words = await screen.findByRole("button", { name: /^I'm Maria\./ });
+    expect(words.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(words);
+    expect(words.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("names who hired it, or says only when", async () => {
@@ -243,6 +265,36 @@ describe("A team's expert's page", () => {
     expect(screen.queryByText(/hired Maria/)).toBeNull();
   });
 
+  it("says that it couldn't read who manages the experts, and tries again", async () => {
+    let canAnswer = false;
+    server.use(
+      http.get("*/api/orgs/org-acme/workspaces/design/members", () =>
+        canAnswer
+          ? HttpResponse.json([member("nadia", "Nadia Rahman", true)])
+          : HttpResponse.json({ detail: "Busy" }, { status: 500 }),
+      ),
+    );
+    permissions = {
+      ...MANAGER,
+      access: "team_member",
+      can_manage: false,
+      can_stop: false,
+    };
+    renderPage();
+    const failure = await screen.findByRole("alert");
+    expect(failure.textContent).toContain(
+      "Couldn't load who manages Design's experts.",
+    );
+    canAnswer = true;
+    await userEvent.click(
+      within(failure).getByRole("button", { name: "Try again" }),
+    );
+    expect(
+      await screen.findByText("Nadia Rahman manages Design's experts."),
+    ).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("keeps the tab in the address, and lists the workflows", async () => {
     const urls = vi.fn<OnUrlUpdateFunction>();
     renderPage(urls);
@@ -261,32 +313,52 @@ describe("A team's expert's page", () => {
       within(list)
         .getAllByRole("link")
         .map((link) => link.getAttribute("href")),
-    ).toEqual(["/library/agents/library-2"]);
-    expect(urls.mock.lastCall?.[0]).toMatchObject({
-      queryString: "?tab=workflows",
-      options: { history: "push" },
-    });
+    ).toEqual([
+      // In the expert's team, whichever one the person works in.
+      "/library/agents/library-2?organizationId=org-acme&teamId=design",
+    ]);
+    await waitFor(() =>
+      expect(urls.mock.lastCall?.[0]).toMatchObject({
+        queryString: "?tab=workflows",
+        options: { history: "push" },
+      }),
+    );
   });
 
-  it("lists what the expert may spend", async () => {
+  it.each([
+    ["the week", undefined, "Past $10.50 in a week"],
+    ["the day", "day" as const, "Past $10.50 in a day"],
+  ])(
+    "lists what the expert may spend, approval by %s",
+    async (_, window, past) => {
+      if (expert.budgets) {
+        expert = {
+          ...expert,
+          budgets: { ...expert.budgets, approval_window: window },
+        };
+      }
+      search.value = "?tab=limits";
+      renderPage();
+      const limits = await screen.findByRole("region", { name: "Limits" });
+      expect(
+        within(limits)
+          .getAllByRole("definition")
+          .map((value) => value.textContent),
+      ).toEqual(["$20.00 a week", "$5.00 a day", "No limit", past]);
+      expect(
+        within(limits).getByText(
+          "For workflow runs and paid tools. All 5 members of Design share these limits.",
+        ),
+      ).toBeDefined();
+    },
+  );
+
+  it("says so when the expert has no limits", async () => {
+    expert = { ...MARIA, budgets: null };
     search.value = "?tab=limits";
     renderPage();
     const limits = await screen.findByRole("region", { name: "Limits" });
-    expect(
-      within(limits)
-        .getAllByRole("definition")
-        .map((value) => value.textContent),
-    ).toEqual([
-      "$20.00 a week",
-      "$5.00 a day",
-      "No limit",
-      "Past $10.50 in a week",
-    ]);
-    expect(
-      within(limits).getByText(
-        "For workflow runs and paid tools. All 5 members of Design share these limits.",
-      ),
-    ).toBeDefined();
+    expect(within(limits).getByText("No limits set")).toBeDefined();
   });
 
   it("opens the Overview for a tab that isn't there", async () => {
@@ -294,13 +366,6 @@ describe("A team's expert's page", () => {
     renderPage();
     const tab = await screen.findByRole("tab", { name: "Overview" });
     expect(tab.getAttribute("aria-selected")).toBe("true");
-  });
-
-  it("leads back to the team it was opened from", async () => {
-    search.value = "?from=team";
-    renderPage();
-    const back = await screen.findByRole("link", { name: "Back to Design" });
-    expect(back.getAttribute("href")).toBe("/teams/design?tab=experts");
   });
 
   it("marks a paused expert", async () => {
@@ -324,9 +389,19 @@ describe("A team's expert's page", () => {
     expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
   });
 
-  it("goes back to where it was opened from after firing", async () => {
-    search.value = "?from=team";
+  it.each([
+    ["Experts", "team_admin" as const, "/experts"],
+    ["the team, from outside it", "view" as const, "/teams/design"],
+  ])("goes back to %s after firing", async (_, access, href) => {
+    permissions = { ...MANAGER, access, can_manage: access !== "view" };
+    let reads = 0;
     server.use(
+      http.get(EXPERT_URL, () => {
+        reads += 1;
+        return status === 200
+          ? HttpResponse.json({ expert, permissions })
+          : HttpResponse.json({ detail: "Expert not found" }, { status });
+      }),
       http.delete(EXPERT_URL, () => {
         status = 404;
         return new HttpResponse(null, { status: 204 });
@@ -342,10 +417,9 @@ describe("A team's expert's page", () => {
     const confirm = await screen.findByTestId("fire-expert-confirm");
     await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
     await userEvent.click(confirm);
-    await waitFor(() =>
-      expect(push).toHaveBeenCalledWith("/teams/design?tab=experts"),
-    );
-    // It doesn't turn into "not found" on the way.
+    await waitFor(() => expect(push).toHaveBeenCalledWith(href));
+    // It isn't read again, and doesn't turn into "not found" on the way.
+    expect(reads).toBe(1);
     expect(screen.queryByText("Not found")).toBeNull();
   });
 
@@ -460,6 +534,15 @@ describe("A team's expert's page", () => {
     expect(screen.queryByText(/not ready yet/)).toBeNull();
   });
 
+  it("keeps the budget from an owner outside the team", async () => {
+    permissions = { ...MANAGER, access: "view", can_manage: false };
+    renderPage();
+    expect(
+      await screen.findByRole("link", { name: "Back to Design" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Maria budget" })).toBeNull();
+  });
+
   it.each([404, 403])(
     "isn't found when the server answers %i",
     async (code) => {
@@ -481,10 +564,21 @@ describe("A team's expert's page", () => {
     ).toBe("/experts");
   });
 
+  it("isn't found when the team is hidden, though the expert only failed", async () => {
+    status = 500;
+    server.use(
+      http.get(TEAM_URL, () =>
+        HttpResponse.json({ detail: "Team not found" }, { status: 404 }),
+      ),
+    );
+    renderPage();
+    expect(await screen.findByText("Not found")).toBeDefined();
+  });
+
   it("says that it couldn't load, and tries again", async () => {
     status = 500;
     renderPage();
-    const retry = await screen.findByRole("button", { name: /try again/i });
+    const retry = await screen.findByRole("button", { name: "Try Again" });
     status = 200;
     await userEvent.click(retry);
     expect(

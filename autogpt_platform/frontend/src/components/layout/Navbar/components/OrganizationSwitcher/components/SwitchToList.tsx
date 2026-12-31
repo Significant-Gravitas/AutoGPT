@@ -3,14 +3,15 @@ import { getOrgLetters } from "@/components/atoms/OrgTile/helpers";
 import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
-import { useOrgTeamStore } from "@/services/org-team/store";
-import { useOrganizationNavigation } from "@/services/org-team/useOrganizationNavigation";
+import { type Org, useOrgTeamStore } from "@/services/org-team/store";
 import { useId } from "react";
 import { InitialAvatar } from "../../AccountMenu/components/InitialAvatar";
 import { JUST_YOU, type Person, rowLine } from "../helpers";
 import { useAskForOwnPlace } from "../useAskForOwnPlace";
 import { useOrganizationPlaces } from "../useOrganizationPlaces";
+import { useSwitchPlace } from "../useSwitchPlace";
 import { CreateOrganizationRow } from "./CreateOrganizationRow";
+import { InvitationRows } from "./InvitationRows";
 import { PlaceRow } from "./PlaceRow";
 
 interface Props {
@@ -19,18 +20,19 @@ interface Props {
   onSwitch: () => void;
 }
 
-/** Every place to switch to: the other organizations, then the person's own. */
+/** Every place to switch to: those the person is invited to, the other
+ *  organizations, then their own. */
 export function SwitchToList({ person, onSwitch }: Props) {
   const labelID = useId();
-  const { openOrganization } = useOrganizationNavigation();
+  const { switchToOrganization, switchToOwnPlace } = useSwitchPlace();
   const { organizations, ownPlace, active, listState } =
     useOrganizationPlaces();
   useAskForOwnPlace();
   const names = organizations.map(({ name }) => name);
 
-  function handleSwitch(orgID: string) {
+  function handleSwitch(switchPlace: (org: Org) => Promise<void>, org: Org) {
     onSwitch();
-    void openOrganization(orgID);
+    void switchPlace(org);
   }
 
   return (
@@ -45,6 +47,7 @@ export function SwitchToList({ person, onSwitch }: Props) {
       >
         Switch to
       </Text>
+      <InvitationRows onPick={onSwitch} />
       {listState === "loading" ? <LoadingRows /> : null}
       {listState === "failed" ? <CouldNotLoad /> : null}
       {listState === "ready" ? (
@@ -65,7 +68,7 @@ export function SwitchToList({ person, onSwitch }: Props) {
                 }
                 name={org.name}
                 line={rowLine(org, organizations)}
-                onClick={() => handleSwitch(org.id)}
+                onClick={() => handleSwitch(switchToOrganization, org)}
               />
             ))}
           {ownPlace && ownPlace.id !== active?.id ? (
@@ -81,7 +84,7 @@ export function SwitchToList({ person, onSwitch }: Props) {
               }
               name={person.name ?? ownPlace.name}
               line={JUST_YOU}
-              onClick={() => handleSwitch(ownPlace.id)}
+              onClick={() => handleSwitch(switchToOwnPlace, ownPlace)}
             />
           ) : null}
           <CreateOrganizationRow />

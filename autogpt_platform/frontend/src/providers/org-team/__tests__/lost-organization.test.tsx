@@ -8,8 +8,8 @@ import {
   type SidebarChat,
 } from "@/components/layout/AppSidebar/components/RecentChats/__tests__/sidebarBackend";
 import { SwitchToList } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/SwitchToList";
-import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { Toaster } from "@/components/molecules/Toast/toaster";
+import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
 import { getQueryClient } from "@/lib/react-query/queryClient";
@@ -18,6 +18,7 @@ import {
   ORG_HEADER_NAME,
   TEAM_HEADER_NAME,
 } from "@/services/org-team/header-names";
+import { startPendingOpen } from "@/services/org-team/pending-open";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { usePlanScope } from "@/services/org-team/usePlanScope";
 import { Key, storage } from "@/services/storage/local-storage";
@@ -42,6 +43,19 @@ import {
   vi,
 } from "vitest";
 
+const router = vi.hoisted(() => ({
+  push: vi.fn(),
+  replace: vi.fn(),
+  prefetch: vi.fn(),
+  refresh: vi.fn(),
+}));
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useRouter: () => router,
+  usePathname: () => "/library",
+  useSearchParams: () => new URLSearchParams(),
+  useParams: () => ({}),
+}));
 vi.mock("@/providers/onboarding/onboarding-provider", () => ({
   default: ({ children }: { children: ReactNode }) => children,
 }));
@@ -381,6 +395,7 @@ beforeEach(() => {
   // The member had the team organization open when they last used the app.
   storage.set(Key.ACTIVE_ORG, TEAM_ORG.id);
   serveTheMember();
+  router.replace.mockClear();
 });
 
 afterEach(() => {
@@ -439,12 +454,20 @@ describe("a team the server stops letting the member use", () => {
 
 describe("an organization the server stops letting the member use", () => {
   it.each([
-    { why: "the member is removed from it", detail: NOT_A_MEMBER },
-    { why: "it is deleted", detail: DELETED },
+    {
+      why: "the member is removed from it",
+      detail: NOT_A_MEMBER,
+      says: "You were removed. You're back in your personal account.",
+    },
+    {
+      why: "it is deleted",
+      detail: DELETED,
+      says: "This organization has been deleted. You're back in your personal account.",
+    },
   ])(
-    "when $why while it is open, its first refused read takes the app to the personal organization, and nothing asks in it again",
-    async ({ detail }) => {
-      openTheApp();
+    "when $why while it is open, its first refused read takes the app to the personal organization's Home and says why, and nothing asks in it again",
+    async ({ detail, says }) => {
+      openTheApp({ also: <Toaster /> });
       expect(await screen.findByText("Acme launch plan")).toBeDefined();
 
       refusal = { orgID: TEAM_ORG.id, detail };
@@ -452,6 +475,11 @@ describe("an organization the server stops letting the member use", () => {
 
       expect(await screen.findByText("My own notes")).toBeDefined();
       expect(screen.queryByText("Acme launch plan")).toBeNull();
+      expect(
+        await screen.findByText(`You're no longer in ${TEAM_ORG.name}`),
+      ).toBeDefined();
+      expect(screen.getByText(says)).toBeDefined();
+      expect(router.replace).toHaveBeenCalledWith("/home");
       // Past every retry the refused read had, and the next poll.
       await passTime(RETRIES_MS + SESSION_LIST_REFETCH_INTERVAL_MS);
 
@@ -465,6 +493,59 @@ describe("an organization the server stops letting the member use", () => {
       expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL_ORG.id);
     },
   );
+
+  describe("a link pressed just before", () => {
+    // Its page opens in place of Home, as Next writes it to the URL.
+    function openPage(path: string) {
+      window.history.pushState({}, "", path);
+      return passTime(200);
+    }
+
+    beforeEach(async () => {
+      const href = window.location.href;
+      onTestFinished(() => window.history.replaceState(null, "", href));
+      openTheApp();
+      expect(await screen.findByText("Acme launch plan")).toBeDefined();
+      await loseTheTeamOrg();
+      await waitFor(() => expect(router.replace).toHaveBeenCalledTimes(1));
+    });
+
+    it("doesn't keep the person from Home", async () => {
+      await openPage("/artifacts");
+      expect(router.replace.mock.calls).toEqual([["/home"], ["/home"]]);
+
+      // That page writes a filter to the URL, which cancels the way Home.
+      window.history.replaceState({}, "", "/artifacts?kind=image");
+      await passTime(200);
+      expect(router.replace).toHaveBeenCalledTimes(3);
+
+      await openPage("/home");
+      await openPage("/library");
+      expect(router.replace).toHaveBeenCalledTimes(3);
+    });
+
+    it("gives way to an organization opened since, on a page of its own", async () => {
+      // An invitation accepted just before, whose "See {team}" goes on now.
+      startPendingOpen();
+      await openPage("/teams/design");
+
+      expect(router.replace).toHaveBeenCalledTimes(1);
+    });
+
+    it("ends with the session, whose login page stays", async () => {
+      act(() => useAuthStore.setState({ user: null }));
+      await openPage("/login");
+
+      expect(router.replace).toHaveBeenCalledTimes(1);
+    });
+
+    it("is told from one pressed since, which is followed", async () => {
+      fireEvent.click(document.body);
+      await openPage("/library");
+
+      expect(router.replace).toHaveBeenCalledTimes(1);
+    });
+  });
 
   // The page's requests go out beside the team list, not after it, so several
   // can be refused at once: each is asked once, and none is asked there again.
@@ -641,6 +722,29 @@ describe("an organization the server stops letting the member use", () => {
 
     await waitFor(() => expect(scope.result.current).toBe("personal"));
     expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
+  });
+
+  it("is asked for again when a page that misses it retries", async () => {
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    let isDown = true;
+    answerPersonalLookup = async () =>
+      isDown
+        ? HttpResponse.json({ detail: "unavailable" }, { status: 503 })
+        : HttpResponse.json(defaultOrgAnswer(PERSONAL_ORG));
+    openTheApp();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    act(() => useOrgTeamStore.getState().missPersonalOrg());
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().personalOrgFailed).toBe(true),
+    );
+
+    isDown = false;
+    act(() => useOrgTeamStore.getState().retryLookup());
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().personalOrgID).toBe(PERSONAL_ORG.id),
+    );
+    expect(useOrgTeamStore.getState().personalOrgFailed).toBe(false);
   });
 
   it("doesn't ask again for a member who signed out while the lookup a lost organization waited on was still out", async () => {

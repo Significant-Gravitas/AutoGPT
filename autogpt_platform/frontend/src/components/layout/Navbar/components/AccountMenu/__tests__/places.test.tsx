@@ -6,10 +6,12 @@ import {
   getGetV2GetPersonalOrganizationContextResponseMock,
   getGetV2ListOrganizationMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
+import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import { HOME_SCROLLER } from "@/app/(platform)/copilot/helpers/floatingControlsBand";
 import { SidebarUserActions } from "@/components/layout/AppSidebar/components/SidebarUserActions/SidebarUserActions";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
@@ -70,6 +72,24 @@ const OWN: Org = {
   slug: "nicholas",
   isPersonal: true,
   memberCount: 1,
+};
+const BRIGHTBOOKS: UserInvitationResponse = {
+  id: "inv-brightbooks",
+  org_id: "org-brightbooks",
+  org_name: "Brightbooks",
+  org_slug: "brightbooks",
+  is_admin: false,
+  is_billing_manager: false,
+  expires_at: new Date("2027-01-11T17:00:00Z"),
+  created_at: new Date("2027-01-04T17:00:00Z"),
+};
+const GLOBEX: UserInvitationResponse = {
+  ...BRIGHTBOOKS,
+  id: "inv-globex",
+  org_id: "org-globex",
+  org_name: "Globex",
+  is_admin: true,
+  expires_at: new Date("2027-01-09T17:00:00Z"),
 };
 const ME = "user-nicholas";
 const DESKTOP_WIDTH = window.innerWidth;
@@ -137,6 +157,12 @@ function planStandsAt(status: Partial<OrgPlanStatus>) {
   );
 }
 
+function iAmInvited(...invitations: UserInvitationResponse[]) {
+  server.use(
+    getGetV2ListPendingInvitationsForCurrentUserMockHandler(invitations),
+  );
+}
+
 function mayCreate(can_create_organization: boolean) {
   server.use(
     getGetV2GetPersonalOrganizationContextMockHandler(
@@ -150,7 +176,7 @@ function mayCreate(can_create_organization: boolean) {
 async function openMenu({ isPhone = false } = {}) {
   if (isPhone) window.innerWidth = 390;
   queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+    defaultOptions: { queries: { retry: false, retryDelay: 0 } },
   });
   render(
     <SidebarProvider>
@@ -161,7 +187,7 @@ async function openMenu({ isPhone = false } = {}) {
   // The person's rows need their profile.
   await screen.findByTestId("wallet");
   await userEvent.click(
-    screen.getByRole("button", { name: "Open profile menu" }),
+    screen.getByRole("button", { name: /^Open profile menu/ }),
   );
   return screen.findByTestId("account-menu-popover");
 }
@@ -213,6 +239,7 @@ beforeEach(() => {
   planIs({ can_renew: true, seats: 15, seats_in_use: 14 });
   planStandsAt({});
   mayCreate(true);
+  iAmInvited();
 });
 
 afterEach(() => {
@@ -322,7 +349,12 @@ test.each([
     canInvite: false,
   },
   {
-    plan: { state: "canceled" },
+    plan: { state: "ended", ends_at: null, seats: 15, seats_in_use: 14 },
+    line: "Plan ended · 12 members",
+    canInvite: false,
+  },
+  {
+    plan: { state: "canceled", seats: 15, seats_in_use: 14 },
     line: "Plan canceled · 12 members",
     canInvite: false,
   },
@@ -503,6 +535,21 @@ test("offers to create an organization only while the server lets them", async (
   );
 });
 
+test("doesn't offer to create an organization when the server doesn't say", async () => {
+  server.use(
+    http.get("*/api/orgs/default", () =>
+      HttpResponse.json({ detail: "error" }, { status: 500 }),
+    ),
+  );
+  inPlaces(ACME, [OWN, ACME]);
+  await openMenu();
+
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  expect(
+    screen.queryByRole("button", { name: "Create organization" }),
+  ).toBeNull();
+});
+
 test("Create organization opens its dialog", async () => {
   inPlaces(ACME, [OWN, ACME]);
   await openMenu();
@@ -678,7 +725,7 @@ test("on a phone it still switches when no place is open, as there is no chip th
   inPlaces(null, [OWN, ACME]);
   await openMenu({ isPhone: true });
 
-  await userEvent.click(screen.getByRole("button", { name: /Acme/ }));
+  await userEvent.click(screen.getByRole("button", { name: /^Acme/ }));
 
   expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.id);
 });
@@ -722,4 +769,223 @@ test("with organizations off, nothing about them shows", async () => {
 
   expect(within(menu).getByTestId("account-menu-user-email")).toBeDefined();
   expect(screen.queryByText("Switch to")).toBeNull();
+});
+
+async function menuButton() {
+  render(
+    <SidebarProvider>
+      <SidebarUserActions />
+    </SidebarProvider>,
+  );
+  await screen.findByTestId("wallet");
+  return screen.getByRole("button", { name: /^Open profile menu/ });
+}
+
+test.each([
+  ["an organization", ACME, [OWN, ACME], "Open profile menu: Acme, Nicholas"],
+  [
+    "their own place",
+    OWN,
+    [OWN, ACME],
+    "Open profile menu: Nicholas, Personal",
+  ],
+  [
+    "somebody else's personal organization",
+    THEIRS,
+    [THEIRS, OWN],
+    "Open profile menu: Priya's organization, Nicholas",
+  ],
+])(
+  "the button says that the person is in %s",
+  async (_, active, orgs, name) => {
+    inPlaces(active, orgs);
+    const button = await menuButton();
+
+    await waitFor(() => expect(button.getAttribute("aria-label")).toBe(name));
+    const [, words] = name.split(": ");
+    for (const word of words.split(", ")) {
+      expect(within(button).getByText(word)).toBeDefined();
+    }
+  },
+);
+
+test.each([
+  ["somebody in no organization", OWN, [OWN], true],
+  ["an account with organizations off", ACME, [OWN, ACME], false],
+  ["somebody whose organizations haven't loaded", null, [], true],
+])("the button is the picture alone for %s", async (_, active, orgs, isOn) => {
+  process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = String(isOn);
+  inPlaces(active, orgs, orgs.length > 0);
+  const button = await menuButton();
+
+  expect(button.getAttribute("aria-label")).toBe("Open profile menu");
+  expect(button.textContent).toBe("");
+});
+
+const GLOBEX_ROW = "GGlobex invited youAs an admin · until Fri, Jan 8";
+const BRIGHTBOOKS_ROW =
+  "BBrightbooks invited youAs a member · until Sun, Jan 10";
+
+test("invitations stand first under Switch to, the one that ends soonest on top, and open their sheet on Home", async () => {
+  iAmInvited(BRIGHTBOOKS, GLOBEX);
+  inPlaces(ACME, [OWN, ACME]);
+  await openMenu();
+
+  const list = screen.getByRole("group", { name: "Switch to" });
+  const invitations = await within(list).findAllByTestId("invitation-row");
+  expect(words(invitations)).toEqual([GLOBEX_ROW, BRIGHTBOOKS_ROW]);
+  expect(invitations[0].getAttribute("href")).toBe(
+    "/home?invitation=inv-globex",
+  );
+  const [firstPlace] = within(list).getAllByRole("button");
+  expect(
+    invitations[1].compareDocumentPosition(firstPlace) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+
+  await userEvent.click(invitations[0]);
+  await waitFor(() =>
+    expect(screen.queryByTestId("account-menu-popover")).toBeNull(),
+  );
+});
+
+test("somebody on their own finds the invitation above their card", async () => {
+  iAmInvited(BRIGHTBOOKS);
+  inPlaces(OWN, [OWN]);
+  await openMenu();
+
+  const invitation = await screen.findByTestId("invitation-row");
+  expect(words([invitation])).toEqual([BRIGHTBOOKS_ROW]);
+  expect(
+    invitation.compareDocumentPosition(card()) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(screen.queryByText("Switch to")).toBeNull();
+});
+
+test("on a phone the menu has the invitation of somebody on their own, who has no chip", async () => {
+  iAmInvited(BRIGHTBOOKS);
+  mayCreate(false);
+  inPlaces(OWN, [OWN]);
+  await openMenu({ isPhone: true });
+
+  expect(words([await screen.findByTestId("invitation-row")])).toEqual([
+    BRIGHTBOOKS_ROW,
+  ]);
+  expect(
+    screen.queryByRole("button", { name: "Create organization" }),
+  ).toBeNull();
+});
+
+// A menu longer than the screen would put "Log out" out of reach.
+test.each([
+  ["on a phone, for somebody on their own", OWN, [OWN], true],
+  ["on a computer, in an organization", ACME, [OWN, ACME], false],
+])("the menu scrolls when it is long, %s", async (_, active, orgs, isPhone) => {
+  inPlaces(active, orgs);
+  const menu = await openMenu({ isPhone });
+
+  expect([...menu.classList]).toEqual(
+    expect.arrayContaining([
+      "max-h-[var(--radix-popover-content-available-height)]",
+      "overflow-y-auto",
+    ]),
+  );
+});
+
+test("on a phone with a chip, the menu leaves the invitation and the dot to it", async () => {
+  iAmInvited(BRIGHTBOOKS);
+  inPlaces(ACME, [OWN, ACME]);
+  const menu = await openMenu({ isPhone: true });
+
+  await within(menu).findByRole("link", { name: "Your settings" });
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  expect(screen.queryByTestId("invitation-row")).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: /An invitation is waiting$/ }),
+  ).toBeNull();
+});
+
+test.each([
+  ["somebody in an organization", ACME, [OWN, ACME]],
+  ["somebody on their own", OWN, [OWN]],
+])(
+  "the button says that an invitation waits, for %s",
+  async (_, active, orgs) => {
+    iAmInvited(BRIGHTBOOKS);
+    inPlaces(active, orgs);
+    await menuButton();
+
+    expect(
+      await screen.findByRole("button", { name: /An invitation is waiting$/ }),
+    ).toBeDefined();
+  },
+);
+
+test("on a phone the dot comes with the invitation's row, once the places have loaded", async () => {
+  iAmInvited(BRIGHTBOOKS);
+  useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
+  await openMenu({ isPhone: true });
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  const dot = { name: /An invitation is waiting$/ };
+  expect(screen.queryByTestId("invitation-row")).toBeNull();
+  expect(screen.queryByRole("button", dot)).toBeNull();
+
+  act(() => inPlaces(OWN, [OWN]));
+
+  expect(screen.getByTestId("invitation-row")).toBeDefined();
+  expect(screen.getByRole("button", dot)).toBeDefined();
+});
+
+test("on a phone in an open chat, which has no chip, the menu has the invitation and its dot", async () => {
+  Object.assign(page, { pathname: "/home", search: "sessionId=chat-1" });
+  iAmInvited(BRIGHTBOOKS);
+  inPlaces(ACME, [OWN, ACME]);
+  await openMenu({ isPhone: true });
+
+  expect(await screen.findByTestId("invitation-row")).toBeDefined();
+  expect(
+    screen.getByRole("button", { name: /An invitation is waiting$/ }),
+  ).toBeDefined();
+});
+
+test("invitations that couldn't be read leave the button and the menu as they are", async () => {
+  server.use(
+    http.get("*/api/invitations/pending", () =>
+      HttpResponse.json({ detail: "error" }, { status: 500 }),
+    ),
+  );
+  inPlaces(ACME, [OWN, ACME]);
+  await openMenu();
+
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  expect(screen.queryByTestId("invitation-row")).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: /An invitation is waiting$/ }),
+  ).toBeNull();
+});
+
+test("organizations that start alike have different letters on the button", async () => {
+  const labs = { ...ACME, id: "org-labs", name: "Acme Labs" };
+  inPlaces(ACME, [OWN, ACME, labs]);
+  const button = await menuButton();
+  expect(within(button).getByText("AC")).toBeDefined();
+
+  act(() => inPlaces(labs, [OWN, ACME, labs]));
+  expect(within(button).getByText("AL")).toBeDefined();
+  expect(within(button).queryByText("AC")).toBeNull();
+});
+
+test("the button has the organization's name alone while the person's is missing", async () => {
+  server.use(
+    http.get("*/api/store/profile", () =>
+      HttpResponse.json({ username: "", name: "", avatar_url: "" }),
+    ),
+  );
+  inPlaces(ACME, [OWN, ACME]);
+  const button = await menuButton();
+
+  expect(button.getAttribute("aria-label")).toBe("Open profile menu: Acme");
+  const name = within(button).getByText("Acme");
+  expect(name.parentElement?.children).toHaveLength(1);
 });

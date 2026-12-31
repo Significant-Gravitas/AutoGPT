@@ -7,11 +7,13 @@ import {
   nameInSentence,
   startSentence,
 } from "@/components/molecules/TeamRow/helpers";
+import { MARKETPLACE_EXPERTS_HREF } from "@/lib/constants";
 import type { Org, Team } from "@/services/org-team/store";
 import { SECTION_INSET_CLASS } from "../../helpers";
 import { ExpertRowSkeleton } from "../ExpertRow/ExpertRowSkeleton";
 import { ExpertList, SectionHeading } from "../ExpertsSection";
 import { ExpertTeamCardSkeleton } from "../ExpertTeamCardSkeleton";
+import { PlanLinkButton } from "../PlanLinkButton";
 import { whoManages } from "@/services/experts/team-managers";
 import { TeamExpertItem } from "./TeamExpertItem";
 import { TeamSwitch } from "./TeamSwitch";
@@ -26,7 +28,9 @@ interface Props {
   isReadOnly: boolean;
   isRows: boolean;
   onEditSoul: (expert: TeamExpert) => void;
-  /** The filter that is on, when it only finds the reader's own experts. */
+  /** A search or a filter is on. */
+  isNarrowed: boolean;
+  /** That filter, when it only finds the reader's own experts. */
   ownOnlyFilter: string | null;
 }
 
@@ -39,6 +43,7 @@ export function TeamSection({
   isReadOnly,
   isRows,
   onEditSoul,
+  isNarrowed,
   ownOnlyFilter,
 }: Props) {
   const { permissions, isLoading, isError } = section;
@@ -62,13 +67,30 @@ export function TeamSection({
     </span>
   );
 
-  if (ownOnlyFilter) {
+  const failure =
+    isError && !permissions ? (
+      <div
+        role="alert"
+        className={`flex items-center gap-3 ${SECTION_INSET_CLASS}`}
+      >
+        <Text variant="body" tone="muted">
+          Couldn&apos;t load {teamName}&apos;s experts.
+        </Text>
+        <Button variant="secondary" size="small" onClick={section.retry}>
+          Try again
+        </Button>
+      </div>
+    ) : null;
+
+  const narrowedLine = isNarrowed ? describeNarrowed() : null;
+  if (narrowedLine) {
     return (
-      <section aria-label={`${team.name} experts`}>
-        <SectionHeading
-          title={heading}
-          sentence={`“${ownOnlyFilter}” looks at your own experts only.`}
-        />
+      <section
+        aria-label={`${team.name} experts`}
+        className="flex flex-col gap-4"
+      >
+        <SectionHeading title={heading} sentence={narrowedLine} />
+        {failure}
       </section>
     );
   }
@@ -77,10 +99,12 @@ export function TeamSection({
   const isNothingHere =
     team.isDefault && permissions !== null && section.experts.length === 0;
 
-  // Whoever manages them can't hire for a team here yet.
+  const canHire = permissions?.can_manage && !team.isDefault;
   const emptyLine = team.isDefault
     ? `An expert for everyone at ${company.name} is not possible yet.`
-    : managers;
+    : canHire
+      ? `Hire one and everyone in ${teamName} will see it.`
+      : managers;
 
   return (
     <section
@@ -101,19 +125,7 @@ export function TeamSection({
         </ExpertList>
       ) : null}
 
-      {isError && !permissions ? (
-        <div
-          role="alert"
-          className={`flex items-center gap-3 ${SECTION_INSET_CLASS}`}
-        >
-          <Text variant="body" tone="muted">
-            Couldn&apos;t load {teamName}&apos;s experts.
-          </Text>
-          <Button variant="secondary" size="small" onClick={section.retry}>
-            Try again
-          </Button>
-        </div>
-      ) : null}
+      {failure}
 
       {permissions && visibleExperts.length > 0 ? (
         <ExpertList isRows={isRows}>
@@ -141,6 +153,16 @@ export function TeamSection({
               {emptyLine}
             </Text>
           ) : null}
+          {canHire ? (
+            <PlanLinkButton
+              href={MARKETPLACE_EXPERTS_HREF}
+              variant="secondary"
+              isReadOnly={isReadOnly}
+              onClick={section.chooseHire}
+            >
+              Hire expert
+            </PlanLinkButton>
+          ) : null}
         </div>
       ) : managers ? (
         <div className={SECTION_INSET_CLASS}>
@@ -151,6 +173,19 @@ export function TeamSection({
       ) : null}
     </section>
   );
+
+  // Why nobody stands here. The heading stays: it leads to the other teams.
+  function describeNarrowed() {
+    if (permissions && section.experts.length === 0) {
+      return `${startSentence(teamName)} has no experts yet.`;
+    }
+    if (ownOnlyFilter) {
+      return `“${ownOnlyFilter}” looks at your own experts only.`;
+    }
+    if (!permissions || visibleExperts.length > 0) return null;
+    const whose = teamName === team.name ? teamName : "this team";
+    return `None of ${whose}'s experts match that search or filter.`;
+  }
 
   function whoSees() {
     const sees = `Everyone in ${teamName} sees these.`;
