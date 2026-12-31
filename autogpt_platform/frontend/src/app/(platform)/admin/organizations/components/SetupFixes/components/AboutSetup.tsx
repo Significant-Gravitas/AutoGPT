@@ -20,7 +20,7 @@ export function AboutSetup({ setup }: Props) {
           <>
             {" · "}
             <span className="inline-block max-w-full">
-              {describeCredits(setup)}
+              {describeCredits(setup.credits, setup.credit_reference)}
             </span>
           </>
         ) : null}

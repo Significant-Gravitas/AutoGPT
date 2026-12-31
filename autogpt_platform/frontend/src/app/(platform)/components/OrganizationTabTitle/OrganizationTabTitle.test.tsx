@@ -6,6 +6,7 @@ import TeamsNotFound from "@/app/(platform)/teams/not-found";
 import { PAGE_TITLES } from "@/playwright/journeys/route-table";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
+import { tabTitle } from "@/tests/integrations/tab-title";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { OrganizationTabTitle } from "./OrganizationTabTitle";
@@ -38,7 +39,7 @@ test("the tab says which organization the page shows", async () => {
   render(<OrganizationTabTitle page="Workflows" otherwise="Library" />);
 
   await waitFor(() =>
-    expect(document.title).toBe("Workflows · Acme – AutoGPT Platform"),
+    expect(tabTitle()).toBe("Workflows · Acme – AutoGPT Platform"),
   );
 });
 
@@ -47,7 +48,7 @@ test("somebody else's personal organization is named too", async () => {
   render(<OrganizationTabTitle page="Workflows" otherwise="Library" />);
 
   await waitFor(() =>
-    expect(document.title).toBe(
+    expect(tabTitle()).toBe(
       "Workflows · Priya's organization – AutoGPT Platform",
     ),
   );
@@ -58,9 +59,7 @@ test("with organizations off no organization is named, whatever was open", async
   openIn(ACME.id);
   render(<OrganizationTabTitle page="Workflows" otherwise="Library" />);
 
-  await waitFor(() =>
-    expect(document.title).toBe("Library – AutoGPT Platform"),
-  );
+  await waitFor(() => expect(tabTitle()).toBe("Library – AutoGPT Platform"));
 });
 
 // The titles the route crawl checks for.
@@ -71,14 +70,14 @@ test.each([
   openIn(PERSONAL.id);
   render(<OrganizationTabTitle page={page} otherwise={otherwise} />);
 
-  await waitFor(() => expect(document.title).toBe(PAGE_TITLES[route]));
+  await waitFor(() => expect(tabTitle()).toBe(PAGE_TITLES[route]));
 });
 
 test("a page without a title of its own has the site's", async () => {
   openIn(PERSONAL.id);
   render(<OrganizationTabTitle page="Experts" />);
 
-  await waitFor(() => expect(document.title).toBe("AutoGPT Platform"));
+  await waitFor(() => expect(tabTitle()).toBe("AutoGPT Platform"));
 });
 
 test("an account without the team pages reads the site's name in the tab, not the error", async () => {
@@ -86,7 +85,7 @@ test("an account without the team pages reads the site's name in the tab, not th
   render(<TeamsNotFound />);
 
   expect(screen.getByText("This page could not be found.")).toBeDefined();
-  await waitFor(() => expect(document.title).toBe("AutoGPT Platform"));
+  await waitFor(() => expect(tabTitle()).toBe("AutoGPT Platform"));
 });
 
 test.each([

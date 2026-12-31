@@ -55,3 +55,10 @@ export function countDaysPast(endsAt: Date | string, now = new Date()) {
   const today = now.toISOString().slice(0, 10);
   return Math.round((Date.parse(today) - Date.parse(lastDay)) / DAY_MS);
 }
+
+/** "189 days from today", for a day that is still to come. */
+export function describeDaysAhead(endsAt: Date | string, now = new Date()) {
+  const days = -countDaysPast(endsAt, now);
+  if (days === 0) return "Today";
+  return `${days.toLocaleString("en-US")} ${days === 1 ? "day" : "days"} from today`;
+}
