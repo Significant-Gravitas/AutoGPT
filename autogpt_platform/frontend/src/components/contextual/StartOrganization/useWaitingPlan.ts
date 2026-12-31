@@ -21,7 +21,7 @@ export interface WaitingPlan {
  */
 export function useWaitingPlan() {
   const { enabled, ready } = useFlagStatus(Flag.SHOW_ORG_SETTINGS);
-  const { data, isLoading, isFetching, isError, refetch } =
+  const { data, isLoading, isFetching, refetch } =
     useGetV2GetPersonalOrganizationContext({
       query: { enabled: enabled === true, retry: false, select: readPlan },
     });
@@ -29,7 +29,7 @@ export function useWaitingPlan() {
   const plan = useLastKnown(data?.plan ?? null, isKnown);
   return {
     plan: enabled ? plan : null,
-    isUnknown: plan === null && (isError || data?.isKnown === false),
+    isUnknown: plan === null && !isKnown,
     isLoading: !ready || isLoading,
     isFetching,
     /** Organizations are on; nobody starts one while they are off. */

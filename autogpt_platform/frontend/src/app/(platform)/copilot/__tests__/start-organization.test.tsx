@@ -796,11 +796,23 @@ describe("without a plan", () => {
       within(dialog).queryByText(/An organization starts with/),
     ).toBeNull();
 
-    context = READY;
-    server.use(
-      getGetV2GetPersonalOrganizationContextMockHandler(() => context),
-    );
+    let answer = () => {};
+    const later = new Promise<DefaultOrgResponse>((resolve) => {
+      answer = () => resolve(READY);
+    });
+    onTestFinished(() => answer());
+    server.use(getGetV2GetPersonalOrganizationContextMockHandler(() => later));
     await press(dialog, "Try again");
+    // Nor while it asks.
+    await waitFor(() =>
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Try again" })
+          .hasAttribute("disabled"),
+      ).toBe(true),
+    );
+
+    answer();
     expect(
       await screen.findByRole("dialog", { name: "Your team plan is ready" }),
     ).toBeDefined();
