@@ -326,7 +326,8 @@ describe("Edit", () => {
     openAs(OWNER_MEMBER);
     const dialog = await openEdit();
     await userEvent.clear(nameField(dialog));
-    expect(await dialog.findByText("Enter a name.")).toBeDefined();
+    const problem = await dialog.findByText("Enter a name.");
+    expect(nameField(dialog).getAttribute("aria-describedby")).toBe(problem.id);
     fireEvent.change(nameField(dialog), {
       target: { value: "x".repeat(101) },
     });
@@ -359,6 +360,61 @@ describe("Edit", () => {
     isDown = false;
     await userEvent.click(dialog.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("shows the server's reason when it refuses what was typed", async () => {
+    openAs(OWNER_MEMBER);
+    server.use(
+      http.patch("*/api/orgs/:orgId", () =>
+        HttpResponse.json(
+          {
+            detail: [
+              {
+                type: "value_error",
+                loc: ["body", "description"],
+                msg: "Value error, Must be 2,000 characters or less",
+              },
+            ],
+          },
+          { status: 422 },
+        ),
+      ),
+    );
+    const dialog = await openEdit();
+    await userEvent.type(nameField(dialog), " Studio");
+    await userEvent.click(saveButton(dialog));
+
+    expect((await dialog.findByRole("alert")).textContent).toBe(
+      "Must be 2,000 characters or less",
+    );
+  });
+
+  it("stays open while it saves", async () => {
+    openAs(OWNER_MEMBER);
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      http.patch("*/api/orgs/:orgId", async () => {
+        await held;
+        return HttpResponse.json({ detail: "Down" }, { status: 500 });
+      }),
+    );
+    const dialog = await openEdit();
+    await userEvent.type(nameField(dialog), " Studio");
+    try {
+      await userEvent.click(saveButton(dialog));
+      await waitFor(() =>
+        expect(nameField(dialog).closest("fieldset")?.disabled).toBe(true),
+      );
+      await userEvent.keyboard("{Escape}");
+      expect(
+        screen.getByRole("dialog", { name: "Edit Acme Inc" }),
+      ).toBeDefined();
+    } finally {
+      answer();
+    }
+    await dialog.findByRole("alert");
+    expect(nameField(dialog).value).toBe("Acme Inc Studio");
   });
 
   it("asks before it throws changes away", async () => {

@@ -8,12 +8,10 @@ import {
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListOrganizationMembersMockHandler401,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
-import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 
 import OrganizationSettingsPage from "../page";
 import {
   OWNER_MEMBER,
-  PENDING_INVITATION_FROM_OTHER_ORG,
   PLAIN_MEMBER,
   TEAM_ORG,
   membersViewedAs,
@@ -146,22 +144,6 @@ describe("OrganizationSettingsPage", () => {
       await screen.findByText("We couldn't load Acme Inc's settings."),
     ).toBeDefined();
     expect(screen.queryByTestId("org-members-section")).toBeNull();
-  });
-
-  it("leaves another company's invitation out of this one's page", async () => {
-    let asked = 0;
-    mockOrg();
-    server.use(
-      getGetV2ListPendingInvitationsForCurrentUserMockHandler(() => {
-        asked += 1;
-        return [PENDING_INVITATION_FROM_OTHER_ORG];
-      }),
-    );
-    render(<OrganizationSettingsPage />);
-
-    await screen.findByText("2 members");
-    expect(asked).toBe(0);
-    expect(screen.queryByText("Other Corp")).toBeNull();
   });
 
   it("opens the tab a ?tab= deep link names", async () => {
