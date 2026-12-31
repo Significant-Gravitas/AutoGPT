@@ -35,6 +35,7 @@ import {
   PLAIN_MEMBER,
   TEAM_ORG,
   TEAM_PLAN,
+  invitedTo,
   membersViewedAs,
   mockOrg,
   seedActiveOrg,
@@ -95,7 +96,7 @@ const MEI = invitation(
   "mei@acme.test",
   "2026-12-21T16:00:00Z",
   "2026-12-28T16:00:00Z",
-  { team_ids: [MARKETING_TEAM.id] },
+  invitedTo(MARKETING_TEAM),
 );
 const LAPSED = invitation(
   "books@acme.test",
@@ -223,7 +224,7 @@ describe("Typing addresses", () => {
       "books@acme.testInvited before. Sends a new one",
       "ravi@acme.testNo seat left",
       "bob@acme.testAlready a member",
-      "MEI@acme.testInvited, 4 days left",
+      "MEI@acme.testInvited, 5 days left",
       "ravi.patel@acmeNot a valid address",
     ]);
     const more = dialog.getByRole("link", { name: "Ask for 1 more seat" });
@@ -1041,6 +1042,9 @@ describe("An invitation's link", () => {
   });
 });
 
+const HOLDS_ONE = "Holds 1 of your 15 seats until then";
+const HOLDS_NONE = "Holds no seat now";
+
 describe("An invitation, opened", () => {
   it("shows where a waiting one stands, and sends it again", async () => {
     const asked: string[] = [];
@@ -1062,7 +1066,7 @@ describe("An invitation, opened", () => {
       }),
     ).toBeDefined();
     expect(results(panel)).toEqual([
-      "4 days left, until Sun, Dec 27",
+      "Open until Sun, Dec 27",
       "Holds 1 of your 15 seats until then",
       "Joins General and Marketing",
     ]);
@@ -1083,6 +1087,18 @@ describe("An invitation, opened", () => {
         "Only mei@acme.test can use it, until Tue, Dec 29. This is the only time it is shown.",
       ),
     ).toBeDefined();
+  });
+
+  it.each([
+    ["two days before its last day", "2026-12-25", "Open until Sun, Dec 27"],
+    ["the day before its last day", "2026-12-26", "Ends tomorrow, Sun, Dec 27"],
+    ["on its last day", "2026-12-27", "Ends today, Sun, Dec 27"],
+    ["after its last day", "2026-12-28", "Open until Mon, Dec 28, 4:00 PM"],
+  ])("says how long it is open %s", async (_, day, line) => {
+    vi.setSystemTime(new Date(`${day}T10:00:00Z`));
+    mockOrg({ orgInvitations: [MEI] });
+    const panel = await openInvitation(MEI.email);
+    expect(results(panel)[0]).toBe(line);
   });
 
   it("stays open while a new link is on its way", async () => {
@@ -1224,34 +1240,55 @@ describe("An invitation, opened", () => {
 
   it.each([
     [
+      "a waiting one",
       MEI,
       [ADMIN_MEMBER],
       "Olivia and the admins can send it again or take it back.",
+      HOLDS_ONE,
     ],
-    [MEI, [], "Olivia can send it again or take it back."],
-    [LAPSED, [ADMIN_MEMBER], "Olivia and the admins can send it again."],
     [
+      "a waiting one, where only the owner invites",
+      MEI,
+      [],
+      "Olivia can send it again or take it back.",
+      HOLDS_ONE,
+    ],
+    [
+      "an expired one",
+      LAPSED,
+      [ADMIN_MEMBER],
+      "Olivia and the admins can send it again.",
+      HOLDS_NONE,
+    ],
+    [
+      "a waiting one that gives a role",
       { ...MEI, is_admin: true },
       [ADMIN_MEMBER],
       "Only Olivia can send this again or take it back, because it gives a role.",
+      HOLDS_ONE,
     ],
     [
+      "an expired one that gives a role",
       LAPSED_BILLING,
       [ADMIN_MEMBER],
       "Only Olivia can send this again, because it gives a role.",
+      HOLDS_NONE,
     ],
-  ])("is only read by a billing manager", async (opened, admins, line) => {
-    mockOrg({
-      members: membersViewedAs(BILLING_MEMBER, admins),
-      orgInvitations: [opened],
-    });
-    const panel = await openInvitation(opened.email);
-    expect(panel.getByText(line)).toBeDefined();
-    expect(panel.queryByText(/seat/)).not.toBeNull();
-    expect(
-      panel.getAllByRole("button").map((button) => button.textContent),
-    ).toEqual(["Close"]);
-  });
+  ])(
+    "lets a billing manager only read %s",
+    async (_, opened, admins, line, seat) => {
+      mockOrg({
+        members: membersViewedAs(BILLING_MEMBER, admins),
+        orgInvitations: [opened],
+      });
+      const panel = await openInvitation(opened.email);
+      expect(panel.getByText(line)).toBeDefined();
+      expect(await panel.findByText(seat)).toBeDefined();
+      expect(
+        panel.getAllByRole("button").map((button) => button.textContent),
+      ).toEqual(["Close"]);
+    },
+  );
 
   it("names the day it was sent again", async () => {
     mockOrg({

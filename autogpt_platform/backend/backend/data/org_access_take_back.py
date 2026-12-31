@@ -6,6 +6,7 @@ organizations know nothing about, so it stands beside them.
 """
 
 import logging
+from datetime import datetime
 from typing import Literal
 
 from prisma import Prisma
@@ -19,17 +20,15 @@ from backend.data.customer_setup_owner import (
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.org_access import (
     OrgAccessStatus,
-    forget_org_access_best_effort,
+    forget_access_and_members,
     get_org_access_status,
-    remove_grant,
+    switch_off,
 )
-from backend.data.org_customer_setup import has_ended
+from backend.data.org_plan import end_has_passed
 from backend.data.organization_access import (
-    forget_members_best_effort,
     is_or_was_owned,
     lock_account_orgs,
     owns_another_org,
-    set_owned_orgs,
 )
 from backend.util.exceptions import NotFoundError
 
@@ -62,7 +61,12 @@ class _Setup(BaseModel):
     id: str
     # Theirs already, rather than for an address they haven't proved.
     is_own: bool
-    may_be_applied: bool
+    access_revoked: bool
+    ends_at: datetime | None
+
+    @property
+    def may_be_applied(self) -> bool:
+        return not self.access_revoked and not end_has_passed(self.ends_at)
 
 
 async def take_back_org_access(
@@ -84,16 +88,14 @@ async def take_back_org_access(
         if not await is_or_was_owned(tx, user_id, org_id):
             raise NotFoundError(f"User #{user_id} owns no organization #{org_id}")
         grant = await OrgAccessGrant.prisma(tx).find_unique(where={"userId": user_id})
-        setups = await _setups_for(tx, user_id)
+        setups = await query_raw_with_schema(_SETUPS, user_id, model=_Setup, client=tx)
         needed = await _still_needed(tx, grant, setups, org_id) if grant else []
         switched: list[str] | None = None
         if grant and not needed:
-            await remove_grant(tx, user_id, admin_user_id)
+            switched = await switch_off(tx, user_id, admin_user_id)
             await _stop(tx, setups)
-            switched = await set_owned_orgs(tx, user_id, admin_user_id, False, None)
     if switched is not None:
-        await forget_org_access_best_effort(user_id)
-        await forget_members_best_effort(switched)
+        await forget_access_and_members(user_id, switched)
         logger.info(f"Admin {admin_user_id} took organizations back from {user_id}")
     return OrgAccessTakenBack(
         outcome=(
@@ -120,21 +122,6 @@ async def _still_needed(
     return needed
 
 
-async def _setups_for(tx: Prisma, user_id: str) -> list[_Setup]:
-    rows = await query_raw_with_schema(_SETUPS, user_id, client=tx)
-    is_own = {row["id"]: row["is_own"] for row in rows}
-    return [
-        _Setup(
-            id=setup.id,
-            is_own=is_own[setup.id],
-            may_be_applied=not setup.accessRevoked and not has_ended(setup),
-        )
-        for setup in await OrgCustomerSetup.prisma(tx).find_many(
-            where={"id": {"in": list(is_own)}}
-        )
-    ]
-
-
 async def _stop(tx: Prisma, setups: list[_Setup]) -> None:
     """Stop the account's own, as the plain switch does, so that no sign-in turns it on
     again. Only what the decision has seen: an address that changes meanwhile can bring
@@ -146,7 +133,8 @@ async def _stop(tx: Prisma, setups: list[_Setup]) -> None:
 
 
 _SETUPS = f"""
-    SELECT "id", {IS_SETUP_OF_ACCOUNT} IS TRUE AS is_own
+    SELECT "id", {IS_SETUP_OF_ACCOUNT} IS TRUE AS is_own,
+        "accessRevoked" AS access_revoked, "endsAt" AS ends_at
     FROM {{schema_prefix}}"OrgCustomerSetup"
     WHERE {IS_SETUP_OF_ACCOUNT} OR {IS_SETUP_FOR_UNPROVED_ADDRESS}
 """

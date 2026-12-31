@@ -23,6 +23,7 @@ import {
   isPlanGone,
   sendAgainLine,
   sentLine,
+  whoManagesLine,
 } from "./helpers";
 import { useInvitationPanel } from "./useInvitationPanel";
 
@@ -60,8 +61,8 @@ export function InvitationPanel({
   const { sent } = panel;
   const isOver = isExpired(invitation);
   // An invitation that gives a role is the owner's to manage.
-  const givesRole = flagsToRole(invitation) !== "member";
-  const canManage = isOwner || (isAdmin && !givesRole);
+  const canManage =
+    isOwner || (isAdmin && flagsToRole(invitation) === "member");
   const line = sendAgainLine(invitation, plan);
   const isPressing = (isOver || endsSoon(invitation)) && !isPlanGone(plan);
   const isBusy = panel.isSending || panel.isTakingBack;
@@ -155,9 +156,7 @@ export function InvitationPanel({
         </>
       ) : (
         <Text variant="small" tone="secondary">
-          {givesRole
-            ? `Only ${ownerName} can send this again${isOver ? "" : " or take it back"}, because it gives a role.`
-            : `${whoInvites} can send it again${isOver ? "" : " or take it back"}.`}
+          {whoManagesLine({ invitation, ownerName, whoInvites })}
         </Text>
       )}
     </SidePanel>

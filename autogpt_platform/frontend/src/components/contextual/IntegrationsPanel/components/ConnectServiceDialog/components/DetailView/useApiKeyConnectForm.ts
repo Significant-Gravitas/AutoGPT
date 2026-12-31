@@ -17,6 +17,7 @@ import {
   dateInputToEndOfLocalDayUnix,
   type ApiKeyConnectFormValues,
 } from "./schema";
+import { useConnectingFor } from "../../owner/ConnectOwner";
 
 interface Args {
   provider: string;
@@ -27,6 +28,8 @@ export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
+  // Whoever gives it on says what became of it.
+  const { isForOthers, hold } = useConnectingFor();
 
   const form = useForm<ApiKeyConnectFormValues>({
     resolver: zodResolver(apiKeyConnectSchema),
@@ -35,6 +38,7 @@ export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
   });
 
   async function handleSubmit(values: ApiKeyConnectFormValues) {
+    const release = hold();
     setIsPending(true);
     try {
       // customMutator throws on non-2xx, so reaching this line means success.
@@ -49,7 +53,7 @@ export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
         expires_at: dateInputToEndOfLocalDayUnix(values.expiresAt),
       });
 
-      toast({ title: "API key saved", variant: "success" });
+      if (!isForOthers) toast({ title: "API key saved", variant: "success" });
       await invalidateConnectionQueries(queryClient);
       // Invalidation emits no cache event unless something already
       // subscribed to the credentials query.
@@ -67,6 +71,7 @@ export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
       });
     } finally {
       setIsPending(false);
+      release();
     }
   }
 

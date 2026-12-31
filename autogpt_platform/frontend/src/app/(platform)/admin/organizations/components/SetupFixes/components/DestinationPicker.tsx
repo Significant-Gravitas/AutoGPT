@@ -60,6 +60,7 @@ export function DestinationPicker({
           textSize="body-lg"
           autoComplete="off"
           maxLength={ORGANIZATION_NAME_MAX_LENGTH}
+          hint="They can rename it afterwards"
           placeholder="Acme"
           value={value.name}
           disabled={disabled}

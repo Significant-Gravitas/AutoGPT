@@ -6,7 +6,7 @@ import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 
 import { useOrgTeams } from "../../useOrgTeams";
 import { useSpendPart } from "../../useSpendPart";
-import { firstName } from "../PlanContact/message";
+import { firstName } from "@/components/contextual/PlanContact/message";
 import { managedTeams, wholeTeams } from "./components/SpendCard/spend-scope";
 import type { BillingSide, Managing } from "./helpers";
 
@@ -18,9 +18,10 @@ export function useOrgBilling() {
   const [tab, setTab] = useQueryState("tab", parseAsString);
 
   const { viewer } = people;
-  // Until it is, a tab's name and the closing line could still change. Known
-  // once, it stays known, also when a month that failed answers after all and
-  // only then says that there are teams: the cards mustn't give way to waiting.
+  // Until the teams are known, a tab's name and the closing line could still
+  // change. Known once, it stays known, also when a month that failed answers
+  // after all and only then says that there are teams: the cards mustn't give
+  // way to waiting.
   const [wasKnown, setWasKnown] = useState(false);
   const isManagingKnown =
     spend.isScopeKnown && (!spend.seesTeams || areTeamsAnswered);

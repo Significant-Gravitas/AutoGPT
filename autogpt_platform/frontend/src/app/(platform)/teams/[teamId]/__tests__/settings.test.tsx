@@ -11,15 +11,11 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import {
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@/tests/integrations/test-utils";
+import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
 
 import { DESIGN, GENERAL, OPS } from "../../__tests__/fixtures";
+import { renderPage } from "../../__tests__/render-page";
 import TeamPlacePage from "../page";
 import { GRACE, NADIA, NICHOLAS, serveTeam, signInAs, signOut } from "./place";
 
@@ -62,7 +58,7 @@ function openPage(
       return team;
     }),
   );
-  render(
+  renderPage(
     <>
       <TeamPlacePage />
       <Toaster />

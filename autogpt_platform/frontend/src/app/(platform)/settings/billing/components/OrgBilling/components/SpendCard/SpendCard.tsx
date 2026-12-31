@@ -61,7 +61,7 @@ export function SpendCard({
         onRetry={card.retry}
         message={
           card.isEmpty
-            ? `No workflow runs or paid tools from ${card.spendDays.days.label}.`
+            ? `No workflow runs or paid tools ${card.spendDays.days.within}.`
             : null
         }
       >

@@ -310,6 +310,22 @@ describe("Fixing a stuck setup", () => {
     ]);
   });
 
+  it("shows the address that an account uses now, when it changed since", async () => {
+    accounts({ email: EMAIL });
+    const now = "nicholas@acme.example";
+    saving({ body: { choice: { account: { ...ACCOUNT, email_now: now } } } });
+    await openFix("access_revoked", "Give it again");
+    const dialog = await findDialog("Give Acme its plan again?");
+    press(dialog, "Give it again");
+
+    expect(await dialog.findByText(now)).toBeDefined();
+    expect(
+      dialog.getByText(
+        `They signed in with ${EMAIL} before, and changed their address since.`,
+      ),
+    ).toBeDefined();
+  });
+
   it.each([
     [
       "the server refuses",

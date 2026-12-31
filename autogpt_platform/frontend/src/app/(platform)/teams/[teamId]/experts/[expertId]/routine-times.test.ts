@@ -1,0 +1,80 @@
+import { describe, expect, it } from "vitest";
+
+import { describeTimes } from "./routine-times";
+
+const LONDON = "Europe/London";
+
+function say(...crons: string[]) {
+  return describeTimes({ crons, timezone: LONDON, run_at: null }, LONDON);
+}
+
+describe("describeTimes", () => {
+  it.each([
+    ["0 9 * * 1-5", "Weekdays at 9:00 AM"],
+    ["0 9 * * 1,2,3,4,5", "Weekdays at 9:00 AM"],
+    ["0 8 * * 1", "Mondays at 8:00 AM"],
+    ["30 16 * * 5", "Fridays at 4:30 PM"],
+    ["5 0 * * *", "Every day at 12:05 AM"],
+    ["0 12 * * 0,6", "Weekends at 12:00 PM"],
+    ["0 12 * * 6,7", "Weekends at 12:00 PM"],
+    ["0 9 * * 1,3,5", "Mondays, Wednesdays and Fridays at 9:00 AM"],
+    // One from the roster, whose minute isn't picked yet.
+    ["H 9 * * 1-5", "Weekdays, between 9:00 and 10:00 AM"],
+    ["H 11 * * 1", "Mondays, between 11:00 AM and 12:00 PM"],
+    ["H 12 * * 1", "Mondays, between 12:00 and 1:00 PM"],
+    ["H 23 * * *", "Every day, between 11:00 PM and 12:00 AM"],
+    ["H 9 1 * *", "On day 1 of every month, between 9:00 and 10:00 AM"],
+    [
+      "H 9,15 * * *",
+      "Every day, between 9:00 and 10:00 AM and between 3:00 and 4:00 PM",
+    ],
+    ["H */2 * * *", "Every 2 hours"],
+    // Over the end of the week.
+    ["0 9 * * 1,6-1", "Mondays, Saturdays and Sundays at 9:00 AM"],
+    ["0 9 * * 5-7", "Fridays, Saturdays and Sundays at 9:00 AM"],
+    // The rest as the app says a schedule.
+    ["0 */2 * * *", "Every 2 hours"],
+    ["0 9 1 * *", "On day 1 of every month at 09:00"],
+  ])("says %s as %s", (cron, words) => {
+    expect(say(cron)).toBe(words);
+  });
+
+  it("joins several times", () => {
+    expect(say("0 9 * * 1", "0 14 * * 4")).toBe(
+      "Mondays at 9:00 AM and Thursdays at 2:00 PM",
+    );
+  });
+
+  it("names a time zone that isn't the reader's", () => {
+    const routine = { crons: ["0 9 * * 1"], timezone: LONDON, run_at: null };
+    expect(describeTimes(routine, "America/Chicago")).toBe(
+      "Mondays at 9:00 AM (Europe/London)",
+    );
+    expect(describeTimes({ ...routine, timezone: null }, LONDON)).toBe(
+      "Mondays at 9:00 AM",
+    );
+  });
+
+  it("says when one that runs once does", () => {
+    const now = new Date(2026, 11, 29, 12);
+    const at = (run_at: Date, stopped_by?: "nobody_responsible") =>
+      describeTimes(
+        { crons: [], timezone: null, run_at, stopped_by },
+        "UTC",
+        now,
+      );
+    expect(at(new Date(2026, 11, 31, 9))).toBe("Once, on Dec 31 at 9:00 AM");
+    expect(at(new Date(2027, 1, 7, 15, 30))).toBe(
+      "Once, on Feb 7, 2027 at 3:30 PM",
+    );
+    // One that is over may have run. Without anybody responsible it hasn't.
+    const over = new Date(2026, 11, 28, 9);
+    expect(at(over)).toBe("Once, on Dec 28 at 9:00 AM");
+    expect(at(over, "nobody_responsible")).toBe(
+      "Was due once, on Dec 28 at 9:00 AM",
+    );
+    expect(at(new Date(2026, 11, 30, 9), "nobody_responsible")).toBe(
+      "Once, on Dec 30 at 9:00 AM",
+    );
+  });
+});

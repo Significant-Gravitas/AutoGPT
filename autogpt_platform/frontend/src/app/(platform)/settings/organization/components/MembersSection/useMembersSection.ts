@@ -118,7 +118,7 @@ export function useMembersSection({
     isPlanLoading: planQuery.isLoading,
     teams,
     teamNamesOf: (invitation: InvitationResponse) =>
-      invitedTeamNames(invitation, teams, isAdmin),
+      invitedTeamNames(invitation, teams),
     hasInvitations: invitationsQuery.data !== undefined,
     isLoadingInvitations,
     hasInvitationsFailed,

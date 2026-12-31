@@ -14,11 +14,15 @@ import { syncMemberTeams } from "@/services/org-team/member-teams";
 const latestRefreshes = new Map<string, number>();
 
 /** After a change to a team: the sidebar's and the pickers' teams follow, and
- *  every read of the team and of the team list starts over. */
+ *  every read of the team and of the team list starts over. `untilListed`:
+ *  waits only for the teams, for a page that is about to go. */
 export function useRefreshTeams(orgID: string) {
   const queryClient = useQueryClient();
 
-  return async function refreshTeams(teamID: string) {
+  return async function refreshTeams(
+    teamID: string,
+    { untilListed = false } = {},
+  ) {
     const listKey = getGetV2ListWorkspacesQueryKey(orgID);
     const refresh = (latestRefreshes.get(orgID) ?? 0) + 1;
     latestRefreshes.set(orgID, refresh);
@@ -37,7 +41,7 @@ export function useRefreshTeams(orgID: string) {
     } catch {
       // The change is made all the same; the list catches up on its next read.
     }
-    await Promise.all([
+    const reads = Promise.all([
       ...[
         getGetV2GetWorkspaceDetailsQueryKey(orgID, teamID),
         getGetV2ListWorkspaceMembersQueryKey(orgID, teamID),
@@ -49,5 +53,6 @@ export function useRefreshTeams(orgID: string) {
           !isListRead || query.queryHash !== hashKey(listKey),
       }),
     ]);
+    if (!untilListed) await reads;
   };
 }

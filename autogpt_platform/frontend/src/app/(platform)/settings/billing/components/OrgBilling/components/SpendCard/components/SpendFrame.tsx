@@ -3,8 +3,7 @@ import type { ReactNode } from "react";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
-
-import { formatCents } from "../../../../../helpers";
+import { formatCents } from "@/lib/money";
 
 interface Props {
   id?: string;

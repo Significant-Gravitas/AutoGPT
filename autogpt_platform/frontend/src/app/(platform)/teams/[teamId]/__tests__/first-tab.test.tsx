@@ -8,15 +8,10 @@ import { getGetV2GetOrganizationPlanStatusMockHandler } from "@/app/api/__genera
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
-import {
-  act,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@/tests/integrations/test-utils";
+import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL, ORG_ID, SECRET } from "../../__tests__/fixtures";
+import { renderPage } from "../../__tests__/render-page";
 import TeamPlacePage from "../page";
 import {
   ELENA,
@@ -102,7 +97,7 @@ describe("Only you", () => {
       ],
       files: [file("logo.png"), file("notes.txt"), file("agent.json")],
     });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(box.getByText("Your chats and files in Design")).toBeDefined();
@@ -138,7 +133,7 @@ describe("Only you", () => {
         });
       }),
     );
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(await box.findByText("Working")).toBeDefined();
@@ -158,7 +153,7 @@ describe("Only you", () => {
 
   it("links to the files even when the newest ones are all hidden", async () => {
     serveTeam({ files: [file("agent.json")], hasMoreFiles: true });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(
@@ -177,7 +172,7 @@ describe("Only you", () => {
         }
       }),
     );
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(
@@ -191,7 +186,7 @@ describe("Only you", () => {
 
   it("shows four chats, and the rest when asked", async () => {
     serveTeam({ chats: chats(23) });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     const all = await box.findByRole("button", {
@@ -210,7 +205,7 @@ describe("Only you", () => {
 
   it("says where the chats are that one answer doesn't hold", async () => {
     serveTeam({ chats: chats(5), chatTotal: 140 });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     await userEvent.click(
@@ -225,7 +220,7 @@ describe("Only you", () => {
       chats: [chat({ id: "s", title: "With others", is_multiplayer: true })],
       chatTotal: 140,
     });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(await box.findByText(/your most recent chats/)).toBeDefined();
@@ -235,7 +230,7 @@ describe("Only you", () => {
   it("is empty for a new member, with somebody to start a chat with", async () => {
     signInAs(GRACE);
     serveTeam();
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(
@@ -249,7 +244,7 @@ describe("Only you", () => {
 
   it("starts a chat in the team, with Otto or one of the person's own experts", async () => {
     serveTeam({ experts: [expert("Alex")] });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(getLastUsedTeam(ORG_ID)).toBeNull();
@@ -270,7 +265,7 @@ describe("Only you", () => {
       expertsTeamID: null,
       chats: [chat({ id: "a", title: "Old one", expert_id: "expert-alex" })],
     });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     const row = await box.findByRole("link", { name: /^Old one/ });
@@ -285,7 +280,7 @@ describe("Only you", () => {
       new DOMRect(0, 0, 100, 40),
     );
     serveTeam({ experts: ["Alex", "Frankie", "Casey"].map(expert) });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     const more = await box.findByRole("button", { name: "More experts" });
@@ -324,7 +319,7 @@ describe("Only you", () => {
         can_renew: true,
       }),
     );
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(
@@ -353,7 +348,7 @@ describe("Only you", () => {
             }),
       ),
     );
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(
@@ -378,7 +373,7 @@ describe("Only you", () => {
           : HttpResponse.json({ files: [file("logo.png")], has_more: true }),
       ),
     );
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(
@@ -394,7 +389,7 @@ describe("Only you", () => {
 
   it("leaves a long team name out of its sentence", async () => {
     serveTeam({ team: { ...DESIGN, name: LONG_NAME } });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     expect(
       await screen.findByRole("heading", { level: 1, name: LONG_NAME }),
@@ -426,7 +421,7 @@ describe("Everyone in the team", () => {
 
   it("lists three workflows and opens the tab with all of them", async () => {
     serveTeam({ workflows: WORKFLOWS, workflowTotal: 7 });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Design");
     expect(await box.findByText("Nadia Rahman · ran yesterday")).toBeDefined();
@@ -453,7 +448,7 @@ describe("Everyone in the team", () => {
         HttpResponse.json({ detail: "no" }, { status: 500 }),
       ),
     );
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
     await screen.findByText("We couldn't load Design's workflows.");
 
     await userEvent.click(screen.getByRole("tab", { name: "Workflows" }));
@@ -469,7 +464,7 @@ describe("Everyone in the team", () => {
       team: { ...DESIGN, member_count: 1, is_team_admin: true },
       members: [teamMember(NICHOLAS, { is_admin: true })],
     });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Design");
     expect(await box.findByText("No workflows yet")).toBeDefined();
@@ -489,7 +484,7 @@ describe("Everyone in the team", () => {
   ])("lets %s change the team", async (_who, person, fields, admins) => {
     signInAs(person);
     serveTeam({ team: { ...DESIGN, ...fields } });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Design");
     expect(
@@ -506,7 +501,7 @@ describe("Everyone in the team", () => {
     signInAs(person);
     serveTeam();
     const queryClient = new QueryClient();
-    render(<TeamPlacePage />, { queryClient });
+    renderPage(<TeamPlacePage />, { queryClient });
 
     const box = await openBox("Everyone in Design");
     expect(
@@ -527,7 +522,7 @@ describe("Everyone in the team", () => {
         ),
       ),
     });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Design");
     const row = await box.findByRole("button", { name: "8 members" });
@@ -543,7 +538,7 @@ describe("Everyone in the team", () => {
 
   it("marks a private team, and nothing else about who sees it", async () => {
     serveTeam({ team: { ...SECRET, id: DESIGN.id, is_member: true } });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Secret");
     expect(box.getByText("Private")).toBeDefined();
@@ -555,7 +550,7 @@ describe("Everyone in the team", () => {
       team: { ...GENERAL, id: DESIGN.id },
       members: [teamMember(NICHOLAS, { is_admin: true })],
     });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Everyone in General");
     expect(box.getByText("All 12 members of Acme share these")).toBeDefined();
@@ -578,7 +573,7 @@ describe("Everyone in the team", () => {
         }
       }),
     );
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Design");
     expect(

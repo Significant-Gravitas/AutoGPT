@@ -68,18 +68,34 @@ export function showsAnotherSavedGraph(graph: GraphModel) {
  */
 export function waitForLoadedGraph(graphID: string, version: number | null) {
   return new Promise<GraphModel>((resolve, reject) => {
-    const { loadSignal } = useGraphStore.getState();
+    let { loadSignal } = useGraphStore.getState();
     const timer = setTimeout(
       () => settle(new GraphStillLoadingError()),
       LOAD_TIMEOUT_MS,
     );
-    const onAbort = () => settle(new SaveCancelledError());
+    const onAbort = () => {
+      // requestLoad aborts the old signal just before publishing the new
+      // request. Let the subscriber follow the saved version first.
+      queueMicrotask(() => {
+        if (loadSignal.aborted) settle(new SaveCancelledError());
+      });
+    };
     const unsubscribe = useGraphStore.subscribe(check);
     loadSignal.addEventListener("abort", onAbort);
     if (loadSignal.aborted) onAbort();
     else check(useGraphStore.getState());
 
     function check(state: GraphStoreState) {
+      if (state.loadSignal !== loadSignal) {
+        const request = state.loadRequest;
+        if (request.graphID !== graphID || request.version !== version) {
+          settle(new SaveCancelledError());
+          return;
+        }
+        loadSignal.removeEventListener("abort", onAbort);
+        loadSignal = state.loadSignal;
+        loadSignal.addEventListener("abort", onAbort);
+      }
       const graph = shownGraph(state, graphID, version);
       if (graph) {
         settle(null, graph);

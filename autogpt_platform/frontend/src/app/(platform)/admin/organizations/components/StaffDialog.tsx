@@ -11,11 +11,14 @@ interface Props {
   maxWidth: string;
   children: ReactNode;
   error?: string | null;
+  /** Names what is asked at the end of the dialog now, to show that part. */
+  question?: string | null;
   /** The way out that changes nothing. */
   keepLabel: string;
   /** What that button does, when it isn't to close. */
   onKeep?: () => void;
-  actionLabel: string;
+  /** Left out when there is nothing to do but close it. */
+  actionLabel?: string;
   isDestructive?: boolean;
   isOff?: boolean;
   isSending: boolean;
@@ -23,7 +26,7 @@ interface Props {
   needed?: ReactNode;
   /** A quiet way to another question, apart from the two buttons. */
   aside?: ReactNode;
-  onAction: () => void;
+  onAction?: () => void;
   onClose: () => void;
 }
 
@@ -34,6 +37,7 @@ export function StaffDialog({
   maxWidth,
   children,
   error,
+  question,
   keepLabel,
   onKeep,
   actionLabel,
@@ -45,11 +49,11 @@ export function StaffDialog({
   onAction,
   onClose,
 }: Props) {
-  const formRef = useShowEnd<HTMLFormElement>(error);
+  const formRef = useShowEnd<HTMLFormElement>(error, question);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!isOff && !isSending) onAction();
+    if (!isOff && !isSending) onAction?.();
   }
 
   function handleOpenChange(open: boolean) {
@@ -93,15 +97,17 @@ export function StaffDialog({
               >
                 {keepLabel}
               </Button>
-              <Button
-                type="submit"
-                variant={isDestructive ? "destructive" : "primary"}
-                size="small"
-                loading={isSending}
-                disabled={isOff}
-              >
-                {actionLabel}
-              </Button>
+              {actionLabel ? (
+                <Button
+                  type="submit"
+                  variant={isDestructive ? "destructive" : "primary"}
+                  size="small"
+                  loading={isSending}
+                  disabled={isOff}
+                >
+                  {actionLabel}
+                </Button>
+              ) : null}
             </Dialog.Footer>
           </div>
         </form>

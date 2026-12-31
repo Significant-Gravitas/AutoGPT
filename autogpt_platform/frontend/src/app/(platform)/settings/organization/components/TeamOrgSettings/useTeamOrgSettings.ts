@@ -6,7 +6,7 @@ import { useEffect } from "react";
 import { useBillingStatus } from "@/hooks/useIsBillingEnabled";
 
 import { useAddressParam } from "../../useAddressParam";
-import { resolveTab } from "./helpers";
+import { resolveTab, SPEND_TAB } from "./helpers";
 
 export function useTeamOrgSettings() {
   const [tab, setTab] = useAddressParam("tab");
@@ -16,7 +16,7 @@ export function useTeamOrgSettings() {
   const hasSpendTab = isResolved && !isBillingEnabled;
 
   const router = useRouter();
-  const spendMoved = isBillingEnabled && tab === "billing";
+  const spendMoved = isBillingEnabled && tab === SPEND_TAB;
   useEffect(
     function openBillingInstead() {
       if (spendMoved) router.replace("/settings/billing");

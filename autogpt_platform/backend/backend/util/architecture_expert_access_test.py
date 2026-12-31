@@ -86,6 +86,8 @@ _BY_TEAM = {
     "api/features/experts/team_expert_attention.py",
     "api/features/experts/team_expert_grants.py",
     "api/features/experts/team_expert_hiring.py",
+    # Only counts them.
+    "api/features/experts/team_expert_limits.py",
     "api/features/experts/team_expert_routines.py",
     "api/features/experts/team_expert_writes.py",
     "api/features/experts/team_experts.py",

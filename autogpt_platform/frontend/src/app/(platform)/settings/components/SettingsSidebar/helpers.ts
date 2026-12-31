@@ -1,6 +1,5 @@
 import {
   BrainIcon,
-  BuildingIcon,
   ChartIncreaseIcon,
   CreditCardIcon,
   Key01Icon,
@@ -8,18 +7,39 @@ import {
   PlugSocketIcon,
   SlidersHorizontalIcon,
   UserIcon,
+  UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 
-export interface SettingsNavItem {
+import { SPEND_TAB_URL } from "../../organization/components/TeamOrgSettings/helpers";
+
+interface SettingsNavItem {
   label: string;
   href: string;
   Icon: IconSvgElement;
-  /** Shows only while an organization is open. */
-  isForOrganization?: boolean;
 }
 
-export const settingsNavItems: SettingsNavItem[] = [
+export const BILLING: SettingsNavItem = {
+  label: "Billing",
+  href: "/settings/billing",
+  Icon: CreditCardIcon,
+};
+
+// Where a team organization has no Billing, as payments are off.
+export const SPEND: SettingsNavItem = {
+  label: "Spend",
+  href: SPEND_TAB_URL,
+  Icon: CreditCardIcon,
+};
+
+export const MEMBERS: SettingsNavItem = {
+  label: "Members",
+  href: "/settings/organization",
+  Icon: UserMultiple02Icon,
+};
+
+// In an organization, Billing is the organization's instead.
+export const yourNavItems: SettingsNavItem[] = [
   { label: "Profile", href: "/settings/profile", Icon: UserIcon },
   {
     label: "Account",
@@ -31,13 +51,7 @@ export const settingsNavItems: SettingsNavItem[] = [
     href: "/settings/memory",
     Icon: BrainIcon,
   },
-  { label: "Billing", href: "/settings/billing", Icon: CreditCardIcon },
-  {
-    label: "Organization",
-    href: "/settings/organization",
-    Icon: BuildingIcon,
-    isForOrganization: true,
-  },
+  BILLING,
   {
     label: "Integrations",
     href: "/settings/integrations",

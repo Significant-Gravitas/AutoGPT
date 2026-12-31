@@ -46,9 +46,30 @@ export function useTeamExpertActions(
     };
   }
 
+  function finishFiring() {
+    setIsFireOpen(false);
+    toast({ title: `${expert.name} was fired` });
+    onFired?.();
+  }
+
   const pause = usePauseTeamExpert(change("pause"));
   const resume = useResumeTeamExpert(change("resume"));
-  const archive = useArchiveTeamExpert(change("fire", "none"));
+  const fire = change("fire", "none");
+  const archive = useArchiveTeamExpert({
+    request,
+    mutation: {
+      ...fire.mutation,
+      // Here, not where it is called: these run even when the page was replaced
+      // meanwhile. Its own page is left at once; a list first reads itself anew.
+      onSuccess: () => {
+        if (onFired) finishFiring();
+      },
+      onSettled: async (_, error) => {
+        await fire.mutation.onSettled();
+        if (!error && !onFired) finishFiring();
+      },
+    },
+  });
   // Hiring the same expert again retries what didn't install.
   const setup = useHireTeamExpert(change("set up"));
 
@@ -79,14 +100,7 @@ export function useTeamExpertActions(
     openFire: () => setIsFireOpen(true),
     closeFire: () => setIsFireOpen(false),
     isFiring: archive.isPending,
-    fire: () =>
-      archive.mutate(target, {
-        onSuccess: () => {
-          setIsFireOpen(false);
-          toast({ title: `${expert.name} was fired` });
-          onFired?.();
-        },
-      }),
+    fire: () => archive.mutate(target),
   };
 }
 
