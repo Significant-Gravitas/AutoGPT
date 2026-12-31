@@ -26,7 +26,7 @@ export function OrgSpend() {
   const spend = useOrgSpendPage();
   const { orgName, managing } = spend;
 
-  if (managing.state === "loading")
+  if (spend.isLoading || managing.state === "loading")
     return (
       <Page sentence={null} isSentenceLoading>
         <Skeleton className="h-72 w-full rounded-2xl" />

@@ -21,7 +21,11 @@ export function useOrgSpendPage() {
 
   return {
     orgName,
-    isError: spend.month === undefined,
+    // Another organization, or a new month, is read anew: that isn't a failure.
+    isLoading:
+      managing.state === "loading" ||
+      (spend.month === undefined && !spend.isMonthError),
+    isError: spend.month === undefined && spend.isMonthError,
     retry: spend.retryMonth,
     seesEverything: view === "org" || view === "billing",
     managing,

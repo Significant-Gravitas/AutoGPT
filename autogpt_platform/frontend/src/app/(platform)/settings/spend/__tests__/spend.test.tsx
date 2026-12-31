@@ -1,14 +1,22 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse, type RequestHandler } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { PERSONAL } from "@/tests/integrations/org-plan-status";
-import { screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
+import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
 
 import {
   closeOrgBilling,
@@ -288,6 +296,41 @@ describe("Spend, on an installation without Billing", () => {
     await userEvent.setup().click(retry);
     expect(
       await screen.findByText("What your work in Acme used."),
+    ).toBeDefined();
+  });
+
+  it("waits for another organization's spend, and doesn't call it a failure", async () => {
+    const arrival = Promise.withResolvers<void>();
+    onTestFinished(() => arrival.resolve());
+    const askedForOther = vi.fn();
+    openSpend({
+      viewer: SAM,
+      view: "own",
+      handlers: [
+        http.get("*/api/orgs/:orgId/spend", async ({ params }) => {
+          if (params.orgId === "org-other") {
+            askedForOther();
+            await arrival.promise;
+          }
+          return HttpResponse.json(spendOf("own", SAM));
+        }),
+      ],
+    });
+    await screen.findByText("What your work in Acme used.");
+
+    act(() =>
+      useOrgTeamStore.setState(({ orgs }) => ({
+        orgs: [...orgs, { ...ACME, id: "org-other", name: "Other" }],
+        activeOrgID: "org-other",
+      })),
+    );
+    await waitFor(() => expect(askedForOther).toHaveBeenCalled());
+    expect(screen.queryByText(/^Couldn't load/)).toBeNull();
+    expect(screen.queryByText(/^What your work in/)).toBeNull();
+
+    arrival.resolve();
+    expect(
+      await screen.findByText("What your work in Other used."),
     ).toBeDefined();
   });
 
