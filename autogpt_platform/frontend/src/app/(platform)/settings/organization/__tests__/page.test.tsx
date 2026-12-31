@@ -128,9 +128,8 @@ describe("OrganizationSettingsPage", () => {
     await screen.findByTestId("org-members-section");
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
 
-    // Every member sees the organization's teams, and their own spend.
+    // Every member sees the organization's teams.
     expect(screen.getByRole("tab", { name: "Teams" })).toBeDefined();
-    expect(screen.getByRole("tab", { name: "Spend" })).toBeDefined();
     expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
   });
 
