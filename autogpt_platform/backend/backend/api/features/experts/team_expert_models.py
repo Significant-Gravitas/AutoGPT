@@ -198,7 +198,6 @@ class TeamExpert(BaseModel):
     voice_preferences: str
     boundaries: str
     soul_version: str = Field(
-        default="",
         description="Changes with its name, identity, voice and boundaries, and with "
         "nothing else. Sent along when saving those, a save that would replace "
         "somebody else's is refused.",
@@ -311,13 +310,19 @@ class TeamExpertProfileUpdate(ExpertSoulUpdate):
         "is refused with 409 if somebody saved others since.",
     )
 
-    def would_replace(self, row: prisma.models.Expert) -> bool:
-        """Whether the save puts these texts in the place of ones its writer hasn't
-        seen. One sent twice doesn't."""
-        saved = soul_version(row)
-        return self.soul_version not in (None, saved) and saved != _soul_hash(
+    @field_validator("soul_version")
+    @classmethod
+    def one_that_is_empty_is_none(cls, value: str | None) -> str | None:
+        return value or None
+
+    def is_saved_in(self, row: prisma.models.Expert) -> bool:
+        return soul_version(row) == _soul_hash(
             self.name, self.identity, self.voice_preferences, self.boundaries
         )
+
+    def was_written_on(self, row: prisma.models.Expert) -> bool:
+        """Whether its writer saw the texts that *row* has. Yes, if they don't say."""
+        return self.soul_version in (None, soul_version(row))
 
 
 class TeamExpertProfileRefusal(BaseModel):

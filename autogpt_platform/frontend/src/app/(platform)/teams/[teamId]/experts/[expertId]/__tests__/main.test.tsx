@@ -106,6 +106,7 @@ const MARIA: TeamExpert = {
     approval_threshold: 1050,
   },
   connected_providers: [],
+  soul_version: "as-read",
   paused_at: null,
   setup_status: "ready",
   setup_failures: [],

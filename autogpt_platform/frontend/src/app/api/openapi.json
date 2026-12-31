@@ -49497,8 +49497,7 @@
           "soul_version": {
             "type": "string",
             "title": "Soul Version",
-            "description": "Changes with its name, identity, voice and boundaries, and with nothing else. Sent along when saving those, a save that would replace somebody else's is refused.",
-            "default": ""
+            "description": "Changes with its name, identity, voice and boundaries, and with nothing else. Sent along when saving those, a save that would replace somebody else's is refused."
           },
           "workflows": {
             "items": { "$ref": "#/components/schemas/ExpertWorkflowRef" },
@@ -49579,6 +49578,7 @@
           "identity",
           "voice_preferences",
           "boundaries",
+          "soul_version",
           "workflows",
           "budgets",
           "connected_providers",

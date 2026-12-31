@@ -39,6 +39,9 @@ async def test_a_soul_somebody_saved_meanwhile_is_not_replaced(
     late = await _saves(api, scene, deputy, expert_id, read["soul_version"], **others)
 
     assert (late.status_code, late.json()["code"]) == (409, "soul_changed")
+    assert late.json()["detail"] == (
+        "This expert was changed since you opened it, so nothing was saved."
+    )
     assert await _soul(api, scene, expert_id) == saved
     assert await _changes(expert_id) == [scene.lead.user_id]
 
@@ -48,13 +51,15 @@ async def test_a_soul_somebody_saved_meanwhile_is_not_replaced(
     assert (await _soul(api, scene, expert_id))["identity"] == "You are Bo."
 
 
+@pytest.mark.parametrize("version", [None, ""])
 async def test_without_a_version_it_is_saved_as_before(
-    api: httpx.AsyncClient, scene: Scene
+    api: httpx.AsyncClient, scene: Scene, version: str | None
 ) -> None:
+    """An empty one says as little as none."""
     expert_id, deputy = await _expert(api, scene), await _deputy(scene)
     assert (await _saves(api, scene, scene.lead, expert_id, None)).status_code == 200
 
-    late = await _saves(api, scene, deputy, expert_id, None, name="Bo")
+    late = await _saves(api, scene, deputy, expert_id, version, name="Bo")
 
     assert late.status_code == 200, late.text
     assert (await _soul(api, scene, expert_id))["name"] == "Bo"
@@ -63,13 +68,28 @@ async def test_without_a_version_it_is_saved_as_before(
 async def test_the_same_save_sent_twice_is_not_somebody_elses(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
-    """Its answer was lost, or it was pressed twice."""
+    """Its answer was lost, or it was pressed twice. It leaves one line behind."""
     expert_id = await _expert(api, scene)
     version = (await _soul(api, scene, expert_id))["soul_version"]
 
     for _ in range(2):
         saved = await _saves(api, scene, scene.lead, expert_id, version)
         assert saved.status_code == 200, saved.text
+
+    assert await _changes(expert_id) == [scene.lead.user_id]
+
+
+async def test_a_save_that_changes_nothing_leaves_no_line(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    expert_id = await _expert(api, scene)
+    as_it_is = await _soul(api, scene, expert_id)
+
+    for version in (as_it_is.pop("soul_version"), None, "old"):
+        saved = await _saves(api, scene, scene.lead, expert_id, version, **as_it_is)
+        assert saved.status_code == 200, saved.text
+
+    assert await _changes(expert_id) == []
 
 
 async def test_who_may_not_change_it_is_told_that_first(
@@ -169,7 +189,7 @@ async def _saves(
     version: str | None,
     **texts: str,
 ) -> httpx.Response:
-    sent = PROFILE | texts | ({"soul_version": version} if version else {})
+    sent = PROFILE | texts | ({} if version is None else {"soul_version": version})
     return await api.patch(
         scene.experts(f"/{expert_id}/profile"),
         json=sent,

@@ -150,7 +150,7 @@ async def get_team_expert(
 class SoulChangedError(CodedError, ConflictError):
     def __init__(
         self,
-        message: str = "Somebody else changed this expert meanwhile, so nothing was "
+        message: str = "This expert was changed since you opened it, so nothing was "
         "saved.",
         code: str = "soul_changed",
     ) -> None:
@@ -173,7 +173,10 @@ async def update_profile(
         SoulChangedError: somebody saved others since. Nothing changes.
     """
     async with changing_team_experts(user_id, organization_id, team_id) as change:
-        if profile.would_replace(await change.lock_expert(expert_id)):
+        row = await change.lock_expert(expert_id)
+        if profile.is_saved_in(row):
+            return  # Sent twice, or opened and saved as it was.
+        if not profile.was_written_on(row):
             raise SoulChangedError()
         await change.update(
             expert_id,
