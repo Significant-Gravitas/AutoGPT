@@ -24,7 +24,9 @@ export function whatTheyDo(
         ? `${They} can invite people, add you to a private team, start a team and remove you from ${orgName}.`
         : `${They} can invite people, add you to a private team and start a team.`;
     case "admin_billing":
-      return `${They} can invite people, add you to a private team and start a team, and ${verb("looks", "look")} after seats and credits.`;
+      return isPlainViewer
+        ? `${They} can invite people, add you to a private team, start a team and remove you from ${orgName}, and ${verb("looks", "look")} after seats and credits.`
+        : `${They} can invite people, add you to a private team and start a team, and ${verb("looks", "look")} after seats and credits.`;
     case "billing_manager":
       return `${They} ${verb("looks", "look")} after seats, credits and what things cost.`;
     case "member":

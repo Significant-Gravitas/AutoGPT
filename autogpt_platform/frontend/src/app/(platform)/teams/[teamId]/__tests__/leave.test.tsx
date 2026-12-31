@@ -319,6 +319,7 @@ describe("Leaving a team", () => {
     );
 
     expect(await screen.findByText("Couldn't leave the team")).toBeDefined();
+    expect(screen.getByText("Try again in a minute")).toBeDefined();
     expect(route.push).not.toHaveBeenCalled();
     expect(
       dialog.getByRole("button", { name: "Stay in Design" }),
