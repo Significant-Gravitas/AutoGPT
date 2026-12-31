@@ -566,10 +566,11 @@ describe("SettingsIntegrationsPage — connect dialog", () => {
     fireEvent.click(await within(dialog).findByText(/gpt models/i));
 
     // Two text inputs in the API-key form: title (placeholder "My … key") and
-    // the secret (placeholder "sk-...").
+    // the secret (placeholder "Paste your API key").
     const titleInput =
       await within(dialog).findByPlaceholderText(/my openai key/i);
-    const apiKeyInput = within(dialog).getByPlaceholderText(/^sk-\.\.\./);
+    const apiKeyInput =
+      within(dialog).getByPlaceholderText("Paste your API key");
     fireEvent.change(titleInput, { target: { value: "My OpenAI key" } });
     fireEvent.change(apiKeyInput, { target: { value: "sk-test-key-123" } });
 

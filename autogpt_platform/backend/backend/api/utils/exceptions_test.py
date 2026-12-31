@@ -8,7 +8,7 @@ import fastapi.testclient
 import pytest
 
 from backend.api.utils import exceptions
-from backend.api.utils.exceptions import add_exception_handlers
+from backend.api.utils.exceptions import CodedHTTPException, add_exception_handlers
 from backend.util.exceptions import (
     ORGANIZATION_BUSY_MESSAGE,
     REMOVAL_UNFINISHED_MESSAGE,
@@ -42,6 +42,12 @@ def _client(**handler_options: bool) -> fastapi.testclient.TestClient:
     async def unfinished() -> None:
         raise RemovalUnfinishedError()
 
+    @app.get("/coded")
+    async def coded() -> None:
+        raise CodedHTTPException(
+            429, detail="Too many", code="too_many", headers={"Retry-After": "60"}
+        )
+
     add_exception_handlers(app, **handler_options)
     return fastapi.testclient.TestClient(app, raise_server_exceptions=False)
 
@@ -62,6 +68,14 @@ def test_a_client_error_still_says_what_was_wrong() -> None:
 
     assert response.status_code == 400
     assert response.json()["detail"] == "limit must be positive"
+
+
+def test_a_coded_refusal_has_its_code_and_its_headers() -> None:
+    response = _client().get("/coded")
+
+    assert response.status_code == 429
+    assert response.json() == {"detail": "Too many", "code": "too_many"}
+    assert response.headers["Retry-After"] == "60"
 
 
 def test_a_failed_health_check_is_a_503_logged_once(caplog) -> None:

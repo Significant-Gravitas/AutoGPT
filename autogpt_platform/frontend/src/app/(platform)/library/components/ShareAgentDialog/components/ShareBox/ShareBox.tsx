@@ -1,0 +1,119 @@
+"use client";
+
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { Button } from "@/components/atoms/Button/Button";
+import { Text } from "@/components/atoms/Text/Text";
+import { useOrgTeamStore } from "@/services/org-team/store";
+
+import {
+  activeOrganizationName,
+  cannotShareCopy,
+  whoMayShare,
+} from "../../helpers";
+import { JoinTeamToShare } from "../JoinTeamToShare/JoinTeamToShare";
+import { AddTeam } from "./components/AddTeam";
+import { OwnConnections } from "./components/OwnConnections";
+import { ShareBoxLoading } from "./components/ShareBoxLoading";
+import { SharedWith } from "./components/SharedWith";
+import { useShareActions } from "./useShareActions";
+import { useShareBox } from "./useShareBox";
+
+interface Props {
+  agent: LibraryAgent;
+  orgId: string;
+}
+
+/** Who has the workflow, and adding a team. What was just done stays said
+ *  until the dialog closes, which unmounts this. */
+export function ShareBox({ agent, orgId }: Props) {
+  const box = useShareBox(orgId, agent.graph_id);
+  const actions = useShareActions({
+    orgId,
+    graphId: agent.graph_id,
+    refresh: box.refresh,
+    refreshTeams: box.refreshTeams,
+  });
+  const organizationName = useOrgTeamStore(activeOrganizationName);
+  const { view, grants } = box;
+  const failedTeamHasIt = grants.some(
+    (grant) => grant.principal_id === actions.failedTeamId,
+  );
+
+  if (view.kind === "not-allowed") {
+    return (
+      <Text variant="small" tone="muted" data-testid="share-not-allowed">
+        {whoMayShare(agent.owner_type)}
+      </Text>
+    );
+  }
+  if (view.kind === "error") {
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-2xl border border-border-base p-3">
+        <Text variant="body" role="alert" className="min-w-0 flex-1">
+          We couldn&apos;t load who has this.
+        </Text>
+        <Button
+          variant="secondary"
+          size="small"
+          loading={box.isRetrying}
+          onClick={box.retry}
+          className="shrink-0"
+        >
+          Try again
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-5" data-testid="share-agent-dialog">
+      {box.owner.line ? (
+        <Text variant="small" tone="muted">
+          {box.owner.line}
+        </Text>
+      ) : null}
+      {view.kind === "loading" ? (
+        <ShareBoxLoading />
+      ) : (
+        <SharedWith
+          owner={box.owner}
+          grants={grants}
+          teams={box.teams}
+          versions={box.versions}
+          organizationName={organizationName}
+          justSharedIds={actions.justSharedIds}
+          failedStopId={actions.failedStopId}
+          isDisabled={actions.isSharing || actions.isStopping}
+          onStop={actions.stop}
+        />
+      )}
+      {view.kind === "form" ? (
+        <AddTeam
+          teams={box.addableTeams}
+          organizationName={organizationName}
+          isSharing={actions.isSharing}
+          hasFailed={actions.failedTeamId !== null && !failedTeamHasIt}
+          onPickAnother={actions.clearShareFailure}
+          onShare={actions.share}
+        />
+      ) : null}
+      {view.kind === "join" ? (
+        <JoinTeamToShare
+          orgId={orgId}
+          team={view.team}
+          onJoined={box.handleJoined}
+        />
+      ) : null}
+      {view.kind === "cannot" ? (
+        <Text variant="small" tone="muted" data-testid="share-cannot-share">
+          {cannotShareCopy({
+            reason: view.reason,
+            ownerType: agent.owner_type,
+            hasShares: view.hasShares,
+          })}
+        </Text>
+      ) : null}
+      <OwnConnections organizationName={organizationName} />
+    </div>
+  );
+}
