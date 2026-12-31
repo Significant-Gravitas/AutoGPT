@@ -5,9 +5,8 @@ import type { ReactNode } from "react";
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { GrantCapability } from "@/services/org-team/grants";
 import { getBuilderHref } from "@/services/org-team/builder";
-
-import { GrantCapability } from "../../ShareAgentDialog/helpers";
 
 interface Props {
   grant: ReceivedGrantResponse;

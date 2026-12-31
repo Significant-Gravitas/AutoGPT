@@ -2,6 +2,8 @@ import { useGetV2SpendByTeamAndPerson } from "@/app/api/__generated__/endpoints/
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
+import { asQueryDate } from "./org-dates";
+
 interface Args {
   from?: Date;
   to?: Date;
@@ -23,10 +25,4 @@ export function useOrgSpend({ from, to, enabled = true }: Args) {
       },
     },
   );
-}
-
-// Orval writes a Date into the address with String(), which the server can't
-// read, so the ISO text goes in its place.
-function asQueryDate(date: Date | undefined) {
-  return date?.toISOString() as unknown as Date | undefined;
 }

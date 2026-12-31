@@ -17,9 +17,14 @@ export function useLeftTeamName(isGoingToGeneral: boolean) {
   const teams = useOrgTeamStore((state) => state.teams);
   const key = getTeamNoteKey(viewerId, orgId);
   const [read, setRead] = useState(() => readLeftTeam(key));
+  const [wasGoingToGeneral, setWasGoingToGeneral] = useState(isGoingToGeneral);
   // The form can be there before the person or the organization is known, and
-  // stays when another organization opens.
-  if (read.key !== key) setRead(readLeftTeam(key));
+  // stays when another organization opens. By the time it goes to General,
+  // another tab can have noted that the team was left.
+  if (read.key !== key || wasGoingToGeneral !== isGoingToGeneral) {
+    setWasGoingToGeneral(isGoingToGeneral);
+    if (read.key !== key || isGoingToGeneral) setRead(readLeftTeam(key));
+  }
   const { left } = read;
 
   useEffect(

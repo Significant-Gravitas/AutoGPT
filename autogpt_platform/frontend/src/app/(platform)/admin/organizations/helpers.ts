@@ -1,12 +1,12 @@
 import type { OrgAccessStatus } from "@/app/api/__generated__/models/orgAccessStatus";
 import type { OwnedOrganizationAccess } from "@/app/api/__generated__/models/ownedOrganizationAccess";
 
+/** Both hold an account's id: its address stays out of the page's own. */
 export const ACCOUNT_QUERY_PARAM = "account";
-/** An account's id: its address stays out of the page's own. */
 export const SET_UP_QUERY_PARAM = "set-up";
 
-export function getTeamCustomersHref(email: string) {
-  return `/admin/organizations?${new URLSearchParams({ [ACCOUNT_QUERY_PARAM]: email })}`;
+export function getTeamCustomersHref(userID: string) {
+  return `/admin/organizations?${new URLSearchParams({ [ACCOUNT_QUERY_PARAM]: userID })}`;
 }
 
 /** In place of an id, for an address that no account has. */

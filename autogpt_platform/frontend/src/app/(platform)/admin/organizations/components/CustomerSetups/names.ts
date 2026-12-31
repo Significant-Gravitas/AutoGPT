@@ -14,3 +14,9 @@ export function fitsButton(name: string) {
 export function possessive(name: string) {
   return name.endsWith("s") ? `${name}'` : `${name}'s`;
 }
+
+/** "Birch", "Birch and Cedar", or "Birch and 2 others". */
+export function joinNames([first, ...rest]: string[]) {
+  if (rest.length === 0) return first;
+  return `${first} and ${rest.length === 1 ? rest[0] : `${rest.length} others`}`;
+}

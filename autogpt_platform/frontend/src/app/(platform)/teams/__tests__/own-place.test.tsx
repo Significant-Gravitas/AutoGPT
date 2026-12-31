@@ -35,7 +35,7 @@ import { toast as sonner } from "sonner";
 import TeamExpertPage from "../[teamId]/experts/[expertId]/page";
 import TeamPlacePage from "../[teamId]/page";
 import AllTeamsPage from "../page";
-import { DESIGN } from "./fixtures";
+import { DESIGN, GENERAL } from "./fixtures";
 
 const route = vi.hoisted(() => ({
   teamId: "team-design",
@@ -151,15 +151,23 @@ function inOwnPlace({
   );
 }
 
-// Each organization's answer about the team in the address.
+// The teams each organization lists for the person: the one in the address is
+// among those of `organizationID`.
 function teamIsIn(organizationID: string | null, name = DESIGN.name) {
   const asked: string[] = [];
   server.use(
-    http.get("*/api/orgs/:orgId/workspaces/:teamId", ({ params }) => {
+    http.get("*/api/orgs/:orgId/workspaces", ({ params }) => {
       asked.push(String(params.orgId));
-      return params.orgId === organizationID
-        ? HttpResponse.json({ ...DESIGN, name, org_id: organizationID })
-        : HttpResponse.json({ detail: "Not found" }, { status: 404 });
+      const teams = [{ ...GENERAL, org_id: params.orgId }];
+      return HttpResponse.json(
+        params.orgId === organizationID
+          ? [...teams, { ...DESIGN, name, org_id: organizationID }]
+          : teams,
+      );
+    }),
+    http.get("*/api/orgs/:orgId/workspaces/:teamId", ({ params }) => {
+      asked.push(`${params.teamId} by its id`);
+      return HttpResponse.json({ detail: "Not found" }, { status: 404 });
     }),
   );
   return asked;
@@ -536,6 +544,32 @@ describe("A team's address in your own place", () => {
     expect(screen.queryByText(/New work belongs/)).toBeNull();
   });
 
+  it("keeps the tab the address names", async () => {
+    route.search = "tab=members";
+    inOwnPlace({ organizations: [ACME] });
+    teamIsIn(ACME.id);
+    window.history.replaceState(null, "", `/teams/${DESIGN.id}?tab=members`);
+    render(
+      <>
+        <TeamPlacePage />
+        <Toaster />
+      </>,
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Switch to Acme and open Design",
+      }),
+    );
+    expect(route.replace).toHaveBeenCalledWith(
+      `/teams/${DESIGN.id}?tab=members`,
+    );
+    // The page stays, so nothing waits for another one to open.
+    expect(useOrgTeamStore.getState().leavingPath).toBeNull();
+    arrive();
+    expect(await screen.findByText("You're in Acme now")).toBeDefined();
+  });
+
   it("keeps long names off the button", async () => {
     inOwnPlace({ organizations: [ACME] });
     teamIsIn(ACME.id, "Customer Research and Insights");
@@ -547,7 +581,7 @@ describe("A team's address in your own place", () => {
   });
 
   it("leads on to the expert whose address it was, on the same tab", async () => {
-    route.search = "tab=workflows&from=team";
+    route.search = "tab=workflows";
     inOwnPlace({ organizations: [ACME] });
     teamIsIn(ACME.id);
     render(<TeamExpertPage />);
@@ -558,7 +592,7 @@ describe("A team's address in your own place", () => {
       }),
     );
     expect(route.replace).toHaveBeenCalledWith(
-      `/teams/${DESIGN.id}/experts/maria?tab=workflows&from=team`,
+      `/teams/${DESIGN.id}/experts/maria?tab=workflows`,
     );
   });
 
@@ -566,13 +600,11 @@ describe("A team's address in your own place", () => {
     inOwnPlace({ organizations: [NORTHWIND, ACME] });
     let isDown = true;
     server.use(
-      http.get("*/api/orgs/:orgId/workspaces/:teamId", ({ params }) => {
-        if (params.orgId !== ACME.id) {
-          return HttpResponse.json({ detail: "Not found" }, { status: 404 });
-        }
+      http.get("*/api/orgs/:orgId/workspaces", ({ params }) => {
+        if (params.orgId !== ACME.id) return HttpResponse.json([]);
         return isDown
           ? HttpResponse.json({ detail: "error" }, { status: 503 })
-          : HttpResponse.json({ ...DESIGN, org_id: ACME.id });
+          : HttpResponse.json([{ ...DESIGN, org_id: ACME.id }]);
       }),
     );
     render(<TeamPlacePage />, { queryClient: asksAgainAtOnce() });
@@ -590,7 +622,7 @@ describe("A team's address in your own place", () => {
   it("isn't in an organization the person has left", async () => {
     inOwnPlace({ organizations: [ACME] });
     server.use(
-      http.get("*/api/orgs/:orgId/workspaces/:teamId", () =>
+      http.get("*/api/orgs/:orgId/workspaces", () =>
         HttpResponse.json({ detail: "Not a member" }, { status: 403 }),
       ),
     );
