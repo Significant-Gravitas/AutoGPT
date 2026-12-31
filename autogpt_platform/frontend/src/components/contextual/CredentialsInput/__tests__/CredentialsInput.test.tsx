@@ -1459,6 +1459,7 @@ describe("CredentialsInput – a removed connection", () => {
             description: expect.stringContaining(
               "remove it in Meta Business settings",
             ),
+            duration: Infinity,
           }),
         );
       } else {

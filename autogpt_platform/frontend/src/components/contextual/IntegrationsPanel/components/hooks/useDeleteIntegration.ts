@@ -89,6 +89,7 @@ export function useDeleteIntegration() {
       );
       const leftBehind =
         [webhooksLeft, accessLeft].filter(Boolean).join(" ") || undefined;
+      const duration = accessLeft ? Infinity : undefined;
 
       if (successCount === 1) {
         const only = out.succeeded[0];
@@ -96,6 +97,7 @@ export function useDeleteIntegration() {
           title: only.name ? `Removed ${only.name}` : "Integration removed",
           description: leftBehind,
           variant: "success",
+          duration,
         });
       } else if (successCount > 1) {
         const previewNames = out.succeeded
@@ -108,6 +110,7 @@ export function useDeleteIntegration() {
           description:
             [previewNames, leftBehind].filter(Boolean).join(". ") || undefined,
           variant: "success",
+          duration,
         });
       }
 

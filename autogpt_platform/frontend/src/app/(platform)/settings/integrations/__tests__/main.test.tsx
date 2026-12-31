@@ -769,6 +769,7 @@ describe("SettingsIntegrationsPage — access only the business can end", () => 
           "remove it in Meta Business settings, under Connected apps",
         ),
         variant: "success",
+        duration: Infinity,
       }),
     );
   });

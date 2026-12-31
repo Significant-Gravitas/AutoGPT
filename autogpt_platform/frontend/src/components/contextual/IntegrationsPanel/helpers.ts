@@ -288,7 +288,8 @@ export function filterProviders(
 
 const MANAGED_IN_META_BUSINESS = ["facebook", "instagram"];
 
-/** What to add once a login is disconnected that only the business can end at Meta. */
+/** What to add once a login is disconnected that only the business can end at Meta.
+ * It asks the person to do something, so show it until they close it. */
 export function getAccessLeftNotice(providers: string[]): string | undefined {
   if (!providers.some((p) => MANAGED_IN_META_BUSINESS.includes(p))) {
     return undefined;

@@ -577,12 +577,19 @@ export function useCredentialsInput({
       if (state.shouldUnselectCurrent) {
         handleCredentialChange(undefined);
       }
+      const accessLeft = state.credentialToDelete
+        ? undefined
+        : getAccessLeftNotice([provider]);
       const leftBehind = [
         state.webhooksLeft && getWebhooksLeftNotice([provider]),
-        !state.credentialToDelete && getAccessLeftNotice([provider]),
+        accessLeft,
       ].filter(Boolean);
       if (leftBehind.length > 0) {
-        toast({ title: "Disconnected", description: leftBehind.join(" ") });
+        toast({
+          title: "Disconnected",
+          description: leftBehind.join(" "),
+          duration: accessLeft ? Infinity : undefined,
+        });
       }
       setDeleteWarningMessage(state.warningMessage);
       setCredentialToDelete(state.credentialToDelete);
