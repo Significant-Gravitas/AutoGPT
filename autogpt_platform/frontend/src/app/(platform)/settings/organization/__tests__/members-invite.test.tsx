@@ -760,21 +760,29 @@ describe("The address of the invite dialog", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it("opens it once, and is gone from the address by then", async () => {
-    mockOrg();
-    const { rerender } = render(<OrganizationSettingsPage />);
-    const dialog = within(
-      await screen.findByRole("dialog", { name: /^Invite people/ }),
-    );
-    expect(window.location.search).toBe("");
-    expect(field(dialog)).toBeDefined();
+  it.each([
+    ["invite=1", "", ""],
+    ["tab=members&invite=1", "tab=members", "?tab=members"],
+  ])(
+    "opens it once from ?%s, and leaves the rest",
+    async (asked, left, search) => {
+      address.params = asked;
+      window.history.replaceState(null, "", `/settings/organization?${asked}`);
+      mockOrg();
+      const { rerender } = render(<OrganizationSettingsPage />);
+      const dialog = within(
+        await screen.findByRole("dialog", { name: /^Invite people/ }),
+      );
+      expect(window.location.search).toBe(search);
+      expect(field(dialog)).toBeDefined();
 
-    await userEvent.click(dialog.getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    address.params = "";
-    rerender(<OrganizationSettingsPage />);
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
+      await userEvent.click(dialog.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      address.params = left;
+      rerender(<OrganizationSettingsPage />);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
 
   it.each([
     ["somebody who may not invite", { members: membersViewedAs(PLAIN_MEMBER) }],
