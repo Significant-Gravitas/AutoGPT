@@ -4,6 +4,7 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { hasNoPlan } from "@/services/org-team/plan-status";
 
 import {
   emailNote,
@@ -16,7 +17,6 @@ import {
   type EmailTopic,
   type LinkedEmail,
 } from "../autogpt-message";
-import { hasNoPlan } from "../owner-message";
 import { ChoicePills } from "./ChoicePills";
 import { MessageActions } from "./MessageActions";
 import { MessagePreview } from "./MessagePreview";

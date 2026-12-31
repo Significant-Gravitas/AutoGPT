@@ -1,12 +1,16 @@
 import { useGetV2ListOrganizationMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
-import { useOrgTeamStore } from "@/services/org-team/store";
 
-// The active organization's members, and which of them is looking.
-export function useOrgPeople() {
+import { useOrgTeamStore } from "./store";
+
+// The members of the active organization, or of `organizationOverride`, and
+// which of them is looking.
+export function useOrgPeople(organizationOverride?: string | null) {
   const viewerID = useAuthStore((state) => state.user?.id);
-  const organizationID = useOrgTeamStore((state) => state.activeOrgID);
+  const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
+  const organizationID =
+    organizationOverride === undefined ? activeOrgID : organizationOverride;
   const { data, isLoading, isError, refetch } = useGetV2ListOrganizationMembers(
     organizationID ?? "",
     {
