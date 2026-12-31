@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from backend.blocks.facebook._fake_facebook_test import (
+    BOTH_PAGES,
     CAFE,
     PAGE,
     PAGES,
@@ -101,10 +102,10 @@ async def test_the_page_is_never_guessed(block: Any, to: dict[str, str]):
     with fake_facebook() as facebook:
         facebook.serve(PAGES, lambda request: {"data": [PAGE, CAFE]})
         with pytest.raises(BlockExecutionError, match="Maple Florist.*Maple Cafe"):
-            await run(block(), text="Hi", **to)
+            await run(block(), BOTH_PAGES, text="Hi", **to)
         assert [name for name, _ in facebook.calls] == [PAGES]
 
         facebook.on("POST /102/messages", SENT)
-        await run(block(), text="Hi", page="maple cafe", **to)
+        await run(block(), BOTH_PAGES, text="Hi", page="maple cafe", **to)
     [request] = facebook.sent("POST /102/messages")
     assert request["headers"]["Authorization"] == "Bearer mock-cafe-token"

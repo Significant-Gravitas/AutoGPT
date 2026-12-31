@@ -203,7 +203,7 @@ class FacebookGetNewCommentsBlock(Block):
         credentials: FacebookCredentials, data: Input
     ) -> Batch[FacebookComment]:
         post_id = graph_id(data.post_id, "post_id") if data.post_id.strip() else ""
-        page = await open_page(credentials.access_token, data.page)
+        page = await open_page(credentials, data.page)
         checkpoint = read_checkpoint(
             data.checkpoint,
             f"comments:{page.id}:{post_id or 'all'}",
