@@ -605,6 +605,33 @@ describe("A team's expert's page", () => {
     );
   });
 
+  it("keeps text in the Soul that isn't saved until it is cancelled", async () => {
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Edit Soul" }),
+    );
+    await userEvent.type(await screen.findByLabelText("Voice"), "Crisp.");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Close Soul panel" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Edit Soul. Your changes aren't saved yet.",
+      }),
+    );
+    const voice = () => screen.getByLabelText<HTMLTextAreaElement>("Voice");
+    expect(voice().value).toBe("Crisp.");
+    expect(
+      screen.getByText("Your changes are still here. They aren't saved yet."),
+    ).toBeDefined();
+
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Edit Soul" }),
+    );
+    expect(voice().value).toBe("");
+  });
+
   it("opens the Soul anew while the last one still slides away", async () => {
     expert = { ...MARIA, identity: "You find pages that should rank." };
     renderPage();
