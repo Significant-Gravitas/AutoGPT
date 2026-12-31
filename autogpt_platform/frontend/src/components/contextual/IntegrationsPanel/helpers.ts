@@ -101,7 +101,6 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_lawnpro", "LawnPro"],
   ["mcp_limble", "Limble CMMS"],
   ["mcp_marginedge", "MarginEdge"],
-  ["mcp_momentum_ams", "Momentum AMS"],
   ["mcp_monday", "monday.com"],
   ["mcp_openseo", "OpenSEO"],
   ["mcp_pandadoc", "PandaDoc"],

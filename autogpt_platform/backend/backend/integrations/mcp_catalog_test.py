@@ -589,7 +589,6 @@ def test_services_without_open_client_registration_take_a_pasted_token(name):
         # Limble's other documented form is two headers of its own. Basic, with the
         # Client ID and Secret as the pair, is the one this client can send.
         ("mcp_limble", "https://mcp.limblecmms.com/mcp", "basic"),
-        ("mcp_momentum_ams", "https://mcp.momentumamp.com/mcp", "bearer"),
         ("mcp_point_of_rental", "https://mcp.pointofrental.com/mcp", "bearer"),
         ("mcp_stax", "https://docs.staxpayments.com/mcp", "bearer"),
     ],

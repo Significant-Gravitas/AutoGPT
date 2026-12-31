@@ -1505,11 +1505,11 @@
   {
     "name": "mcp_limble",
     "display_name": "Limble CMMS",
-    "description": "Review maintenance work orders, assets, parts, purchase orders and vendors in Limble.",
+    "description": "Review maintenance work orders, assets, schedules and parts inventory in Limble.",
     "mcp_server": {
       "server_url": "https://mcp.limblecmms.com/mcp",
       "documentation_url": "https://help.limblecmms.com/en/articles/12902567-limble-mcp-user-setup-guide",
-      "setup_instructions": "A Limble Super User opens Settings > Configuration > API Keys, selects Add, and copies the Client ID and Client Secret. The secret is shown once. Paste the Base64 of ClientID:ClientSecret here. The server only reads, and the key covers every location in the account.",
+      "setup_instructions": "Requires a Limble plan with API access. A Limble Super User opens Settings > Configuration > API Keys, selects Add, and copies the Client ID and Client Secret. The secret is shown once. Paste the Base64 of ClientID:ClientSecret here. The server only reads, and the key covers every location in the account.",
       "connection_mode": "hosted",
       "auth_methods": [
         "basic"
@@ -1710,25 +1710,6 @@
         "openid"
       ],
       "icon_id": "mobbin"
-    }
-  },
-  {
-    "name": "mcp_momentum_ams",
-    "display_name": "Momentum AMS",
-    "description": "Manage insurance agency clients, policies, quotes, certificates, claims and service requests in Momentum AMS, formerly NowCerts.",
-    "mcp_server": {
-      "server_url": "https://mcp.momentumamp.com/mcp",
-      "documentation_url": "https://support.momentumamp.com/support/solutions/articles/156000384928-momentum-ams-mcp-api-ai-assistant-integration-guide",
-      "setup_instructions": "Requires a Momentum AMS account with access to Momentum AI. In Momentum AMS, open Momentum AI, add &support=true to the end of the page address and reload. Then open Settings > Create API Key, copy the key right away, because it's shown once, and paste it here. Your AMS password won't work. The key can add and change client and policy records, cancel policies, and send certificates, emails and texts to real people.",
-      "connection_mode": "hosted",
-      "auth_methods": [
-        "bearer"
-      ],
-      "icon_id": "momentum_ams",
-      "aliases": [
-        "nowcerts",
-        "momentum_amp"
-      ]
     }
   },
   {
@@ -1994,7 +1975,7 @@
   {
     "name": "mcp_point_of_rental",
     "display_name": "Point of Rental",
-    "description": "Look up rental contracts, equipment availability, rates, work orders, customers and invoices in Point of Rental.",
+    "description": "Look up equipment availability, utilization, maintenance schedules, rental contracts, customers and invoices in Point of Rental.",
     "mcp_server": {
       "server_url": "https://mcp.pointofrental.com/mcp",
       "documentation_url": "https://www.point-of-rental.com/rental-intelligence/mcp/",

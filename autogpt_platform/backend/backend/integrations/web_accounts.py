@@ -257,7 +257,6 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "mcp_minut",
         "mcp_miro",
         "mcp_mixpanel",
-        "mcp_momentum_ams",
         "mcp_monday",
         "mcp_neon",
         "mcp_netlify",
