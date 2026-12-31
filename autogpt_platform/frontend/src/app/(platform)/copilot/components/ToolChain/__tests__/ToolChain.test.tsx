@@ -1,10 +1,19 @@
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   render as baseRender,
   screen,
   waitFor,
 } from "@/tests/integrations/test-utils";
+import { turnOnOrganizations } from "@/tests/integrations/company";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
@@ -110,6 +119,23 @@ describe("ToolChain", () => {
     useCopilotUIStore.setState((state) => ({
       artifactPanel: { ...state.artifactPanel, isOpen: false },
     }));
+  });
+
+  it("names a person's experts as the app does with organizations on", async () => {
+    turnOnOrganizations();
+    onTestFinished(() => void vi.unstubAllEnvs());
+    render(
+      <ToolChain
+        parts={[
+          toolPart("list_team", "output-available", {
+            output: { members: [{ name: "Max" }] },
+          }),
+        ]}
+        isStreaming={false}
+      />,
+    );
+    await userEvent.click(getChainHeader(/^Changed your experts/));
+    expect(await screen.findByText("Checked your experts")).toBeDefined();
   });
 
   it("renders nothing when no parts map to chain rows", () => {

@@ -28,18 +28,16 @@ export function PlaceList({
 }: Props) {
   const { listRef, query, setQuery, teams, handleKeyDown, handleShowAll } =
     usePlaceList({ places, onClosed });
-  const { organization, selected } = places;
+  const { selected } = places;
   const teamCount = places.teams.length;
-  const tabStop = [...teams, organization].includes(selected)
-    ? selected
-    : (teams[0] ?? organization);
+  const tabStop = teams.includes(selected) ? selected : teams[0];
 
   function renderRow(place: ChatPlace) {
     return (
       <PlaceRow
-        key={place.teamID ?? "organization"}
+        key={place.teamID}
         place={place}
-        organizationName={organization.name}
+        organizationName={places.organization.name}
         isSelected={place.teamID === selected.teamID}
         isTabStop={place === tabStop}
         isDrawer={isDrawer}
@@ -90,8 +88,6 @@ export function PlaceList({
             <Icon icon={ArrowRight01Icon} size={16} tone="secondary" />
           </button>
         )}
-        <div className="my-2 h-px bg-separator" />
-        {renderRow(organization)}
       </div>
       {!isDrawer && (
         <div className="mt-2 flex items-center gap-1.5 border-t border-separator px-2 pt-2 pb-1">

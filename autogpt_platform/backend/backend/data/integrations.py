@@ -27,7 +27,7 @@ from backend.util.exceptions import NotFoundError
 from backend.util.json import SafeJson
 from backend.util.url_redaction import mask_credential
 
-from .db import BaseDbModel
+from .db import BaseDbModel, query_raw_with_schema, transaction
 from .graph import NodeModel
 
 logger = logging.getLogger(__name__)
@@ -498,6 +498,34 @@ async def unlink_webhook_triggers(
         await set_node_webhook(node.id, None)
     for preset in await AgentPreset.prisma().find_many(where=preset_where):
         await set_preset_webhook(user_id, preset.id, None)
+
+
+async def delete_unused_webhook(user_id: str, webhook_id: str) -> bool:
+    """Recheck attachments after a provider lookup with an uncertain outcome.
+
+    Lock the parent before the second read. A concurrent foreign key check
+    either finishes first (its attachment is visible) or waits for our commit.
+    No provider call runs inside this transaction.
+    """
+    async with transaction() as tx:
+        rows = await query_raw_with_schema(
+            'SELECT id FROM {schema_prefix}"IntegrationWebhook" '
+            'WHERE id = $1 AND "userId" = $2 FOR UPDATE',
+            webhook_id,
+            user_id,
+            client=tx,
+        )
+        if not rows:
+            raise NotFoundError(f"Webhook #{mask_credential(webhook_id)} not found")
+        deleted = await tx.integrationwebhook.delete_many(
+            where={
+                "id": webhook_id,
+                "userId": user_id,
+                "AgentPresets": {"none": {}},
+                "AgentNodes": {"none": {}},
+            }
+        )
+        return deleted == 1
 
 
 async def delete_webhook(user_id: str, webhook_id: str) -> None:

@@ -262,16 +262,17 @@ async def list_library_agents(
             listing itself — e.g. ``has_external_trigger`` / ``trigger_setup_info``,
             which are False/None without nodes (used by the copilot to recognise
             webhook-trigger agents without re-reading the full graph).
-        organization_id: List what the user can see in this organization
-            (``visibility_filter``); without it, only the user's own entries.
+        organization_id: List what the user can open in this organization: of
+            the entries placed where they are (``visibility_filter``), their own
+            and those the team or organization keeps
+            (``shared_entries.usable_entries_where``); without it, only their own.
         team_id_restriction: With ``organization_id``, only entries in this
             team.
         exact_scope: With ``organization_id``, only the user's own entries
             tagged with exactly ``organization_id`` and ``team_id_restriction``
             (``None`` being the organization's home), as Favorites lists them.
         exact_place: With ``organization_id``, only entries in exactly
-            ``team_id_restriction`` (``None`` being the organization's home),
-            whoever owns them.
+            ``team_id_restriction`` (``None`` being the organization's home).
 
     Returns:
         A LibraryAgentResponse containing the list of agents and pagination details.
@@ -312,7 +313,8 @@ async def list_library_agents(
                 organization_id,
                 [membership.teamId for membership in memberships],
                 team_id_restriction=team_id_restriction,
-            )
+            ),
+            shared_entries.usable_entries_where(user_id),
         ]
         if exact_place:
             where_clause["AND"].append(

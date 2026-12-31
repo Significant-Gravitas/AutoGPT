@@ -2,7 +2,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { AutopilotAvatar } from "@/components/molecules/AutopilotAvatar/AutopilotAvatar";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
-import { useExpertWords } from "@/services/experts/experts-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { useId } from "react";
 import type { ExpertIdentity } from "../../../useExpertMap";
 
@@ -16,7 +16,7 @@ interface Props {
 // hired. Read-only; the walkthrough's Team step points at the sidebar.
 export function YourTeamRow({ experts }: Props) {
   const labelID = useId();
-  const words = useExpertWords();
+  const words = useExpertsLabels();
   return (
     <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 px-1">
       <Text variant="eyebrow" as="span" id={labelID}>
