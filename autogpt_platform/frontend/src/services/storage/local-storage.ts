@@ -17,6 +17,7 @@ export enum Key {
   COPILOT_NOTIFICATION_DIALOG_DISMISSED = "copilot-notification-dialog-dismissed",
   ACTIVE_ORG = "active-org-id",
   ACTIVE_TEAM = "active-team-id",
+  LAST_ORGANIZATION = "last-organization",
   COPILOT_ARTIFACT_PANEL_WIDTH = "copilot-artifact-panel-width",
   COPILOT_CONTEXT_PANEL_WIDTH = "copilot-context-panel-width",
   COPILOT_CONTEXT_PANEL_OPEN = "copilot-context-panel-open",

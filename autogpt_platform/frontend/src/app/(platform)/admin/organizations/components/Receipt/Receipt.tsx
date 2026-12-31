@@ -33,7 +33,7 @@ import {
 
 interface Props {
   saved: Saved;
-  /** The setup as it is in the list now, while it waits. */
+  /** The setup as it is in the list, once that was loaded after the save. */
   setup?: PendingCustomerSetup;
   /** It left the list: they have their plan, or somebody canceled it. */
   isGone: boolean;
