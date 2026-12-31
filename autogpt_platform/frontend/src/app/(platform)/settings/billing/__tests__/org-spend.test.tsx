@@ -453,56 +453,71 @@ describe("Where an organization's credits went", () => {
   });
 
   it.each([
-    ["nothing was ever used", () => HttpResponse.json(NOTHING)],
+    [
+      "nothing was ever used",
+      () => HttpResponse.json(NOTHING),
+      /^When a workflow runs in Acme/,
+    ],
     [
       "it can't be read",
       () => HttpResponse.json({ detail: "down" }, { status: 503 }),
+      "Try Again",
     ],
-  ])("can be gone to when %s", async (_when, answer) => {
+  ])("can be gone to when %s", async (_when, answer, shows) => {
     openOrgBilling({
       viewer: NICHOLAS,
       plan: planOf(),
       handlers: [http.get("*/api/orgs/:orgId/spend", answer)],
     });
-    const region = await screen.findByRole("region", {
-      name: "Where the credits went",
-    });
+    await screen.findByText(shows);
+
     act(() => showCard(SPEND_CARD_ID));
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        screen.getByRole("region", { name: "Where the credits went" }),
-      ),
+    expect(document.activeElement).toBe(
+      screen.getByRole("region", { name: "Where the credits went" }),
     );
-    expect(region).toBeDefined();
   });
 
-  it("says that private teams aren't marked when the teams can't be read, and reads them again", async () => {
-    let isDown = true;
-    const { handler } = spendByDays({ month: DECEMBER, before: NOVEMBER });
+  it("marks a private team by the row's own word when the teams can't be read", async () => {
+    const { handler } = spendByDays({
+      month: spendOf("org", [
+        Object.assign(
+          spentIn("team-finance", "Finance", [used(PRIYA, 8_000)]),
+          {
+            team_is_private: true,
+          },
+        ),
+      ]),
+    });
     openOrgBilling({
       viewer: NICHOLAS,
       plan: planOf(),
       handlers: [
         handler,
         http.get("*/api/orgs/:orgId/workspaces", () =>
-          isDown
-            ? HttpResponse.json({ detail: "down" }, { status: 503 })
-            : HttpResponse.json(TEAMS),
+          HttpResponse.json({ detail: "down" }, { status: 503 }),
         ),
       ],
     });
-    const region = await card();
-    const retry = await region.findByRole("button", {
-      name: "Try again: the teams",
-    });
-    expect(rowsOf(region)[1]).toMatch(/^FFinance2 people/);
+    expect(rowsOf(await card())).toEqual([
+      "FFinancePrivate1 person used credits$80.00",
+    ]);
+  });
 
-    isDown = false;
-    await userEvent.setup().click(retry);
-    await waitFor(() =>
-      expect(rowsOf(region)[1]).toMatch(/^FFinancePrivate2 people/),
-    );
-    expect(region.queryByRole("alert")).toBeNull();
+  it("tells a private team the reader has left from a deleted one", async () => {
+    const { handler } = spendByDays({
+      month: spendOf("own", [
+        Object.assign(
+          spentIn("team-legal", null, [used(SAM, 900, true)], false),
+          { team_is_private: true },
+        ),
+        spentIn("team-gone", null, [used(SAM, 500, true)], false),
+      ]),
+    });
+    openOrgBilling({ viewer: SAM, plan: planForMember(), handlers: [handler] });
+
+    const rows = rowsOf(await card("What your work used"));
+    expect(rows[0]).toMatch(/A private teamPrivate\$9\.00$/);
+    expect(rows[1]).toMatch(/A deleted team\$5\.00$/);
   });
 
   it("is where Used this month leads", async () => {
