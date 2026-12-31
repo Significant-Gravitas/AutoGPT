@@ -165,6 +165,45 @@ async def test_home_and_the_charges_link_no_entry_that_wouldnt_open(
     assert charges == {pair.entry_id}
 
 
+@pytest.mark.parametrize("reader", ["ann", "ben"])
+async def test_a_charge_for_a_marketplace_workflow_a_teammate_added_is_named(
+    api: httpx.AsyncClient, accounts: Accounts, pair: Pair, reader: str
+) -> None:
+    """The workflow lives with its publisher, so only the entry places it here."""
+    publisher = await accounts.personal()
+    graph = await graph_db.create_graph(
+        graph_db.make_graph_model(
+            graph_db.Graph(name="Lead finder", description=""), publisher.user_id
+        ),
+        publisher.user_id,
+        organization_id=publisher.org_id,
+        team_id=None,
+    )
+    await prisma.libraryagent.create(
+        data={
+            "userId": pair.ben.user_id if reader == "ann" else pair.ann.user_id,
+            "organizationId": pair.org_id,
+            "teamId": pair.team_id,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "name": "A name of one's own",
+        }
+    )
+    run_id = await _bens_run(pair, graph.id)
+
+    answer = await api.get(
+        "/api/credits/transactions", headers=pair.headers(getattr(pair, reader))
+    )
+
+    assert answer.status_code == 200, answer.text
+    [charge] = answer.json()["transactions"]
+    assert (
+        charge["usage_execution_id"],
+        charge["agent_name"],
+        charge["library_agent_id"],
+    ) == (run_id, "Lead finder", None)
+
+
 async def test_ones_own_removed_entry_still_names_the_workflow_before_a_teammates(
     pair: Pair,
 ) -> None:
@@ -213,12 +252,13 @@ async def test_it_is_in_the_list_of_company_wide_workflows_for_its_owner_alone(
     assert await listed(pair.ben) == ([], 0)
 
 
-async def _bens_run(pair: Pair) -> str:
+async def _bens_run(pair: Pair, graph_id: str | None = None) -> str:
     """A run of Ben's from when he had an entry of his own, and its charge."""
+    graph_id = graph_id or pair.graph_id
     now = datetime.now(UTC)
     run = await prisma.agentgraphexecution.create(
         data={
-            "agentGraphId": pair.graph_id,
+            "agentGraphId": graph_id,
             "agentGraphVersion": 1,
             "userId": pair.ben.user_id,
             "executionStatus": AgentExecutionStatus.COMPLETED,
@@ -236,7 +276,7 @@ async def _bens_run(pair: Pair) -> str:
             "transactionKey": f"run-{uuid.uuid4().hex}",
             "amount": -10,
             "type": CreditTransactionType.USAGE,
-            "metadata": SafeJson({"graph_exec_id": run.id, "graph_id": pair.graph_id}),
+            "metadata": SafeJson({"graph_exec_id": run.id, "graph_id": graph_id}),
         }
     )
     return run.id
