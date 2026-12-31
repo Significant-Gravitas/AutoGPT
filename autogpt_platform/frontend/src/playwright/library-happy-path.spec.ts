@@ -439,7 +439,7 @@ test("library happy path: user can edit a saved agent from Library and keep chan
   // The save control always opens this form, and the test needs the save.
   await builderPage.getByTestId("save-control-save-button").click();
   const saveAgentButton = builderPage.getByRole("button", {
-    name: "Save Workflow",
+    name: "Save workflow",
   });
   await expect(saveAgentButton).toBeEnabled({ timeout: 10000 });
   await saveAgentButton.click();
