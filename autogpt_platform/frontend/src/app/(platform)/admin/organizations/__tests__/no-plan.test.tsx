@@ -359,11 +359,19 @@ describe("An account that is off and has organizations another way", () => {
     press(dialog, "Turn off");
 
     await waitFor(() =>
-      expect(mockToast).toHaveBeenCalledWith({
-        title: `Organizations were turned off for ${MIRA.email}, but somebody turned them on again meanwhile.`,
-        description: "Admin > Users shows how it is now.",
-        variant: "success",
-      }),
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: `Organizations were turned off for ${MIRA.email}, but somebody turned them on again meanwhile.`,
+          duration: 10_000,
+          variant: "success",
+        }),
+      ),
+    );
+    const { description } = mockToast.mock.lastCall?.[0];
+    const message = render(<p>{description}</p>).container;
+    expect(message.textContent).toBe("Admin > Users shows how it is now.");
+    expect(within(message).getByRole("link").getAttribute("href")).toBe(
+      "/admin/users?user=mira",
     );
   });
 

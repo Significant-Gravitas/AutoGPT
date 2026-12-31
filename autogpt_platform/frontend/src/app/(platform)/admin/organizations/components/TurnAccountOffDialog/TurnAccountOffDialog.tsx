@@ -17,6 +17,7 @@ import { describeFailure } from "../../failures";
 import { describeTurnedOff, describeWaitingSetup } from "../../helpers";
 import { refreshSetups } from "../../refresh";
 import { useSending } from "../../useSending";
+import { AccountStandsNow, LINK_MESSAGE_MS } from "../AccountStandsNow";
 import { StaffDialog } from "../StaffDialog";
 
 interface Props {
@@ -42,7 +43,18 @@ export function TurnAccountOffDialog({ userID, email, onClose }: Props) {
       setError(null);
       try {
         const after = okData(await mutateAsync({ userId: userID }));
-        toast({ ...describeTurnedOff(email, after), variant: "success" });
+        // Read after the switch, so somebody can have come between.
+        const isOnAgain = !!after?.grant;
+        toast({
+          ...(isOnAgain
+            ? {
+                title: `Organizations were turned off for ${email}, but somebody turned them on again meanwhile.`,
+                description: <AccountStandsNow userID={userID} />,
+                duration: LINK_MESSAGE_MS,
+              }
+            : describeTurnedOff(email, after)),
+          variant: "success",
+        });
         onClose();
       } catch (turnError) {
         setError(

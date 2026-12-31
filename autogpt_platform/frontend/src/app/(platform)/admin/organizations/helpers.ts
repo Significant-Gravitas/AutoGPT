@@ -27,13 +27,6 @@ export function describeTurnedOff(
   email: string,
   status: OrgAccessStatus | undefined,
 ) {
-  // The status is read after the switch, so somebody can have come between.
-  if (status?.grant) {
-    return {
-      title: `Organizations were turned off for ${email}, but somebody turned them on again meanwhile.`,
-      description: "Admin > Users shows how it is now.",
-    };
-  }
   const through = (status?.inherited_from ?? []).map((org) => org.org_name);
   const waiting = describeWaitingSetup(status);
   if (through.length === 0) {
