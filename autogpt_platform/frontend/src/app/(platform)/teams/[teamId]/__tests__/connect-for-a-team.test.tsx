@@ -130,7 +130,7 @@ describe("Connecting for a team", () => {
       expect(toastSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           title: "Design has HubSpot",
-          description: "All 9 members can use it. Choose which experts do.",
+          description: "All 9 members can use it.",
         }),
       ),
     );
@@ -199,9 +199,7 @@ describe("Connecting for a team", () => {
     const dialog = await openForm("Connect for Design");
     await userEvent.click(dialog.getByRole("button", { name: "Change" }));
     const acme = dialog.getByRole("radio", { name: /^Acme/ });
-    expect(acme.textContent).toContain(
-      "All 12 members of Acme, and any team's expert that is given it.",
-    );
+    expect(acme.textContent).toContain("All 12 members of Acme can use it.");
     await userEvent.click(acme);
     expect(
       dialog.getByRole("button", { name: "Connect for Acme" }),

@@ -6,6 +6,7 @@ import { okData } from "@/app/api/helpers";
 import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
 import { KnownPicturesOnly } from "@/providers/known-pictures/known-pictures";
+import { whoManages } from "@/services/experts/team-managers";
 import { useTeamExperts } from "@/services/experts/useTeamExperts";
 
 import { LoadFailed } from "../TeamChatsTab/components/RowList";
@@ -15,7 +16,7 @@ import { NoExperts } from "./components/NoExperts";
 import { RowsSkeleton } from "./components/RowsSkeleton";
 import { TeamExpertRow } from "./components/TeamExpertRow";
 import { WhoUsesThem } from "./components/WhoUsesThem";
-import { expertsHeading, whoManages } from "./helpers";
+import { expertsHeading } from "./helpers";
 
 // More than these push the connections off a phone's screen.
 const FIT_ON_A_PHONE = 3;
@@ -35,13 +36,7 @@ export function TeamExpertsTab({ orgID, orgName, team }: Props) {
   const { data: members } = useGetV2ListWorkspaceMembers(orgID, team.id, {
     query: { select: okData, enabled: isReader },
   });
-  const managed =
-    isReader && members
-      ? whoManages(
-          team.name,
-          members.filter((member) => member.is_admin),
-        )
-      : null;
+  const managed = isReader && members ? whoManages(team, members) : null;
 
   return (
     <KnownPicturesOnly>
@@ -90,7 +85,13 @@ export function TeamExpertsTab({ orgID, orgName, team }: Props) {
               ) : null}
             </>
           ) : (
-            <NoExperts team={team} orgName={orgName} managed={managed} />
+            <NoExperts
+              team={team}
+              orgID={orgID}
+              orgName={orgName}
+              canHire={permissions?.can_manage ?? false}
+              managed={managed}
+            />
           )}
           <Link href="/experts" variant="secondary" className="w-fit">
             All the experts you can use

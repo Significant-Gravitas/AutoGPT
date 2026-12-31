@@ -7,16 +7,19 @@ import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemb
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { server } from "@/mocks/mock-server";
 import { screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { MARKETPLACE_EXPERTS_HREF } from "@/lib/constants";
+import { useHireTargetStore } from "@/services/experts/hire-target";
 import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
 import userEvent from "@testing-library/user-event";
 
-import { DESIGN, GENERAL } from "../../__tests__/fixtures";
+import { DESIGN, GENERAL, ORG_ID } from "../../__tests__/fixtures";
 import {
   MANAGES,
   MARIA,
   QUINN,
   READS,
   renderExpertsTab,
+  servePlanStopped,
   serveTeamExperts,
 } from "./experts";
 import {
@@ -131,9 +134,34 @@ describe("A team's Experts tab", () => {
     expect(
       await screen.findByText("Nadia Rahman manages Design's experts."),
     ).toBeDefined();
+    expect(screen.queryByText("Hire expert")).toBeNull();
     expect(
       screen.getByRole("link", { name: "All the experts you can use" }),
     ).toBeDefined();
+  });
+
+  it("lets whoever manages them hire the first one for the team", async () => {
+    openTab({ experts: [] });
+    expect(
+      await screen.findByText("Hire one and everyone in Design will see it."),
+    ).toBeDefined();
+    const hire = screen.getByRole("link", { name: "Hire expert" });
+    expect(hire.getAttribute("href")).toBe(MARKETPLACE_EXPERTS_HREF);
+    await userEvent.click(hire);
+    expect(useHireTargetStore.getState().chosen).toEqual({
+      orgID: ORG_ID,
+      ids: [DESIGN.id],
+    });
+  });
+
+  it("hires nobody while the plan has ended", async () => {
+    servePlanStopped();
+    openTab({ experts: [] });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Hire expert" }),
+      ).toHaveProperty("disabled", true),
+    );
   });
 
   it("says that General can't have one", async () => {
@@ -161,7 +189,7 @@ describe("A team's Experts tab", () => {
       ),
     ).toBeDefined();
     expect(
-      await screen.findByText("Nadia Rahman manages this team's experts."),
+      await screen.findByText("Nadia Rahman manages the team's experts."),
     ).toBeDefined();
   });
 

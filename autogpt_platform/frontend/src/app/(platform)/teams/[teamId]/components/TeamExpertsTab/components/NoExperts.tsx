@@ -1,17 +1,27 @@
+import { PlanLinkButton } from "@/app/(platform)/experts/components/PlanLinkButton";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
+import { MARKETPLACE_EXPERTS_HREF } from "@/lib/constants";
+import { useHireTargetStore } from "@/services/experts/hire-target";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
+
+import { teamInSentence } from "../../../../helpers";
 
 interface Props {
   team: TeamResponse;
+  orgID: string;
   orgName: string;
+  canHire: boolean;
   // Who does, for somebody who may not manage the team's experts.
   managed: string | null;
 }
 
 const BOX = "rounded-2xl border border-dashed border-border-strong";
 
-export function NoExperts({ team, orgName, managed }: Props) {
+export function NoExperts({ team, orgID, orgName, canHire, managed }: Props) {
+  const { stoppedPlan } = useOrgWork(orgID);
+  const chooseTarget = useHireTargetStore((state) => state.choose);
   if (team.is_default)
     return (
       <div className={`${BOX} px-4 py-5`}>
@@ -21,6 +31,9 @@ export function NoExperts({ team, orgName, managed }: Props) {
         </Text>
       </div>
     );
+  const line = canHire
+    ? `Hire one and everyone in ${teamInSentence(team.name, "the team")} will see it.`
+    : managed;
   return (
     <div className={`${BOX} flex flex-col items-center gap-4 px-6 py-10`}>
       <TeamTile
@@ -33,12 +46,22 @@ export function NoExperts({ team, orgName, managed }: Props) {
         <Text variant="large" as="h2" weight="medium" className="break-words">
           {team.name} has no experts yet
         </Text>
-        {managed ? (
+        {line ? (
           <Text variant="body" tone="secondary">
-            {managed}
+            {line}
           </Text>
         ) : null}
       </div>
+      {canHire ? (
+        <PlanLinkButton
+          href={MARKETPLACE_EXPERTS_HREF}
+          variant="secondary"
+          isReadOnly={stoppedPlan !== null}
+          onClick={() => chooseTarget({ orgID, ids: [team.id] })}
+        >
+          Hire expert
+        </PlanLinkButton>
+      ) : null}
     </div>
   );
 }

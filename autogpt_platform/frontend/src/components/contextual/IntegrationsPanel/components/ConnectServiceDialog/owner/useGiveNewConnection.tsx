@@ -64,7 +64,7 @@ export function useGiveNewConnection() {
     }
     toast({
       title: `${owner.name} has ${service}`,
-      description: `All ${owner.memberCount} members can use it.${owner.kind === "team" ? " Choose which experts do." : ""}`,
+      description: `All ${owner.memberCount} members can use it.`,
       variant: "success",
     });
   };

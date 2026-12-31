@@ -127,10 +127,7 @@ describe("What a team has connected", () => {
   });
 
   it.each([
-    [
-      RUN_BY_ME,
-      "A connection made for Design can be used by everyone in it, and by the experts you choose.",
-    ],
+    [RUN_BY_ME, "A connection made for Design can be used by everyone in it."],
     [
       DESIGN,
       "Design's team admins, and Acme's owner and admins in this team, can connect one.",

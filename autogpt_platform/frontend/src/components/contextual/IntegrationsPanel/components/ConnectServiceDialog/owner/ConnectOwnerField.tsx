@@ -80,7 +80,7 @@ export function ConnectOwnerField({ isSignIn }: Props) {
                 >
                   <TeamRow
                     team={row}
-                    detail={`${formatTeamSize(row, orgName)}. Everyone in it can use it, and the experts you choose.`}
+                    detail={`${formatTeamSize(row, orgName)}. Everyone in it can use it.`}
                   />
                 </TeamChoice>
               );
@@ -101,7 +101,7 @@ export function ConnectOwnerField({ isSignIn }: Props) {
                 <NamedRow
                   mark={<OrgTile name={org.name} avatarUrl={org.avatarUrl} />}
                   name={org.name}
-                  detail={`All ${org.memberCount} members of ${org.name}, and any team's expert that is given it.`}
+                  detail={`All ${org.memberCount} members of ${org.name} can use it.`}
                 />
               </TeamChoice>
             ) : null}
