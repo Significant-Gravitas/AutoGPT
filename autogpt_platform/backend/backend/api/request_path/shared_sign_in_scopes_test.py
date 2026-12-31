@@ -108,7 +108,10 @@ async def scene(accounts: Accounts) -> AsyncIterator[Scene]:
         other_squad=other_squad,
     )
     await prisma.agentpreset.delete_many(where={"organizationId": org_id})
-    await prisma.storelisting.delete_many(where={"owningOrgId": org_id})
+    await prisma.libraryagent.delete_many(where={"organizationId": org_id})
+    await prisma.storelisting.delete_many(
+        where={"owningOrgId": {"in": [org_id, outsider.org_id]}}
+    )
 
 
 async def test_asks_for_everything_until_something_uses_the_service(
@@ -146,7 +149,8 @@ async def test_counts_what_the_teams_experts_do(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
     await _workflow(scene, GmailReadBlock)
-    entry = await _workflow(scene, GmailSendBlock, archived=True)
+    # Kept for the whole organization, so it counts here through the expert only.
+    entry = await _workflow(scene, GmailSendBlock, team_id=None)
     expert_id = await _expert(scene, entry)
 
     assert await _google(api, scene) == (READ | SEND, "needs_these")
@@ -282,6 +286,48 @@ async def test_a_step_that_is_switched_off_needs_nothing(
     assert await _google(api, scene) == (READ, "needs_these")
 
 
+async def test_an_archived_workflow_still_counts(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """Archiving it stops neither its triggers nor its schedules."""
+    await _workflow(scene, GmailReadBlock)
+    listed = await _from_the_marketplace(scene, [_node(GmailSendBlock)])
+    entry_id = await _installed(scene, listed, by=scene.lead)
+    assert await _google(api, scene) == (READ | SEND, "needs_these")
+
+    await prisma.libraryagent.update(where={"id": entry_id}, data={"isDeleted": True})
+    assert await _google(api, scene) == (READ, "needs_these")
+
+
+@pytest.mark.parametrize(
+    ("whose", "runs_in", "counts"),
+    [
+        ("lead", "squad", True),
+        ("the team", "squad", True),
+        # Neither a colleague's own, nor one that runs in another team.
+        ("member", "squad", False),
+        ("lead", "general", False),
+    ],
+)
+async def test_counts_a_saved_input_where_it_runs(
+    api: httpx.AsyncClient, scene: Scene, whose: str, runs_in: str, counts: bool
+) -> None:
+    """Of a workflow from the Marketplace, which stays in its creator's organization,
+    and whose archived entry is kept for the whole organization."""
+    await _workflow(scene, GmailReadBlock)
+    listed = await _from_the_marketplace(scene, [_node(GmailSendBlock)])
+    owner = None if whose == "the team" else getattr(scene, whose)
+    await _installed(scene, listed, by=owner, team_id=None)
+    assert await _google(api, scene) == (READ, "needs_these")
+
+    await _saved_input(
+        scene, listed, by=owner or scene.member, team_id=getattr(scene, runs_in)
+    )
+
+    needs = READ | SEND if counts else READ
+    assert await _google(api, scene) == (needs, "needs_these")
+
+
 async def test_a_team_that_is_gone_needs_nothing(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
@@ -392,7 +438,7 @@ async def _that_sends(
             child = await _graph(
                 scene, sends, owner=scene.outsider, team_id=scene.other_squad
             )
-            await _publish(scene, child)
+            await _publish(child)
             return [_runs(child)]
         case "somebody else's":
             return [_runs(await _graph(scene, sends, owner=scene.member))]
@@ -443,9 +489,7 @@ async def _graph(
     )
 
 
-async def _entry(
-    scene: Scene, graph: AgentGraph, *, deleted: bool = False, archived: bool = False
-) -> str:
+async def _entry(scene: Scene, graph: AgentGraph, *, deleted: bool = False) -> str:
     entry = await prisma.libraryagent.create(
         data={
             "userId": graph.userId,
@@ -455,21 +499,64 @@ async def _entry(
             "organizationId": scene.org_id,
             "teamId": graph.teamId,
             "isDeleted": deleted,
+        }
+    )
+    return entry.id
+
+
+async def _from_the_marketplace(scene: Scene, nodes: list[Node]) -> AgentGraph:
+    """A workflow that somebody made in their own organization, and listed."""
+    creator = scene.outsider
+    graph = await prisma.agentgraph.create(
+        data={
+            "userId": creator.user_id,
+            "ownerType": OwnerType.USER,
+            "name": "Weekly brief",
+            "description": "",
+            "organizationId": creator.org_id,
+            "teamId": creator.team_id,
+            "Nodes": {"create": [{"agentBlockId": node.block_id} for node in nodes]},
+        }
+    )
+    await _publish(graph)
+    return graph
+
+
+async def _installed(
+    scene: Scene,
+    graph: AgentGraph,
+    *,
+    by: Account | None,
+    team_id: str | None = "",
+    archived: bool = True,
+) -> str:
+    """Its entry in Squad's library, or in *team_id*'s; the team's or the
+    organization's own unless it is *by*'s."""
+    place = scene.squad if team_id == "" else team_id
+    entry = await prisma.libraryagent.create(
+        data={
+            "userId": by.user_id if by else None,
+            "ownerType": _owner_type(by, place),
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "organizationId": scene.org_id,
+            "teamId": place,
             "isArchived": archived,
         }
     )
     return entry.id
 
 
-async def _publish(scene: Scene, graph: AgentGraph) -> None:
-    author = scene.outsider.user_id
+async def _publish(graph: AgentGraph) -> None:
+    author = graph.userId
+    assert author
     await ensure_profile(author, f"{author}@example.com")
     listing = await prisma.storelisting.create(
         data={
             "slug": f"brief-{graph.id}",
             "agentGraphId": graph.id,
             "owningUserId": author,
-            "owningOrgId": scene.org_id,
+            "owningOrgId": graph.organizationId,
             "hasApprovedVersion": True,
         }
     )
@@ -484,24 +571,30 @@ async def _publish(scene: Scene, graph: AgentGraph) -> None:
             "imageUrls": [],
             "categories": [],
             "submissionStatus": SubmissionStatus.APPROVED,
-            "organizationId": scene.org_id,
+            "organizationId": graph.organizationId,
             "teamId": graph.teamId,
         }
     )
 
 
-async def _saved_input(scene: Scene, graph: AgentGraph) -> str:
+async def _saved_input(
+    scene: Scene,
+    graph: AgentGraph,
+    *,
+    by: Account | None = None,
+    team_id: str | None = None,
+) -> str:
+    team_id = team_id or graph.teamId
+    in_squad = team_id == scene.squad
     preset = await prisma.agentpreset.create(
         data={
             "name": "Mondays",
             "description": "",
-            "userId": (
-                scene.member if graph.teamId == scene.squad else scene.outsider
-            ).user_id,
+            "userId": (by or (scene.member if in_squad else scene.outsider)).user_id,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
             "organizationId": scene.org_id,
-            "teamId": graph.teamId,
+            "teamId": team_id,
         }
     )
     return preset.id
@@ -520,11 +613,10 @@ async def _workflow(
     team_id: str | None = "",
     owner: Account | None = None,
     deleted: bool = False,
-    archived: bool = False,
 ) -> str:
     """The library's entry of a workflow with one step."""
     graph = await _graph(scene, [_node(block)], team_id=team_id, owner=owner)
-    return await _entry(scene, graph, deleted=deleted, archived=archived)
+    return await _entry(scene, graph, deleted=deleted)
 
 
 async def _expert(scene: Scene, entry_id: str, *, team_id: str | None = None) -> str:

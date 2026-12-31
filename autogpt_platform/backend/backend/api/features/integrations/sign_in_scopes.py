@@ -6,8 +6,8 @@ needs. It asks for everything our steps can use while none of it uses the servic
 and when it runs a workflow that can't be looked into.
 
 A workflow counts in the version it is kept in, and in an older one that a trigger or a
-saved input still runs. One that only a schedule still runs doesn't count: the scheduler
-knows it, and isn't asked here.
+saved input still runs. An older one that only a schedule still runs doesn't count: the
+scheduler knows it, and isn't asked here.
 """
 
 from collections import defaultdict
@@ -15,7 +15,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from enum import StrEnum
 
 from prisma.models import AgentGraph
-from prisma.types import AgentGraphWhereInput, LibraryAgentWhereInput
+from prisma.types import (
+    AgentGraphWhereInput,
+    AgentPresetWhereInput,
+    LibraryAgentWhereInput,
+)
 from pydantic import BaseModel, Field
 
 from backend.api.features.integrations.workflow_chains import (
@@ -161,30 +165,38 @@ async def _blocks_used(
 def _workflows_that_count(
     user_id: str, organization_id: str, team_id: str | None
 ) -> AgentGraphWhereInput:
+    # Archiving an entry stops nothing: its triggers and schedules go on.
     entry: LibraryAgentWhereInput = {
         "organizationId": organization_id,
         "isDeleted": False,
-        "isArchived": False,
         **usable_entries_where(user_id),
     }
-    pinned: AgentGraphWhereInput = {
+    # Where a saved input runs is its own place, not the workflow's: one from the
+    # Marketplace is kept in its creator's organization.
+    saved: AgentPresetWhereInput = {
         "organizationId": organization_id,
-        "Presets": {"some": {"isDeleted": False}},
-        "OR": [{"userId": user_id}, {"userId": None}],
+        "isDeleted": False,
+    }
+    runnable: AgentGraphWhereInput = {
+        "OR": [
+            {
+                "organizationId": organization_id,
+                "OR": [{"userId": user_id}, {"userId": None}],
+            },
+            {"LibraryAgents": {"some": entry.copy()}},
+        ]
     }
     if team_id is not None:
         entry["teamId"] = team_id
+        saved["teamId"] = team_id
         expert = all_team_experts_where(organization_id, team_id)
-        pinned["teamId"] = team_id
     else:
         # A team that is gone does nothing any more.
         expert = live_teams_experts_where(organization_id)
         entry["AND"] = [
             {"OR": [{"teamId": None}, {"Team": {"is": {"archivedAt": None}}}]}
         ]
-        pinned["AND"] = [
-            {"OR": [{"teamId": None}, {"Team": {"is": {"archivedAt": None}}}]}
-        ]
+        saved["OR"] = [{"teamId": None}, {"Team": {"is": {"archivedAt": None}}}]
     experts_entry: LibraryAgentWhereInput = {
         "organizationId": organization_id,
         "isDeleted": False,
@@ -192,4 +204,9 @@ def _workflows_that_count(
             "some": {"Expert": {"is": {**expert, "isArchived": False}}}
         },
     }
-    return {"OR": [{"LibraryAgents": {"some": {"OR": [entry, experts_entry]}}}, pinned]}
+    return {
+        "OR": [
+            {"LibraryAgents": {"some": {"OR": [entry, experts_entry]}}},
+            {"AND": [{"Presets": {"some": saved}}, runnable]},
+        ]
+    }
