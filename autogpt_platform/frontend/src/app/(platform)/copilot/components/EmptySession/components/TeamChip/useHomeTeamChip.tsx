@@ -40,7 +40,13 @@ export function useHomeTeamChip({
   const { ref, isOffScreen } = useIsOffScreen(isComposerChipOpen);
   const team = places?.place?.team;
   const pickable =
-    canChange && places && team ? { ...places, selected: team } : null;
+    canChange && places && team
+      ? {
+          team,
+          teams: places.teams,
+          organizationName: places.organizationName,
+        }
+      : null;
   const isInComposer = !hasSentence || (isMobile && isOffScreen);
 
   return {
@@ -51,7 +57,7 @@ export function useHomeTeamChip({
     sentenceChip: pickable ? (
       <TeamChip
         key={destination.organizationID}
-        places={pickable}
+        {...pickable}
         onSelect={onSelect}
         composerID={composerID}
         isDisabled={isCreating}
@@ -70,7 +76,7 @@ export function useHomeTeamChip({
       pickable && isInComposer ? (
         <TeamChip
           key={destination.organizationID}
-          places={pickable}
+          {...pickable}
           onSelect={onSelect}
           composerID={composerID}
           isDisabled={isCreating}

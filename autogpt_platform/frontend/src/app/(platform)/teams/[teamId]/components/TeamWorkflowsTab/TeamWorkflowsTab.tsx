@@ -102,6 +102,7 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
                     agent={workflow}
                     statusInfo={getAgentStatus(statusMap, workflow)}
                     draggable={false}
+                    pageTeamId={teamID}
                   />
                 ))}
               </div>

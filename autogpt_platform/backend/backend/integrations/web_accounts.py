@@ -86,6 +86,7 @@ WAYS_TO_THE_WEB = frozenset(
         "typesafe",
         "unreal_speech",
         "v0",
+        "xai",
         "mcp_aimlapi",
         "mcp_datarobot",
         "mcp_higgsfield",
