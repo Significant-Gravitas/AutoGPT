@@ -102,6 +102,7 @@ export function NewAgentLibraryView() {
           isUpdating={isUpdating}
           onUpdate={handleUpdateToLatest}
           onPublish={handlePublishUpdate}
+          publishOffReason={offReason}
           onViewChanges={() => setChangelogOpen(true)}
         />
       </>
