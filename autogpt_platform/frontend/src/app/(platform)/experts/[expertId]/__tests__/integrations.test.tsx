@@ -870,7 +870,10 @@ describe("managing an expert's integrations", () => {
       await screen.findByPlaceholderText("My Notion key"),
       "Team Notion",
     );
-    await userEvent.type(screen.getByPlaceholderText("sk-..."), "secret-value");
+    await userEvent.type(
+      screen.getByPlaceholderText("Paste your API key"),
+      "secret-value",
+    );
     await userEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     await waitFor(() => expect(granted).toEqual([["cred-notion"]]));
@@ -949,7 +952,10 @@ describe("managing an expert's integrations", () => {
       await screen.findByPlaceholderText("My Notion key"),
       "Team Notion",
     );
-    await userEvent.type(screen.getByPlaceholderText("sk-..."), "secret-value");
+    await userEvent.type(
+      screen.getByPlaceholderText("Paste your API key"),
+      "secret-value",
+    );
     await userEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     expect(await within(section).findByText("Team Notion")).toBeDefined();

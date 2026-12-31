@@ -30,6 +30,7 @@ from .db import (
 )
 from .invitation_email import invitation_join_url, send_invitation_email
 from .invitation_limits import check_invitation_rate
+from .invitation_list import described
 from .invitation_refusal import InvitationRefusedError, refused_with
 from .model import (
     CreateInvitationRequest,
@@ -307,7 +308,7 @@ async def _email_invitation(invitation: OrgInvitation) -> InvitationCreateRespon
     """Email *invitation*'s link and answer with it, so the link the inviter
     can copy is the one the email carries."""
     join_url = invitation_join_url(invitation.token)
-    email_sent = await send_invitation_email(invitation, join_url, INVITATION_TTL_DAYS)
+    email_sent = await send_invitation_email(invitation, join_url)
     return InvitationCreateResponse.from_db(
         invitation, email_sent=email_sent, join_url=join_url
     )
@@ -335,7 +336,8 @@ async def list_invitations(
     ] = False,
 ) -> list[InvitationResponse]:
     """Who is invited and hasn't answered, for the owner, admins and billing
-    managers. An invitation's link and its token are never in it."""
+    managers, with who sent each and the names of its teams, private ones too. An
+    invitation's link and its token are never in it."""
     await require_org_collaboration(ctx.user_id)
     _verify_org_path(ctx, org_id)
     where: OrgInvitationWhereInput = {
@@ -349,7 +351,7 @@ async def list_invitations(
         where=where,
         order={"createdAt": "desc"},
     )
-    return [InvitationResponse.from_db(inv) for inv in invitations]
+    return await described(invitations, org_id)
 
 
 @org_router.delete(
