@@ -192,6 +192,7 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
           }
           aria-labelledby={props["aria-labelledby"]}
           aria-describedby={props["aria-describedby"]}
+          aria-invalid={props["aria-invalid"]}
           id={inputId}
           disabled={props.disabled}
           value={props.value}
