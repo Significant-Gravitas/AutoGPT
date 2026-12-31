@@ -6,7 +6,7 @@ import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/recei
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
-import { SharedWorkflowRow } from "./SharedWorkflowRow";
+import { SharedWorkflowRow } from "./components/SharedWorkflowRow";
 
 const SHOWN_AT_FIRST = 6;
 
