@@ -28,12 +28,14 @@ import {
 import { expectTypingKept } from "@/tests/integrations/typing";
 import { toast as sonner } from "sonner";
 
+import TeamExpertPage from "../[teamId]/experts/[expertId]/page";
 import TeamPlacePage from "../[teamId]/page";
 import AllTeamsPage from "../page";
 import { DESIGN } from "./fixtures";
 
 const route = vi.hoisted(() => ({
   teamId: "team-design",
+  search: "",
   replace: vi.fn(),
   push: vi.fn(),
 }));
@@ -42,14 +44,14 @@ vi.mock("next/navigation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("next/navigation")>();
   return {
     ...actual,
-    useParams: () => ({ teamId: route.teamId }),
+    useParams: () => ({ teamId: route.teamId, expertId: "maria" }),
     useRouter: () => ({
       push: route.push,
       replace: route.replace,
       prefetch: vi.fn(),
     }),
     usePathname: () => "/teams",
-    useSearchParams: () => new URLSearchParams(),
+    useSearchParams: () => new URLSearchParams(route.search),
     notFound: () => {
       throw new Error("NEXT_NOT_FOUND");
     },
@@ -152,6 +154,7 @@ beforeEach(() => {
     now: new Date("2026-12-22T17:00:00Z"),
   });
   process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+  route.search = "";
   route.teamId = DESIGN.id;
   window.history.replaceState(null, "", "/teams");
   useAuthStore.setState({
@@ -449,6 +452,22 @@ describe("A team's address in your own place", () => {
     expect(
       await screen.findByRole("button", { name: "Switch and open it" }),
     ).toBeDefined();
+  });
+
+  it("leads on to the expert whose address it was, on the same tab", async () => {
+    route.search = "tab=workflows&from=team";
+    inOwnPlace({ organizations: [ACME] });
+    teamIsIn(ACME.id);
+    render(<TeamExpertPage />);
+
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Switch to Acme and open Design",
+      }),
+    );
+    expect(route.replace).toHaveBeenCalledWith(
+      `/teams/${DESIGN.id}/experts/maria?tab=workflows&from=team`,
+    );
   });
 
   it("offers to try again when an organization that may have it can't answer", async () => {

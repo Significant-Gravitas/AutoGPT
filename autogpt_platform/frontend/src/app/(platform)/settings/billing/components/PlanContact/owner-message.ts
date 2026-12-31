@@ -1,6 +1,10 @@
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
-import { formatPlanDay } from "@/services/org-team/plan-status";
+import {
+  formatPlanDay,
+  hasNoPlan,
+  hasPlanEnded,
+} from "@/services/org-team/plan-status";
 
 import { BLANK_LINE, firstName, signOff, type Message } from "./message";
 
@@ -11,14 +15,6 @@ interface Args {
   orgName: string;
   recipient: OrgMemberResponse;
   sender: OrgMemberResponse | null;
-}
-
-export function hasPlanEnded({ state }: OrgPlanResponse) {
-  return state === "ended" || state === "grace";
-}
-
-export function hasNoPlan({ state }: OrgPlanResponse) {
-  return state === "none" || state === "canceled";
 }
 
 // The owner first, then the billing managers; without a plan, the owner alone.
