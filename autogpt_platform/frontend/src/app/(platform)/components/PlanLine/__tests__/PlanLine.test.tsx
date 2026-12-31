@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -243,20 +244,22 @@ describe("The line of a plan that has stopped", () => {
       NONE,
       "Acme has no plan yet. Chats and workflows start when it has one.",
       "Email AutoGPT to set one up",
+      "Starts when Acme has a plan",
     ],
     [
       "canceled",
       CANCELED,
       "Acme's plan was canceled. Chats and workflows start again with a new plan.",
       "Email AutoGPT to start a new one",
+      "Starts again when Acme has a plan",
     ],
   ])(
     "says anywhere that it is %s, with what each reader can do",
-    async (_, state, sentence, emailLabel) => {
+    async (_, state, sentence, emailLabel, offReason) => {
       open({ plan: planForMember(state), place: "run" });
       await screen.findByRole("button", { name: "Ask Nicholas" });
       expect(lineWords()).toBe(`${sentence} Ask Nicholas`);
-      expect(screen.getByText("Starts when Acme has a plan")).toBeDefined();
+      expect(screen.getByText(offReason)).toBeDefined();
       cleanup();
 
       open({ viewer: NICHOLAS, plan: planOf(state), place: "run" });
@@ -468,6 +471,29 @@ describe("The line of a plan that has stopped", () => {
         /^Acme has no plan yet\. Workflows start when it has one\./,
       ),
     ).toBeDefined();
+  });
+
+  it("comes after one failed look at the reader's connections, not after every retry", async () => {
+    prepare({ plan: planForMember(NONE) });
+    server.use(
+      http.get("*/api/chat/connections", () =>
+        HttpResponse.json({ detail: "down" }, { status: 503 }),
+      ),
+    );
+    const patient = new QueryClient({
+      defaultOptions: { queries: { retry: 3, retryDelay: 60_000 } },
+    });
+    render(
+      <QueryClientProvider client={patient}>
+        <PlanLine organizationID={ACME.id} place="run" />
+      </QueryClientProvider>,
+    );
+    expect(
+      await screen.findByText(
+        /^Acme has no plan yet\. Workflows start when it has one\./,
+      ),
+    ).toBeDefined();
+    patient.clear();
   });
 
   it.each(["connect", "switches", "chat"] as const)(
