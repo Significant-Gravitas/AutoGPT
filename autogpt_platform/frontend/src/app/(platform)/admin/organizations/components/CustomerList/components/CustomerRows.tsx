@@ -9,12 +9,13 @@ import { FailedRow, ListHeader, LoadingRows, MoreRow } from "./ListParts";
 import { OrganizationRow } from "./OrganizationRow";
 import { SetupRow } from "./SetupRow";
 
+const RENEW_FOOT =
+  "Renew adds one year to the last day. You see now beside after before it is saved.";
+
 const FOOTS: Partial<Record<TabID, string>> = {
   waiting: "A setup waits until they sign up, or you cancel it.",
-  "ending-soon":
-    "Renew adds one year to the last day. You see now beside after before it is saved.",
-  ended:
-    "Renew adds one year to the last day. You see now beside after before it is saved.",
+  "ending-soon": RENEW_FOOT,
+  ended: RENEW_FOOT,
 };
 
 interface Props {
@@ -73,6 +74,16 @@ export function CustomerRows({
             {"Couldn't load the customers."}
           </FailedRow>
         ) : null}
+        {customers.didCountsFail && !customers.isError ? (
+          <FailedRow onRetry={customers.retry}>
+            {"Couldn't load how many customers there are."}
+          </FailedRow>
+        ) : null}
+        {customers.isIncomplete ? (
+          <FailedRow onRetry={customers.retry}>
+            The list changed while it loaded, so a customer may be missing.
+          </FailedRow>
+        ) : null}
         {rows.map((row) =>
           row.kind === "setup" ? (
             <SetupRow
@@ -95,9 +106,11 @@ export function CustomerRows({
         {isLoading ? null : <MoreRow hidden={list.hidden} onMore={onMore} />}
         {isEmpty ? (
           <li className="px-4 py-4">
-            <Text variant="body" tone="secondary">
+            <Text variant="body" tone="secondary" className="break-words">
               {isSearching
-                ? "No company matches that."
+                ? customers.nobody
+                  ? `No account signs in with ${customers.nobody}.`
+                  : "No company matches that."
                 : TABS.find(({ id }) => id === tab)?.nothing}
               {tab === "all" && !isSearching ? (
                 <>

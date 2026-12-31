@@ -120,7 +120,8 @@ interface PlanLineProps {
  * where the line's own edge cuts it off. */
 function PlanLine({ plan, lastDay }: PlanLineProps) {
   return (
-    <span className="flex max-w-full overflow-hidden">
+    // Its parts are placed, so they would lie over the row's own button.
+    <span className="pointer-events-none flex max-w-full overflow-hidden">
       <Text variant="small" as="span" tone="muted">
         <span className="-ml-2.5 flex flex-wrap">
           {[plan, lastDay].map((part, index) => (
