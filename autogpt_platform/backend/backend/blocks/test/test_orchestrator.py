@@ -493,6 +493,74 @@ async def test_agent_mode_caller_defers_non_object_tool_arguments(arguments):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", ['["query"]', '"query"', "42", "null", "true"])
+async def test_agent_mode_non_object_arguments_reach_tool_error(arguments):
+    """End to end in agent mode: the LLM caller must not raise on
+    non-object arguments, and the executor must turn the same call into
+    an is_error tool result paired by tool_call_id."""
+    block = OrchestratorBlock()
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "search_keywords",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                },
+            },
+        }
+    ]
+    mock_tool_call = MagicMock()
+    mock_tool_call.id = "tc-1"
+    mock_tool_call.function.name = "search_keywords"
+    mock_tool_call.function.arguments = arguments
+    mock_response = MagicMock()
+    mock_response.response = None
+    mock_response.tool_calls = [mock_tool_call]
+    mock_response.prompt_tokens = 50
+    mock_response.completion_tokens = 25
+    mock_response.cache_read_tokens = 0
+    mock_response.cache_creation_tokens = 0
+    mock_response.provider_cost = None
+    mock_response.reasoning = None
+
+    input_data = OrchestratorBlock.Input(
+        prompt="Search for keywords",
+        model=llm.DEFAULT_LLM_MODEL,
+        credentials=cast(llm.AICredentials, llm.TEST_CREDENTIALS_INPUT),
+    )
+
+    with patch(
+        "backend.blocks.llm.llm_call",
+        new_callable=AsyncMock,
+        return_value=mock_response,
+    ):
+        loop_response = await block._agent_mode_llm_caller(
+            [{"role": "user", "content": "Search"}],
+            tools,
+            credentials=llm.TEST_CREDENTIALS,
+            input_data=input_data,
+        )
+
+    assert loop_response.raw_response is mock_response
+    assert len(loop_response.tool_calls) == 1
+
+    result = await block._agent_mode_tool_executor(
+        loop_response.tool_calls[0],
+        tools,
+        execution_params=MagicMock(),
+        execution_processor=MagicMock(),
+        use_responses_api=False,
+    )
+
+    assert result.is_error
+    assert result.tool_call_id == "tc-1"
+    assert "must be a JSON object" in result.content
+
+
+@pytest.mark.asyncio
 async def test_orchestrator_parameter_validation():
     """Test that OrchestratorBlock correctly validates tool call parameters."""
     import backend.blocks.llm as llm_module
