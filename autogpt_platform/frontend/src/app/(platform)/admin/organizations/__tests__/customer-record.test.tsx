@@ -399,8 +399,9 @@ describe("Changing a plan", () => {
     let org = acme({ ends_at: "2027-01-01T00:00:00Z" });
     serve(() => org);
     savingPlan({ status: 0 });
-    renderPage(EMAIL);
-    const record = await findDialog("Acme");
+    customers(() => [listed("Acme")]);
+    renderPage();
+    const record = await openRecord("Acme");
     fireEvent.click(await record.findByRole("button", { name: "Renew" }));
     const dialog = await findDialog("Renew Acme for a year?");
     org = acme({ ends_at: "2028-01-01T00:00:00Z" });
