@@ -59,8 +59,8 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
 vi.mock("next-themes", () => ({
   ThemeProvider: ({ children }: { children: ReactNode }) => children,
 }));
-vi.mock("nuqs/adapters/next/app", () => ({
-  NuqsAdapter: ({ children }: { children: ReactNode }) => children,
+vi.mock("nuqs/adapters/next/app", async () => ({
+  NuqsAdapter: (await import("nuqs/adapters/testing")).NuqsTestingAdapter,
 }));
 
 // What the team pages say with organizations off.

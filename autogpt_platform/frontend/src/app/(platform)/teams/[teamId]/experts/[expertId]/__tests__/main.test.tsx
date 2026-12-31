@@ -7,13 +7,16 @@ import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamE
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
+import { tabTitle } from "@/tests/integrations/tab-title";
 import {
+  act,
   fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import {
@@ -140,7 +143,10 @@ class Boundary extends Component<{ children: ReactNode }> {
   }
 }
 
-function renderPage(onUrlUpdate?: OnUrlUpdateFunction) {
+function renderPage(
+  onUrlUpdate?: OnUrlUpdateFunction,
+  queryClient?: QueryClient,
+) {
   render(
     <NuqsTestingAdapter searchParams={search.value} onUrlUpdate={onUrlUpdate}>
       <Boundary>
@@ -148,12 +154,14 @@ function renderPage(onUrlUpdate?: OnUrlUpdateFunction) {
       </Boundary>
       <Toaster />
     </NuqsTestingAdapter>,
+    { queryClient },
   );
 }
 
 beforeEach(() => {
   openCompany();
   search.value = "";
+  window.history.replaceState(null, "", "/teams/design/experts/maria");
   push.mockClear();
   expert = MARIA;
   permissions = MANAGER;
@@ -170,6 +178,9 @@ beforeEach(() => {
       status === 200
         ? HttpResponse.json({ expert, permissions })
         : HttpResponse.json({ detail: "Expert not found" }, { status }),
+    ),
+    http.get(`${EXPERT_URL}/routines`, () =>
+      HttpResponse.json({ routines: [], permissions }),
     ),
     http.get(TEAM_URL, () =>
       HttpResponse.json({
@@ -188,7 +199,10 @@ beforeEach(() => {
   );
 });
 
-afterEach(leaveCompany);
+afterEach(() => {
+  leaveCompany();
+  window.history.replaceState(null, "", "/");
+});
 
 describe("A team's expert's page", () => {
   it("says whose expert it is and what it may spend", async () => {
@@ -198,8 +212,9 @@ describe("A team's expert's page", () => {
       await screen.findByRole("heading", { level: 1, name: "Maria" }),
     ).toBeDefined();
     const team = screen.getByRole("link", { name: "Design's expert" });
-    expect(team.getAttribute("href")).toBe("/teams/design");
+    expect(team.getAttribute("href")).toBe("/teams/design?tab=experts");
     expect(screen.getByText("· 5 members")).toBeDefined();
+    expect(tabTitle()).toBe("Experts · Acme – AutoGPT Platform");
     expect(screen.getByLabelText("Private team")).toBeDefined();
     expect(
       within(screen.getByRole("region", { name: "Maria budget" })).getByText(
@@ -217,6 +232,7 @@ describe("A team's expert's page", () => {
     // Only what is built.
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "Overview",
+      "Routines",
       "Workflows",
       "Limits",
     ]);
@@ -389,6 +405,15 @@ describe("A team's expert's page", () => {
     ).toBeDefined();
   });
 
+  it("says that there are no workflows, without counting them", async () => {
+    expert = { ...MARIA, workflows: [] };
+    search.value = "?tab=workflows";
+    renderPage();
+    const tab = await screen.findByRole("region", { name: "Workflows" });
+    expect(within(tab).getByText("No workflows yet")).toBeDefined();
+    expect(within(tab).queryByText("0")).toBeNull();
+  });
+
   it("opens the Overview for a tab that isn't there", async () => {
     search.value = "?tab=runs";
     renderPage();
@@ -419,7 +444,7 @@ describe("A team's expert's page", () => {
 
   it.each([
     ["Experts", "team_admin" as const, "/experts"],
-    ["the team, from outside it", "view" as const, "/teams/design"],
+    ["the team, from outside it", "view" as const, "/teams/design?tab=experts"],
   ])("goes back to %s after firing", async (_, access, href) => {
     permissions = { ...MANAGER, access, can_manage: access !== "view" };
     let reads = 0;
@@ -449,6 +474,69 @@ describe("A team's expert's page", () => {
     // It isn't read again, and doesn't turn into "not found" on the way.
     expect(reads).toBe(1);
     expect(screen.queryByText("Not found")).toBeNull();
+  });
+
+  it("goes back after firing though a late save had the page replaced", async () => {
+    let answer = () => {};
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    server.use(
+      http.delete(EXPERT_URL, async () => {
+        status = 404;
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.get(`${EXPERT_URL}/routines`, () =>
+        HttpResponse.json({ routines: [], permissions }),
+      ),
+    );
+    onTestFinished(() => answer());
+    renderPage(undefined, queryClient);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Fire Maria" }),
+    );
+    const confirm = await screen.findByTestId("fire-expert-confirm");
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(confirm);
+    await waitFor(() => expect(status).toBe(404));
+    // As the end of a save of its Soul or its picture does.
+    await act(() => queryClient.invalidateQueries());
+    expect(await screen.findByText("Not found")).toBeDefined();
+
+    answer();
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/experts"));
+    expect(await screen.findByText("Maria was fired")).toBeDefined();
+  });
+
+  it("doesn't bring back somebody who left while it fired", async () => {
+    let answer = () => {};
+    server.use(
+      http.delete(EXPERT_URL, async () => {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.get(`${EXPERT_URL}/routines`, () =>
+        HttpResponse.json({ routines: [], permissions }),
+      ),
+    );
+    onTestFinished(() => answer());
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Fire Maria" }),
+    );
+    const confirm = await screen.findByTestId("fire-expert-confirm");
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(confirm);
+
+    window.history.replaceState(null, "", "/home");
+    answer();
+    expect(await screen.findByText("Maria was fired")).toBeDefined();
+    expect(push).not.toHaveBeenCalled();
   });
 
   it("fires nobody while a pause is on its way", async () => {
@@ -499,6 +587,19 @@ describe("A team's expert's page", () => {
       },
     ]);
     await waitFor(() => expect(screen.queryByLabelText("Voice")).toBeNull());
+  });
+
+  it("keeps an open Soul, and what was typed, when it is asked for again", async () => {
+    renderPage();
+    const edit = await screen.findByRole("button", { name: "Edit Soul" });
+    await userEvent.click(edit);
+    await userEvent.type(await screen.findByLabelText("Voice"), "Crisp.");
+    // Closed by the first press, it would come back empty with the second.
+    await userEvent.click(edit);
+    await userEvent.click(edit);
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Voice").value).toBe(
+      "Crisp.",
+    );
   });
 
   it("opens the Soul anew while the last one still slides away", async () => {
@@ -604,6 +705,8 @@ describe("A team's expert's page", () => {
         { avatar_url: expect.stringMatching(/^\/autogpt-characters\//) },
       ]),
     );
+    expect(await screen.findByText("Avatar updated")).toBeDefined();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("lets a member read the Soul, and press nothing else", async () => {
@@ -713,6 +816,7 @@ describe("A team's expert's page", () => {
     expect(
       screen.getByRole("heading", { name: "Expert not found" }),
     ).toBeDefined();
+    expect(tabTitle()).toBe("Experts · Acme – AutoGPT Platform");
     expect(
       screen
         .getByRole("link", { name: "Back to Experts" })

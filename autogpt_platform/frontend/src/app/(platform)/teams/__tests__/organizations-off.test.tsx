@@ -154,8 +154,11 @@ describe.each(PAGES)(
   },
 );
 
-it("names the tab of All teams", async () => {
-  open(AllTeamsPage);
+it.each([
+  ["All teams", AllTeamsPage],
+  ["a team's expert", TeamExpertPage],
+])("names the tab of %s", async (_, Page) => {
+  open(Page);
   await screen.findByText(TEAMS);
   expect(tabTitle()).toBe("Teams – AutoGPT Platform");
 });

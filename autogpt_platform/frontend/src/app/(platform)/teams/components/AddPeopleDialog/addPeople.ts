@@ -12,24 +12,33 @@ interface Args {
   people: OrgMemberResponse[];
 }
 
-/** Adds people to a team one after another, and returns those it couldn't.
+// Each addition waits for the organization's lock, so not all at once.
+const AT_ONCE = 5;
+
+/** Adds people to a team, a few at a time, and returns those it couldn't.
  *  Someone who got in meanwhile counts as added. */
 export async function addPeople({ orgID, teamID, people }: Args) {
   const request = getTenantRequestInit(orgID, null);
   const failed: OrgMemberResponse[] = [];
   const conflicts: OrgMemberResponse[] = [];
-  for (const person of people) {
-    try {
-      await postV2AddMemberToWorkspace(
-        orgID,
-        teamID,
-        { user_id: person.user_id },
-        request,
-      );
-    } catch (error) {
+  for (let start = 0; start < people.length; start += AT_ONCE) {
+    const batch = people.slice(start, start + AT_ONCE);
+    const results = await Promise.allSettled(
+      batch.map((person) =>
+        postV2AddMemberToWorkspace(
+          orgID,
+          teamID,
+          { user_id: person.user_id },
+          request,
+        ),
+      ),
+    );
+    results.forEach((result, index) => {
+      if (result.status === "fulfilled") return;
+      const error = result.reason;
       const isConflict = error instanceof ApiError && error.status === 409;
-      (isConflict ? conflicts : failed).push(person);
-    }
+      (isConflict ? conflicts : failed).push(batch[index]);
+    });
   }
   if (!conflicts.length) return failed;
   // The server answers the same for a member and for someone who is just being

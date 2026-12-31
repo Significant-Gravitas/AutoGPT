@@ -3,6 +3,7 @@
 import { notFound, useParams, useSearchParams } from "next/navigation";
 
 import { OrganizationsOff } from "@/app/(platform)/components/OrganizationsOff/OrganizationsOff";
+import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 
 import { TeamPagesError } from "../../../components/TeamPagesError";
 import { useTeamPagesGate } from "../../../useTeamPagesGate";
@@ -20,8 +21,22 @@ export default function TeamExpertPage() {
   const search = useSearchParams().toString();
   const gate = useTeamPagesGate();
   if (gate.status === "hidden") notFound();
-  if (gate.status === "off") return <OrganizationsOff page="teams" />;
-  if (gate.status === "loading") return <TeamExpertSkeleton />;
+  if (gate.status === "off") {
+    return (
+      <>
+        <OrganizationTabTitle page="Experts" otherwise="Teams" />
+        <OrganizationsOff page="teams" />
+      </>
+    );
+  }
+  if (gate.status === "loading") {
+    return (
+      <>
+        <OrganizationTabTitle page="Experts" />
+        <TeamExpertSkeleton />
+      </>
+    );
+  }
   if (gate.status === "failed") return <TeamPagesError />;
   if (gate.status !== "shown") {
     const page = `/experts/${expertId}`;
@@ -33,11 +48,15 @@ export default function TeamExpertPage() {
     );
   }
   return (
-    <TeamExpertView
-      key={`${gate.orgID}:${teamId}:${expertId}`}
-      orgID={gate.orgID}
-      teamID={teamId}
-      expertID={expertId}
-    />
+    <>
+      <OrganizationTabTitle page="Experts" />
+      <TeamExpertView
+        key={`${gate.orgID}:${teamId}:${expertId}`}
+        orgID={gate.orgID}
+        orgName={gate.orgName}
+        teamID={teamId}
+        expertID={expertId}
+      />
+    </>
   );
 }

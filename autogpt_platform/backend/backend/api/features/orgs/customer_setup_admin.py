@@ -17,8 +17,9 @@ from pydantic_core import PydanticCustomError
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.db import execute_raw_with_schema, transaction
 from backend.data.org_access import (
+    forget_access_and_members,
     forget_org_access_best_effort,
-    remove_grant,
+    switch_off,
 )
 from backend.data.org_customer_setup import (
     CustomerSetupTerms,
@@ -30,11 +31,7 @@ from backend.data.org_customer_setup import (
 )
 from backend.data.org_plan import end_has_passed
 from backend.data.org_plan_summary import OrgPlanSummary, org_plan_summary
-from backend.data.organization_access import (
-    forget_members_best_effort,
-    lock_account_orgs,
-    set_owned_orgs,
-)
+from backend.data.organization_access import lock_account_orgs
 from backend.data.payment_reference import credited_org, setup_with_reference
 from backend.data.proven_email import (
     accounts_signing_in_with,
@@ -352,8 +349,7 @@ async def cancel_setup(setup_id: str, admin_user_id: str) -> None:
         switched = await take_back_access(tx, current, admin_user_id)
         await audit(tx, admin_user_id, setup_id, "cancel")
     if user_id is not None:
-        await forget_org_access_best_effort(user_id)
-        await forget_members_best_effort(switched)
+        await forget_access_and_members(user_id, switched)
 
 
 async def take_back_access(
@@ -361,13 +357,10 @@ async def take_back_access(
 ) -> list[str]:
     """Take back the organization access *setup* gave the account that claimed
     it, if it gave any, and switch off their organizations that have no plan.
-    The ids of those, for :func:`forget_members_best_effort`."""
+    The ids of those, for :func:`forget_access_and_members`."""
     if setup.claimedByUserId is None or not setup.gaveAccess:
         return []
-    await remove_grant(tx, setup.claimedByUserId, admin_user_id)
-    return await set_owned_orgs(
-        tx, setup.claimedByUserId, admin_user_id, False, None, keep_planned=True
-    )
+    return await switch_off(tx, setup.claimedByUserId, admin_user_id, keep_planned=True)
 
 
 async def list_setups(page: int, page_size: int) -> PendingCustomerSetupPage:
