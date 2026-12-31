@@ -1,3 +1,4 @@
+import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { UserGroupIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -6,7 +7,7 @@ import { PlanLinkButton } from "./PlanLinkButton";
 
 interface Props {
   companyName: string | null;
-  /** Why nobody can be hired or created. */
+  /** Why nobody can be created. */
   offReason: string | null;
 }
 
@@ -29,13 +30,10 @@ export function EmptyTeamState({ companyName, offReason }: Props) {
           : "Hire an expert from the marketplace and they will show up here, ready to work alongside Otto."}
       </Text>
       <div className="flex flex-wrap items-center justify-center gap-2">
-        <PlanLinkButton
-          href="/marketplace"
-          variant="primary"
-          offReason={offReason}
-        >
+        {/* It only leads somewhere to look around, which needs no plan. */}
+        <Button as="NextLink" href="/marketplace" variant="primary" size="small">
           {companyName ? "Browse the Marketplace" : "Browse the marketplace"}
-        </PlanLinkButton>
+        </Button>
         <PlanLinkButton href="/raise" variant="secondary" offReason={offReason}>
           {createExpert}
         </PlanLinkButton>

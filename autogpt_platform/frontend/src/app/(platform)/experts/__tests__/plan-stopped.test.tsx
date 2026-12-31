@@ -167,6 +167,24 @@ describe("The Experts page of an organization whose plan has stopped", () => {
     ]);
   });
 
+  it("still leads to the Marketplace from an empty page", async () => {
+    server.use(getListExpertsMockHandler([]));
+    servePlan("ended");
+    render(<ExpertsPage />);
+
+    await screen.findByRole("button", { name: /^Ask Nicholas/ });
+    const browse = await screen.findByRole("link", {
+      name: "Browse the Marketplace",
+    });
+    expect(browse.getAttribute("href")).toBe("/marketplace");
+    expect(whatIsOff()).toEqual([
+      "Create an expert",
+      "Hire expert",
+      "Chat",
+      "Create an expert",
+    ]);
+  });
+
   it("does the same in the rows of a phone", async () => {
     setScreenWidth(390);
     servePlan("ended");
