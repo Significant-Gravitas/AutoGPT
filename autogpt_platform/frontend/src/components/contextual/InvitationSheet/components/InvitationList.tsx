@@ -19,7 +19,10 @@ export function InvitationList({
   return (
     <ul className="flex flex-col divide-y divide-separator rounded-lg border border-border-base">
       {invitations.map((invitation) => (
-        <li key={invitation.id} className="flex items-center gap-3 px-3 py-2.5">
+        <li
+          key={invitation.id}
+          className="flex items-center gap-3 px-3 py-2.5 max-md:gap-2 max-md:px-2"
+        >
           <OrgTile name={invitation.org_name} size="large" />
           <div className="flex min-w-0 flex-1 flex-col">
             <Text
@@ -34,6 +37,8 @@ export function InvitationList({
             </Text>
           </div>
           <Button
+            // Inside a form, Enter would press it instead of sending that.
+            type="button"
             size="small"
             variant={isAside ? "secondary" : "primary"}
             aria-label={

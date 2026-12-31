@@ -29,7 +29,10 @@ async def test_concurrent_org_creates_at_the_bound_save_only_one(
         _create_org(user_id), _create_org(user_id), return_exceptions=True
     )
 
-    assert sorted(type(r).__name__ for r in results) == ["OrgResponse", "ValueError"]
+    assert sorted(type(r).__name__ for r in results) == [
+        "OrgResponse",
+        "TooManyOrganizationsError",
+    ]
     assert await _memberships(user_id) == orgs_db.MAX_ORGS_PER_USER
 
 

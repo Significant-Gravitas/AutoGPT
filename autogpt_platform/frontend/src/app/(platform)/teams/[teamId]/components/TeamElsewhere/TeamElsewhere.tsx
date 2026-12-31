@@ -8,9 +8,10 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Link } from "@/components/atoms/Link/Link";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
+import { useSwitchPlace } from "@/components/layout/Navbar/components/OrganizationSwitcher/useSwitchPlace";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import type { Org } from "@/services/org-team/store";
-import { useOrganizationNavigation } from "@/services/org-team/useOrganizationNavigation";
 
 import { OwnPlaceTeams } from "../../../components/OwnPlaceTeams/OwnPlaceTeams";
 import { switchAndOpenLabel } from "../../helpers";
@@ -22,8 +23,20 @@ interface Props {
 
 /** A team's address opened from the person's own place. */
 export function TeamElsewhere({ teamID }: Props) {
-  const { found, isLooking } = useFindTeam(teamID);
+  const { found, isLooking, hasFailed, retry } = useFindTeam(teamID);
   if (isLooking) return <Looking />;
+  if (hasFailed) {
+    return (
+      <main className="mx-auto w-full max-w-[1180px] px-4 py-6 sm:px-8 md:px-12">
+        <OrganizationTabTitle page="All teams" otherwise="Teams" />
+        <ErrorCard
+          context="team"
+          responseError={{ message: "We couldn't load this team." }}
+          onRetry={retry}
+        />
+      </main>
+    );
+  }
   if (!found) return <OwnPlaceTeams />;
   return <FoundTeam team={found.team} org={found.org} />;
 }
@@ -38,12 +51,12 @@ interface FoundTeamProps {
 
 function FoundTeam({ team, org }: FoundTeamProps) {
   const { user } = useAuth();
-  const { openOrganization } = useOrganizationNavigation();
+  const { switchToOrganization } = useSwitchPlace();
   const [isOpening, setIsOpening] = useState(false);
 
   async function handleSwitch() {
     setIsOpening(true);
-    await openOrganization(org.id, `/teams/${team.id}`);
+    await switchToOrganization(org, `/teams/${team.id}`);
     setIsOpening(false);
   }
 

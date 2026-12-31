@@ -1,12 +1,21 @@
 """Tests for ConnectIntegrationTool."""
 
+import json
+from unittest.mock import AsyncMock, Mock, patch
+
 import pytest
 
+from backend.copilot.context import set_execution_context
 from backend.copilot.model import ChatMessage
 
 from ._test_data import make_session
 from .connect_integration import ConnectIntegrationTool, requested_scopes
-from .models import ErrorResponse, SetupRequirementsResponse
+from .models import (
+    ErrorResponse,
+    NoResultsResponse,
+    ResponseType,
+    SetupRequirementsResponse,
+)
 
 _TEST_USER_ID = "test-user-connect-integration"
 
@@ -14,6 +23,74 @@ _TEST_USER_ID = "test-user-connect-integration"
 class TestConnectIntegrationTool:
     def _make_tool(self) -> ConnectIntegrationTool:
         return ConnectIntegrationTool()
+
+    @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize("expert_id", [None, "developer"])
+    async def test_isolated_shell_explains_github_before_setup(self, expert_id):
+        session = make_session(user_id=_TEST_USER_ID, expert_id=expert_id)
+        try:
+            set_execution_context(_TEST_USER_ID, session, sandbox=None)
+            with patch(
+                "backend.copilot.tools.connect_integration.credentials_for_gaps",
+                AsyncMock(return_value=[]),
+            ) as credentials:
+                result = await self._make_tool()._execute(
+                    user_id=_TEST_USER_ID,
+                    session=session,
+                    provider=" GitHub ",
+                    scopes=["workflow"],
+                    for_shell=True,
+                )
+            # An expected limit of the shell, not a failed call.
+            assert isinstance(result, NoResultsResponse)
+            assert result.type != ResponseType.ERROR
+            assert result.session_id == session.session_id
+            assert "network" in result.message
+            assert "Local PC" in result.message
+            assert "enable a cloud sandbox" in result.message
+            assert "E2B_API_KEY" not in result.message
+            credentials.assert_not_awaited()
+            # No card was shown, so the scopes it named never reach a command
+            # of a cloud sandbox this chat gets later.
+            session.messages.extend(
+                [
+                    _connect_call('{"provider": "github", "scopes": ["read:org"]}'),
+                    _connect_call(
+                        '{"provider": "github", "for_shell": true, "scopes": ["workflow"]}',
+                        call_id="refused",
+                    ),
+                    ChatMessage(
+                        role="tool",
+                        tool_call_id="refused",
+                        content=result.model_dump_json(),
+                    ),
+                ]
+            )
+            assert requested_scopes(session)["github"] == {"repo", "read:org"}
+        finally:
+            set_execution_context(None, None)
+
+    @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize(
+        ("sandbox", "options"),
+        [(None, {}), (Mock(), {"for_shell": True})],
+        ids=["standalone-without-shell", "cloud-or-local-pc-shell"],
+    )
+    async def test_github_setup_card(self, sandbox, options):
+        session = make_session(user_id=_TEST_USER_ID)
+        try:
+            set_execution_context(_TEST_USER_ID, session, sandbox=sandbox)
+            with patch(
+                "backend.copilot.tools.connect_integration.credentials_for_gaps",
+                AsyncMock(return_value=[]),
+            ):
+                result = await self._make_tool()._execute(
+                    user_id=_TEST_USER_ID, session=session, provider="github", **options
+                )
+            assert isinstance(result, SetupRequirementsResponse)
+            assert result.setup_info.agent_id == "connect_github"
+        finally:
+            set_execution_context(None, None)
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_unknown_provider_returns_error(self):
@@ -137,13 +214,15 @@ class TestConnectIntegrationTool:
         assert result.success is False
 
 
-def _connect_call(arguments: str, name: str = "connect_integration") -> ChatMessage:
+def _connect_call(
+    arguments: str, name: str = "connect_integration", *, call_id: str = "call-1"
+) -> ChatMessage:
     return ChatMessage(
         role="assistant",
         content="",
         tool_calls=[
             {
-                "id": "call-1",
+                "id": call_id,
                 "type": "function",
                 "function": {"name": name, "arguments": arguments},
             }
@@ -156,6 +235,23 @@ class TestRequestedScopes:
         session = make_session("user-1", guide_read=False, library_check=False)
         assert requested_scopes(session) == {}
         assert requested_scopes(None) == {}
+
+    @pytest.mark.parametrize("result", ["setup_requirements", "no_results", "error"])
+    def test_only_a_shell_refusal_is_left_out(self, result):
+        session = make_session("user-1", guide_read=False, library_check=False)
+        session.messages.extend(
+            [
+                _connect_call('{"provider": "github", "scopes": ["read:org"]}'),
+                ChatMessage(
+                    role="tool",
+                    tool_call_id="call-1",
+                    content=json.dumps(
+                        {"type": result, "message": "not shell_without_network"}
+                    ),
+                ),
+            ]
+        )
+        assert requested_scopes(session) == {"github": frozenset({"repo", "read:org"})}
 
     def test_scopes_include_the_provider_defaults(self):
         # The card is built from defaults + requested, so the sandbox must be too.

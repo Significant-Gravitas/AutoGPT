@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -76,8 +77,8 @@ const INVITATION: UserInvitationResponse = {
   org_slug: "acme",
   is_admin: false,
   is_billing_manager: false,
-  expires_at: new Date("2026-12-28T12:00:00Z"),
-  created_at: new Date("2026-12-21T12:00:00Z"),
+  expires_at: new Date("2026-12-29T17:00:00Z"),
+  created_at: new Date("2026-12-22T17:00:00Z"),
 };
 const JUST_YOU_HERE =
   "Teams are part of an organization. Right now it's just you here.";
@@ -136,12 +137,22 @@ function teamIsIn(organizationID: string | null, name = DESIGN.name) {
   return asked;
 }
 
+function asksAgainAtOnce() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false, retryDelay: 0 } },
+  });
+}
+
 // What the provider does once the page that was asked for is there.
 function arrive() {
   act(() => useOrgTeamStore.setState({ isLoaded: true, leavingPath: null }));
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date("2026-12-22T17:00:00Z"),
+  });
   process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
   route.teamId = DESIGN.id;
   window.history.replaceState(null, "", "/teams");
@@ -153,6 +164,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
   sonner.dismiss();
   vi.clearAllMocks();
@@ -218,9 +230,10 @@ describe("All teams in your own place", () => {
     expect(join.getAttribute("href")).toBe("/home?invitation=inv-acme");
     const [first, second] = screen.getAllByRole("listitem");
     expect(within(first).getByText("Acme invited you")).toBeDefined();
+    // The day stays on one line with its "until".
     expect(
-      within(first).getByText("As a member · until Mon, Dec 28"),
-    ).toBeDefined();
+      within(first).getByText("As a member · until Mon, Dec 28").textContent,
+    ).toBe("As a member · until\u00a0Mon,\u00a0Dec\u00a028");
     expect(within(second).getByText("Northwind")).toBeDefined();
   });
 
@@ -257,6 +270,27 @@ describe("All teams in your own place", () => {
     ).toBeDefined();
     expect(declined).toEqual(["inv-acme"]);
     expect(await screen.findByText("Ask for a team plan")).toBeDefined();
+  });
+
+  it("takes a declined invitation away though the list can't be read again", async () => {
+    inOwnPlace({ invitations: [INVITATION] });
+    server.use(getPostV2DeclineInvitationByIdMockHandler());
+    render(<AllTeamsPage />);
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Decline the invitation to Acme",
+      }),
+    );
+    server.use(
+      http.get("*/api/invitations/pending", () =>
+        HttpResponse.json({ detail: "error" }, { status: 500 }),
+      ),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Decline" }));
+
+    await waitFor(() =>
+      expect(screen.queryByText("Acme invited you")).toBeNull(),
+    );
   });
 
   it("says why an invitation couldn't be declined, and keeps it", async () => {
@@ -351,8 +385,24 @@ describe("All teams in your own place", () => {
     const { lookupRetries } = useOrgTeamStore.getState();
     render(<AllTeamsPage />);
 
-    await userEvent.click(screen.getByRole("button", { name: /try again/i }));
+    await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
     expect(useOrgTeamStore.getState().lookupRetries).toBe(lookupRetries + 1);
+  });
+
+  it("offers to try again when the server can't say whose personal organization is open", async () => {
+    inOwnPlace({
+      organizations: [{ ...OWN, id: "org-theirs", name: "Priya's" }],
+    });
+    render(<AllTeamsPage />);
+    act(() => useOrgTeamStore.getState().stopAwaitingPersonalOrg());
+
+    await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
+
+    // The provider asks again for whoever misses it.
+    expect(useOrgTeamStore.getState().missesPersonalOrg).toBe(true);
+    expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
+    act(() => useOrgTeamStore.getState().setPersonalOrgID(OWN.id));
+    expect(await screen.findByRole("heading", { name: "Teams" })).toBeDefined();
   });
 
   it("waits, and asks, while it isn't known whose personal organization is open", () => {
@@ -362,6 +412,7 @@ describe("All teams in your own place", () => {
     render(<AllTeamsPage />);
 
     expect(screen.queryByRole("heading", { name: "Teams" })).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
     expect(useOrgTeamStore.getState().missesPersonalOrg).toBe(true);
   });
 });
@@ -370,7 +421,13 @@ describe("A team's address in your own place", () => {
   it("finds the team's organization, and switches there to open it", async () => {
     inOwnPlace({ organizations: [NORTHWIND, ACME] });
     const asked = teamIsIn(ACME.id);
-    render(<TeamPlacePage />);
+    window.history.replaceState(null, "", `/teams/${DESIGN.id}`);
+    render(
+      <>
+        <TeamPlacePage />
+        <Toaster />
+      </>,
+    );
 
     expect(
       await screen.findByRole("heading", { name: "Design is a team in Acme" }),
@@ -386,6 +443,9 @@ describe("A team's address in your own place", () => {
     expect(route.replace).toHaveBeenCalledWith(`/teams/${DESIGN.id}`);
     expect(route.replace).not.toHaveBeenCalledWith("/home");
     expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.id);
+    arrive();
+    expect(await screen.findByText("You're in Acme now")).toBeDefined();
+    expect(screen.queryByText(/New work belongs/)).toBeNull();
   });
 
   it("keeps long names off the button", async () => {
@@ -396,6 +456,43 @@ describe("A team's address in your own place", () => {
     expect(
       await screen.findByRole("button", { name: "Switch and open it" }),
     ).toBeDefined();
+  });
+
+  it("offers to try again when an organization that may have it can't answer", async () => {
+    inOwnPlace({ organizations: [NORTHWIND, ACME] });
+    let isDown = true;
+    server.use(
+      http.get("*/api/orgs/:orgId/workspaces/:teamId", ({ params }) => {
+        if (params.orgId !== ACME.id) {
+          return HttpResponse.json({ detail: "Not found" }, { status: 404 });
+        }
+        return isDown
+          ? HttpResponse.json({ detail: "error" }, { status: 503 })
+          : HttpResponse.json({ ...DESIGN, org_id: ACME.id });
+      }),
+    );
+    render(<TeamPlacePage />, { queryClient: asksAgainAtOnce() });
+
+    const again = await screen.findByRole("button", { name: "Try Again" });
+    expect(screen.queryByText(IN_YOUR_ACCOUNT)).toBeNull();
+    isDown = false;
+    await userEvent.click(again);
+
+    expect(
+      await screen.findByRole("heading", { name: "Design is a team in Acme" }),
+    ).toBeDefined();
+  });
+
+  it("isn't in an organization the person has left", async () => {
+    inOwnPlace({ organizations: [ACME] });
+    server.use(
+      http.get("*/api/orgs/:orgId/workspaces/:teamId", () =>
+        HttpResponse.json({ detail: "Not a member" }, { status: 403 }),
+      ),
+    );
+    render(<TeamPlacePage />);
+
+    expect(await screen.findByText(IN_YOUR_ACCOUNT)).toBeDefined();
   });
 
   it("is the Teams page when none of them has the team", async () => {

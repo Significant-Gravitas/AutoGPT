@@ -7,9 +7,13 @@ export function usePlaceNow() {
   const { active, isInOwnPlace, isOwnPlaceMissing, listState } =
     useOrganizationPlaces();
   const isLoaded = useOrgTeamStore((state) => state.isLoaded);
+  const hasLookupFailed = useOrgTeamStore((state) => state.personalOrgFailed);
   useAskForOwnPlace();
 
-  if (!isLoaded || (isOwnPlaceMissing && active?.isPersonal)) return "loading";
+  if (!isLoaded) return "loading";
+  if (isOwnPlaceMissing && active?.isPersonal) {
+    return hasLookupFailed ? "failed" : "loading";
+  }
   if (listState !== "ready") return "failed";
   return isInOwnPlace ? "own" : "organization";
 }

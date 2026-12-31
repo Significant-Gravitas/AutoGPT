@@ -691,8 +691,12 @@ async def test_setting_up_a_webhook_logs_no_secret_or_ingress_credential(
     )
 
     logs = service_output.getvalue()
+    # The blocks' own ids are public, and a random one can share 8 characters with them.
+    others = logs
+    for block in (GenericWebhookTriggerBlock(), GithubPullRequestTriggerBlock()):
+        others = others.replace(block.id, "")
     for secret in (TRIGGER_SECRET, webhook.secret, webhook.id[8:], API_KEY):
-        assert not _leaks(secret, logs)
+        assert not _leaks(secret, others)
     for line in (
         "Setting up webhook for block #8fa8c167-2002-47ce-aba8-97572fc5d387 with "
         "inputs ['constants', 'secret_token']",

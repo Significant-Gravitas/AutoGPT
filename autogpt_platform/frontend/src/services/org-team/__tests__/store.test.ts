@@ -6,11 +6,13 @@ import { useOrgTeamStore } from "../store";
 
 function seedStore() {
   useOrgTeamStore.setState({
+    lostOrg: null,
     activeOrgID: null,
     activeTeamID: null,
     orgs: [],
     teams: [],
     isLoaded: false,
+    orgLeftOn: null,
     switchCount: 0,
     personalOrgID: null,
     awaitingPersonalOrg: false,
@@ -232,6 +234,7 @@ describe("useOrgTeamStore", () => {
         isLoaded: false,
         switchCount: 1,
         awaitingPersonalOrg: false,
+        lostOrg: { name: ORG.name, isDeleted: false },
       });
       expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL.id);
       expect(storage.get(Key.ACTIVE_TEAM)).toBeNull();
@@ -246,12 +249,15 @@ describe("useOrgTeamStore", () => {
       useOrgTeamStore.getState().loseOrg("org-left-earlier");
       unsubscribe();
       expect(updates).not.toHaveBeenCalled();
+      expect(useOrgTeamStore.getState().lostOrg).toBeNull();
 
       useOrgTeamStore.getState().loseOrg(ORG.id);
+      useOrgTeamStore.getState().forgetLostOrg();
       const afterLoss = useOrgTeamStore.getState();
       useOrgTeamStore.getState().loseOrg(ORG.id);
       useOrgTeamStore.getState().loseOrg(PERSONAL.id);
       expect(useOrgTeamStore.getState()).toBe(afterLoss);
+      expect(afterLoss.lostOrg).toBeNull();
       expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL.id);
     });
 

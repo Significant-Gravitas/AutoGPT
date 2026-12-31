@@ -8,12 +8,13 @@ import {
 } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { OrgAccessView } from "../components/OrgAccessView/OrgAccessView";
+import { TeamCustomers } from "../components/TeamCustomers/TeamCustomers";
+import { expectPrivate } from "./setups";
 
 const mockToast = vi.hoisted(() => vi.fn());
 
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
-  useToast: () => ({ toast: mockToast }),
+  useToast: () => ({ toast: expectPrivate(mockToast) }),
 }));
 
 const GRANT = {
@@ -54,7 +55,7 @@ async function openTurnOffDialog(owned: Parameters<typeof accessStatus>[1]) {
       HttpResponse.json(accessStatus(true, owned)),
     ),
   );
-  render(<OrgAccessView />);
+  render(<TeamCustomers />);
   const row = await screen.findByTestId("org-access-row");
   fireEvent.click(within(row).getByRole("button", { name: "Turn off" }));
   return screen.findByRole("dialog");
@@ -72,7 +73,7 @@ describe("Organization access", () => {
       ),
     );
 
-    render(<OrgAccessView />);
+    render(<TeamCustomers />);
 
     const row = await screen.findByTestId("org-access-row");
     expect(within(row).getByText("maya@acme.test")).toBeDefined();
@@ -92,7 +93,7 @@ describe("Organization access", () => {
       }),
     );
 
-    render(<OrgAccessView />);
+    render(<TeamCustomers />);
     expect(
       await screen.findByText("No account has organizations yet."),
     ).toBeDefined();
@@ -129,7 +130,7 @@ describe("Organization access", () => {
       ),
     );
 
-    render(<OrgAccessView />);
+    render(<TeamCustomers />);
     fireEvent.change(await screen.findByLabelText("Account email"), {
       target: { value: "maya@acme.test" },
     });
@@ -158,7 +159,7 @@ describe("Organization access", () => {
       ),
     );
 
-    render(<OrgAccessView />);
+    render(<TeamCustomers />);
     fireEvent.change(await screen.findByLabelText("Account email"), {
       target: { value: "nobody@acme.test" },
     });
@@ -186,7 +187,7 @@ describe("Organization access", () => {
       }),
     );
 
-    render(<OrgAccessView />);
+    render(<TeamCustomers />);
     const row = await screen.findByTestId("org-access-row");
     fireEvent.click(within(row).getByRole("button", { name: "Turn off" }));
     const dialog = await screen.findByRole("dialog");
@@ -229,7 +230,7 @@ describe("Organization access", () => {
         }),
       ),
     );
-    render(<OrgAccessView />);
+    render(<TeamCustomers />);
     const row = await screen.findByTestId("org-access-row");
     fireEvent.click(within(row).getByRole("button", { name: "Turn off" }));
     const dialog = await screen.findByRole("dialog");

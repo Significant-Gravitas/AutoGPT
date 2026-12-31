@@ -80,9 +80,8 @@ export function AccountMenu({
         collisionPadding={{ top: 16 }}
         variant="menu"
         className={cn(
-          !showsPlaces
-            ? "w-72 overflow-hidden"
-            : "max-h-[var(--radix-popover-content-available-height)] w-80 overflow-y-auto",
+          "max-h-[var(--radix-popover-content-available-height)] overflow-y-auto",
+          showsPlaces ? "w-80" : "w-72",
         )}
         data-testid="account-menu-popover"
       >

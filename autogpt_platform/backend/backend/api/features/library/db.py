@@ -35,7 +35,11 @@ from backend.data.db import get_database_schema, transaction
 from backend.data.db_accessors import credit_db
 from backend.data.execution import get_graph_execution
 from backend.data.expert_attribution import resolve_attributable_expert
-from backend.data.grants import grant_covers_version, resolve_graph_grants
+from backend.data.grants import (
+    grant_covers_version,
+    resolve_graph_grants,
+    version_it_opens,
+)
 from backend.data.graph import GraphSettings
 from backend.data.includes import (
     AGENT_PRESET_INCLUDE,
@@ -262,16 +266,17 @@ async def list_library_agents(
             listing itself — e.g. ``has_external_trigger`` / ``trigger_setup_info``,
             which are False/None without nodes (used by the copilot to recognise
             webhook-trigger agents without re-reading the full graph).
-        organization_id: List what the user can see in this organization
-            (``visibility_filter``); without it, only the user's own entries.
+        organization_id: List what the user can open in this organization: of
+            the entries placed where they are (``visibility_filter``), their own
+            and those the team or organization keeps
+            (``shared_entries.usable_entries_where``); without it, only their own.
         team_id_restriction: With ``organization_id``, only entries in this
             team.
         exact_scope: With ``organization_id``, only the user's own entries
             tagged with exactly ``organization_id`` and ``team_id_restriction``
             (``None`` being the organization's home), as Favorites lists them.
         exact_place: With ``organization_id``, only entries in exactly
-            ``team_id_restriction`` (``None`` being the organization's home),
-            whoever owns them.
+            ``team_id_restriction`` (``None`` being the organization's home).
 
     Returns:
         A LibraryAgentResponse containing the list of agents and pagination details.
@@ -312,7 +317,8 @@ async def list_library_agents(
                 organization_id,
                 [membership.teamId for membership in memberships],
                 team_id_restriction=team_id_restriction,
-            )
+            ),
+            shared_entries.usable_entries_where(user_id),
         ]
         if exact_place:
             where_clause["AND"].append(
@@ -1055,16 +1061,8 @@ async def get_library_agent_by_graph_id(
             ]
 
         for grant in grants:
-            graph_filter: prisma.types.AgentGraphWhereInput = {
-                "id": graph_id,
-                "organizationId": grant.organizationId,
-            }
-            if grant.followLatest:
-                graph_filter["isActive"] = True
-            else:
-                graph_filter["version"] = grant.agentGraphVersion
             candidate = await prisma.models.AgentGraph.prisma().find_first(
-                where=graph_filter,
+                where=version_it_opens(grant),
                 order={"version": "desc"},
             )
             if candidate is not None and graph_version in (None, candidate.version):

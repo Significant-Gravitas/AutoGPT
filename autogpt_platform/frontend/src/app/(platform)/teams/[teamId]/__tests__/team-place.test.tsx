@@ -1,7 +1,15 @@
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { getGetV2ListSessionsMockHandler } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { getGetV1ListAllExecutionsMockHandler200 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
@@ -19,13 +27,14 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
-import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
+import BackendAPI from "@/lib/autogpt-server-api/client";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { TEAM_HEADER_NAME } from "@/services/org-team/header-names";
 import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -84,12 +93,6 @@ function chat(fields: Partial<SessionSummaryResponse> & { id: string }) {
 }
 
 const OWN_CHAT = chat({ id: "chat-own", title: "Plan the Q1 launch" });
-const SHARED_CHAT = chat({
-  id: "chat-shared",
-  title: "Launch banners",
-  is_multiplayer: true,
-});
-
 const WORKFLOW = {
   ...getGetV2ListLibraryAgentsResponseMock().agents[0],
   id: "lib-design",
@@ -97,6 +100,21 @@ const WORKFLOW = {
   organization_id: ORG_ID,
   team_id: DESIGN.id,
 };
+
+/** A run of Design's workflow. */
+function run(status: string) {
+  return {
+    id: "run-1",
+    user_id: ME,
+    graph_id: WORKFLOW.graph_id,
+    graph_version: 1,
+    organization_id: ORG_ID,
+    team_id: DESIGN.id,
+    status,
+    started_at: "2026-12-02T10:00:00Z",
+    ended_at: status === "RUNNING" ? null : "2026-12-02T10:01:00Z",
+  };
+}
 
 interface Seen {
   method: string;
@@ -145,8 +163,8 @@ beforeEach(() => {
   server.use(
     getPostV2RecordWorkspaceUseMockHandler(),
     getGetV2ListSessionsMockHandler({
-      sessions: [OWN_CHAT, SHARED_CHAT],
-      total: 2,
+      sessions: [OWN_CHAT],
+      total: 1,
     }),
     getGetV2ListLibraryAgentsMockHandler({
       agents: [WORKFLOW],
@@ -211,27 +229,16 @@ async function confirmLeave() {
 }
 
 describe("A member's team place", () => {
-  it("opens on Chats, and only its chat and workflow requests name the team", async () => {
+  it("opens on Chats, and only its chat, file, workflow and run requests name the team", async () => {
     openTeam(DESIGN);
 
     render(<TeamPlacePage />);
 
-    const own = await screen.findByRole("region", {
-      name: "Your chats in Design",
-    });
-    expect(within(own).getByText("Plan the Q1 launch")).toBeDefined();
-    expect(within(own).queryByText("Launch banners")).toBeNull();
+    const own = await screen.findByRole("region", { name: "Only you" });
+    expect(await within(own).findByText("Plan the Q1 launch")).toBeDefined();
     expect(
       screen.getByRole("tab", { name: "Chats", selected: true }),
     ).toBeDefined();
-    // A chat shared with the person lists apart. Who else is in it isn't
-    // read: shared chats are left out of the organizations rollout.
-    const shared = screen.getByRole("region", {
-      name: "Shared chats you're in",
-    });
-    expect(within(shared).getByText("Launch banners")).toBeDefined();
-    expect(within(shared).getByText("Shared chat")).toBeDefined();
-    expect(within(shared).queryByText("Plan the Q1 launch")).toBeNull();
 
     await userEvent.click(screen.getByRole("tab", { name: "Workflows" }));
     expect(await screen.findByText("Banner resizer")).toBeDefined();
@@ -244,6 +251,8 @@ describe("A member's team place", () => {
       scoped.every(
         (each) =>
           each.path.startsWith("/api/proxy/api/chat/sessions") ||
+          each.path === "/api/proxy/api/workspace/files" ||
+          each.path === "/api/proxy/api/executions" ||
           each.path === "/api/proxy/api/library/agents",
       ),
     ).toBe(true);
@@ -254,19 +263,6 @@ describe("A member's team place", () => {
       "/api/proxy/api/library/agents",
     );
     await waitFor(() => expect(usesRecorded()).toHaveLength(1));
-  });
-
-  it.each([
-    ["New chat", "/home"],
-    ["New workflow", "/build"],
-  ])("%s starts in the team", async (name, path) => {
-    openTeam(DESIGN);
-
-    render(<TeamPlacePage />);
-    await userEvent.click(await screen.findByRole("button", { name }));
-
-    expect(route.push).toHaveBeenCalledWith(path);
-    expect(getLastUsedTeam(ORG_ID)).toBe(DESIGN.id);
   });
 
   it("says everyone is in General and offers no Leave there", async () => {
@@ -289,7 +285,7 @@ describe("A member's team place", () => {
     await userEvent.click(await screen.findByRole("tab", { name: "Members" }));
 
     expect(
-      await screen.findByText("Everyone in Acme is in this team."),
+      await screen.findByText(/^Everyone at Acme is in General/),
     ).toBeDefined();
     expect(screen.queryByRole("button", { name: "Leave team" })).toBeNull();
   });
@@ -347,6 +343,59 @@ describe("A member's team place", () => {
 
     await waitFor(() => expect(route.push).toHaveBeenCalledWith("/teams"));
     expect(await screen.findByText("You're not in Design")).toBeDefined();
+  });
+
+  it("shows a workflow running in this team, whatever runs elsewhere", async () => {
+    openTeam(DESIGN);
+    server.use(
+      http.get("/api/proxy/api/executions", ({ request }) =>
+        HttpResponse.json(
+          request.headers.get(TEAM_HEADER_NAME) === DESIGN.id
+            ? [run("RUNNING")]
+            : [],
+        ),
+      ),
+    );
+
+    render(<TeamPlacePage />);
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Workflows" }),
+    );
+
+    expect(await screen.findByText("Running")).toBeDefined();
+  });
+
+  it("doesn't leave a run that finished while the connection was lost as running", async () => {
+    const onReconnect = new Set<() => void>();
+    const listen = vi
+      .spyOn(BackendAPI.prototype, "onWebSocketReconnect")
+      .mockImplementation((handler) => {
+        onReconnect.add(handler);
+        return () => onReconnect.delete(handler);
+      });
+    onTestFinished(() => listen.mockRestore());
+    let status = "RUNNING";
+    openTeam(DESIGN);
+    server.use(
+      http.get("/api/proxy/api/executions", ({ request }) =>
+        HttpResponse.json(
+          request.headers.get(TEAM_HEADER_NAME) === DESIGN.id
+            ? [run(status)]
+            : [],
+        ),
+      ),
+    );
+
+    render(<TeamPlacePage />);
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Workflows" }),
+    );
+    expect(await screen.findByText("Running")).toBeDefined();
+
+    status = "COMPLETED";
+    act(() => onReconnect.forEach((handler) => handler()));
+
+    await waitFor(() => expect(screen.queryByText("Running")).toBeNull());
   });
 
   it("reads the team again when reading it fails for another reason", async () => {
