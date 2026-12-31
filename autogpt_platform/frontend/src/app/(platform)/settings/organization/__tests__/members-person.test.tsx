@@ -7,11 +7,13 @@ import {
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { server } from "@/mocks/mock-server";
 import {
+  act,
   render,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -282,6 +284,31 @@ describe("The owner opens a person", () => {
     expect(panel.getByRole("link", { name: "Email them" })).toBeDefined();
   });
 
+  it("follows a role that is changed elsewhere while nothing is chosen", async () => {
+    let bob = PLAIN_MEMBER;
+    mockOrg();
+    server.use(
+      getGetV2ListOrganizationMembersMockHandler(() => [OWNER_MEMBER, bob]),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(<OrganizationSettingsPage />, { queryClient });
+    const panel = await open("Bob");
+    bob = { ...PLAIN_MEMBER, is_admin: true };
+    await act(() => queryClient.invalidateQueries());
+
+    await waitFor(() =>
+      expect(
+        panel.getByRole<HTMLInputElement>("radio", { name: "Admin" }).checked,
+      ).toBe(true),
+    );
+    expect(panel.queryByRole("button", { name: /^Make Bob a/ })).toBeNull();
+    expect(
+      panel.getByRole("button", { name: "Remove Bob from Acme Inc" }),
+    ).toBeDefined();
+  });
+
   it("keeps the old role when told to", async () => {
     mockOrg();
     render(<OrganizationSettingsPage />);
@@ -462,6 +489,8 @@ describe("Removing someone", () => {
       expect(screen.queryByRole("button", { name: /^Bob/ })).toBeNull(),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
+    // Bob's row is gone, so whoever uses the keyboard goes on from the top.
+    await waitFor(() => expect(document.activeElement?.id).toBe("org-members"));
   });
 
   it("says that an admin's open invitations are taken back, uncounted", async () => {
@@ -522,11 +551,11 @@ describe("Removing someone", () => {
         ),
       ),
     );
-    render(<OrganizationSettingsPage />);
-    const dialog = await askToRemove("Bob");
-    await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
-
+    let dialog;
     try {
+      render(<OrganizationSettingsPage />);
+      dialog = await askToRemove("Bob");
+      await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
       expect((await dialog.findByRole("alert")).textContent).toBe(
         "They are the last admin of a workspace.",
       );
@@ -548,6 +577,73 @@ describe("Removing someone", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(removed).not.toHaveBeenCalled();
+  });
+
+  it("names somebody in full where a team stands in the way", async () => {
+    const bob = { ...PLAIN_MEMBER, name: "Bob Smith" };
+    mockOrg({ members: [OWNER_MEMBER, bob] });
+    server.use(
+      getGetV2ListWorkspacesMockHandler([{ ...MARKETING_TEAM, admins: [bob] }]),
+      http.delete("*/api/orgs/:orgId/members/:uid", () =>
+        HttpResponse.json(
+          { detail: "They are the last admin of a workspace." },
+          { status: 400 },
+        ),
+      ),
+    );
+    render(<OrganizationSettingsPage />);
+    const panel = await open("Bob Smith");
+    await userEvent.click(
+      panel.getByRole("button", { name: "Remove Bob from Acme Inc" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: /^Remove Bob Smith\?/ }),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
+
+    expect(
+      (
+        await dialog.findByText("Bob Smith is the only team admin of Marketing")
+      ).closest("[role=alert]")?.textContent,
+    ).toBe(
+      "Bob Smith is the only team admin of MarketingGive Marketing another team admin, then come back and remove Bob Smith. Nothing has been deleted.",
+    );
+    expect(
+      dialog.getByRole("button", { name: "Keep Bob Smith" }),
+    ).toBeDefined();
+  });
+
+  it("names a long address in the title of what stands in the way", async () => {
+    const email = "maximiliana.featherstonehaugh@acme.test";
+    const max = { ...PLAIN_MEMBER, name: null, email };
+    mockOrg({ members: [OWNER_MEMBER, max] });
+    server.use(
+      getGetV2ListWorkspacesMockHandler([{ ...MARKETING_TEAM, admins: [max] }]),
+      http.delete("*/api/orgs/:orgId/members/:uid", () =>
+        HttpResponse.json(
+          { detail: "They are the last admin of a workspace." },
+          { status: 400 },
+        ),
+      ),
+    );
+    render(<OrganizationSettingsPage />);
+    const panel = await open("maximiliana");
+    await userEvent.click(
+      panel.getByRole("button", { name: "Remove them from Acme Inc" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: `Remove ${email}?` }),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Remove them" }));
+
+    expect(
+      (
+        await dialog.findByText(`${email} is the only team admin of Marketing`)
+      ).closest("[role=alert]")?.textContent,
+    ).toBe(
+      `${email} is the only team admin of MarketingGive Marketing another team admin, then come back and remove them. Nothing has been deleted.`,
+    );
+    expect(dialog.getByRole("button", { name: "Keep them" })).toBeDefined();
   });
 
   it("shows the server's reason in the dialog when it fails", async () => {
@@ -724,7 +820,7 @@ describe("Everyone else opens a person", () => {
     ],
     [
       "Abby",
-      "Abby can invite people, add you to a private team and start a team, and looks after seats and credits.",
+      "Abby can invite people, add you to a private team, start a team and remove you from Acme Inc, and looks after seats and credits.",
     ],
     ["Billy", "Billy looks after seats, credits and what things cost."],
     ["Carl", "Carl is a member, like you."],
