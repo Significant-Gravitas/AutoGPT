@@ -24,13 +24,21 @@ interface Props {
   blockedReason?: string | null;
   // Runs the saved workflow as it is, for someone who can't save it.
   isShared?: boolean;
+  // Whether it's known who the person is and whether the plan has ended. A
+  // link that opens the run dialog waits for it.
+  isSettled?: boolean;
 }
 
 export const RunGraph = ({
   flowID,
   blockedReason = null,
   isShared = false,
+  isSettled = true,
 }: Props) => {
+  const isGraphRunning = useGraphStore(
+    useShallow((state) => state.isGraphRunning),
+  );
+  const isBlocked = blockedReason !== null && !isGraphRunning;
   const {
     handleRunGraph,
     handleStopGraph,
@@ -40,13 +48,9 @@ export const RunGraph = ({
     isTerminatingGraph,
     isSaving,
     runTarget,
-  } = useRunGraph({ isShared });
-  const isGraphRunning = useGraphStore(
-    useShallow((state) => state.isGraphRunning),
-  );
+  } = useRunGraph({ isShared, isSettled, isBlocked });
 
   const isLoading = isExecutingGraph || isTerminatingGraph || isSaving;
-  const isBlocked = blockedReason !== null && !isGraphRunning;
   const simulateLabel = "Simulate workflow";
   const runLabel = isLoading
     ? "Processing..."
@@ -120,7 +124,7 @@ export const RunGraph = ({
         <TooltipContent>{runLabel}</TooltipContent>
       </Tooltip>
       <RunInputDialog
-        isOpen={openRunInputDialog && !isBlocked}
+        isOpen={openRunInputDialog}
         setIsOpen={setOpenRunInputDialog}
         purpose="run"
         graphID={runTarget?.graphID}

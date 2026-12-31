@@ -23,7 +23,9 @@ import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers
 
 export const useRunGraph = ({
   isShared = false,
-}: { isShared?: boolean } = {}) => {
+  isSettled = true,
+  isBlocked = false,
+}: { isShared?: boolean; isSettled?: boolean; isBlocked?: boolean } = {}) => {
   const tenantScope = useBuilderTenantScope();
   const { saveGraph, isSaving } = useSaveGraph({
     showToast: false,
@@ -88,15 +90,25 @@ export const useRunGraph = ({
   const loadedGraph = useGraphStore((state) => state.loadedGraph);
 
   // A link made with `opensRunDialog`: opens the dialog once the workflow
-  // shows, and never runs it, which is the person's own press.
+  // shows, and never runs it, which is the person's own press. The link counts
+  // once: a workflow that can't run then doesn't open the dialog later.
   useEffect(() => {
-    if (!run || !flowID) return;
+    if (!run || !flowID || !isSettled) return;
     const graph = getLoadedGraph(flowID, flowVersion);
     if (!graph) return;
+    void setQueryStates({ run: null });
+    if (isBlocked) return;
     setRunTarget({ graphID: flowID, graphVersion: graph.version ?? null });
     setOpenRunInputDialog(true);
-    void setQueryStates({ run: null });
-  }, [run, flowID, flowVersion, loadedGraph, setQueryStates]);
+  }, [
+    run,
+    flowID,
+    flowVersion,
+    loadedGraph,
+    isSettled,
+    isBlocked,
+    setQueryStates,
+  ]);
 
   const { mutateAsync: executeGraph, isPending: isExecutingGraph } =
     usePostV1ExecuteGraphAgent({
