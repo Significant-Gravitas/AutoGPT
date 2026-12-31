@@ -10,9 +10,9 @@ back deeper than that, whatever the table holds. A user has at most
 """
 
 import asyncio
-import contextlib
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 
 import prisma.models
 import pytest
@@ -24,6 +24,7 @@ from backend.api.features.library.exceptions import (
     FolderValidationError,
 )
 from backend.api.features.orgs.db import create_org
+from backend.data.db import query_raw_with_schema
 from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
@@ -222,42 +223,154 @@ async def test_folders_cannot_be_moved_deeper_than_the_cap(
     assert moved.parent_id == chain[-1]
 
 
+# Generous: it only bounds how long a broken lock can hang the test. Passing
+# never depends on it running out.
+_LOCK_WAIT_BOUND_SECONDS = 30
+
+
+async def _a_move_waits_on_the_folder_move_lock(user_id: str) -> bool:
+    rows = await query_raw_with_schema(
+        "SELECT count(*)::int AS waiting FROM pg_locks"
+        " WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1"
+        " AND ((classid::bigint << 32) | objid::bigint)"
+        " = hashtextextended($1, 0)",
+        f"library-folder-move:{user_id}",
+    )
+    return rows[0]["waiting"] > 0
+
+
+async def _until_a_move_waits_on_the_folder_move_lock(user_id: str) -> None:
+    while not await _a_move_waits_on_the_folder_move_lock(user_id):
+        await asyncio.sleep(0.05)
+
+
+def _pause_the_first_cycle_check(
+    monkeypatch: pytest.MonkeyPatch, until: Callable[[], Awaitable[None]]
+) -> asyncio.Event:
+    """Stop the first move right after its cycle check, before it writes,
+    until *until* returns. Returns an event set once that move has checked."""
+    check = db._is_descendant_of
+    first_checked = asyncio.Event()
+
+    async def check_then_pause_the_first(*args, **kwargs) -> bool:
+        result = await check(*args, **kwargs)
+        if not first_checked.is_set():
+            first_checked.set()
+            await until()
+        return result
+
+    monkeypatch.setattr(db, "_is_descendant_of", check_then_pause_the_first)
+    return first_checked
+
+
+async def _folder_parents(*folder_ids: str) -> dict[str, str | None]:
+    return {
+        f.id: f.parentId
+        for f in await prisma.models.LibraryFolder.prisma().find_many(
+            where={"id": {"in": list(folder_ids)}}
+        )
+    }
+
+
 @pytest.mark.asyncio(loop_scope="session")
-async def test_two_opposite_moves_checked_together_cannot_store_a_loop(
+async def test_an_opposite_move_waits_on_the_lock_until_the_first_has_written(
     server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
 ):
-    """Each move's cycle check reads the tree before either writes, so two
-    opposite moves run side by side would both pass and store A -> B -> A.
-    Each move waits after its check for the other to check too; a move that
-    takes the lock first leaves the other waiting for it, and that one then
-    sees the first move and is refused."""
+    """The first move stops after its cycle check. The opposite move must then
+    be seen waiting on the folder-move lock before the first move may write,
+    and once it gets the lock it sees the first move and is refused."""
     user_id = await _user()
     mine = await _mine(user_id)
     a = await db.create_folder(user_id, "A")
     b = await db.create_folder(user_id, "B")
+    release_first = asyncio.Event()
+    first_checked = _pause_the_first_cycle_check(monkeypatch, release_first.wait)
 
-    check = db._is_descendant_of
-    checked = 0
-    both_checked = asyncio.Event()
+    first = asyncio.create_task(
+        db.move_folder(a.id, user_id, target_parent_id=b.id, **mine)
+    )
+    second: asyncio.Task | None = None
+    try:
+        async with asyncio.timeout(_LOCK_WAIT_BOUND_SECONDS):
+            await first_checked.wait()
+        second = asyncio.create_task(
+            db.move_folder(b.id, user_id, target_parent_id=a.id, **mine)
+        )
+        try:
+            async with asyncio.timeout(_LOCK_WAIT_BOUND_SECONDS):
+                await _until_a_move_waits_on_the_folder_move_lock(user_id)
+        except TimeoutError:
+            pytest.fail("the opposite move never waited on the folder-move lock")
+        assert not second.done()
+    finally:
+        release_first.set()
+        outcomes = await asyncio.gather(
+            first, *([second] if second else []), return_exceptions=True
+        )
 
-    async def check_then_wait_for_the_other(*args, **kwargs) -> bool:
-        nonlocal checked
-        result = await check(*args, **kwargs)
-        checked += 1
-        if checked == 2:
-            both_checked.set()
-        else:
-            # Under the lock the other move can't check until this one is
-            # done, so this one stops waiting and writes.
-            with contextlib.suppress(TimeoutError):
-                async with asyncio.timeout(2):
-                    await both_checked.wait()
+    assert isinstance(outcomes[0], library_model.LibraryFolder), outcomes
+    assert isinstance(outcomes[1], FolderValidationError), outcomes
+    assert await _folder_parents(a.id, b.id) == {a.id: b.id, b.id: None}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_two_opposite_moves_checked_together_cannot_store_a_loop(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    """Forces the bad order: the first move holds its write until the opposite
+    move has run its cycle check too. Without the lock both checks pass and
+    A -> B -> A is stored; with it the opposite move can only wait on the lock,
+    so the first move goes on once that wait is seen."""
+    user_id = await _user()
+    mine = await _mine(user_id)
+    a = await db.create_folder(user_id, "A")
+    b = await db.create_folder(user_id, "B")
+    second_checked = asyncio.Event()
+    check_calls = 0
+
+    async def until_the_other_checks_or_waits_on_the_lock() -> None:
+        async def other_checked() -> None:
+            await second_checked.wait()
+
+        waits = [
+            asyncio.create_task(other_checked()),
+            asyncio.create_task(_until_a_move_waits_on_the_folder_move_lock(user_id)),
+        ]
+        try:
+            done, _ = await asyncio.wait(
+                waits,
+                timeout=_LOCK_WAIT_BOUND_SECONDS,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            for wait in waits:
+                wait.cancel()
+        if not done:
+            pytest.fail("the opposite move neither checked nor waited on the lock")
+
+    pause = _pause_the_first_cycle_check(
+        monkeypatch, until_the_other_checks_or_waits_on_the_lock
+    )
+    paused_check = db._is_descendant_of
+
+    async def count_checks(*args, **kwargs) -> bool:
+        nonlocal check_calls
+        check_calls += 1
+        call = check_calls
+        result = await paused_check(*args, **kwargs)
+        if call == 2:
+            second_checked.set()
         return result
 
-    monkeypatch.setattr(db, "_is_descendant_of", check_then_wait_for_the_other)
+    monkeypatch.setattr(db, "_is_descendant_of", count_checks)
 
+    first = asyncio.create_task(
+        db.move_folder(a.id, user_id, target_parent_id=b.id, **mine)
+    )
+    async with asyncio.timeout(_LOCK_WAIT_BOUND_SECONDS):
+        await pause.wait()
     outcomes = await asyncio.gather(
-        db.move_folder(a.id, user_id, target_parent_id=b.id, **mine),
+        first,
         db.move_folder(b.id, user_id, target_parent_id=a.id, **mine),
         return_exceptions=True,
     )
@@ -265,13 +378,7 @@ async def test_two_opposite_moves_checked_together_cannot_store_a_loop(
     moved = [o for o in outcomes if isinstance(o, library_model.LibraryFolder)]
     refused = [o for o in outcomes if isinstance(o, FolderValidationError)]
     assert (len(moved), len(refused)) == (1, 1), outcomes
-    stored = {
-        f.id: f.parentId
-        for f in await prisma.models.LibraryFolder.prisma().find_many(
-            where={"id": {"in": [a.id, b.id]}}
-        )
-    }
-    assert None in stored.values(), stored
+    assert None in (await _folder_parents(a.id, b.id)).values()
 
 
 @pytest.mark.asyncio(loop_scope="session")
