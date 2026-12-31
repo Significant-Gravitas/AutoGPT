@@ -10,6 +10,7 @@ import { okData } from "@/app/api/helpers";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { useOrgDetails } from "@/services/org-team/useOrgDetails";
 
 import { countLabel, groupTeams, matchTeams, whoCanStart } from "../../helpers";
 import { useArrivalMarker } from "../../useArrivalMarker";
@@ -40,6 +41,7 @@ export function useAllTeamsView({ orgID, orgName }: Args) {
     canChange,
     isLoading: areRightsLoading,
   } = useTeamRights(orgID);
+  const { organization } = useOrgDetails();
   const [isNewTeamOpen, setIsNewTeamOpen] = useArrivalMarker("new");
   const [opened, setOpened] = useState<{
     kind: TeamDialog;
@@ -101,6 +103,7 @@ export function useAllTeamsView({ orgID, orgName }: Args) {
 
   return {
     avatarUrl: org?.avatarUrl ?? null,
+    about: organization?.description?.trim() || null,
     facts: [
       ...(org ? [countLabel(org.memberCount, "member")] : []),
       ...(teams ? [countLabel(teams.length, "team")] : []),

@@ -3,12 +3,13 @@ import { Mail01Icon } from "@hugeicons/core-free-icons";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { theOwner } from "@/components/contextual/PlanContact/message";
 
 import { ASK_ABOUT_PLAN_URL } from "../plan";
 
 interface Props {
   plan: OrgPlanResponse;
-  ownerName: string;
+  ownerName: string | null;
   // Set for a member, who asks the owner instead of AutoGPT.
   askOwnerHref: string | null;
 }
@@ -24,8 +25,8 @@ export function PlanAction({ plan, ownerName, askOwnerHref }: Props) {
         className="w-full lg:w-fit"
       >
         {plan.state === "ended"
-          ? `Ask ${ownerName} to renew`
-          : `Ask ${ownerName}`}
+          ? `Ask ${theOwner(ownerName)} to renew`
+          : `Ask ${theOwner(ownerName)}`}
       </Button>
     );
   return (

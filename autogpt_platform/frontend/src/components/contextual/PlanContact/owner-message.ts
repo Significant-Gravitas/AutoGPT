@@ -6,7 +6,14 @@ import {
   hasPlanEnded,
 } from "@/services/org-team/plan-status";
 
-import { BLANK_LINE, firstName, signOff, type Message } from "./message";
+import {
+  BLANK_LINE,
+  firstName,
+  nameOnRecord,
+  signOff,
+  theOwner,
+  type Message,
+} from "./message";
 
 const WHERE = "The button is in Settings, under Billing.";
 
@@ -34,6 +41,12 @@ export function displayName(member: OrgMemberResponse) {
   return firstName(member.name) || member.email;
 }
 
+// "Ask {whom}", on every button and link, and in a sentence beside one.
+export function askedAs(member: OrgMemberResponse) {
+  const name = nameOnRecord(member.name);
+  return member.is_owner ? theOwner(name) : (name ?? "the billing manager");
+}
+
 export function recipientLabel(member: OrgMemberResponse) {
   return `${displayName(member)}, ${member.is_owner ? "owner" : "billing manager"}`;
 }
@@ -44,8 +57,8 @@ export function askTitle(
   recipient: OrgMemberResponse,
 ) {
   return hasPlanEnded(plan)
-    ? `Ask ${displayName(recipient)} to renew`
-    : `Ask ${displayName(recipient)} about ${orgName}'s plan`;
+    ? `Ask ${askedAs(recipient)} to renew`
+    : `Ask ${askedAs(recipient)} about ${orgName}'s plan`;
 }
 
 export function writeToOwner({
@@ -54,7 +67,7 @@ export function writeToOwner({
   recipient,
   sender,
 }: Args): Message {
-  const name = firstName(recipient.name);
+  const name = nameOnRecord(recipient.name);
   const { subject, ask } = askAbout(plan, orgName);
   return {
     to: recipient.email,
@@ -62,7 +75,7 @@ export function writeToOwner({
     paragraphs: [
       name ? `Hi ${name},` : "Hi,",
       ask,
-      signOff(firstName(sender?.name)),
+      signOff(nameOnRecord(sender?.name)),
     ],
   };
 }

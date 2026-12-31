@@ -33,6 +33,7 @@ export function AllTeamsView({ orgID, orgName }: Props) {
   const {
     avatarUrl,
     facts,
+    about,
     own,
     open,
     openCount,
@@ -97,6 +98,7 @@ export function AllTeamsView({ orgID, orgName }: Props) {
           orgName={orgName}
           avatarUrl={avatarUrl}
           facts={facts}
+          about={about}
           action={
             isOrgAdmin ? (
               <Button

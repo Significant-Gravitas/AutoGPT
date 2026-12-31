@@ -506,6 +506,47 @@ describe("A plan that stopped", () => {
     );
   });
 
+  it.each([
+    ["ended", "Ask the owner to renew"],
+    ["canceled", "Ask the owner"],
+  ] as const)(
+    "that %s: an owner without a name is asked for by role",
+    async (state, button) => {
+      const [owner, ...others] = membersViewedAs(PLAIN_MEMBER);
+      mockOrg({
+        members: [{ ...owner, name: null }, ...others],
+        plan: { ...ENDED, state, can_renew: false },
+      });
+      const section = await openMembers();
+
+      const ask = await section.findByRole("link", { name: button });
+      const mail = new URL(ask.getAttribute("href") ?? "");
+      expect(mail.pathname).toBe("jane@acme.test");
+      expect(mail.searchParams.get("body")).toMatch(/^Hi,\r\n/);
+      expect(
+        section.getByText(/To leave Acme Inc, ask the owner\.$/),
+      ).toBeDefined();
+    },
+  );
+
+  it.each([
+    [[], "To invite someone or to leave Acme Inc, ask the owner."],
+    [
+      [ADMIN_MEMBER],
+      "To invite someone or to leave Acme Inc, ask the owner or an admin.",
+    ],
+  ])(
+    "names an owner without a name by role, whose row has the address",
+    async (admins, sentence) => {
+      const [owner, ...others] = membersViewedAs(PLAIN_MEMBER, admins);
+      mockOrg({ members: [{ ...owner, name: null }, ...others] });
+      const section = await openMembers();
+
+      expect(await section.findByText(sentence)).toBeDefined();
+      expect(section.getAllByText("jane@acme.test").length).toBeGreaterThan(0);
+    },
+  );
+
   it("that ended: an odd address adds nothing to the email", async () => {
     const address = "o@x?cc=eve@evil.test&body=hi@acme.test";
     mockOrg({
