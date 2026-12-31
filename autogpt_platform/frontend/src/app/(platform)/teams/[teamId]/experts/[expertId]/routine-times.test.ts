@@ -29,6 +29,16 @@ describe("describeTimes", () => {
       "Every day, between 9:00 and 10:00 AM and between 3:00 and 4:00 PM",
     ],
     ["H */2 * * *", "Every 2 hours"],
+    ["H * * * *", "Every hour"],
+    ["H * * * 1-5", "Weekdays, every hour"],
+    ["H 9-17 * * *", "Every hour between 9:00 AM and 6:00 PM"],
+    ["H 9-17/2 * * 1", "Mondays, every 2 hours between 9:00 AM and 6:00 PM"],
+    ["0 9-17/2 * * *", "Every 2 hours from 9:00 AM to 5:00 PM"],
+    ["30 9-17 * * 1-5", "Weekdays, every hour from 9:30 AM to 5:30 PM"],
+    ["15 * * * *", "Every hour at minute 15"],
+    // What can't be said is shown as it is, not with a minute nobody chose.
+    ["H 9-17 1 * *", "Cron Expression: H 9-17 1 * *"],
+    ["H 1,2,5,9,11 * * *", "Cron Expression: H 1,2,5,9,11 * * *"],
     // Over the end of the week.
     ["0 9 * * 1,6-1", "Mondays, Saturdays and Sundays at 9:00 AM"],
     ["0 9 * * 5-7", "Fridays, Saturdays and Sundays at 9:00 AM"],
