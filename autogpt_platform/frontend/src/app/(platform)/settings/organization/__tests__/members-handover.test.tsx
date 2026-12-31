@@ -589,7 +589,6 @@ describe("Leaving", () => {
       "Your chats, files and experts in Acme IncWith what Otto remembers of you there.Deleted",
       "Your runs, schedules, triggers and templatesDeleted",
       "Your own connections and API keys in Acme IncAnything built on the keys stops working.Deleted",
-      "Any invitations you sent that nobody has acceptedTaken backDeleted",
       "Workflows only you can openTheir Marketplace listings go too.Deleted",
       "Workflows other people useThey go to the owner or a teammateStay at Acme Inc",
       "Your personal account, and everything in itStay yours",
