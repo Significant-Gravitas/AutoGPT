@@ -278,7 +278,7 @@ describe("Home's bar for an invitation", () => {
   describe("in a company", () => {
     const BAR = /^You're invited to join Acme/;
 
-    function openCompany(plan: OrgPlanResponse["state"]) {
+    async function openCompany(plan: OrgPlanResponse["state"]) {
       const company = { id: "org-globex", name: "Globex", slug: "globex" };
       useOrgTeamStore.setState({
         activeOrgID: company.id,
@@ -300,13 +300,15 @@ describe("Home's bar for an invitation", () => {
         defaultOptions: { queries: { retry: false } },
       });
       openHome("/home", queryClient);
-      return waitFor(() =>
+      await waitFor(() =>
         expect(
           queryClient.getQueryData(
             getGetV2GetOrganizationPlanQueryKey("org-globex"),
           ),
         ).toBeDefined(),
       );
+      // The bar waits for the invitations as well.
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     }
 
     it("shows while its plan runs", async () => {

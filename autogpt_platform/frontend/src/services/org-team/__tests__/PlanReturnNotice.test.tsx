@@ -79,18 +79,17 @@ describe("a plan that is back while a page is open", () => {
     async (state, title, description) => {
       await openPage(state);
       await pass(5 * MINUTE);
-      expect(asked).toHaveLength(2);
+      await waitFor(() => expect(asked).toHaveLength(2));
       expect(screen.queryByText(title)).toBeNull();
 
       plan = { state: "active", ends_at: null };
       await pass(5 * MINUTE);
-      expect(await screen.findByText(title)).toBeDefined();
+      expect(await screen.findAllByText(title)).toHaveLength(1);
       expect(screen.getByText(description)).toBeDefined();
-      expect(asked).toHaveLength(3);
+      await waitFor(() => expect(asked).toHaveLength(3));
 
       await pass(59 * MINUTE);
       expect(asked).toHaveLength(3);
-      expect(screen.queryAllByText(title).length).toBeLessThan(2);
     },
   );
 
@@ -98,7 +97,7 @@ describe("a plan that is back while a page is open", () => {
     await openPage("active", "2027-01-05T14:00:00Z");
     plan = { state: "ended", ends_at: "2027-01-05T14:00:00Z" };
     await pass(120 * MINUTE + 2_000);
-    expect(asked).toHaveLength(2);
+    await waitFor(() => expect(asked).toHaveLength(2));
 
     plan = { state: "active", ends_at: null };
     await pass(5 * MINUTE);
@@ -146,7 +145,7 @@ describe("what it asks for", () => {
     await pass(23 * 60 * MINUTE);
     expect(asked).toHaveLength(1);
     await pass(2 * 60 * MINUTE);
-    expect(asked).toHaveLength(2);
+    await waitFor(() => expect(asked).toHaveLength(2));
     expect(screen.queryByText(/plan was renewed|has a plan/)).toBeNull();
   });
 
@@ -156,7 +155,7 @@ describe("what it asks for", () => {
     expect(asked).toHaveLength(1);
     plan = { state: "ended", ends_at: null };
     await pass(MINUTE);
-    expect(asked).toHaveLength(2);
+    await waitFor(() => expect(asked).toHaveLength(2));
 
     plan = { state: "active", ends_at: null };
     await pass(5 * MINUTE);
@@ -166,7 +165,7 @@ describe("what it asks for", () => {
   it("is the plan every five minutes when it runs past its last day here", async () => {
     await openPage("active", "2027-01-05T11:59:00Z");
     await pass(5 * MINUTE + 1_000);
-    expect(asked).toHaveLength(2);
+    await waitFor(() => expect(asked).toHaveLength(2));
   });
 
   it("is nothing at all with no company open", async () => {

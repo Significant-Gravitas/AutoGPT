@@ -75,7 +75,8 @@ export function msUntilPlanStatusChanges(
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
 
-// How long until a plan should be asked again to see it come back. One that has
+// How long until the app's own watch asks for a plan again, to see it come back;
+// a page that shows something of the plan asks more often. One that has
 // stopped can be back at any time. One in force is asked just after it can stop,
 // and once a day until then, since a timer can't wait for months. A member isn't
 // told a last day that is far off, so a plan without one is asked every hour.

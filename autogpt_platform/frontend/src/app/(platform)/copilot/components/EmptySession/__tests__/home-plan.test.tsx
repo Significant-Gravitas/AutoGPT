@@ -35,6 +35,7 @@ import {
   vi,
 } from "vitest";
 
+import { CopilotTenantScopeProvider } from "../../../CopilotTenantScopeContext";
 import { usePlanCardStore } from "../components/HomePlan/planCardStore";
 import { EmptySession } from "../EmptySession";
 
@@ -91,21 +92,39 @@ afterEach(() => {
 function openHome({
   needsTeamPlan = false,
   queryClient,
-}: { needsTeamPlan?: boolean; queryClient?: QueryClient } = {}) {
+  chatOrganizationId,
+}: {
+  needsTeamPlan?: boolean;
+  queryClient?: QueryClient;
+  /** Where the chat runs, when that isn't said to be the open organization. */
+  chatOrganizationId?: string;
+} = {}) {
+  const home = (
+    <EmptySession
+      createTeamId={null}
+      onCreateTeamChange={() => {}}
+      isTeamContextReady
+      canSelectCreateTeam={false}
+      isCreatingSession={false}
+      onCreateSession={() => {}}
+      onSend={vi.fn()}
+      isSendPaused={needsTeamPlan}
+      needsTeamPlan={needsTeamPlan}
+      usageNotice={needsTeamPlan ? USAGE_NOTICE : undefined}
+    />
+  );
   return render(
     <>
-      <EmptySession
-        createTeamId={null}
-        onCreateTeamChange={() => {}}
-        isTeamContextReady
-        canSelectCreateTeam={false}
-        isCreatingSession={false}
-        onCreateSession={() => {}}
-        onSend={vi.fn()}
-        isSendPaused={needsTeamPlan}
-        needsTeamPlan={needsTeamPlan}
-        usageNotice={needsTeamPlan ? USAGE_NOTICE : undefined}
-      />
+      {chatOrganizationId ? (
+        <CopilotTenantScopeProvider
+          organizationId={chatOrganizationId}
+          teamId={null}
+        >
+          {home}
+        </CopilotTenantScopeProvider>
+      ) : (
+        home
+      )}
       <PlanStateProbe />
       <PlanReturnNotice />
       <Toaster />
@@ -474,6 +493,32 @@ describe("a plan that has ended", () => {
     expect(screen.queryByText("Acme's plan ended on Jan 15")).toBeNull();
     expect(messageBox().disabled).toBe(false);
   });
+
+  it.each([
+    { open: "their own place", active: PERSONAL },
+    { open: "Acme", active: ACME },
+  ])(
+    "tells once that the plan is back, with $open open",
+    async ({ active }) => {
+      let status: OrgPlanStatus = planStatus({
+        state: "ended",
+        can_renew: true,
+      });
+      workInAcme(() => status, { active });
+      openHome({ chatOrganizationId: ACME.id });
+      const checkAgain = await screen.findByRole("button", {
+        name: "Check again",
+      });
+
+      status = planStatus({ state: "none", can_renew: true, ends_at: null });
+      answerPlan("active");
+      fireEvent.click(checkAgain);
+
+      expect(
+        await screen.findAllByText("Acme's plan was renewed"),
+      ).toHaveLength(1);
+    },
+  );
 
   it("says that the plan is back once it can be read again", async () => {
     let status: OrgPlanStatus = planStatus({ state: "ended", can_renew: true });
