@@ -24,17 +24,19 @@ vi.mock("nuqs", () => ({
 let mockCurrentGraph: unknown;
 const mockCreate = vi.fn();
 const mockUpdate = vi.fn();
-let mockUpdateOptions: {
+interface MutationOptions {
   mutation: {
     onSuccess: (response: unknown, variables: unknown) => Promise<void>;
   };
-};
+}
+let mockCreateOptions: MutationOptions;
+let mockUpdateOptions: MutationOptions;
 vi.mock("@/app/api/__generated__/endpoints/graphs/graphs", () => ({
-  usePostV1CreateNewGraph: () => ({
-    mutateAsync: mockCreate,
-    isPending: false,
-  }),
-  usePutV1UpdateGraphVersion: (options: typeof mockUpdateOptions) => {
+  usePostV1CreateNewGraph: (options: MutationOptions) => {
+    mockCreateOptions = options;
+    return { mutateAsync: mockCreate, isPending: false };
+  },
+  usePutV1UpdateGraphVersion: (options: MutationOptions) => {
     mockUpdateOptions = options;
     return { mutateAsync: mockUpdate, isPending: false };
   },
@@ -106,6 +108,7 @@ vi.mock("@/services/builder-draft/draft-service", () => ({
 
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { draftService } from "@/services/builder-draft/draft-service";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { useSaveGraph } from "../hooks/useSaveGraph";
 
 describe("useSaveGraph", () => {
@@ -249,6 +252,61 @@ describe("useSaveGraph", () => {
     expect(mockUpdate).not.toHaveBeenCalled();
     expect(returned).toBe(created);
   });
+
+  it.each([
+    { owner_type: "TEAM", title: "Saved to Design" },
+    { owner_type: "USER", title: "Workflow saved successfully" },
+    { owner_type: undefined, title: "Workflow saved successfully" },
+  ])(
+    "says $title of a new workflow whose owner is $owner_type",
+    async ({ owner_type, title }) => {
+      useOrgTeamStore.setState({
+        orgs: [
+          {
+            id: "org-1",
+            name: "Acme",
+            slug: "acme",
+            avatarUrl: null,
+            isPersonal: false,
+            memberCount: 3,
+          },
+        ],
+        teams: [
+          {
+            id: "team-a",
+            name: "Design",
+            slug: "design",
+            isDefault: false,
+            joinPolicy: "OPEN",
+            orgId: "org-1",
+          },
+        ],
+      });
+      mockFlowID = null;
+      mockCreate.mockImplementation(async (variables) => {
+        const response = {
+          data: {
+            id: "graph-new",
+            version: 1,
+            organization_id: "org-1",
+            team_id: "team-a",
+            owner_type,
+          },
+        };
+        await mockCreateOptions.mutation.onSuccess(response, variables);
+        return response;
+      });
+
+      const { result } = renderHook(() => useSaveGraph({}));
+      await act(async () => {
+        await result.current.saveGraph({ name: "Digest" });
+      });
+
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({ title }),
+      );
+    },
+  );
 
   it("returns the current graph without saving when nothing changed", async () => {
     mockCurrentGraph = { id: "graph-1", name: "Agent", version: 1 };

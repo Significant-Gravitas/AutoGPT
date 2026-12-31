@@ -57,7 +57,7 @@ it("opens Home, with the invitation that waits, in your own place", async () => 
   await waitFor(() =>
     expect(replace).toHaveBeenCalledWith("/home?invitation=waiting"),
   );
-  expect(screen.queryByRole("heading", { name: "Organization" })).toBeNull();
+  expect(screen.queryByRole("tab", { name: "Members" })).toBeNull();
 });
 
 it.each([
@@ -69,7 +69,7 @@ it.each([
     seedActiveOrg(TEAM_ORG);
     mockOrg();
     const { unmount } = render(<OrganizationSettingsPage />);
-    await screen.findByRole("heading", { name: "Organization" });
+    await screen.findByRole("heading", { name: TEAM_ORG.name });
     expect(replace).not.toHaveBeenCalled();
 
     if (isMountedAnew) unmount();

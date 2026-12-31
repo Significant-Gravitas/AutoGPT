@@ -17,6 +17,8 @@ import type { Outcome, Result } from "../results";
 interface Props {
   result: Result;
   orgName: string;
+  /** How many of them all got no seat. */
+  missingSeats: number;
   isRetrying: boolean;
   canRetry: boolean;
   onRetry: () => void;
@@ -25,6 +27,7 @@ interface Props {
 export function ResultRow({
   result,
   orgName,
+  missingSeats,
   isRetrying,
   canRetry,
   onRetry,
@@ -55,7 +58,7 @@ export function ResultRow({
         {outcome.kind === "no-seat" && canRetry ? (
           <Button
             as="NextLink"
-            href={ASK_FOR_SEATS_URL}
+            href={`${ASK_FOR_SEATS_URL}&count=${missingSeats}`}
             variant="secondary"
             size="small"
           >

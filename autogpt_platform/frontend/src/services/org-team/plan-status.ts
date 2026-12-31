@@ -99,14 +99,18 @@ export function hasNoPlan({ state }: OrgPlanResponse) {
   return state === "none" || state === "canceled";
 }
 
+export type StoppedPlan = OrgPlanResponse & {
+  state: "ended" | "none" | "canceled";
+};
+
 // Nothing runs on it any more, not even for a few grace days: the server refuses
 // work exactly then.
-export function hasStopped(plan: OrgPlanResponse) {
+export function hasStopped(plan: OrgPlanResponse): plan is StoppedPlan {
   return plan.state === "ended" || hasNoPlan(plan);
 }
 
 // On a control that is off for it, for a pointer and a screen reader.
-export function offReason(plan: OrgPlanResponse, orgName: string) {
+export function offReason(plan: StoppedPlan, orgName: string) {
   return plan.state === "ended"
     ? `Read-only until ${orgName}'s plan is renewed`
     : `Starts when ${orgName} has a plan`;

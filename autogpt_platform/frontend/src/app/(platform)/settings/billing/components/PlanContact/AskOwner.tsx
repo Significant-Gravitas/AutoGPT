@@ -10,12 +10,14 @@ import { useAskOwner } from "./useAskOwner";
 
 interface Props {
   organizationID?: string | null;
-  // A link at the end of a sentence.
-  look?: "button" | "link";
+  // Prominent in the card of a plan that has stopped, where it is the one
+  // thing to do; a link at the end of a sentence.
+  look?: "button" | "prominent" | "link";
 }
 
 const LOOKS = {
-  button: { variant: "secondary", size: "small" },
+  button: { variant: "secondary", size: "small", className: "shrink-0" },
+  prominent: { variant: "primary", size: "small", className: "max-sm:w-full" },
   link: { variant: "link", size: "inline-xs", className: "whitespace-nowrap" },
 } as const;
 
