@@ -8,9 +8,9 @@ interface Props {
 export function CardReason({ reason, details }: Props) {
   return (
     <div className="-mt-1 flex flex-col gap-1">
-      {[reason, ...details].map((line) => (
+      {[reason, ...details].map((line, index) => (
         <Text
-          key={line}
+          key={`${index}-${line}`}
           variant="body"
           leading="5"
           tone="muted"

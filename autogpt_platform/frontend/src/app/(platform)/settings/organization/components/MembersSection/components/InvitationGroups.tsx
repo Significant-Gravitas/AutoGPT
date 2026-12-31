@@ -18,6 +18,7 @@ interface Props {
   onRetry: () => void;
   // A search looks through every invitation, so none is held back.
   showAll: boolean;
+  onOpen: (invitation: InvitationResponse) => void;
 }
 
 export function InvitationGroups({
@@ -29,6 +30,7 @@ export function InvitationGroups({
   isRetrying,
   onRetry,
   showAll,
+  onOpen,
 }: Props) {
   if (isLoading)
     return (
@@ -69,12 +71,14 @@ export function InvitationGroups({
         invitations={waiting}
         teams={teams}
         showAll={showAll}
+        onOpen={onOpen}
       />
       <InvitationGroup
         title="Expired"
         invitations={expired}
         teams={teams}
         showAll={showAll}
+        onOpen={onOpen}
       />
     </>
   );
