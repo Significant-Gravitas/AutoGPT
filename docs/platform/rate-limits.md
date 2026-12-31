@@ -63,6 +63,21 @@ Neither is configurable.
 
 In one chat, Otto can run each workflow up to 30 times and set up to 30 schedules for it. Past that, Otto tells you it has reached the maximum for this chat. Self-hosters can change both with `CHAT_MAX_AGENT_RUNS` and `CHAT_MAX_AGENT_SCHEDULES` (default `30` each).
 
+### Actions outside the Platform in Auto
+
+In a chat set to **Auto**, an automatic check can decide which of Otto's actions outside the Platform run at once: an email, a payment, a post, something typed into a website. Where that check is on, Otto counts what has run since your last message, and asks you before it goes on:
+
+| What Otto did                                                | Asks you after |
+| ------------------------------------------------------------ | -------------- |
+| Something hard to undo, such as an email or a payment        | 10             |
+| Any other use of a service or a website outside the Platform | 50             |
+
+- **Counted per:** chat, each kind by itself. One run of a workflow counts once, whatever its steps do. A single click or look on a website isn't counted, unless something was typed there earlier in the chat or the click is hard to undo.
+- **What you see:** an approval card for the next action. Nothing is refused for good.
+- **Resets:** with your next message, or when you approve that card. Declining it doesn't start the count over.
+
+Not configurable.
+
 ## Experts
 
 ### Weekly budget per Expert

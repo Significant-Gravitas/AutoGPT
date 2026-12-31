@@ -13,9 +13,13 @@ import { useCopilotUIStore } from "../../copilot/store";
 // Whether a chat can start in an organization, for a button that starts one.
 // As useOrgWork, but for one case: the server lets a chat on the person's own
 // AI connection through without a plan, though not once the plan has ended.
-export function useChatWork(organizationID?: string | null) {
+export function useChatWork(
+  organizationID?: string | null,
+  { enabled = true } = {},
+) {
   const { stoppedPlan, offReason } = useOrgWork(organizationID);
-  const isMissing = stoppedPlan !== null && stoppedPlan.state !== "ended";
+  const isMissing =
+    enabled && stoppedPlan !== null && stoppedPlan.state !== "ended";
   const scope = useOrgConnectionScope("connections", organizationID);
   const picked = useCopilotUIStore((state) => state.copilotLlmAuth);
   const { data, isLoading } = useGetV2ListChatConnections({
@@ -33,13 +37,14 @@ export function useChatWork(organizationID?: string | null) {
     choosable?.find((offer) => offer.is_default) ??
     choosable?.[0];
   const isOwn = next !== undefined && isLinkedAccount(next);
-  // Which one it would run on isn't known yet, or can't be read: nothing is off.
+  // With the plan missing, the person's connection decides. Which one it would
+  // run on isn't known yet, or can't be read: nothing is off.
   const isOff = !isMissing || (data !== undefined && !isOwn);
 
   return {
     offReason: isOff ? offReason : null,
     // Known to start all the same, while everything else that is new can't.
     startsWithoutPlan: isMissing && isOwn,
-    isLoading,
+    isLoading: isMissing && (!scope.ready || isLoading),
   };
 }
