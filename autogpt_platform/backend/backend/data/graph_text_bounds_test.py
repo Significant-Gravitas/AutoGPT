@@ -5,10 +5,12 @@ bound lives in the one write every save path reaches — a route, a fork, a copy
 and the copilot — rather than on the model.
 """
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import ValidationError
 
 from backend.data import graph as graph_db
 from backend.data.graph import (
@@ -50,6 +52,24 @@ class _ReachedTheFirstQuery(Exception):
     pass
 
 
+def _stop_at_the_first_query(mocker) -> None:
+    """A save's first query reads the stored versions of each graph ID. The
+    lookup before it, of the default team a save into a personal org goes to
+    (`canonical_personal_scope`), keeps the scope it is given here."""
+    mocker.patch.object(
+        graph_db,
+        "canonical_personal_scope",
+        AsyncMock(side_effect=lambda org, team, _tx=None: (org, team)),
+    )
+    stored_graphs = mocker.patch.object(graph_db, "AgentGraph")
+    stored_graphs.prisma.side_effect = _ReachedTheFirstQuery
+
+
+@asynccontextmanager
+async def _unlocked(*_args, **_kwargs):
+    yield
+
+
 def _cron_of_length(length: int) -> str:
     return "0" * (length - len(" * * * *")) + " * * * *"
 
@@ -59,7 +79,7 @@ def _cron_of_length(length: int) -> str:
 async def test_a_save_accepts_metadata_at_the_bound(field_name: str, mocker):
     max_length = GRAPH_TEXT_MAX_LENGTHS[field_name]
     graph = _graph(**{field_name: "x" * max_length})
-    mocker.patch.object(graph_db, "graph_owner_id", side_effect=_ReachedTheFirstQuery)
+    _stop_at_the_first_query(mocker)
 
     with pytest.raises(_ReachedTheFirstQuery):
         await _create_graph(None, graph, "user-1", organization_id="org-1")
@@ -101,8 +121,9 @@ def _stored(mocker, **overrides) -> GraphModel:
     }
     source = GraphModel.model_validate(fields | overrides)
     mocker.patch.object(graph_db, "get_graph", return_value=source)
+    mocker.patch.object(graph_db, "agent_graph_attachment_barriers", _unlocked)
     mocker.patch.object(graph_db, "transaction", return_value=AsyncMock())
-    mocker.patch.object(graph_db, "graph_owner_id", side_effect=_ReachedTheFirstQuery)
+    _stop_at_the_first_query(mocker)
     return source
 
 
@@ -130,7 +151,7 @@ async def test_a_save_refuses_more_sub_graphs_than_the_bound():
 @pytest.mark.asyncio
 async def test_a_save_accepts_sub_graphs_at_the_bound(mocker):
     graph = _graph(sub_graphs=[_graph() for _ in range(MAX_SUB_GRAPHS_PER_SAVE)])
-    mocker.patch.object(graph_db, "graph_owner_id", side_effect=_ReachedTheFirstQuery)
+    _stop_at_the_first_query(mocker)
 
     with pytest.raises(_ReachedTheFirstQuery):
         await _create_graph(None, graph, "user-1", organization_id="org-1")
@@ -165,8 +186,8 @@ def _stored_schedules(mocker) -> list[str | None]:
 
     prisma = MagicMock()
     prisma.find_first = AsyncMock(return_value=None)
+    prisma.find_many = AsyncMock(return_value=[])
     prisma.create_many = create_many
-    mocker.patch.object(graph_db, "graph_owner_id", AsyncMock(return_value=None))
     mocker.patch.object(graph_db.AgentGraph, "prisma", return_value=prisma)
     return written
 
@@ -237,3 +258,26 @@ async def test_a_stored_invalid_schedule_does_not_block_a_fork_or_copy(
     with pytest.raises(_ReachedTheFirstQuery):
         await copy_with("graph-1", 1, "user-1", organization_id="org-1")
     assert source.recommended_schedule_cron is None
+
+
+@pytest.mark.parametrize("field_name", ["name", "description"])
+def test_metadata_with_a_nul_is_refused_by_the_model(field_name: str):
+    """Postgres cannot store NUL in a text column, so a name or description
+    carrying one is a validation error (422 at the route), not a database
+    failure (500). No stored row can carry one, so unlike the length bound
+    this check is safe on the model itself."""
+    with pytest.raises(ValidationError, match="contains an invisible character"):
+        _graph(**{field_name: "night\x00shift"})
+
+
+def test_a_sub_graph_metadata_with_a_nul_is_refused_too():
+    sub = {"name": "sub\x00graph", "description": "", "nodes": [], "links": []}
+
+    with pytest.raises(ValidationError, match="contains an invisible character"):
+        _graph(sub_graphs=[sub])
+
+
+def test_other_control_characters_are_kept():
+    graph = _graph(name="bell\x07 esc\x1b[31m tab\t")
+
+    assert graph.name == "bell\x07 esc\x1b[31m tab\t"

@@ -7,6 +7,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Switch } from "@/components/atoms/Switch/Switch";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useProcessReviews } from "@/hooks/useProcessReviews";
+import type { ReviewItemReviewedData } from "@/app/api/__generated__/models/reviewItemReviewedData";
 import {
   Alert01Icon,
   ArrowDown01Icon,
@@ -17,6 +18,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { AttentionCard } from "@/components/organisms/AttentionCard/AttentionCard";
 import { SpendApprovalCard } from "./components/SpendApprovalCard/SpendApprovalCard";
 import { spendSummary } from "./components/SpendApprovalCard/helpers";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { isGateReview, waitingOnLine } from "./helpers";
 
 interface PendingReviewsListProps {
@@ -34,6 +36,7 @@ export function PendingReviewsList({
   onReviewComplete,
   emptyMessage = "No pending reviews",
 }: PendingReviewsListProps) {
+  const labels = useExpertsLabels();
   const [reviewDataMap, setReviewDataMap] = useState<Record<string, string>>(
     () => {
       const initialData: Record<string, string> = {};
@@ -137,14 +140,14 @@ export function PendingReviewsList({
       const reviewData = reviewDataMap[review.node_exec_id];
       const autoApproveThisNode = autoApproveFutureMap[review.node_id || ""];
 
-      let parsedData: any = undefined;
+      let parsedData: ReviewItemReviewedData | undefined = undefined;
 
       if (!autoApproveThisNode) {
         // An emptied draft is "" here and must fail the parse below, not
         // fall back to the original payload the reviewer just cleared.
         if (review.editable && reviewData !== undefined) {
           try {
-            parsedData = JSON.parse(reviewData);
+            parsedData = JSON.parse(reviewData) as ReviewItemReviewedData;
           } catch (error) {
             // A rejection sends nothing the reviewer edited, so a broken
             // draft only has to block an approval.
@@ -293,7 +296,7 @@ export function PendingReviewsList({
               </Text>
             </AttentionCard.Row>
             <Text variant="large" tone="body">
-              {waitingOnLine(reviewGroups)}
+              {waitingOnLine(reviewGroups, labels)}
             </Text>
           </div>
 

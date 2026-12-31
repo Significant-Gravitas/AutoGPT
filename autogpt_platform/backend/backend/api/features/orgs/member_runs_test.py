@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from autogpt_libs.auth.models import RequestContext
-from fastapi import BackgroundTasks
 
 from backend.api.features.orgs import member_runs, routes
 from backend.data.execution import ExecutionStatus
@@ -33,14 +32,24 @@ def _admin_ctx() -> RequestContext:
 
 @pytest.fixture
 def steps(mocker):
-    """Patches removal, the run lookups and stopping a run, recording the order
-    they happen in. The member has two runs going in the org, and a third they
-    deleted from their history."""
+    """Patches the removal's other steps, the run lookups and stopping a run,
+    recording the order they happen in. The member has two runs going in the
+    org, and a third they deleted from their history."""
     order: list[str] = []
-    org_db = mocker.patch("backend.api.features.orgs.routes.org_db")
-    org_db.remove_org_member = AsyncMock(
-        side_effect=lambda *_, **__: order.append("removed")
-    )
+
+    def step(name: str) -> AsyncMock:
+        return AsyncMock(side_effect=lambda *_, **__: order.append(name))
+
+    removal = "backend.api.features.orgs.member_removal"
+    org_db = mocker.patch(f"{removal}.org_db")
+    org_db.start_org_member_removal = step("suspended")
+    org_db.finalize_org_member_removal = step("removed")
+    org_db.member_team_ids = AsyncMock(return_value=[])
+    org_db.assert_no_owned_schedules = AsyncMock()
+    org_db.restore_org_member = AsyncMock()
+    mocker.patch(f"{removal}.stop_member_work_in_org", new=AsyncMock())
+    mocker.patch(f"{removal}.hand_over_in_org", new=AsyncMock())
+    mocker.patch(f"{removal}.delete_org_segment", new=step("deleted"))
     runs = {False: ["run-1", "run-2"], True: ["deleted-run"]}
     execution_db = mocker.patch("backend.api.features.orgs.member_runs.execution_db")
     execution_db.get_graph_execution_ids = AsyncMock(
@@ -56,7 +65,7 @@ def steps(mocker):
     )
     return SimpleNamespace(
         order=order,
-        remove=org_db.remove_org_member,
+        remove=org_db.start_org_member_removal,
         lookup=execution_db.get_graph_execution_ids,
         children=execution_db.get_unfinished_child_graph_execution_ids,
         queue=queue,
@@ -72,10 +81,12 @@ def _waits(stop: AsyncMock) -> dict[str, float]:
 
 
 @pytest.mark.asyncio
-async def test_removing_a_member_stops_their_unfinished_runs_in_the_org(steps):
+async def test_removing_a_member_stops_their_runs_in_the_org_before_deleting_them(
+    steps,
+):
     await _remove()
 
-    assert steps.order == ["removed", "looked up", "looked up"]
+    assert steps.order == ["suspended", "looked up", "looked up", "deleted", "removed"]
     for call in steps.lookup.await_args_list:
         lookup = call.kwargs
         assert (lookup["user_id"], lookup["organization_id"]) == (MEMBER_ID, ORG_ID)
@@ -102,7 +113,7 @@ async def test_a_broker_that_cant_be_reached_still_lets_every_run_be_stopped(
 
     await _remove()
 
-    assert set(_waits(steps.stop)) == {"run-1", "run-2", "deleted-run"}
+    assert set(_waits(steps.stop)) == {"run-1", "run-2"}
 
 
 @pytest.mark.asyncio
@@ -149,10 +160,8 @@ async def test_a_deleted_runs_child_is_stopped_through_it(steps):
         c.kwargs["graph_exec_id"]: (c.kwargs["wait_timeout"], c.kwargs["cascade"])
         for c in steps.stop.await_args_list
     }
-    assert stops == {
-        "deleted-parent": (0, False),
-        "child": (CHILD_STOP_WAIT_SECONDS, True),
-    }
+    assert stops == {"child": (CHILD_STOP_WAIT_SECONDS, True)}
+    assert "deleted-parent" in _cancelled(steps.queue)
 
 
 @pytest.mark.asyncio
@@ -182,33 +191,18 @@ async def test_a_listed_child_whose_stop_failed_is_stopped_again_by_its_parent(s
 
 
 @pytest.mark.asyncio
-async def test_the_runs_are_stopped_after_the_response(steps):
-    background_tasks = BackgroundTasks()
-
-    await routes.remove_member(
-        org_id=ORG_ID,
-        uid=MEMBER_ID,
-        ctx=_admin_ctx(),
-        background_tasks=background_tasks,
-    )
-
-    assert steps.order == ["removed"]
-    steps.stop.assert_not_awaited()
-    await background_tasks()
-    assert set(_waits(steps.stop)) == {"run-1", "run-2", "deleted-run"}
-
-
-@pytest.mark.asyncio
-async def test_a_run_deleted_from_history_is_stopped_too(steps):
-    """Deleting a run hides it without stopping it. Lookups can't see it, so
-    its stop sends the cancel without waiting to see it end."""
+async def test_a_run_deleted_from_history_is_sent_its_cancel(steps):
+    """Deleting a run hides it without stopping it. A stop can't read it, so
+    the cancel that goes out with the others is all it gets, and all it needs:
+    nothing resumes a deleted run."""
     await _remove()
 
     assert {call.kwargs["deleted"] for call in steps.lookup.await_args_list} == {
         False,
         True,
     }
-    assert _waits(steps.stop)["deleted-run"] == 0
+    assert "deleted-run" in _cancelled(steps.queue)
+    assert "deleted-run" not in _waits(steps.stop)
 
 
 @pytest.mark.asyncio
@@ -270,7 +264,7 @@ async def _stops_started(stop: AsyncMock) -> None:
 
 @pytest.mark.asyncio
 async def test_the_stops_are_logged_as_they_start_and_end(steps, caplog):
-    """Stops run after the response, so a log with no end means they were cut off."""
+    """A start with no end in the logs means the stops were cut off."""
     with caplog.at_level(logging.INFO, logger=member_runs.__name__):
         await _remove()
 
@@ -280,8 +274,8 @@ async def test_the_stops_are_logged_as_they_start_and_end(steps, caplog):
 
 @pytest.mark.asyncio
 async def test_a_run_that_wont_stop_doesnt_fail_the_removal(steps, caplog):
-    """The member is already out of the org; the other runs are still stopped,
-    and the one that wasn't is logged."""
+    """The removal goes on: the other runs are still stopped, and the one
+    that wasn't is logged."""
 
     async def stop(
         user_id: str, graph_exec_id: str, wait_timeout: float, cascade: bool
@@ -294,24 +288,24 @@ async def test_a_run_that_wont_stop_doesnt_fail_the_removal(steps, caplog):
     with caplog.at_level(logging.WARNING, logger=member_runs.__name__):
         await _remove()
 
-    assert set(_waits(steps.stop)) == {"run-1", "run-2", "deleted-run"}
+    assert steps.order[-1] == "removed"
+    assert set(_waits(steps.stop)) == {"run-1", "run-2"}
     assert [
         record.levelno for record in caplog.records if "run-1" in record.message
     ] == [logging.WARNING]
 
 
 @pytest.mark.parametrize(
-    "failing, still_stopped",
+    "failing, still_cancelled",
     [(False, {"deleted-run"}), (True, {"run-1", "run-2"})],
     ids=["visible-lookup-fails", "deleted-lookup-fails"],
 )
 @pytest.mark.asyncio
 async def test_a_failed_lookup_doesnt_fail_the_removal(
-    steps, caplog, failing: bool, still_stopped: set[str]
+    steps, caplog, failing: bool, still_cancelled: set[str]
 ):
-    """The member is already out of the org, so the request succeeds, the
-    failure is logged, and the runs the other lookup found are still stopped.
-    Retrying the request would find no member to remove."""
+    """The removal goes on, the failure is logged, and the runs the other
+    lookup found are still sent their cancels."""
     find = steps.lookup.side_effect
 
     def lookup(**kwargs):
@@ -324,8 +318,8 @@ async def test_a_failed_lookup_doesnt_fail_the_removal(
     with caplog.at_level(logging.WARNING, logger=member_runs.__name__):
         await _remove()
 
-    steps.remove.assert_awaited_once()
-    assert set(_waits(steps.stop)) == still_stopped
+    assert steps.order[-1] == "removed"
+    assert set(_cancelled(steps.queue)) == still_cancelled
     assert [
         record.levelno for record in caplog.records if MEMBER_ID in record.message
     ] == [logging.WARNING]
@@ -343,12 +337,4 @@ async def test_a_member_who_isnt_removed_keeps_their_runs(steps):
 
 
 async def _remove() -> None:
-    """Remove the member, then run what the route left for after its response."""
-    background_tasks = BackgroundTasks()
-    await routes.remove_member(
-        org_id=ORG_ID,
-        uid=MEMBER_ID,
-        ctx=_admin_ctx(),
-        background_tasks=background_tasks,
-    )
-    await background_tasks()
+    await routes.remove_member(org_id=ORG_ID, uid=MEMBER_ID, ctx=_admin_ctx())

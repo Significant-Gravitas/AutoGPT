@@ -30,6 +30,8 @@ export function NewMenu({ selectedFolderId, selectedFolderName }: Props) {
   const {
     fileInputRef,
     isUploading,
+    canAdd,
+    canUpload,
     openFilePicker,
     handleFilesSelected,
     isCreateOpen,
@@ -63,6 +65,7 @@ export function NewMenu({ selectedFolderId, selectedFolderName }: Props) {
         <DropdownMenuContent align="end" className="w-44">
           <DropdownMenuItem
             onSelect={openFilePicker}
+            disabled={!canUpload}
             data-testid="artifacts-upload-file"
           >
             <Icon icon={Upload03Icon} size={16} className="mr-2" />
@@ -70,6 +73,7 @@ export function NewMenu({ selectedFolderId, selectedFolderName }: Props) {
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => setIsCreateOpen(true)}
+            disabled={!canAdd}
             data-testid="create-folder-button"
           >
             <Icon icon={FolderAddIcon} size={16} className="mr-2" />

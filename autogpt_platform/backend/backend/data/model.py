@@ -484,7 +484,8 @@ class APIKeyCredentials(_BaseCredentials):
         they picked; in UTC when that zone is unknown."""
         try:
             zone = ZoneInfo(user_timezone)
-        except (KeyError, ValueError):  # not a zone name, or not one we know
+        # Not a zone name, not one we know, or a folder of zones.
+        except (KeyError, ValueError, OSError):
             zone = ZoneInfo("UTC")
         # Clamped: a key stored with a far-past expiry still gets this message.
         expired_on = datetime.fromtimestamp(max(self.expires_at or 0, 0), zone)
@@ -600,12 +601,24 @@ Credentials = Annotated[
 CREDENTIALS_ADAPTER: TypeAdapter[Credentials] = TypeAdapter(Credentials)
 
 
+def bare_token(credentials: Credentials) -> str | None:
+    """The one token *credentials* authenticate with, None for a kind that has none.
+    What puts a token into a sandbox's requests and what removes it from the answers
+    both ask here, so a kind added for the one counts for the other."""
+    if isinstance(credentials, OAuth2Credentials):
+        return credentials.access_token.get_secret_value()
+    if isinstance(credentials, APIKeyCredentials):
+        return credentials.api_key.get_secret_value()
+    return None
+
+
 CredentialsType = Literal[
     "api_key", "oauth2", "user_password", "host_scoped", "device_code"
 ]
 
 
 class OAuthState(BaseModel):
+    organization_id: str | None = None
     token: str
     provider: str
     expires_at: int
@@ -621,6 +634,9 @@ class OAuthState(BaseModel):
     """Metadata to echo back to external app on completion"""
     initiated_by_api_key_id: Optional[str] = None
     """ID of the API key that initiated this OAuth flow"""
+    server: Optional[str] = None
+    """The account's server, for a provider whose sign-in lives on it (see
+    backend.integrations.oauth.server_scoped); checked before it was stored."""
 
 
 class UserMetadata(BaseModel):
@@ -1051,6 +1067,30 @@ class CreditTransactionItem(UserCreditTransaction):
     charges: list[CreditHistoryCharge] = Field(default_factory=list)
     charges_total_count: int = 0
     charges_truncated: bool = False
+    initiated_by_user_id: str | None = Field(
+        default=None, description="Whose work an organization's charge was for"
+    )
+    initiated_by_name: str | None = None
+    initiated_by_you: bool = False
+    team_id: str | None = Field(
+        default=None,
+        description="The team the charged work was in; none at the organization's home",
+    )
+    team_name: str | None = None
+    team_is_private: bool = Field(
+        default=False,
+        description="Whether that team is private. Its name is null for a reader who "
+        "can't see it.",
+    )
+    details_hidden: bool = Field(
+        default=False,
+        description="Whether what the charge was for is withheld from this reader",
+    )
+
+
+# Which of an organization's charges a person sees (`backend.data.spend_view`):
+# their own, their teams' too, every charge, or every charge's money only.
+SpendViewKind = Literal["own", "teams", "org", "billing"]
 
 
 class TransactionHistory(BaseModel):
@@ -1058,6 +1098,10 @@ class TransactionHistory(BaseModel):
     next_transaction_time: datetime | None
     next_cursor: str | None = None
     snapshot_at: datetime | None = None
+    view: SpendViewKind | None = Field(
+        default=None,
+        description="Which charges an organization's history holds for its reader",
+    )
 
 
 class RefundRequest(BaseModel):

@@ -6,6 +6,7 @@ import pytest
 
 from backend.copilot.tools import skills
 from backend.data.skill_capacity import SKILL_ORIGIN_MARKETPLACE
+from backend.data.skill_scope import SkillRegistryScope
 from backend.data.workspace import WorkspaceFile
 from backend.data.workspace_skill import WorkspaceSkillPublication, WorkspaceSkillWrite
 from backend.util import workspace, workspace_storage
@@ -41,6 +42,12 @@ def package_writes(monkeypatch):
         skills, "_list_user_skills_from_workspace", AsyncMock(return_value=[])
     )
     monkeypatch.setattr(skills, "invalidate_skills_index_cache", AsyncMock())
+    # The owner's skills live in their personal organization's default team.
+    registry = AsyncMock()
+    registry.resolve_skill_registry_scope.return_value = SkillRegistryScope(
+        organization_id="owner-personal-org", team_id="owner-default-team"
+    )
+    monkeypatch.setattr(skills, "skill_learning_db", lambda: registry)
     monkeypatch.setenv("PRIVATE_USER_DATA_BUCKET", "")
     monkeypatch.setenv("MEDIA_GCS_BUCKET_NAME", "")
     monkeypatch.setenv("BEHAVE_AS", "local")
@@ -148,7 +155,9 @@ async def test_skill_batch_rechecks_quota_before_each_package(
     ] == ["/skills/skill-0/SKILL.md"] + (
         ["/skills/skill-2/SKILL.md"] if final_limit > 1 else []
     )
-    invalidate.assert_awaited_once_with("owner", None)
+    invalidate.assert_awaited_once_with(
+        "owner", None, organization_id="owner-personal-org"
+    )
 
 
 @pytest.mark.asyncio
@@ -172,4 +181,6 @@ async def test_package_publication_still_invalidates_on_success_or_uncertainty(
         expected = skills.StoredSkill if outcome == "stored" else RuntimeError
         assert all(isinstance(result, expected) for result in results)
 
-    invalidate.assert_awaited_once_with("owner", None)
+    invalidate.assert_awaited_once_with(
+        "owner", None, organization_id="owner-personal-org"
+    )

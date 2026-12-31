@@ -137,15 +137,18 @@ class BackendShardTests(unittest.TestCase):
             )
             self.assertEqual(backend_test_split.verify(reports), [])
             # Every part of a group that runs with the server started it, but
-            # api-1 and copilot-5, whose one file each sees only a stand-in.
-            # The other groups' parts left it alone.
+            # api-1 and copilot-5, whose one file each sees only a stand-in,
+            # and remainder-1, whose two files see none: the one under
+            # .github/scripts and new_top_level's. remainder-2 started it for
+            # its backend file and left root_unit_test.py alone. The other
+            # groups' parts left it alone.
             self.assertCountEqual(
                 starts.read_text().split(),
                 [
                     f"{group}:{part}/{PARTS[group]}"
                     for group in GROUPS_WITH_THE_SERVER
                     for part in range(1, PARTS[group] + 1)
-                    if (group, part) not in {("api", 1), ("copilot", 5)}
+                    if (group, part) not in {("api", 1), ("copilot", 5), (REMAINDER, 1)}
                 ],
             )
 
@@ -189,10 +192,17 @@ class BackendShardTests(unittest.TestCase):
                 "--test-part-server" in shard_args(shard),
                 group in GROUPS_WITH_THE_SERVER,
             )
-        self.assertLessEqual(GROUPS_WITH_THE_SERVER, set(GROUPS))
+        self.assertLessEqual(GROUPS_WITH_THE_SERVER, set(PARTS))
         self.assertFalse(
             GROUPS_WITH_THE_SERVER & backend_test_shard.GROUPS_WITHOUT_DATABASE_MANAGER
         )
+
+    def test_every_remainder_part_starts_the_server(self):
+        # Run in one job, remainder started it about a third of the way
+        # through, so most of its tests ran with it up.
+        for part in range(1, PARTS[REMAINDER] + 1):
+            with self.subTest(part=part):
+                self.assertIn("--test-part-server", shard_args(f"{REMAINDER}-{part}"))
 
     def test_every_group_has_parts_and_every_part_a_shard(self):
         self.assertCountEqual(PARTS, [*GROUPS, REMAINDER])

@@ -101,7 +101,7 @@ Use the `Button` atom and choose four things:
 - **`variant`**, the role: `primary` (default), `secondary`, `outline`, `ghost`, `destructive`, `link`, `icon`, and the rarer `link-quiet` (a quiet link beside content, underlined only on hover or keyboard focus), `toggle`, `floating`, `tray`, `brand`, `warning`, `success`.
 - **`size`:** `large` (default), `small`, `row` (32px), `xs` (28px), `inline`, `inline-xs` (no box, inside copy), and `icon`, `icon-sm`, `icon-xs`, `icon-2xs` for an icon alone.
 - **`shape`**, the corner: `pill` (default), `rounded`, `soft`, `sharp` (also the default of the toggle and floating variants). Shape is the only place a button gets its radius.
-- **`tone`:** a shared tone, or for a ghost that changes colour on hover `quiet`, `quiet-subtle`, `quiet-danger`, `quiet-warning`, `quiet-info`, `quiet-remove`.
+- **`tone`:** a shared tone, or for a ghost that changes colour on hover `quiet`, `quiet-subtle`, `quiet-danger`, `quiet-warning`, `quiet-info`, `quiet-remove`, `on-warning` (an icon on a yellow notice).
 
 `leadingIcon` takes a Hugeicon and sizes it to the button; `loading` shows a spinner; an icon-only button shows its `aria-label` as a tooltip (`withTooltip={false}` turns it off); `as="NextLink"` with `href` renders a link, except with `variant="link"`, which always renders a `<button>` and drops `href`. For a text link that navigates, use the `Link` atom. `className` on a `Button` is layout only.
 

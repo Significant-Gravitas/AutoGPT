@@ -18,6 +18,7 @@ from backend.data.execution import (
     update_graph_execution_status,
 )
 from backend.notifications.scoring import compute_score, score_completed_run
+from backend.util.test import join_test_org
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -131,8 +132,10 @@ async def _user_with_graph(users: list[str]) -> tuple[str, str]:
         data={"id": user_id, "email": f"execution-status-{user_id}@example.com"}
     )
     users.append(user_id)
+    await join_test_org(user_id)
     await prisma.models.AgentGraph.prisma().create(
         data={
+            "organizationId": "org-test",
             "id": graph_id,
             "version": 1,
             "name": "execution-status",
@@ -151,6 +154,7 @@ async def _run(
 ) -> str:
     run = await prisma.models.AgentGraphExecution.prisma().create(
         data={
+            "organizationId": "org-test",
             "agentGraphId": graph_id,
             "agentGraphVersion": 1,
             "userId": user_id,

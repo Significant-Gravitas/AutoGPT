@@ -175,7 +175,12 @@ function renderWorkflowPage() {
   });
   const onUrlUpdate = vi.fn<(event: UrlUpdateEvent) => void>();
   render(
-    <NuqsTestingAdapter hasMemory onUrlUpdate={onUrlUpdate}>
+    // Keeps a write made as the page mounts, which the adapter drops otherwise.
+    <NuqsTestingAdapter
+      hasMemory
+      onUrlUpdate={onUrlUpdate}
+      resetUrlUpdateQueueOnMount={false}
+    >
       <AgentLibraryPage />
     </NuqsTestingAdapter>,
     { queryClient },
@@ -202,6 +207,7 @@ function renderWorkflowPage() {
       const params = onUrlUpdate.mock.lastCall?.[0].searchParams;
       return { tab: params?.get("activeTab"), item: params?.get("activeItem") };
     },
+    onUrlUpdate,
   };
 }
 
@@ -255,6 +261,23 @@ test.each(ORDERS)(
     );
   },
 );
+
+// Any write to the URL cancels a navigation under way, a switch to another
+// organization among them, so the page makes none just to name the tab it
+// opens on anyway.
+test("a workflow page leaves the URL alone until it has something to open", async () => {
+  const release = serveWorkflow([makeRun("run-new", 1)], "tasks");
+  const page = renderWorkflowPage();
+
+  await page.waitForAnswer("schedules");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(page.onUrlUpdate).not.toHaveBeenCalled();
+
+  release();
+  await waitFor(() =>
+    expect(page.openedInURL()).toEqual({ tab: "runs", item: "run-new" }),
+  );
+});
 
 test("a workflow whose task list fails shows the error and doesn't open its schedule", async () => {
   serveWorkflow([], undefined, { failTasks: true });

@@ -162,19 +162,19 @@ def pytest_collection_modifyitems(
         config.hook.pytest_deselected(items=dropped)
     items[:] = kept
     if config.getoption("test_part_server"):
-        request_the_server(kept)
+        request_the_server([item for item in kept if _sees_a_server(item)])
 
 
 def request_the_server(items: list[pytest.Item]) -> None:
     """Have each of *items* request the ``server`` fixture before its own.
 
-    Run in one job, the groups this is for started the server at or near
-    their first test, so nearly all their tests ran with it up, and some rely
-    on that without asking for it: a call they leave unstubbed goes to the
-    database or a service, which then isn't there. A part may hold none of
-    the tests that started it. Every test in them sees a ``server``: the
-    backend's own, started once for the session, or a folder's stand-in that
-    starts nothing (backend/util's, copilot/tools', ...).
+    Run in one job, the groups this is for started the server before most of
+    their tests ran, and some rely on that without asking for it: a call they
+    leave unstubbed goes to the database or a service, which then isn't
+    there. A part may hold none of the tests that started it. Each of *items*
+    sees a ``server`` (``_sees_a_server``): the backend's own, started once
+    for the session, or a folder's stand-in that starts nothing
+    (backend/util's, copilot/tools', ...).
 
     pytest sets a test's fixtures up in the order of its ``fixturenames``, a
     list it reads again at setup. A pytest that stops handing out that list
@@ -192,6 +192,17 @@ def request_the_server(items: list[pytest.Item]) -> None:
                 "list it sets the test up from. request_the_server needs "
                 "updating for this pytest."
             )
+
+
+def _sees_a_server(item: pytest.Item) -> bool:
+    """Whether a ``server`` fixture is defined where *item* can use it.
+
+    This is the lookup pytest makes for a name added to a test's fixtures
+    when it sets the test up, and it fails a test it finds none for. A test
+    no conftest above it gives a ``server``, such as remainder's under
+    .github/scripts, sees none and is left as it is.
+    """
+    return bool(item.session._fixturemanager.getfixturedefs("server", item))
 
 
 def _digest(owner: Mapping[str, int]) -> str:

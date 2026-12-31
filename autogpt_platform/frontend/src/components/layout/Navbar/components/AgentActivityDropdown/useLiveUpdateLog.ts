@@ -4,7 +4,7 @@ import {
 } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import type { GraphExecution } from "@/lib/autogpt-server-api/types";
-import { hashKey, useQueryClient } from "@tanstack/react-query";
+import { hashKey, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { isActiveExecution } from "./helpers";
 
@@ -25,15 +25,26 @@ type RunStatus = GraphExecution | GraphExecutionMeta;
  * read of a single run takes the next number in one sequence, which tells
  * them apart.
  */
-export function useLiveUpdateLog() {
+export function useLiveUpdateLog(
+  queryKey: QueryKey = getGetV1ListAllExecutionsQueryKey(),
+) {
   const queryClient = useQueryClient();
-  const [log] = useState(() => sharedLiveUpdateLog);
+  const listHash = hashKey(queryKey);
+  const [stored, setStored] = useState(() => ({
+    listHash,
+    log: sharedLiveUpdateLogFor(listHash),
+  }));
+  let { log } = stored;
+  if (stored.listHash !== listHash) {
+    log = sharedLiveUpdateLogFor(listHash);
+    setStored({ listHash, log });
+  }
   // Live updates stop when Activity unmounts, so what the log holds by the
-  // next mount may be stale: each mount starts from an empty log.
+  // next mount may be stale: each mount starts from an empty log. The same
+  // goes for the scope left behind on a switch.
   useEffect(() => () => log.reset(), [log]);
 
   useEffect(() => {
-    const listHash = hashKey(getGetV1ListAllExecutionsQueryKey());
     return queryClient.getQueryCache().subscribe((event) => {
       if (event.type !== "updated" || event.query.queryHash !== listHash)
         return;
@@ -45,25 +56,50 @@ export function useLiveUpdateLog() {
         log.recordFetchSuccess(event.query.state.dataUpdatedAt);
       }
     });
-  }, [log, queryClient]);
+  }, [log, queryClient, listHash]);
 
   return log;
 }
 
-// One log for the app: the five hooks that read the run list share one
-// query function (below), and it records each attempt's start in this log,
-// so a fetch uses the same log whichever observer's options were set last.
-const sharedLiveUpdateLog = createLiveUpdateLog();
+// One log per scoped run list, shared by every hook that reads that list:
+// they share one query function (below), and it records each attempt's
+// start in the log for its query key, so a fetch uses the same log
+// whichever observer's options were set last, and a fetch for one
+// organization or team never orders another scope's updates.
+const sharedLiveUpdateLogs = new Map<
+  string,
+  ReturnType<typeof createLiveUpdateLog>
+>();
 
-/** The shared query function for the run list, for every hook that reads it. */
-export function listAllExecutionsQueryFn({ signal }: { signal?: AbortSignal }) {
-  sharedLiveUpdateLog.recordFetchStart();
-  return getV1ListAllExecutions({ signal });
+function sharedLiveUpdateLogFor(listHash: string) {
+  let log = sharedLiveUpdateLogs.get(listHash);
+  if (!log) {
+    log = createLiveUpdateLog();
+    sharedLiveUpdateLogs.set(listHash, log);
+  }
+  return log;
 }
 
-/** For tests that render the dropdown: drop the shared log's state. */
+/**
+ * The shared query function for the run list, for every hook that reads
+ * it. Overriding the generated query function drops its request options,
+ * so the caller passes its tenant request init through here; the query
+ * key says which scope's log the attempt's start belongs in.
+ */
+export function listAllExecutionsQueryFn(
+  queryKey: QueryKey,
+  requestInit?: RequestInit,
+) {
+  const log = sharedLiveUpdateLogFor(hashKey(queryKey));
+  return ({ signal }: { signal?: AbortSignal }) => {
+    log.recordFetchStart();
+    return getV1ListAllExecutions({ signal, ...requestInit });
+  };
+}
+
+/** Drop every scope's log: for tests, and when the account changes. */
 export function resetSharedLiveUpdateLog() {
-  sharedLiveUpdateLog.reset();
+  sharedLiveUpdateLogs.forEach((log) => log.reset());
 }
 
 export function createLiveUpdateLog() {

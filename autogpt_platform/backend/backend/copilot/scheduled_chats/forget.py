@@ -12,6 +12,7 @@ from prisma.models import ExpertRoutine, ScheduledChatStreak
 from prisma.types import ExpertRoutineWhereInput
 
 from backend.data.alerts import resolve_alert_condition
+from backend.data.expert_access import owned_rows_where
 
 logger = logging.getLogger(__name__)
 
@@ -34,9 +35,16 @@ async def resolve_alert(user_id: str, schedule_key: str) -> None:
 
 
 def owned_routines(user_id: str) -> ExpertRoutineWhereInput:
-    """The account's own routines and its experts'. A streak's key is the
-    owner's routine only if it names one of these."""
-    return {"OR": [{"userId": user_id}, {"Expert": {"is": {"ownerUserId": user_id}}}]}
+    """The account's own routines and its experts', and those of a team's expert
+    that it is responsible for. A streak's key is the owner's routine only if it
+    names one of these."""
+    return {
+        "OR": [
+            {"userId": user_id},
+            {"Expert": {"is": owned_rows_where(user_id)}},
+            {"responsibleUserId": user_id},
+        ]
+    }
 
 
 async def forget_scheduled_chat(user_id: str, schedule_key: str) -> None:
@@ -66,3 +74,17 @@ async def forget_routine(user_id: str, routine_id: str) -> None:
         where={"userId": user_id, "scheduleKey": routine_id}
     )
     await resolve_alert(user_id, routine_id)
+
+
+async def forget_failures(routine: ExpertRoutine) -> None:
+    """The runs *routine* failed for whoever was responsible for it as it was read
+    count no longer, and nor does the pause they led to. Best effort, once the change
+    that ends them is made."""
+    if routine.responsibleUserId is None:
+        return
+    try:
+        await forget_routine(routine.responsibleUserId, routine.id)
+    except Exception:
+        logger.warning(
+            f"Could not clear the failures of routine #{routine.id}", exc_info=True
+        )

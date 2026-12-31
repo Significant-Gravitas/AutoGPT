@@ -24,6 +24,7 @@ from typing import Literal, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from autogpt_libs.api_key.keysmith import APIKeySmith
+from prisma import Prisma
 from prisma.enums import APIKeyPermission as APIPermission
 from prisma.errors import UniqueViolationError
 from prisma.models import OAuthAccessToken as PrismaOAuthAccessToken
@@ -33,7 +34,7 @@ from prisma.models import OAuthRefreshToken as PrismaOAuthRefreshToken
 from prisma.types import OAuthApplicationUpdateInput
 from pydantic import BaseModel, Field, SecretStr
 
-from backend.data.db import transaction
+from backend.data.db import prisma, transaction
 from backend.data.user import is_user_banned
 
 from .base import APIAuthorizationInfo
@@ -69,6 +70,11 @@ REFRESH_TOKEN_TTL = timedelta(days=30)
 # A client that registered itself is deleted after this long without an
 # authorization or a token issued to it.
 IDLE_REGISTERED_CLIENT_TTL = timedelta(days=30)
+# How stale a self-registered client's recorded last use may get. Only the
+# cleanup above reads it, and it counts in days: a stamp up to an hour old
+# moves a deletion by at most an hour, and a client's row is written at most
+# once an hour, however many people sign in through it.
+REGISTERED_CLIENT_USE_RESOLUTION = timedelta(hours=1)
 
 ACCESS_TOKEN_PREFIX = "agpt_xt_"
 REFRESH_TOKEN_PREFIX = "agpt_rt_"
@@ -154,6 +160,8 @@ class OAuthApplicationInfo(BaseModel):
     is_public: bool = False
     created_at: datetime
     updated_at: datetime
+    organization_id: Optional[str] = None
+    team_id_restriction: Optional[str] = None
 
     @staticmethod
     def from_db(app: PrismaOAuthApplication):
@@ -171,6 +179,8 @@ class OAuthApplicationInfo(BaseModel):
             is_public=app.isPublic,
             created_at=app.createdAt,
             updated_at=app.updatedAt,
+            organization_id=app.organizationId,
+            team_id_restriction=app.teamIdRestriction,
         )
 
 
@@ -657,65 +667,51 @@ async def consume_authorization_code(
     Raises:
         InvalidGrantError: If code is invalid, expired, used, or PKCE fails
     """
-    auth_code = await PrismaOAuthAuthorizationCode.prisma().find_unique(
-        where={"code": code}
-    )
+    async with transaction() as tx:
+        delegate = PrismaOAuthAuthorizationCode.prisma(tx)
+        auth_code = await delegate.find_unique(where={"code": code})
+        if not auth_code:
+            raise InvalidGrantError("authorization code not found")
 
-    if not auth_code:
-        raise InvalidGrantError("authorization code not found")
+        if auth_code.applicationId != application_id:
+            raise InvalidGrantError(
+                "authorization code does not belong to this application"
+            )
+        if auth_code.usedAt is not None:
+            raise InvalidGrantError(
+                f"authorization code already used at {auth_code.usedAt}"
+            )
 
-    # Validate application
-    if auth_code.applicationId != application_id:
-        raise InvalidGrantError(
-            "authorization code does not belong to this application"
+        now = datetime.now(timezone.utc)
+        if auth_code.expiresAt < now:
+            raise InvalidGrantError("authorization code expired")
+        if auth_code.redirectUri != redirect_uri:
+            raise InvalidGrantError("redirect_uri mismatch")
+        if auth_code.codeChallenge:
+            if not code_verifier:
+                raise InvalidGrantError("code_verifier required but not provided")
+            if not _verify_pkce(
+                code_verifier,
+                auth_code.codeChallenge,
+                auth_code.codeChallengeMethod,
+            ):
+                raise InvalidGrantError("PKCE verification failed")
+
+        consumed = await delegate.update_many(
+            where={
+                "code": code,
+                "applicationId": application_id,
+                "redirectUri": redirect_uri,
+                "usedAt": None,
+                "expiresAt": {"gte": now},
+            },
+            data={"usedAt": now},
         )
-
-    # Check if already used
-    if auth_code.usedAt is not None:
-        raise InvalidGrantError(
-            f"authorization code already used at {auth_code.usedAt}"
-        )
-
-    # Check expiration
-    now = datetime.now(timezone.utc)
-    if auth_code.expiresAt < now:
-        raise InvalidGrantError("authorization code expired")
-
-    # Validate redirect URI
-    if auth_code.redirectUri != redirect_uri:
-        raise InvalidGrantError("redirect_uri mismatch")
-
-    # Validate PKCE if code challenge was provided
-    if auth_code.codeChallenge is not None:
-        if not code_verifier:
-            raise InvalidGrantError("code_verifier required but not provided")
-
-        if not _verify_pkce(
-            code_verifier, auth_code.codeChallenge, auth_code.codeChallengeMethod
-        ):
-            raise InvalidGrantError("PKCE verification failed")
-
-    # Before the claim, so a failure here leaves the code redeemable.
+        if consumed != 1:
+            raise InvalidGrantError("authorization code already used or expired")
+    # After the commit, so recording use neither holds the client's row in the
+    # exchange's transaction nor can roll the exchange back.
     await _mark_registered_client_used(application_id, now)
-
-    # Atomically claim the code. The checks above run on a possibly stale read,
-    # so two concurrent redeems can both pass them; only the request whose
-    # conditional write flips usedAt from NULL may mint tokens. Everything is
-    # validated first so a request with a wrong redirect_uri or PKCE verifier
-    # cannot burn a code that belongs to the legitimate client.
-    claimed_at = datetime.now(timezone.utc)
-    claimed = await PrismaOAuthAuthorizationCode.prisma().update_many(
-        where={
-            "code": code,
-            "applicationId": application_id,
-            "usedAt": None,
-            "expiresAt": {"gt": claimed_at},
-        },
-        data={"usedAt": claimed_at},
-    )
-    if claimed != 1:
-        raise InvalidGrantError("authorization code already used or expired")
-
     return auth_code.userId, [APIPermission(s) for s in auth_code.scopes]
 
 
@@ -759,6 +755,7 @@ async def create_access_token(
     user_id: str,
     scopes: list[APIPermission],
     *,
+    tx: Prisma | None = None,
     refresh_family_id: str | None = None,
 ) -> OAuthAccessToken:
     """
@@ -770,7 +767,12 @@ async def create_access_token(
     now = datetime.now(timezone.utc)
     expires_at = now + ACCESS_TOKEN_TTL
 
-    saved_token = await PrismaOAuthAccessToken.prisma().create(
+    delegate = (
+        PrismaOAuthAccessToken.prisma(tx)
+        if tx is not None
+        else PrismaOAuthAccessToken.prisma()
+    )
+    saved_token = await delegate.create(
         data={
             "id": str(uuid.uuid4()),
             "token": token_hash,  # SHA256 hash for direct lookup
@@ -891,6 +893,7 @@ async def create_refresh_token(
     user_id: str,
     scopes: list[APIPermission],
     *,
+    tx: Prisma | None = None,
     family_id: str | None = None,
 ) -> OAuthRefreshToken:
     """
@@ -902,7 +905,12 @@ async def create_refresh_token(
     now = datetime.now(timezone.utc)
     expires_at = now + REFRESH_TOKEN_TTL
 
-    saved_token = await PrismaOAuthRefreshToken.prisma().create(
+    delegate = (
+        PrismaOAuthRefreshToken.prisma(tx)
+        if tx is not None
+        else PrismaOAuthRefreshToken.prisma()
+    )
+    saved_token = await delegate.create(
         data={
             "id": str(uuid.uuid4()),
             "token": token_hash,  # SHA256 hash for direct lookup
@@ -954,9 +962,7 @@ async def refresh_tokens(
     """
     token_hash = _hash_token(refresh_token)
 
-    # Direct lookup by hash
     rt = await PrismaOAuthRefreshToken.prisma().find_unique(where={"token": token_hash})
-
     if not rt:
         raise InvalidGrantError("refresh token not found")
 
@@ -1000,44 +1006,41 @@ async def refresh_tokens(
             f"get: {', '.join(sorted(outside))}; authorize again"
         )
 
-    # Before the claim, so a failure here leaves the refresh token usable.
+    # Before the claim, so a refresh stopped here leaves its token usable.
     await _mark_registered_client_used(application_id, now)
 
-    # Atomically claim the one-time refresh token before minting descendants.
-    # Concurrent presentations can all pass the read checks, but only one may
-    # revoke it. The server can't tell a racing replay from a racing client, so
-    # every loser is treated as reuse and revokes the whole family (OAuth
-    # security BCP, RFC 9700 4.14.2).
-    claimed = await PrismaOAuthRefreshToken.prisma().update_many(
-        where={
-            "token": token_hash,
-            "applicationId": application_id,
-            "revokedAt": None,
-            "familyRevokedAt": None,
-        },
-        data={"revokedAt": now},
-    )
-    if claimed != 1:
+    # The checks above read a snapshot, so two concurrent refreshes can both
+    # pass them. Only the request whose conditional write flips revokedAt from
+    # NULL mints new tokens, in the same transaction, so a failed mint leaves
+    # the old token usable.
+    async with transaction() as tx:
+        consumed = await PrismaOAuthRefreshToken.prisma(tx).update_many(
+            where={
+                "token": token_hash,
+                "applicationId": application_id,
+                "revokedAt": None,
+                "familyRevokedAt": None,
+                "expiresAt": {"gte": now},
+            },
+            data={"revokedAt": now},
+        )
+        if consumed == 1:
+            scopes = [APIPermission(s) for s in rt.scopes]
+            new_refresh_token = await create_refresh_token(
+                rt.applicationId, rt.userId, scopes, family_id=rt.familyId, tx=tx
+            )
+            new_access_token = await create_access_token(
+                rt.applicationId,
+                rt.userId,
+                scopes,
+                refresh_family_id=rt.familyId,
+                tx=tx,
+            )
+    if consumed != 1:
         await _revoke_refresh_family(rt.familyId, now)
         raise RefreshTokenFamilyRevokedError(
-            "refresh token reuse detected; family revoked",
-            rt.userId,
-            rt.applicationId,
+            "refresh token reuse detected; family revoked", rt.userId, rt.applicationId
         )
-
-    # Create new access and refresh tokens with same scopes
-    new_refresh_token = await create_refresh_token(
-        rt.applicationId,
-        rt.userId,
-        scopes,
-        family_id=rt.familyId,
-    )
-    new_access_token = await create_access_token(
-        rt.applicationId,
-        rt.userId,
-        scopes,
-        refresh_family_id=rt.familyId,
-    )
 
     if await _is_refresh_family_revoked(rt.familyId):
         await _revoke_refresh_family(rt.familyId, datetime.now(timezone.utc))
@@ -1051,11 +1054,35 @@ async def refresh_tokens(
 
 
 async def _mark_registered_client_used(application_id: str, now: datetime) -> None:
-    # Only clients that registered themselves: an update would also move an owned
-    # app's `updatedAt`, which the owner's app list shows.
-    await PrismaOAuthApplication.prisma().update_many(
-        where={"id": application_id, "ownerId": None}, data={"lastUsedAt": now}
-    )
+    """Stamp a self-registered client's last use, for the idle-client cleanup:
+    only a stamp older than `REGISTERED_CLIENT_USE_RESOLUTION`, and only on
+    clients that registered themselves, the only ones the cleanup deletes.
+
+    Every v1 request made with the client's tokens holds its row FOR SHARE
+    until the request ends (`backend.api.external.middleware`), and one row
+    serves all the client's users, so the write skips a row that is held
+    rather than wait; a later sign-in or refresh writes it. A failure is
+    logged: recording use never fails a sign-in or a refresh."""
+    try:
+        await prisma.execute_raw(
+            """
+            WITH available AS (
+                SELECT "id" FROM "OAuthApplication"
+                WHERE "id" = $1
+                  AND "ownerId" IS NULL
+                  AND "lastUsedAt" <= ($3::timestamptz AT TIME ZONE 'UTC')
+                FOR NO KEY UPDATE SKIP LOCKED
+            )
+            UPDATE "OAuthApplication" AS app
+            SET "lastUsedAt" = ($2::timestamptz AT TIME ZONE 'UTC')
+            FROM available WHERE app."id" = available."id"
+            """,
+            application_id,
+            now,
+            now - REGISTERED_CLIENT_USE_RESOLUTION,
+        )
+    except Exception as e:
+        logger.warning(f"Failed to record use of OAuth client #{application_id}: {e}")
 
 
 async def revoke_refresh_token(

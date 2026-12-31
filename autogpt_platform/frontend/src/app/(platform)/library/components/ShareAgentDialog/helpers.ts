@@ -1,0 +1,217 @@
+import type { GrantResponse } from "@/app/api/__generated__/models/grantResponse";
+import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
+import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import { CannotShareReason } from "@/app/api/__generated__/models/cannotShareReason";
+import type { GrantListResponse } from "@/app/api/__generated__/models/grantListResponse";
+import type { TeamToJoin } from "@/app/api/__generated__/models/teamToJoin";
+import { OwnerType } from "@/app/api/__generated__/models/ownerType";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import type { Team } from "@/services/org-team/store";
+
+import { currentVersion } from "./keptVersion";
+
+// The grant's principal is always a team in this UI (org-home / user grants
+// aren't offered here).
+export const PRINCIPAL_TYPE_TEAM = "TEAM";
+
+// What a shared team can do with the agent. EXECUTE implies VIEW on the
+// backend, so the two are offered as a single either/or choice.
+export const GrantCapability = {
+  View: "VIEW",
+  Execute: "EXECUTE",
+} as const;
+
+export function capabilityLabel(capability: string): string {
+  return capability === GrantCapability.Execute ? "Can run" : "Can view";
+}
+
+interface ActiveOrgScope {
+  activeOrgID: string | null;
+  orgs: { id: string; isPersonal: boolean }[];
+}
+
+interface OrgTeamScope extends ActiveOrgScope {
+  teams: { orgId: string }[];
+}
+
+export function isTeamOrg(state: ActiveOrgScope): boolean {
+  return state.orgs.some(
+    (org) => org.id === state.activeOrgID && !org.isPersonal,
+  );
+}
+
+export function activeOrganizationName(state: {
+  activeOrgID: string | null;
+  orgs: { id: string; name: string }[];
+}) {
+  return state.orgs.find((org) => org.id === state.activeOrgID)?.name ?? "";
+}
+
+const LONGEST_NAME_IN_SENTENCE = 24;
+
+/** Whose connections the organization's are, in a sentence: "Acme's". */
+export function organizationPossessive(name: string) {
+  return name && name.length <= LONGEST_NAME_IN_SENTENCE
+    ? `${name}'s`
+    : "the organization's";
+}
+
+// Offered in a team organization where the person is in a team; a personal
+// workspace has no one to share with. The store lists the teams the person
+// belongs to, and the dialog offers every team they can see. Whether they may
+// share this workflow is the server's call.
+export function canShareWithATeam(state: OrgTeamScope): boolean {
+  return (
+    isTeamOrg(state) &&
+    state.teams.some((team) => team.orgId === state.activeOrgID)
+  );
+}
+
+// A team's admins can share the team's workflows, and a person their own. An
+// organization owner or admin can share any workflow, once they're in the
+// team it lives in. The team's wording matches the server's refusal.
+export function whoMayShare(ownerType: string | null | undefined): string {
+  if (ownerType === OwnerType.TEAM)
+    return "Only an admin of the team this workflow belongs to, or an organization owner or admin in that team, can share it.";
+  if (ownerType === OwnerType.ORG)
+    return "Only an organization owner or admin can share a workflow that belongs to the organization.";
+  return "Only this workflow's owner, or an organization owner or admin, can share it.";
+}
+
+// What the dialog shows beside the list of shares, from the server's answer:
+// the form only once the server says they may share.
+export type ShareView =
+  | { kind: "not-allowed" }
+  | { kind: "loading" }
+  | { kind: "error" }
+  | { kind: "form" }
+  | { kind: "join"; team: TeamToJoin }
+  | { kind: "cannot"; reason: CannotShareReason | null; hasShares: boolean };
+
+export function shareView(args: {
+  isNotAllowed: boolean;
+  isLoading: boolean;
+  isError: boolean;
+  listing: GrantListResponse | undefined;
+}): ShareView {
+  if (args.isNotAllowed) return { kind: "not-allowed" };
+  if (args.isLoading) return { kind: "loading" };
+  if (args.isError || !args.listing) return { kind: "error" };
+  if (args.listing.may_share) return { kind: "form" };
+  if (args.listing.team_to_join)
+    return { kind: "join", team: args.listing.team_to_join };
+  return {
+    kind: "cannot",
+    reason: args.listing.cannot_share_reason ?? null,
+    hasShares: args.listing.grants.length > 0,
+  };
+}
+
+// Why the server says they can't share a workflow, and what they can do next.
+// The first sentence of each reason is the server's refusal for it (`_message`
+// in the backend's `orgs/grant_access.py`); change both together.
+export function cannotShareCopy(args: {
+  reason: CannotShareReason | null;
+  ownerType: string | null | undefined;
+  hasShares: boolean;
+}): string {
+  if (args.reason === CannotShareReason.team_deleted)
+    return args.hasShares
+      ? "This workflow's team was deleted, so it can't be shared. You can still stop sharing with the teams above."
+      : "This workflow's team was deleted, so it can't be shared.";
+  if (args.reason === CannotShareReason.not_allowed)
+    return whoMayShare(args.ownerType);
+  return "You can’t share this workflow.";
+}
+
+// A refused share can mean their place changed, such as leaving the
+// workflow's team; a missing team or workflow, that one was deleted. Either
+// way the box asks the server again which teams there are.
+export function shareFailureNeedsTeams(error: unknown): boolean {
+  return (
+    error instanceof ApiError && (error.status === 403 || error.status === 404)
+  );
+}
+
+export interface WorkflowOwner {
+  /** The team it lives in, when the person may know it. */
+  teamId: string | null;
+  team: Team | null;
+  /** Whether that team owns it, rather than a person who keeps it there. */
+  isTeams: boolean;
+  isYours: boolean;
+  /** The line under the title: whose it is and who made it. */
+  line: string | null;
+}
+
+/** Whose workflow this is, from its own history rather than from the library
+ *  entry it was opened from, which may sit in another team. */
+export function describeOwner(args: {
+  versions: GraphModel[];
+  teams: Team[];
+  teamToJoin: TeamToJoin | null;
+  members: OrgMemberResponse[];
+  userId: string | null;
+}): WorkflowOwner {
+  const { versions, teams, teamToJoin, members, userId } = args;
+  const current = currentVersion(versions) as GraphModel | undefined;
+  const teamId = current?.team_id ?? teamToJoin?.id ?? null;
+  const team = teams.find(({ id }) => id === teamId) ?? null;
+  const teamName = team?.name ?? teamToJoin?.name;
+  const isTeams = current
+    ? current.owner_type === OwnerType.TEAM
+    : teamToJoin !== null;
+  const isYours =
+    current?.owner_type === OwnerType.USER &&
+    userId !== null &&
+    current.user_id === userId;
+  const makerId = versions.find(
+    ({ version }) => version === 1,
+  )?.created_by_user_id;
+  const maker = members.find(({ user_id }) => user_id === makerId)?.name;
+
+  const whose = isYours
+    ? "Your own workflow"
+    : isTeams && teamName && `${teamName}'s workflow`;
+  const line =
+    isYours || !maker
+      ? whose || null
+      : whose
+        ? `${whose}, made by ${maker}`
+        : `Made by ${maker}`;
+  return { teamId, team, isTeams, isYours, line };
+}
+
+/** The teams that can still get it: not those that have it, nor its own. */
+export function teamsWithoutIt(args: {
+  teams: Team[];
+  grants: GrantResponse[];
+  ownTeamId: string | null;
+}) {
+  const having = new Set(args.grants.map((grant) => grant.principal_id));
+  return args.teams.filter(
+    ({ id }) => id !== args.ownTeamId && !having.has(id),
+  );
+}
+
+/** The team used last first, then by name, with General last. */
+export function sortForSharing(teams: Team[]) {
+  return [...teams].sort(
+    (a, b) =>
+      Number(a.isDefault) - Number(b.isDefault) ||
+      (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) ||
+      a.name.localeCompare(b.name),
+  );
+}
+
+const MOST_PILLS = 6;
+const PILLS_WHEN_MORE = 3;
+
+/** The teams offered as pills, and how many more the search has. */
+export function pickPills(teams: Team[]) {
+  if (teams.length <= MOST_PILLS) return { shown: teams, more: 0 };
+  const general = teams.filter((team) => team.isDefault);
+  const others = teams.filter((team) => !team.isDefault);
+  const shown = [...others.slice(0, PILLS_WHEN_MORE), ...general];
+  return { shown, more: teams.length - shown.length };
+}

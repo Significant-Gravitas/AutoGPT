@@ -15,11 +15,16 @@ import { getQueryClient } from "@/lib/react-query/queryClient";
 import * as Sentry from "@sentry/nextjs";
 import { useState } from "react";
 import { useAddAgentToBuilder } from "../hooks/useAddAgentToBuilder";
+import { useAddedWorkflowScope } from "@/app/(platform)/build/hooks/useAddedWorkflowScope";
+import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 
 export const useMarketplaceAgentsContent = () => {
   const { toast } = useToast();
   const [addingAgent, setAddingAgent] = useState<string | null>(null);
   const { addAgentToBuilder } = useAddAgentToBuilder();
+  const tenantScope = useBuilderTenantScope();
+  const { canAdd, addRequest } = useAddedWorkflowScope();
 
   const {
     data: storeAgentsQueryData,
@@ -68,6 +73,7 @@ export const useMarketplaceAgentsContent = () => {
         });
       },
     },
+    request: addRequest,
   });
 
   const handleAddStoreAgent = async ({
@@ -77,6 +83,7 @@ export const useMarketplaceAgentsContent = () => {
     creator_name: string;
     slug: string;
   }) => {
+    if (!canAdd()) return;
     try {
       setAddingAgent(slug);
       const { data: agent, status } = await getV2GetSpecificAgent(
@@ -101,6 +108,10 @@ export const useMarketplaceAgentsContent = () => {
 
       const { data: libraryAgentDetails } = await getV2GetLibraryAgent(
         libraryAgent.id,
+        getTenantRequestInit(
+          libraryAgent.organization_id ?? tenantScope.organizationId,
+          libraryAgent.team_id ?? tenantScope.teamId,
+        ),
       );
 
       addAgentToBuilder(libraryAgentDetails as LibraryAgent);

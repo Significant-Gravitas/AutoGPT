@@ -20,8 +20,9 @@ from typing import TYPE_CHECKING, TypeAlias
 from typing_extensions import TypeIs
 
 from backend.copilot.local_executor import LocalPCExecutorMarker
-from backend.copilot.model import ChatSession
-from backend.data.db_accessors import workspace_db
+from backend.copilot.model import ChatSession, ChatSessionInfo
+from backend.data.db_accessors import chat_db, workspace_db
+from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_scope import WorkspaceAccessDeniedError, WorkspaceScope
 from backend.util.workspace import WorkspaceManager
 
@@ -241,6 +242,11 @@ def get_current_envelope() -> "TurnEnvelope | None":
     return _current_envelope.get()
 
 
+def set_current_envelope(envelope: "TurnEnvelope") -> None:
+    """Replace it with a narrower one, for the call that asks and what it starts."""
+    _current_envelope.set(envelope)
+
+
 def get_current_hidden_tools() -> frozenset[str]:
     """Short tool names hidden from the model this turn."""
     return _current_hidden_tools.get()
@@ -286,6 +292,8 @@ def get_sdk_cwd() -> str:
 
 
 E2B_WORKDIR = "/home/user"
+# The PATH a bash_exec command starts with. The box's login files can add to it.
+E2B_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 E2B_ALLOWED_DIRS: tuple[str, ...] = (E2B_WORKDIR, "/tmp")
 E2B_ALLOWED_DIRS_STR: str = " or ".join(E2B_ALLOWED_DIRS)
 
@@ -315,7 +323,16 @@ def get_allowed_dirs(sandbox: ExecutorSandbox | None) -> tuple[str, ...]:
     machine.
     """
     if is_local_pc_executor(sandbox) and sandbox.allowed_root:
-        return (sandbox.allowed_root,)
+        # The chat's other folders are allowed too; each one's own session on
+        # the computer still jails its paths to that folder alone.
+        return (
+            sandbox.allowed_root,
+            *(
+                folder.allowed_root
+                for folder in sandbox.folder_shims.values()
+                if folder.allowed_root
+            ),
+        )
     return E2B_ALLOWED_DIRS
 
 
@@ -371,8 +388,9 @@ def is_sdk_tool_path(path: str) -> bool:
 def resolve_executor_path(path: str, sandbox: ExecutorSandbox | None) -> str:
     """Normalise *path* against the active executor's workdir + allowed dirs.
 
-    For LocalPCShim: resolves relative paths against `shim.allowed_root` and
-    validates against `(shim.allowed_root,)`. Note this is the platform-side
+    For LocalPCShim: resolves relative paths against `shim.allowed_root`, the
+    chat's first folder, and validates against the root of every folder the
+    chat has (`get_allowed_dirs`). Note this is the platform-side
     lexical check only — the shim itself enforces the real path jail per
     autogpt-local-executor/docs/CROSS_PLATFORM.md (realpath + case-fold per FS
     + reserved-name + ADS
@@ -577,7 +595,12 @@ async def current_workspace_scope(
     return scope.with_session(session.session_id)
 
 
-async def get_workspace_manager(user_id: str, session_id: str) -> WorkspaceManager:
+async def get_workspace_manager(
+    user_id: str,
+    session_id: str,
+    *,
+    access: ResourceAccess = "execute",
+) -> WorkspaceManager:
     """Create a session-scoped :class:`WorkspaceManager`.
 
     Placed here (rather than in ``tools/workspace_files``) so that modules
@@ -586,13 +609,36 @@ async def get_workspace_manager(user_id: str, session_id: str) -> WorkspaceManag
     the expert's resolved scope (see :func:`current_workspace_scope`). An MCP
     call gets one at the workspace root instead (see :func:`_folder_session`).
     """
-    workspace, scope = await asyncio.gather(
+    workspace, scope, session = await asyncio.gather(
         workspace_db().get_or_create_workspace(user_id),
         current_workspace_scope(user_id, session_id),
+        _chat_session(session_id),
     )
+    if session is None or session.user_id != user_id:
+        raise ValueError("Chat session not found")
     return WorkspaceManager(
-        user_id, workspace.id, _folder_session(session_id), scope=scope
+        user_id,
+        workspace.id,
+        _folder_session(session_id),
+        organization_id=session.organization_id,
+        team_id=session.team_id,
+        access=access,
+        scope=scope,
     )
+
+
+async def _chat_session(session_id: str) -> ChatSessionInfo | None:
+    """The chat *session_id* names: an MCP call's own executing session, else
+    its stored row. An MCP call runs in a session made for that call alone,
+    which is never stored, so only the executing session can answer for it."""
+    _, executing = get_execution_context()
+    if (
+        executing is not None
+        and executing.external_caller
+        and executing.session_id == session_id
+    ):
+        return executing
+    return await chat_db().get_chat_session_metadata(session_id)
 
 
 def _folder_session(session_id: str) -> str | None:

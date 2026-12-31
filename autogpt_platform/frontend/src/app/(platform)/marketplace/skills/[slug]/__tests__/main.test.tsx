@@ -10,8 +10,10 @@ import { getGetV1ListCredentialsMockHandler200 } from "@/app/api/__generated__/e
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import type { MarketplaceSkillDetails } from "@/app/api/__generated__/models/marketplaceSkillDetails";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { HttpResponse, http } from "msw";
 import {
+  act,
   configure,
   render,
   screen,
@@ -270,6 +272,24 @@ describe("Marketplace skill page", () => {
         timeout: 10000,
       }),
     ).toBeDefined();
+    expect(screen.queryByTestId("skill-install-button")).toBeNull();
+  });
+
+  // The page renders before the workspace has loaded, and the user's own
+  // skills wait for it: until they answer, Add would install it again.
+  test("offers no install before the workspace loads, then marks a skill the user already has", async () => {
+    userSkills.push({ name: "outreach-playbook", description: "Installed" });
+    useOrgTeamStore.setState({ isLoaded: false });
+    renderPage([]);
+
+    expect(
+      await screen.findByRole("heading", { name: "Outreach playbook" }),
+    ).toBeDefined();
+    expect(screen.queryByTestId("skill-install-button")).toBeNull();
+
+    act(() => useOrgTeamStore.setState({ isLoaded: true }));
+
+    expect(await screen.findByText("Installed")).toBeDefined();
     expect(screen.queryByTestId("skill-install-button")).toBeNull();
   });
 

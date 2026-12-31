@@ -22,6 +22,7 @@ from backend.util.settings import Config
 LOOPBACK = "http://127.0.0.1:33418/callback"
 WEBSITE = "https://agents.example/oauth/callback"
 CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
+ANTIGRAVITY_CALLBACK = "https://antigravity.google.com/oauth/callback"
 
 
 async def test_registration_is_on_unless_the_instance_turns_it_off(
@@ -108,6 +109,17 @@ METADATA = "invalid_client_metadata"
         ({"redirect_uris": [WEBSITE], "client_name": "Cláude Code"}, METADATA),
         ({"redirect_uris": [WEBSITE], "client_name": "ChatGPT connector"}, METADATA),
         ({"redirect_uris": [WEBSITE], "client_name": "AutoGPT Official"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "Google Antigravity"}, METADATA),
+        # Stand-ins for its v and y: Greek upsilon and nu, Latin v with hook,
+        # Cyrillic u and Greek gamma.
+        ({"redirect_uris": [WEBSITE], "client_name": "Antigra\u03c5ity"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "Antigra\u028bity"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "Antigra\u03bdity"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "Antigravit\u0443"}, METADATA),
+        (
+            {"redirect_uris": [WEBSITE], "client_name": "Antigra\u03c5it\u03b3"},
+            METADATA,
+        ),
         ({"redirect_uris": [WEBSITE], "client_name": "Auto-GPT"}, METADATA),
         ({"redirect_uris": [WEBSITE], "client_name": "Otto"}, METADATA),
         ({"redirect_uris": [WEBSITE], "client_name": "ClaudeCode"}, METADATA),
@@ -291,6 +303,15 @@ def test_a_public_client_with_an_allowed_redirect_is_accepted(redirect_uri: str)
         ("Claude", CLAUDE_CALLBACK),
         ("Claude (autogpt)", CLAUDE_CALLBACK),
         ("ChatGPT", "https://chatgpt.com/connector_platform_oauth_redirect"),
+        # Antigravity's desktop app and its Remote Agents, each on its own host.
+        ("Google Antigravity", "https://antigravity.google/oauth-callback"),
+        ("Google Antigravity Remote", ANTIGRAVITY_CALLBACK),
+        ("Antigravity", ANTIGRAVITY_CALLBACK),
+        # Beside a brand that backs the site, AutoGPT and Otto are this
+        # server's own name, as in "Claude (autogpt)".
+        ("AutoGPT Antigravity", ANTIGRAVITY_CALLBACK),
+        ("Otto for Antigravity", ANTIGRAVITY_CALLBACK),
+        ("Antigravity (autogpt)", "https://antigravity.google.com/oauth/other"),
         # An app on the user's device backs any name, as loopback does: the
         # consent page names the app it sends them to.
         ("Claude", "cursor://anysphere.cursor-mcp/oauth/callback"),
@@ -313,6 +334,30 @@ def test_a_name_backed_by_where_it_sends_users_is_accepted(
 ):
     metadata = ClientRegistrationRequest(redirect_uris=[redirect_uri], client_name=name)
     assert registration_problem(metadata) is None
+
+
+@pytest.mark.parametrize(
+    "name, redirect_uri, unbacked",
+    [
+        # Every brand a name claims must back the site: one brand's site
+        # doesn't lend its backing to another.
+        ("Claude Antigravity", ANTIGRAVITY_CALLBACK, "Claude"),
+        ("ChatGPT Antigravity", ANTIGRAVITY_CALLBACK, "ChatGPT"),
+        ("Claude ChatGPT", CLAUDE_CALLBACK, "ChatGPT"),
+        ("Claude (autogpt)", WEBSITE, "Claude"),
+        # Alone, AutoGPT or Otto is never backed by a site.
+        ("AutoGPT", ANTIGRAVITY_CALLBACK, "AutoGPT"),
+    ],
+)
+def test_the_refusal_names_the_brand_the_site_doesnt_back(
+    name: str, redirect_uri: str, unbacked: str
+):
+    problem = registration_problem(
+        ClientRegistrationRequest(redirect_uris=[redirect_uri], client_name=name)
+    )
+
+    assert problem is not None and problem.error == METADATA
+    assert problem.error_description.startswith(f"client_name claims to be {unbacked},")
 
 
 @pytest.mark.parametrize("entry", ["evil.example", "*.evil.example", "EVIL.example."])

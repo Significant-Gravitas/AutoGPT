@@ -5,6 +5,9 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { fetchWorkflowFromUrl } from "./fetchWorkflowFromUrl";
+import { useNewWorkScope } from "@/components/contextual/TeamPicker/useNewWorkScope";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { getCopilotStartHref } from "@/services/org-team/builder";
 
 function decodeBase64Json(dataUrl: string): string {
   const match = dataUrl.match(/^data:[^;]+;base64,(.+)$/);
@@ -18,13 +21,18 @@ function decodeBase64Json(dataUrl: string): string {
 
 async function uploadJsonAsFile(
   jsonString: string,
+  organizationId: string | null,
+  teamId: string | null,
 ): Promise<{ fileId: string; fileName: string; mimeType: string }> {
   const file = new File(
     [new Blob([jsonString], { type: "application/json" })],
     `workflow-${uuidv4({})}.json`,
     { type: "application/json" },
   );
-  const uploaded = await uploadFileDirect(file);
+  const uploaded = await uploadFileDirect(file, undefined, {
+    organizationId,
+    teamId,
+  });
   return {
     fileId: uploaded.file_id,
     fileName: uploaded.name,
@@ -35,18 +43,28 @@ async function uploadJsonAsFile(
 function storeAndRedirect(
   fileInfo: { fileId: string; fileName: string; mimeType: string },
   router: ReturnType<typeof useRouter>,
+  organizationId: string | null,
+  teamId: string | null,
 ) {
   stashCopilotPrompt({
     prompt: "Import this workflow and recreate it as an AutoGPT workflow",
     autosubmit: true,
     file: fileInfo,
   });
-  router.push("/copilot?source=import");
+  const href = new URL(
+    getCopilotStartHref(organizationId, teamId),
+    window.location.origin,
+  );
+  href.searchParams.set("source", "import");
+  router.push(`${href.pathname}${href.search}`);
 }
 
 export function useExternalWorkflowTab() {
   const { toast } = useToast();
   const router = useRouter();
+  const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
+  // Otto makes the workflow in a new chat, so it goes where new work goes.
+  const { teamId, isReady, teamsFailed, retryTeams } = useNewWorkScope();
   const [fileValue, setFileValue] = useState("");
   const [urlValue, setUrlValue] = useState("");
   const [submittingMode, setSubmittingMode] = useState<"url" | "file" | null>(
@@ -55,11 +73,17 @@ export function useExternalWorkflowTab() {
   const isSubmitting = submittingMode !== null;
 
   async function submitWithMode(mode: "url" | "file") {
+    if (!isReady) return;
     setSubmittingMode(mode);
     try {
       const jsonString = await resolveJson(mode);
       if (!jsonString) return;
-      storeAndRedirect(await uploadJsonAsFile(jsonString), router);
+      storeAndRedirect(
+        await uploadJsonAsFile(jsonString, activeOrgID, teamId),
+        router,
+        activeOrgID,
+        teamId,
+      );
     } catch (err) {
       toast({
         title: "Upload failed",
@@ -112,5 +136,8 @@ export function useExternalWorkflowTab() {
     setUrlValue,
     isSubmitting,
     submittingMode,
+    isReady,
+    teamsFailed,
+    retryTeams,
   };
 }

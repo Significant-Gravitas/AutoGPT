@@ -102,6 +102,9 @@ function TransactionActivity({ transaction }: { transaction: Transaction }) {
   const name = activityName(transaction);
   const posted = formatActivityDate(transaction.transaction_time);
   const agent = transaction.activity_type === "agent_run";
+  const detail = isRunActive(transaction)
+    ? statusLabel(transaction.execution_status || "")
+    : activityDescription(transaction);
   return (
     <div className="flex items-center gap-3">
       <span
@@ -129,9 +132,7 @@ function TransactionActivity({ transaction }: { transaction: Transaction }) {
           </Text>
         )}
         <Text variant="small" tone="secondary" className="mt-1">
-          {isRunActive(transaction)
-            ? statusLabel(transaction.execution_status || "")
-            : activityDescription(transaction)}
+          {detail}
         </Text>
         <Text
           variant="small"

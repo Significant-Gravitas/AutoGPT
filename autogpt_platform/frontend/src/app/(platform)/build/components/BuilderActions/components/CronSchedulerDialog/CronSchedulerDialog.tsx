@@ -6,6 +6,7 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { useCronSchedulerDialog } from "./useCronSchedulerDialog";
+import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
 
 type CronSchedulerDialogProps = {
   open: boolean;
@@ -26,14 +27,18 @@ export function CronSchedulerDialog({
   credentials,
 }: CronSchedulerDialogProps) {
   const {
+    cronExpression,
     setCronExpression,
     userTimezone,
     timezoneDisplay,
+    handleOpenChange,
     handleCreateSchedule,
     scheduleName,
     setScheduleName,
     scheduleNameError,
     isCreatingSchedule,
+    teamSelection,
+    isReady,
   } = useCronSchedulerDialog({
     open,
     setOpen,
@@ -43,7 +48,7 @@ export function CronSchedulerDialog({
   });
   return (
     <Dialog
-      controlled={{ isOpen: open, set: setOpen }}
+      controlled={{ isOpen: open, set: handleOpenChange }}
       title={title}
       styling={{ maxWidth: "600px", minWidth: "600px" }}
     >
@@ -59,6 +64,15 @@ export function CronSchedulerDialog({
             onChange={(e) => setScheduleName(e.target.value)}
             error={scheduleNameError}
           />
+
+          {teamSelection && (
+            <TeamPicker
+              selection={teamSelection}
+              organizationOption="company-wide"
+              className="max-w-80"
+              wrapperClassName="!mb-0"
+            />
+          )}
 
           <CronScheduler
             onCronExpressionChange={setCronExpression}
@@ -106,14 +120,16 @@ export function CronSchedulerDialog({
         <div className="mt-8 flex justify-end space-x-2">
           <Button
             variant="outline"
-            onClick={() => setOpen(false)}
+            onClick={() => handleOpenChange(false)}
             className="h-fit"
           >
             Cancel
           </Button>
           <Button
             loading={isCreatingSchedule}
-            disabled={isCreatingSchedule}
+            // The scheduler reports no expression while a field is invalid,
+            // such as an interval of 45 minutes.
+            disabled={isCreatingSchedule || !isReady || !cronExpression.trim()}
             onClick={handleCreateSchedule}
             className="h-fit"
           >

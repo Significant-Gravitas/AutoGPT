@@ -41,6 +41,14 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _allow_live_execution_scope(monkeypatch):
+    async def _allow(_self, _scope):
+        return True
+
+    monkeypatch.setattr(ConnectionManager, "_execution_scope_is_live", _allow)
+
+
 def _meta(user_id: str, graph_id: str, graph_exec_id: str) -> GraphExecutionMeta:
     """Build a minimal GraphExecutionMeta for ``subscribe_graph_exec`` to use."""
     return GraphExecutionMeta(
@@ -212,6 +220,13 @@ async def test_aggregate_channel_receives_per_exec_publishes(monkeypatch) -> Non
     async def _fake_meta(*, user_id: str, execution_id: str):
         return _meta(user_id, graph_id, execution_id)
 
+    async def _fake_exact(_uid, gex_id, _organization_id, _team_id):
+        return _meta(user_id, graph_id, gex_id)
+
+    monkeypatch.setattr(
+        "backend.api.conn_manager.get_graph_execution_exact_scope",
+        _fake_exact,
+    )
     monkeypatch.setattr(
         "backend.api.conn_manager.execution_db",
         lambda: MagicMock(get_graph_execution_meta=_fake_meta),
@@ -230,7 +245,11 @@ async def test_aggregate_channel_receives_per_exec_publishes(monkeypatch) -> Non
 
     try:
         await cm.subscribe_graph_execs(
-            user_id=user_id, graph_id=graph_id, websocket=ws_agg
+            user_id=user_id,
+            graph_id=graph_id,
+            organization_id=None,
+            team_id=None,
+            websocket=ws_agg,
         )
         await cm.subscribe_graph_exec(
             user_id=user_id, graph_exec_id=exec_id, websocket=ws_per
@@ -255,7 +274,10 @@ async def test_aggregate_channel_receives_per_exec_publishes(monkeypatch) -> Non
         per_msg = json.loads(sent_per[0])
         # Aggregate subscriber's channel key is the per-graph executions key.
         assert agg_msg["channel"] == _graph_execs_channel_key(
-            user_id, graph_id=graph_id
+            user_id,
+            graph_id=graph_id,
+            organization_id=None,
+            team_id=None,
         )
         assert per_msg["channel"] == graph_exec_channel_key(
             user_id, graph_exec_id=exec_id
@@ -408,6 +430,14 @@ async def test_one_socket_holds_one_connection_per_shard(monkeypatch) -> None:
 
     monkeypatch.setattr(redis_client, "connect_sharded_pubsub_async", counting_connect)
 
+    async def _fake_exact(_uid, gex_id, _organization_id, _team_id):
+        return _meta(user_id, gex_id.removeprefix("exec-"), gex_id)
+
+    monkeypatch.setattr(
+        "backend.api.conn_manager.get_graph_execution_exact_scope",
+        _fake_exact,
+    )
+
     cm = ConnectionManager()
     ws: AsyncMock = AsyncMock(spec=WebSocket)
     sent: list[str] = []
@@ -421,7 +451,11 @@ async def test_one_socket_holds_one_connection_per_shard(monkeypatch) -> None:
         await cm.connect_socket(ws, user_id=user_id)
         for graph_id in graph_ids:
             await cm.subscribe_graph_execs(
-                user_id=user_id, graph_id=graph_id, websocket=ws
+                user_id=user_id,
+                graph_id=graph_id,
+                organization_id=None,
+                team_id=None,
+                websocket=ws,
             )
         await asyncio.sleep(0.2)
 
@@ -446,7 +480,10 @@ async def test_one_socket_holds_one_connection_per_shard(monkeypatch) -> None:
         delivered = await _wait_until(lambda: len(sent) >= len(graph_ids), 10.0)
         assert delivered, f"only delivered {len(sent)}/{len(graph_ids)}"
         assert {json.loads(m)["channel"] for m in sent} == {
-            _graph_execs_channel_key(user_id, graph_id=g) for g in graph_ids
+            _graph_execs_channel_key(
+                user_id, graph_id=g, organization_id=None, team_id=None
+            )
+            for g in graph_ids
         }
     finally:
         await cm.disconnect_socket(ws, user_id=user_id)
@@ -516,7 +553,13 @@ async def test_a_subscribe_is_confirmed_while_the_client_is_not_reading(
         cluster.spublish(channel, payload.decode())
 
     try:
-        await cm.subscribe_graph_execs(user_id=user_id, graph_id=graph_id, websocket=ws)
+        await cm.subscribe_graph_execs(
+            user_id=user_id,
+            graph_id=graph_id,
+            organization_id=None,
+            team_id=None,
+            websocket=ws,
+        )
         publish(runs, "first")
         async with asyncio.timeout(_HANG_SECONDS):
             await waited_on.wait()
@@ -544,6 +587,14 @@ async def test_a_client_too_far_behind_is_closed_so_it_resyncs(monkeypatch) -> N
     monkeypatch.setattr("backend.api.ws_outbox.MAX_QUEUED_EVENTS", 5)
     user_id = f"user-conn-int-7-{uuid4().hex[:8]}"
     graph_id = f"graph-{uuid4().hex[:8]}"
+
+    async def _fake_meta(*, user_id: str, execution_id: str):
+        return _meta(user_id, graph_id, execution_id)
+
+    monkeypatch.setattr(
+        "backend.api.conn_manager.execution_db",
+        lambda: MagicMock(get_graph_execution_meta=_fake_meta),
+    )
     cm = ConnectionManager()
     ws: AsyncMock = AsyncMock(spec=WebSocket)
     reading, waited_on, sent = _client_not_reading(ws)
@@ -558,7 +609,13 @@ async def test_a_client_too_far_behind_is_closed_so_it_resyncs(monkeypatch) -> N
         cluster.spublish(runs, payload.decode())
 
     try:
-        await cm.subscribe_graph_execs(user_id=user_id, graph_id=graph_id, websocket=ws)
+        await cm.subscribe_graph_execs(
+            user_id=user_id,
+            graph_id=graph_id,
+            organization_id=None,
+            team_id=None,
+            websocket=ws,
+        )
         publish("m0")
         async with asyncio.timeout(_HANG_SECONDS):
             await waited_on.wait()

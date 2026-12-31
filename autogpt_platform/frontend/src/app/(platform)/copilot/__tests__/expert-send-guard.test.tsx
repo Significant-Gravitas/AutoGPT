@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@/tests/integrations/test-utils";
+import { waitFor } from "@/tests/integrations/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // The guard under test is `if (isExpertSendLocked) return;` inside
@@ -46,6 +46,12 @@ vi.mock("../useExpertMap", async (importOriginal) => {
   return { ...actual, useExpertMap: () => expertMapState };
 });
 
+vi.mock(
+  "../components/ChatInput/components/ConnectionPicker/useChatConnections",
+  () => ({
+    useChatConnections: () => ({ tier: "standard", isTierKnown: true }),
+  }),
+);
 vi.mock("../useChatSession", () => ({
   useChatSession: () => ({
     sessionId: "session-1",
@@ -124,7 +130,7 @@ vi.mock("../useExpertKickoff", () => ({
 }));
 vi.mock("../helpers/queueFollowUpMessage", () => ({ queueFollowUpMessage }));
 
-import { useCopilotPage } from "../useCopilotPage";
+import { renderPageHook } from "./render-page-hook";
 
 function setExpert(identity: {
   isArchived: boolean;
@@ -155,7 +161,7 @@ describe("useCopilotPage — expert send guard", () => {
   it("drops a send when the session's expert has been fired", async () => {
     setExpert({ isArchived: true, readOnlyReason: "fired" });
 
-    const { result } = renderHook(() => useCopilotPage());
+    const { result } = renderPageHook();
     await result.current.onSend("are you still there?");
 
     expect(sendNewMessage).not.toHaveBeenCalled();
@@ -166,7 +172,7 @@ describe("useCopilotPage — expert send guard", () => {
     setExpert({ isArchived: false, readOnlyReason: null });
     expertMapState.hasExpertsSettled = false;
 
-    const { result } = renderHook(() => useCopilotPage());
+    const { result } = renderPageHook();
     await result.current.onSend("hello");
 
     expect(sendNewMessage).not.toHaveBeenCalled();
@@ -175,7 +181,7 @@ describe("useCopilotPage — expert send guard", () => {
   it("still sends for an active expert", async () => {
     setExpert({ isArchived: false, readOnlyReason: null });
 
-    const { result } = renderHook(() => useCopilotPage());
+    const { result } = renderPageHook();
     await result.current.onSend("hello");
 
     await waitFor(() => expect(sendNewMessage).toHaveBeenCalledTimes(1));

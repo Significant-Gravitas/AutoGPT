@@ -24,12 +24,17 @@ import {
   trackTrialCheckoutAbandoned,
 } from "@/services/analytics/monetization-analytics";
 
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { usePlanScope } from "@/services/org-team/usePlanScope";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+
 import { AutomationCreditsTab } from "./components/AutomationCreditsTab/AutomationCreditsTab";
 import { CheckoutAbandonedPrompt } from "./components/CheckoutAbandonedPrompt/CheckoutAbandonedPrompt";
 import {
   readAbandonedPlan,
   type AbandonedPlan,
 } from "./components/CheckoutAbandonedPrompt/helpers";
+import { OrgBilling } from "./components/OrgBilling/OrgBilling";
 import { SubscriptionTab } from "./components/SubscriptionTab/SubscriptionTab";
 import { billingTabURL, isBillingTab, type BillingTab } from "./helpers";
 import { useTopupCheckoutReturn } from "./useTopupCheckoutReturn";
@@ -55,6 +60,8 @@ function SettingsBillingPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
+  const planScope = usePlanScope();
+  const retryLookup = useOrgTeamStore((state) => state.retryLookup);
   const topupStatus = searchParams.get("topup");
   const subscriptionStatus = searchParams.get("subscription");
   const trialStatus = searchParams.get("trial");
@@ -119,6 +126,18 @@ function SettingsBillingPage() {
     [trialStatus],
   );
 
+  const abandonedPrompt = abandonedCheckout ? (
+    <CheckoutAbandonedPrompt plan={abandonedCheckout.plan} />
+  ) : null;
+
+  if (planScope === "team")
+    return (
+      <>
+        <OrgBilling />
+        {abandonedPrompt}
+      </>
+    );
+
   return (
     <div className="mx-auto flex w-full max-w-[900px] flex-col gap-5 px-4 pb-8 sm:px-6">
       <header className="space-y-1">
@@ -142,31 +161,37 @@ function SettingsBillingPage() {
         </Text>
       </header>
 
-      <TabsLine value={activeTab} onValueChange={handleTabChange}>
-        <TabsLineList flush className="overflow-x-auto">
-          <TabsLineTrigger value="subscription">Subscription</TabsLineTrigger>
-          <TabsLineTrigger value="automation-credits">
-            Automation Credits
-          </TabsLineTrigger>
-        </TabsLineList>
+      {planScope === "unknown" ? (
+        <ErrorCard
+          responseError={{ message: "We couldn't load your organizations." }}
+          context="your organizations"
+          onRetry={retryLookup}
+        />
+      ) : (
+        <TabsLine value={activeTab} onValueChange={handleTabChange}>
+          <TabsLineList flush className="overflow-x-auto">
+            <TabsLineTrigger value="subscription">Subscription</TabsLineTrigger>
+            <TabsLineTrigger value="automation-credits">
+              Automation Credits
+            </TabsLineTrigger>
+          </TabsLineList>
 
-        <TabsLineContent value="subscription">
-          <SubscriptionTab isPlanCheckoutReturn={isPlanCheckoutReturn} />
-        </TabsLineContent>
+          <TabsLineContent value="subscription">
+            <SubscriptionTab isPlanCheckoutReturn={isPlanCheckoutReturn} />
+          </TabsLineContent>
 
-        <TabsLineContent value="automation-credits">
-          <AutomationCreditsTab />
-        </TabsLineContent>
-      </TabsLine>
+          <TabsLineContent value="automation-credits">
+            <AutomationCreditsTab />
+          </TabsLineContent>
+        </TabsLine>
+      )}
 
       <UsageCreditsDialog
         isOpen={isExplainerOpen}
         onOpenChange={setIsExplainerOpen}
         showBillingLink={false}
       />
-      {abandonedCheckout ? (
-        <CheckoutAbandonedPrompt plan={abandonedCheckout.plan} />
-      ) : null}
+      {abandonedPrompt}
     </div>
   );
 }

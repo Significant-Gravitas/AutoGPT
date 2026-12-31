@@ -230,7 +230,8 @@ describe("WebSocket recovery and logout", () => {
   it("calls reconnect handlers once the server has handled the resubscriptions", async () => {
     const reconnected = vi.fn();
     api.onWebSocketConnect(
-      () => void api.subscribeToGraphExecutions("graph-1" as GraphID),
+      () =>
+        void api.subscribeToGraphExecutions("graph-1" as GraphID, null, null),
     );
     api.onWebSocketReconnect(reconnected);
     const first = await socketAt();
@@ -262,7 +263,8 @@ describe("WebSocket recovery and logout", () => {
   it("sends the ordering ping after what a view subscribes during the spread", async () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5);
     api.onWebSocketConnect(
-      () => void api.subscribeToGraphExecutions("graph-1" as GraphID),
+      () =>
+        void api.subscribeToGraphExecutions("graph-1" as GraphID, null, null),
     );
     const first = await socketAt();
     first.open();
@@ -273,7 +275,7 @@ describe("WebSocket recovery and logout", () => {
     second.open();
     second.pong();
     await vi.advanceTimersByTimeAsync(500);
-    void api.subscribeToGraphExecutions("graph-2" as GraphID);
+    void api.subscribeToGraphExecutions("graph-2" as GraphID, null, null);
     await vi.advanceTimersByTimeAsync(500);
 
     expect(
@@ -300,7 +302,7 @@ describe("WebSocket recovery and logout", () => {
     second.open();
     second.pong();
     await vi.advanceTimersByTimeAsync(0);
-    void api.subscribeToGraphExecutions("graph-2" as GraphID);
+    void api.subscribeToGraphExecutions("graph-2" as GraphID, null, null);
 
     // That pong can't cover graph-2, sent after its ping.
     second.pong();
@@ -334,7 +336,11 @@ describe("WebSocket recovery and logout", () => {
     // A view subscribes after each ping, so each pong starts another round —
     // until the cap, when the notice goes out anyway instead of a fourth ping.
     for (let round = 0; round < 3; round++) {
-      void api.subscribeToGraphExecutions(`graph-${round}` as GraphID);
+      void api.subscribeToGraphExecutions(
+        `graph-${round}` as GraphID,
+        null,
+        null,
+      );
       second.pong();
       // The first two pongs restart the rounds; the third notifies.
       if (round < 2) expect(reconnected).not.toHaveBeenCalled();
@@ -361,7 +367,8 @@ describe("WebSocket recovery and logout", () => {
     const reconnected = vi.fn();
     api.onWebSocketReconnect(reconnected);
     api.onWebSocketConnect(
-      () => void api.subscribeToGraphExecutions("graph-1" as GraphID),
+      () =>
+        void api.subscribeToGraphExecutions("graph-1" as GraphID, null, null),
     );
     void api.connectWebSocket();
     const first = await socketAt();
@@ -389,7 +396,7 @@ describe("WebSocket recovery and logout", () => {
     // A view subscribes after each ordering ping, so each pong starts
     // another round — until the cap, when the notice goes out anyway.
     for (const graph of ["graph-2", "graph-3"]) {
-      void api.subscribeToGraphExecutions(graph as GraphID);
+      void api.subscribeToGraphExecutions(graph as GraphID, null, null);
       second.pong();
       await vi.advanceTimersByTimeAsync(0);
     }
@@ -437,7 +444,7 @@ describe("WebSocket recovery and logout", () => {
     // A view subscribes after each ordering ping. The fresh check gets
     // its own three rounds, so each of these pongs asks again.
     for (const graph of ["graph-4", "graph-5"]) {
-      void api.subscribeToGraphExecutions(graph as GraphID);
+      void api.subscribeToGraphExecutions(graph as GraphID, null, null);
       second.pong();
       await vi.advanceTimersByTimeAsync(0);
     }

@@ -10,6 +10,7 @@ import {
 } from "vitest";
 import { AuthTokenUnavailableError } from "@/lib/autogpt-server-api/helpers";
 import { IMPERSONATION_HEADER_NAME } from "@/lib/constants";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   COPILOT_COMPLETION_NOTIFICATION,
   CopilotAuthError,
@@ -21,10 +22,16 @@ import {
   hasVisibleAssistantContent,
   parseSessionIDs,
   isEngineSwitchPart,
+  resolveInterruptedMessage,
   resolveSessionDryRun,
   shouldDebounceReconnect,
   shouldSuppressDuplicateSend,
 } from "../helpers";
+import {
+  convertChatSessionMessagesToUiMessages,
+  storedRowOf,
+  withStoredRowOf,
+} from "../helpers/convertChatSessionToUiMessages";
 
 vi.mock("@/lib/auth/actions", () => ({
   getWebSocketToken: vi.fn(),
@@ -70,6 +77,43 @@ describe("hasVisibleAssistantContent", () => {
         ]),
       ),
     ).toBe(false);
+  });
+});
+
+describe("resolveInterruptedMessage", () => {
+  it("keeps the stored row of each part it closes", () => {
+    const [reply] = convertChatSessionMessagesToUiMessages(
+      "session-1",
+      [
+        {
+          role: "assistant",
+          content: "Reading the logs.",
+          sequence: 4,
+          tool_calls: [
+            {
+              id: "call-logs",
+              function: { name: "read_logs", arguments: "{}" },
+            },
+          ],
+        },
+      ],
+      { isComplete: false },
+    ).messages;
+    const [text, step] = reply.parts;
+    if (text.type !== "text") throw new Error("The reply opens with its text");
+    const typing = withStoredRowOf(text, {
+      ...text,
+      state: "streaming" as const,
+    });
+
+    const [closed] = resolveInterruptedMessage([
+      { ...reply, parts: [typing, step] },
+    ]);
+
+    expect(
+      closed.parts.map((part) => ("state" in part ? part.state : undefined)),
+    ).toEqual(["done", "output-error", undefined]);
+    expect(closed.parts.map(storedRowOf)).toEqual([4, 4, null]);
   });
 });
 
@@ -879,6 +923,7 @@ describe("getCopilotAuthHeaders", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetSystemHeaders.mockReturnValue({});
+    useOrgTeamStore.setState({ activeOrgID: null, activeTeamID: null });
   });
 
   it("returns Authorization header when token is present and no impersonation active", async () => {
@@ -923,6 +968,19 @@ describe("getCopilotAuthHeaders", () => {
     expect(headers).toEqual({
       Authorization: "Bearer test-jwt-token",
       [IMPERSONATION_HEADER_NAME]: "impersonated-user-123",
+    });
+  });
+
+  it("includes the active organization on direct Copilot requests", async () => {
+    mockGetWebSocketToken.mockResolvedValue({
+      token: "test-jwt-token",
+      error: undefined,
+    });
+    useOrgTeamStore.setState({ activeOrgID: "org-1", activeTeamID: null });
+
+    await expect(getCopilotAuthHeaders()).resolves.toEqual({
+      Authorization: "Bearer test-jwt-token",
+      "X-Org-Id": "org-1",
     });
   });
 

@@ -1,0 +1,23 @@
+{% import '_email_ui.j2' as ui with context %}
+<!doctype html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+<head>{{ ui.head_block(subject) }}</head>
+{{ ui.body_open() }}
+{{ ui.preheader(preheader) }}
+{{ ui.page_open() }}
+{{ ui.masthead() }}
+{{ ui.sheet_open() }}
+{% call ui.eyebrow(top=28) %}INVITATION{% endcall %}
+{% call ui.headline() %}{{ headline }}{% endcall %}
+{% call ui.para() %}AutoGPT is where {{ org }} works with Otto and a team of AI experts. You'll be {{ role }}, and {{ org }} pays for the work you do there.{% endcall %}
+{{ ui.cta(action, join_url) }}
+{% call ui.para() %}<b>Use this address:</b> {{ recipient }}. The invitation opens only for it, until {{ last_day }}.{% endcall %}
+{% call ui.para(size=12, lh=18, color='#575072') %}Button not working? Copy this link into your browser:<br>
+<a href="{{ join_url }}" style="color:#4D36AD; text-decoration:underline; font-family:{{ ui.MONO }}; font-size:12px; overflow-wrap:anywhere; word-break:break-word;">{{ join_url }}</a>
+{% endcall %}
+{{ ui.close_row(inviter ~ ' sent this to ' ~ recipient ~ ". If you weren't expecting it, you can ignore this email.", 'Questions? Email support', 'mailto:' ~ inbox) }}
+{{ ui.sheet_close() }}
+{{ ui.page_close() }}
+{{ ui.legal_footer("This is a service message about your invitation, not a newsletter.", 'Discord', urls.discord) }}
+</td></tr></table>
+</body></html>

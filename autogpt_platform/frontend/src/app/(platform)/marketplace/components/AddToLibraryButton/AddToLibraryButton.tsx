@@ -1,19 +1,34 @@
 "use client";
 
 import {
+  deleteV2DeleteLibraryAgent,
   getGetV2ListLibraryAgentsQueryKey,
-  useDeleteV2DeleteLibraryAgent,
+  postV2AddMarketplaceAgent,
   useGetV2ListLibraryAgents,
-  usePostV2AddMarketplaceAgent,
 } from "@/app/api/__generated__/endpoints/library/library";
 import { getV2GetSpecificAgent } from "@/app/api/__generated__/endpoints/store/store";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { LibraryAgentResponse } from "@/app/api/__generated__/models/libraryAgentResponse";
 import { Button } from "@/components/atoms/Button/Button";
+import type { ButtonProps } from "@/components/atoms/Button/helpers";
+import {
+  SplitButton,
+  SplitButtonItem,
+} from "@/components/atoms/SplitButton/SplitButton";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
+import { TeamsNotLoaded } from "@/components/contextual/TeamPicker/TeamsNotLoaded";
+import { useCanAddCompanyWide } from "@/components/contextual/TeamPicker/useCanAddCompanyWide";
+import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import { getLibraryAgentHref } from "@/services/org-team/builder";
 import * as Sentry from "@sentry/nextjs";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -68,8 +83,12 @@ interface Props {
   agentSlug: string;
   agentName: string;
   agentGraphID: string;
+  // A caller's own lookup of whether the workflow is already in the Library
+  // (a listing page's) that has yet to answer: Add waits for it too.
+  libraryLookupPending?: boolean;
   className?: string;
-  isInLibrary?: boolean;
+  variant?: ButtonProps["variant"];
+  size?: ButtonProps["size"];
 }
 
 export function AddToLibraryButton({
@@ -77,61 +96,138 @@ export function AddToLibraryButton({
   agentSlug,
   agentName,
   agentGraphID,
+  libraryLookupPending = false,
   className,
-  isInLibrary,
+  variant = "ghost",
+  size = "small",
 }: Props) {
   const { isLoggedIn } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [justAdded, setJustAdded] = useState(false);
+  const teams = useOrgTeamStore((s) => s.teams);
+  const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
+  const isLoaded = useOrgTeamStore((s) => s.isLoaded);
+  const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
+  const isTeamOrg = useOrgTeamStore(isTeamOrgActive);
+  const {
+    teamId: pickedTeamId,
+    setTeamId,
+    teamsFailed,
+    retryTeams,
+  } = useCreateTeamSelection();
+  // Only a team organization has teams to pick between; a personal workspace
+  // offers one Add, like its other create screens.
+  const picksTeam = showOrgSettings && isTeamOrg;
+  const {
+    canAddCompanyWide,
+    hasFailed: roleFailed,
+    retry: retryRole,
+  } = useCanAddCompanyWide(picksTeam);
+  const orgName = useOrgTeamStore(
+    (s) => s.orgs.find((org) => org.id === s.activeOrgID)?.name ?? "",
+  );
+  const currentTeams = picksTeam
+    ? teams.filter((team) => team.orgId === activeOrgID)
+    : [];
+  // That one Add names the default team, where the server files the row
+  // anyway, so a workflow already added there is seen and Add hides.
+  const personalTeamId = picksTeam
+    ? null
+    : (teams.find((team) => team.orgId === activeOrgID && team.isDefault)?.id ??
+      null);
+  const libraryListParams = { is_hidden: false, page_size: 1000 };
 
-  // Only fetch library list if isInLibrary wasn't provided by parent
-  const { data: libraryAgents } = useGetV2ListLibraryAgents(
-    { is_hidden: false },
-    {
+  const { data: libraryAgents, isLoading: isLibraryLoading } =
+    useGetV2ListLibraryAgents(libraryListParams, {
+      request: getTenantRequestInit(activeOrgID, null, isLoaded),
       query: {
-        enabled: isLoggedIn && isInLibrary === undefined,
+        queryKey: getTeamScopedQueryKey(
+          getGetV2ListLibraryAgentsQueryKey(libraryListParams),
+          activeOrgID,
+          null,
+        ),
+        enabled: isLoggedIn && isLoaded,
         select: (res) =>
           res.status === 200 ? (res.data as LibraryAgentResponse) : undefined,
       },
-    },
-  );
+    });
 
-  const { mutateAsync: addToLibrary, isPending } =
-    usePostV2AddMarketplaceAgent();
-
-  const { mutateAsync: removeFromLibrary } = useDeleteV2DeleteLibraryAgent();
-
-  if (!isLoggedIn) return null;
-  if (justAdded) return null;
-
-  const isAlreadyInLibrary =
-    isInLibrary ??
-    libraryAgents?.agents?.some(
-      (a: LibraryAgent) => a.graph_id === agentGraphID,
-    );
-
-  if (isAlreadyInLibrary) return null;
-
-  async function handleClick(e: React.MouseEvent) {
-    e.stopPropagation();
-    e.preventDefault();
-
-    try {
+  // Per-team header is chosen at click time, so add via the raw endpoint fn
+  // (the generated hook binds its request options once, at hook creation).
+  const { mutateAsync: addToLibrary, isPending } = useMutation({
+    mutationFn: async ({ teamId }: { teamId: string | null }) => {
       const details = await getV2GetSpecificAgent(creatorSlug, agentSlug);
-
       if (details.status !== 200) {
         throw new Error("Failed to fetch workflow details");
       }
+      const res = await postV2AddMarketplaceAgent(
+        { store_listing_version_id: details.data.store_listing_version_id },
+        getTenantRequestInit(activeOrgID, teamId),
+      );
+      return res.data as LibraryAgent;
+    },
+  });
 
-      const { data: response } = await addToLibrary({
-        data: {
-          store_listing_version_id: details.data.store_listing_version_id,
-        },
-      });
+  const { mutateAsync: removeFromLibrary } = useMutation({
+    mutationFn: async (agent: LibraryAgent) =>
+      deleteV2DeleteLibraryAgent(
+        agent.id,
+        getTenantRequestInit(
+          agent.organization_id ?? null,
+          agent.team_id ?? null,
+        ),
+      ),
+  });
 
-      const data = response as LibraryAgent;
-      setJustAdded(true);
+  if (!isLoggedIn) return null;
+
+  const targets: { id: string | null; name: string }[] = [
+    ...(picksTeam ? [] : [{ id: personalTeamId, name: orgName }]),
+    ...currentTeams.map((team) => ({ id: team.id, name: team.name })),
+    // Its own place, last, and never what the button offers by itself while
+    // a team can still be added to.
+    ...(canAddCompanyWide ? [{ id: null, name: orgName }] : []),
+  ];
+  const availableTargets = targets.filter(
+    (target) =>
+      !libraryAgents?.agents?.some(
+        (agent) =>
+          agent.graph_id === agentGraphID &&
+          (agent.organization_id ?? null) === (activeOrgID ?? null) &&
+          (agent.team_id ?? null) === target.id,
+      ),
+  );
+
+  // Without the teams, or the viewer's role, the places that lack the workflow
+  // aren't all known.
+  const hasNowhere = availableTargets.length === 0;
+  const knowsPlaces = isLoaded && !teamsFailed && !roleFailed;
+  if (knowsPlaces && !isLibraryLoading && hasNowhere) return null;
+  const isCompact = size === "small";
+  const tryAgain = teamsFailed ? (
+    <TeamsNotLoaded onRetry={retryTeams} isCompact={isCompact} />
+  ) : roleFailed ? (
+    <TeamsNotLoaded
+      message="We couldn't check whether you can add it company-wide."
+      onRetry={retryRole}
+      isCompact={isCompact}
+    />
+  ) : null;
+  const isCheckingLibrary = isLibraryLoading || libraryLookupPending;
+
+  async function handleAdd(
+    teamId: string | null,
+    { event, isPick = false }: { event?: React.MouseEvent; isPick?: boolean },
+  ) {
+    event?.stopPropagation();
+    event?.preventDefault();
+
+    try {
+      const data = await addToLibrary({ teamId });
+      // Only the list picks the team for new work, and only once the add
+      // succeeds. The button itself may name another place than the picked
+      // one, which has the workflow already.
+      if (isPick && teamId !== null) setTeamId(teamId);
 
       await queryClient.invalidateQueries({
         queryKey: getGetV2ListLibraryAgentsQueryKey(),
@@ -142,14 +238,17 @@ export function AddToLibraryButton({
         description: (
           <UndoActions
             libraryAgentID={data.id}
-            libraryHref={`/library/agents/${data.id}`}
-            onUndo={async (id) => {
+            libraryHref={getLibraryAgentHref(
+              data.id,
+              data.organization_id ?? activeOrgID ?? null,
+              data.team_id ?? teamId,
+            )}
+            onUndo={async () => {
               try {
-                await removeFromLibrary({ libraryAgentId: id });
+                await removeFromLibrary(data);
                 await queryClient.invalidateQueries({
                   queryKey: getGetV2ListLibraryAgentsQueryKey(),
                 });
-                setJustAdded(false);
                 addedToast.dismiss();
                 toast({
                   title: "Action undone.",
@@ -179,17 +278,85 @@ export function AddToLibraryButton({
     }
   }
 
+  const buttonClassName =
+    variant === "ghost"
+      ? // oxlint-disable-next-line design-system/no-restyle -- the quiet Add on a card keeps no hover fill; no Button variant is a bare text button
+        `z-raised text-foreground-tertiary hover:border-transparent hover:bg-transparent hover:text-foreground-emphasis ${className ?? ""}`
+      : className;
+
+  // Solo users (no teams): original plain button, adds to their org context.
+  // While the org/team store is still loading we render the same control but
+  // disable it, so a team member can't click the solo button during the async
+  // load window and accidentally add to org context instead of a team.
+  if (
+    !isLoaded ||
+    teamsFailed ||
+    currentTeams.length === 0 ||
+    (roleFailed && hasNowhere)
+  ) {
+    const addButton = (
+      <Button
+        variant={variant}
+        size={size}
+        loading={isPending}
+        disabled={!isLoaded || tryAgain !== null || isCheckingLibrary}
+        leftIcon={<Icon icon={PlusSignIcon} size={14} />}
+        onClick={(event) => handleAdd(personalTeamId, { event })}
+        className={buttonClassName}
+        aria-label={`Add ${agentName} to library`}
+      >
+        {isPending ? "Adding..." : "Add"}
+      </Button>
+    );
+    if (!tryAgain) return addButton;
+    return (
+      <span
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+        className="z-raised inline-flex flex-wrap items-center gap-2"
+      >
+        {addButton}
+        {tryAgain}
+      </span>
+    );
+  }
+
+  // The picked team, or the first other one while it has the workflow.
+  const primaryTarget =
+    availableTargets.find((target) => target.id === pickedTeamId) ??
+    availableTargets[0];
+  const primaryTeamId = primaryTarget?.id ?? null;
+  const primaryLabelName = primaryTarget?.name ?? "";
+
+  const menuItems: SplitButtonItem[] = availableTargets
+    .filter((target) => target.id !== primaryTeamId)
+    .map((target) => ({
+      key: target.id ?? "org-home",
+      label: `Add to ${target.name}`,
+      onSelect: () => handleAdd(target.id, { isPick: true }),
+    }));
+
   return (
-    <Button
-      variant="secondary"
-      size="small"
-      loading={isPending}
-      leftIcon={<Icon icon={PlusSignIcon} size={14} />}
-      onClick={handleClick}
-      className={`z-raised ${className ?? ""}`}
-      aria-label={`Add ${agentName} to library`}
+    <span
+      onClick={(e) => e.stopPropagation()}
+      className="z-raised inline-flex flex-wrap items-center gap-2"
     >
-      {isPending ? "Adding..." : "Add"}
-    </Button>
+      <SplitButton
+        variant={variant}
+        size={size}
+        loading={isPending}
+        disabled={isCheckingLibrary}
+        leftIcon={<Icon icon={PlusSignIcon} size={14} />}
+        primaryLabel={isPending ? "Adding..." : `Add to ${primaryLabelName}`}
+        primaryAriaLabel={`Add ${agentName} to ${primaryLabelName}`}
+        menuAriaLabel={`Choose where to add ${agentName}`}
+        onPrimaryClick={(event) => handleAdd(primaryTeamId, { event })}
+        items={menuItems}
+        buttonClassName={buttonClassName}
+      />
+      {tryAgain && (
+        <span onKeyDown={(event) => event.stopPropagation()}>{tryAgain}</span>
+      )}
+    </span>
   );
 }

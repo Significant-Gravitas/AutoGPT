@@ -24,6 +24,7 @@ import {
 } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { useCopilotChatActions } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import { AnsweredQuestions } from "../AnsweredQuestions/AnsweredQuestions";
@@ -43,6 +44,7 @@ import { HeldOutcomesContext } from "../ChatMessagesContainer/HeldOutcomesContex
 import { ChainRowView, rowHasContent } from "./ChainRowView";
 import { useNoteRunningSteps } from "./StepClock";
 import { applyHeldOutcome } from "./heldRow";
+import { useChatExpertsLabels } from "@/app/(platform)/copilot/useChatExpertsLabels";
 import { useHeldAnswersStore } from "../ApprovalQueue/heldAnswersStore";
 import {
   type ChainRow,
@@ -137,6 +139,7 @@ export function ToolChain({
   const heldOutcomes = useContext(HeldOutcomesContext);
   const heldAnswers = useHeldAnswersStore((state) => state.answers);
   const { onSend } = useCopilotChatActions();
+  const organizationId = useChatUsageOrganization();
   // The ref latches against a double effect run; the state re-renders Proceed.
   const autoSentRef = useRef(false);
   const sendingRef = useRef(false);
@@ -238,6 +241,7 @@ export function ToolChain({
         recovery: "it is still in the thread, use Retry to send it again",
         paywallRecovery:
           "it is still in the thread, use Retry once you have a plan",
+        organizationId,
       }),
     );
   }
@@ -266,6 +270,7 @@ export function ToolChain({
   );
 
   useCredentialFailureCounters({ entries: registrations });
+  const labels = useChatExpertsLabels();
 
   // Kept as a memo: the compiler folds this into the scope of everything
   // rendered below the early return, so without it the rows would be rebuilt
@@ -275,9 +280,11 @@ export function ToolChain({
     () =>
       markSupersededSubSessionRows(
         parts
-          .map((part, i) => toChainRow(part, i))
+          .map((part, i) => toChainRow(part, i, labels))
           .filter((row): row is ChainRow => row !== null)
-          .map((row) => applyHeldOutcome(row, heldOutcomes, heldAnswers))
+          .map((row) =>
+            applyHeldOutcome(row, heldOutcomes, heldAnswers, labels),
+          )
           // Unanswered clarifying questions and setup cards render their work
           // in the card below the chain — their rows are lifted out of view.
           .map((row) =>
@@ -288,7 +295,7 @@ export function ToolChain({
                 : row,
           ),
       ),
-    [parts, pendingQuestions, heldOutcomes, heldAnswers],
+    [parts, pendingQuestions, heldOutcomes, heldAnswers, labels],
   );
   useNoteRunningSteps(rows);
   if (rows.length === 0) return null;
@@ -315,7 +322,7 @@ export function ToolChain({
   const liftedRows = rows.filter((row) => row.lifted);
 
   const expanded = manualExpanded === true;
-  const heading = getChainHeading(rows, isStreaming && !expanded);
+  const heading = getChainHeading(rows, isStreaming && !expanded, labels);
   const hasError = rows.some((row) => row.state === "error");
   const hasRequiredAction = shownRows.some((row) => row.requiresAction);
   // Auto-open only while streaming; once the chain finishes (or on reload)

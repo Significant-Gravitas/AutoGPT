@@ -293,6 +293,7 @@ class TurnDenial(BaseModel):
         "unavailable",
         "empty_message",
         "invalid_message",
+        "organizations_off",
     ]
     message: str
     button_label: str | None = None
@@ -402,6 +403,9 @@ class BotEventInput(BaseModel):
     platform: Platform
     event_type: str
     server_id: str | None = None
+    # The server a direct message came from, where the platform says. It is not
+    # stored: a stored event with no server_id is a direct message.
+    dm_server_id: str | None = None
     channel_type: str | None = None
     command_name: str | None = None
     error_kind: str | None = None

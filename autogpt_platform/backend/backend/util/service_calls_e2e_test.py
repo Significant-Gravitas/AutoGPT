@@ -8,7 +8,9 @@ time), when the service lacks the call's route, or when the service answered
 503 "ask again" (``X-Ask-Again``) for a condition that passes: a lost
 database connection, a pool with no connection free, Redis or a webhook's
 setup lock out of reach, an expert whose hire couldn't reattach its triggers.
-Anything else a method raises is the call's answer, sent once. A call is sent
+Only the header says so: the same condition answered without it, as a server
+on the release before the header answered it, is the call's answer. Anything
+else a method raises is the call's answer too, sent once. A call is sent
 again for at most five minutes from its first attempt, and at most three
 times in all while the pool stays busy. The client counts every attempt by
 how it ended, and the service every call it was sent again."""
@@ -26,6 +28,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from prisma.errors import DataError, UniqueViolationError
 from starlette.responses import PlainTextResponse
 
@@ -59,6 +62,7 @@ from backend.util.service_e2e_test_support import (
 
 PORT = 18981
 LINK_PORT = 18982
+PREVIOUS_RELEASE_PORT = 18984
 ASK_AGAIN = "X-Ask-Again"
 C = TypeVar("C", bound=AppServiceClient)
 
@@ -67,6 +71,7 @@ C = TypeVar("C", bound=AppServiceClient)
 _ASKED_AGAIN = {
     "DatabaseConnectionError",
     "DatabasePoolBusyError",
+    "ScopeLocksBusyError",
     "RedisError",
     "WebhookSetupUnavailableError",
     "ExpertHireUnavailableError",
@@ -287,12 +292,59 @@ class _NextReleaseCallsServiceClient(AppServiceClient):
     added_later = endpoint_to_async(_NextReleaseCallsService.added_later)
 
 
+class _PreviousReleaseCallsService(_CallsService):
+    """The calls service as a server on the release before ``X-Ask-Again``
+    answers, run as a process of its own. That release answered a condition
+    that passes as it answered any error, without the header: a lost database
+    connection 503, from the one handler it had for one, and the rest 500,
+    its catch-all. It had no busy pool error; one here, a kind of lost
+    connection, gets that 503."""
+
+    # Only the class's own exposed methods are served.
+    answer_after = _CallsService.answer_after
+    arrivals = _CallsService.arrivals
+
+    @classmethod
+    def get_port(cls) -> int:
+        return PREVIOUS_RELEASE_PORT
+
+    @classmethod
+    def _register_exception_handlers(cls, app: FastAPI) -> None:
+        app.add_exception_handler(
+            db_errors.DatabaseConnectionError, cls._handle_internal_http_error(503)
+        )
+        app.add_exception_handler(Exception, cls._handle_internal_http_error(500))
+
+
+class _PreviousReleaseCallsServiceClient(_CallsServiceClient):
+    @classmethod
+    def get_service_type(cls):
+        return _PreviousReleaseCallsService
+
+
+class _SyncPreviousReleaseCallsServiceClient(_SyncCallsServiceClient):
+    @classmethod
+    def get_service_type(cls):
+        return _PreviousReleaseCallsService
+
+
 @pytest.fixture(scope="module")
 async def calls_service() -> AsyncIterator[None]:
     service = _CallsService()
     service.start(background=True)
     try:
         await ready(PORT)
+        yield
+    finally:
+        service.stop()
+
+
+@pytest.fixture(scope="module")
+async def previous_release_service() -> AsyncIterator[None]:
+    service = _PreviousReleaseCallsService()
+    service.start(background=True)
+    try:
+        await ready(PREVIOUS_RELEASE_PORT)
         yield
     finally:
         service.stop()
@@ -369,22 +421,28 @@ def _came_to(result: Any) -> str:
 
 
 async def _raw(
-    method: str, *, key: bool = True, attempt: int | None = None, **body: Any
+    method: str,
+    *,
+    port: int = PORT,
+    key: bool = True,
+    attempt: int | None = None,
+    **body: Any,
 ) -> httpx.Response:
-    """One call to the service, sent as it is: with the internal key unless
-    *key* is false, and naming the attempt it is when *attempt* is given."""
+    """One call to the service on *port*, sent as it is: with the internal key
+    unless *key* is false, and naming the attempt it is when *attempt* is
+    given."""
     headers = {**internal_auth_headers()} if key else {}
     if attempt is not None:
         headers["X-Call-Attempt"] = str(attempt)
     async with httpx.AsyncClient(
-        base_url=f"http://localhost:{PORT}", timeout=HANG_SECONDS
+        base_url=f"http://localhost:{port}", timeout=HANG_SECONDS
     ) as raw:
         return await raw.post(f"/{method}", json=body, headers=headers)
 
 
-async def _sends(token: str) -> int:
-    """How many times calls with *token* reached the service."""
-    return (await _raw("arrivals", token=token)).json()
+async def _sends(token: str, port: int = PORT) -> int:
+    """How many times calls with *token* reached the service on *port*."""
+    return (await _raw("arrivals", port=port, token=token)).json()
 
 
 async def _sent_again(method: str) -> float:
@@ -471,26 +529,69 @@ async def test_a_methods_error_is_its_answer_and_a_passing_condition_is_asked_ag
     }
 
 
+# The client a caller has for each release's server, by how it calls
+# (`_caller`): this release's, which marks a condition that passes "ask
+# again", and the one before's, which didn't.
+_CALLERS: dict[tuple[str, str], type[AppServiceClient]] = {
+    ("this release", "async"): _CallsServiceClient,
+    ("this release", "sync"): _SyncCallsServiceClient,
+    ("the release before", "async"): _PreviousReleaseCallsServiceClient,
+    ("the release before", "sync"): _SyncPreviousReleaseCallsServiceClient,
+}
+# The status a server on the release before answered a condition that passes
+# with (`_PreviousReleaseCallsService`): 503 for a lost database connection,
+# and its catch-all 500 for the rest.
+_UNMARKED_STATUS = {"DatabaseConnectionError": 503, "DatabasePoolBusyError": 503}
+
+
+@pytest.mark.parametrize("calling", ["async", "sync"])
+@pytest.mark.parametrize("release", ["this release", "the release before"])
 @pytest.mark.parametrize("case", sorted(_ASKED_AGAIN))
-async def test_once_the_rollout_is_over_the_ask_again_header_alone_sends_a_call_again(
+async def test_the_ask_again_header_alone_sends_a_call_again(
     calls_service: None,
+    previous_release_service: None,
     fake_clock: _FakeClock,
-    monkeypatch: pytest.MonkeyPatch,
     case: str,
+    release: str,
+    calling: str,
 ):
-    """Once every server sends "ask again", the rollout's fallback comes out
-    (`RESEND_UNMARKED_ASK_AGAIN_ERRORS`) and the header alone sends a call
-    again: a condition that passes is still answered on its third send."""
-    monkeypatch.setattr(
-        service_module, "RESEND_UNMARKED_ASK_AGAIN_ERRORS", False, raising=False
+    """A method raises *case*, a condition that passes, for its first two
+    sends, then answers. This release's server answers it 503 "ask again",
+    and the call is sent again until it is answered, on its third send. A
+    server on the release before answered the same condition without the
+    header: that answer is final, 503 or 500, whatever its error, so the
+    call is sent once and its caller gets the error. A busy pool's is no
+    different: busy answers are counted by their class, but only the header
+    sends one again."""
+    marked = release == "this release"
+    port = PORT if marked else PREVIOUS_RELEASE_PORT
+    service = "_CallsService" if marked else "_PreviousReleaseCallsService"
+    probe = await _raw(
+        "answer_after", port=port, token=uuid4().hex, failures=1, case=case
     )
     token = uuid4().hex
-    async with _client(_CallsServiceClient, request_retry=True) as client:
-        result = await _sent(client.answer_after(token, 2, case))
+    counted = attempts(service, "answer_after")
 
-    assert {"came to": _came_to(result), "sends": await _sends(token)} == {
-        "came to": "answered",
-        "sends": 3,
+    async with _client(_CALLERS[release, calling], request_retry=True) as client:
+        result = await _call(client, "answer_after", calling, token, 2, case)
+
+    status = 503 if marked else _UNMARKED_STATUS.get(case, 500)
+    assert {
+        "answered": probe.status_code,
+        "ask again": probe.headers.get(ASK_AGAIN),
+        "came to": _came_to(result),
+        "sends": await _sends(token, port),
+        "client counted": counted_since(counted, attempts(service, "answer_after")),
+    } == {
+        "answered": status,
+        "ask again": "1" if marked else None,
+        "came to": "answered" if marked else f"raised {case}",
+        "sends": 3 if marked else 1,
+        "client counted": (
+            {"first unavailable": 1, "retry unavailable": 1, "retry answered": 1}
+            if marked
+            else {f"first {_ended_by(status)}": 1}
+        ),
     }
 
 

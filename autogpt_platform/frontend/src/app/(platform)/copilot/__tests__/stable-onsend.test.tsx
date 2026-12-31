@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@/tests/integrations/test-utils";
+import { waitFor } from "@/tests/integrations/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The page's send handler is one function for the chat host's lifetime, so
@@ -52,9 +52,22 @@ vi.mock("../useExpertMap", async (importOriginal) => {
   };
 });
 
+// The open chat's saved scope, which its follow-ups are queued in.
+const SESSION_SCOPE = vi.hoisted(() => ({
+  organizationId: "org-1",
+  teamId: null,
+}));
+
+vi.mock(
+  "../components/ChatInput/components/ConnectionPicker/useChatConnections",
+  () => ({
+    useChatConnections: () => ({ tier: "standard", isTierKnown: true }),
+  }),
+);
 vi.mock("../useChatSession", () => ({
   useChatSession: () => ({
     sessionId: "session-1",
+    sessionTenantScope: SESSION_SCOPE,
     setSessionId: vi.fn(),
     sessionLlmAuthProvider: "platform",
     sessionExpertId: null,
@@ -132,11 +145,14 @@ vi.mock("../useExpertKickoff", () => ({
 }));
 vi.mock("../helpers/queueFollowUpMessage", () => ({ queueFollowUpMessage }));
 
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { useCopilotUIStore } from "../store";
-import { useCopilotPage } from "../useCopilotPage";
+import { renderPageHook } from "./render-page-hook";
 
 beforeEach(() => {
   streamState.status = "ready";
+  // The import prompt waits for a loaded organization to send in.
+  useOrgTeamStore.setState({ activeOrgID: "org-1", isLoaded: true });
   sendNewMessage.mockResolvedValue(undefined);
   queueFollowUpMessage.mockResolvedValue(undefined);
   useCopilotUIStore.getState().setInitialPrompt(null);
@@ -150,7 +166,7 @@ afterEach(() => {
 
 describe("useCopilotPage — stable onSend", () => {
   it("keeps one onSend and onEnqueue across re-renders", () => {
-    const { result, rerender } = renderHook(() => useCopilotPage());
+    const { result, rerender } = renderPageHook();
     const { onSend, onEnqueue } = result.current;
     expect(onEnqueue).toBe(onSend);
 
@@ -164,7 +180,7 @@ describe("useCopilotPage — stable onSend", () => {
   });
 
   it("completes the greeting through a handler kept since mount", async () => {
-    const { result, rerender } = renderHook(() => useCopilotPage());
+    const { result, rerender } = renderPageHook();
     const keptOnSend = result.current.onSend;
     rerender();
     await keptOnSend("hello");
@@ -180,7 +196,7 @@ describe("useCopilotPage — stable onSend", () => {
   });
 
   it("queues a follow-up through the kept handler once a turn is running", async () => {
-    const { result, rerender } = renderHook(() => useCopilotPage());
+    const { result, rerender } = renderPageHook();
     const keptOnSend = result.current.onSend;
 
     streamState.status = "streaming";
@@ -190,13 +206,14 @@ describe("useCopilotPage — stable onSend", () => {
     expect(queueFollowUpMessage).toHaveBeenCalledWith(
       "session-1",
       "and also this",
+      SESSION_SCOPE,
     );
     expect(queueMessage).toHaveBeenCalledWith("and also this");
     expect(sendNewMessage).not.toHaveBeenCalled();
   });
 
   it("still auto-submits a workflow import prompt that lands after mount", async () => {
-    const { rerender } = renderHook(() => useCopilotPage());
+    const { rerender } = renderPageHook();
     expect(sendNewMessage).not.toHaveBeenCalled();
 
     window.sessionStorage.setItem("importWorkflowPrompt", "Import this");

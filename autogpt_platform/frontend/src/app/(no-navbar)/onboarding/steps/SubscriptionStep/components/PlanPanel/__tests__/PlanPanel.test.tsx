@@ -1,10 +1,12 @@
 import { getGetOnboardingDetectedToolsMockHandler200 } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump.msw";
+import { getGetFeatureFlagsMockHandler } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags.msw";
 import type { DetectedToolsResponse } from "@/app/api/__generated__/models/detectedToolsResponse";
 import type { DetectedToolView } from "@/app/api/__generated__/models/detectedToolView";
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
 import type { RecommendedExpert } from "@/app/api/__generated__/models/recommendedExpert";
 import type { SuggestedTask } from "@/app/api/__generated__/models/suggestedTask";
 import { server } from "@/mocks/mock-server";
+import { Flag } from "@/services/feature-flags/use-get-flag";
 import { act, render, screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -23,6 +25,7 @@ const MAX: RecommendedExpert = {
   template_id: "tpl-max",
   name: "Max",
   role: "Sales",
+  job_title: "Account Executive",
   avatar_url: null,
 };
 const MINA: RecommendedExpert = {
@@ -94,6 +97,15 @@ function getTaskCards() {
   return within(list).getAllByRole("listitem");
 }
 
+// The server answers the flag on for the rollout and for an account an admin
+// granted organizations alike.
+function serveOrganizations(enabled: boolean) {
+  return getGetFeatureFlagsMockHandler({
+    flags: { [Flag.SHOW_ORG_SETTINGS]: enabled },
+    configured: true,
+  });
+}
+
 beforeEach(() => {
   useOnboardingWizardStore.getState().reset();
 });
@@ -153,7 +165,7 @@ describe("PlanPanel heard card", () => {
     expect(screen.getByText("Based on your role")).toBeDefined();
     expect(
       screen.getByText(
-        "Engineering. You skipped the brain dump, so this is a first plan for an engineer. Tell me about your business once you're in and I'll sharpen it.",
+        "Engineering. You skipped the questions about your work, so this is a first plan for an engineer. Tell me about your business once you're in and I'll sharpen it.",
       ),
     ).toBeDefined();
     expect(screen.queryByText("What I heard")).toBeNull();
@@ -171,7 +183,7 @@ describe("PlanPanel heard card", () => {
 
     expect(
       screen.getByText(
-        "Founder / CEO. You skipped the brain dump, so this is a first plan for a founder. Tell me about your business once you're in and I'll sharpen it.",
+        "Founder / CEO. You skipped the questions about your work, so this is a first plan for a founder. Tell me about your business once you're in and I'll sharpen it.",
       ),
     ).toBeDefined();
   });
@@ -188,7 +200,7 @@ describe("PlanPanel heard card", () => {
 
     expect(
       screen.getByText(
-        "You skipped the brain dump, so this is a first plan to get going. Tell me about your work once you're in and I'll sharpen it.",
+        "You skipped the questions about your work, so this is a first plan to get going. Tell me about your work once you're in and I'll sharpen it.",
       ),
     ).toBeDefined();
   });
@@ -209,7 +221,9 @@ describe("PlanPanel heard card", () => {
         "Operations. This is a first plan for an operations lead. Tell me about your business once you're in and I'll sharpen it.",
       ),
     ).toBeDefined();
-    expect(screen.queryByText(/You skipped the brain dump/)).toBeNull();
+    expect(
+      screen.queryByText(/You skipped the questions about your work/),
+    ).toBeNull();
   });
 
   test("never shows heard text on a role plan", () => {
@@ -287,7 +301,7 @@ describe("PlanPanel task cards", () => {
     const leads = getTaskCards()[1];
     // Title and owner line only: no third line of text in between.
     expect(leads.textContent).toBe(
-      `${LEADS.title}Max, Sales Development Rep · joins your team`,
+      `${LEADS.title}Max, Account Executive · joins your team`,
     );
   });
 
@@ -483,7 +497,7 @@ describe("PlanPanel task cards", () => {
     expect(screen.getByText("Based on your role & tools")).toBeDefined();
     expect(
       screen.getByText(
-        "Founder / CEO. You skipped the brain dump, so this plan is built from your role and the tools you already use. Tell me about your business once you're in and I'll sharpen it.",
+        "Founder / CEO. You skipped the questions about your work, so this plan is built from your role and the tools you already use. Tell me about your business once you're in and I'll sharpen it.",
       ),
     ).toBeDefined();
   });
@@ -582,6 +596,53 @@ describe("PlanPanel badges for tools inbox discovery finds later", () => {
     expect(checks).toBeLessThanOrEqual(2 + MAX_WAIT_MS / POLL_MS);
     await advance(POLL_MS * 4);
     expect(requests.count).toBe(checks);
+  });
+});
+
+describe("PlanPanel's word for the experts it hires", () => {
+  function expectWording({
+    heading,
+    owner,
+    consent,
+  }: {
+    heading: string;
+    owner: string;
+    consent: string;
+  }) {
+    expect(
+      screen.getByRole("heading", { level: 2, name: heading }),
+    ).toBeDefined();
+    const [newsletter] = getTaskCards();
+    expect(within(newsletter).getByText(hasText(owner))).toBeDefined();
+    expect(screen.getByText(consent)).toBeDefined();
+  }
+
+  test("says your team while organizations are off", () => {
+    server.use(serveOrganizations(false));
+    render(<PlanPanel plan={makePlan()} moment="trial" />);
+
+    expectWording({
+      heading: "Here's what your team does first",
+      owner: "Maria, SEO Content Manager · joins your team",
+      consent:
+        "Maria, Max and Mina join your team when your trial starts. Nothing runs until you pick a task.",
+    });
+  });
+
+  test("says your experts where organizations are on", async () => {
+    server.use(serveOrganizations(true));
+    render(<PlanPanel plan={makePlan()} moment="trial" />);
+
+    await screen.findByRole("heading", {
+      name: "Here's what your experts do first",
+    });
+    expectWording({
+      heading: "Here's what your experts do first",
+      owner: "Maria, SEO Content Manager · joins as your expert",
+      consent:
+        "Maria, Max and Mina join as your experts when your trial starts. Nothing runs until you pick a task.",
+    });
+    expect(screen.queryByText(/your team/)).toBeNull();
   });
 });
 
@@ -688,7 +749,7 @@ describe("PlanPanel while the plan is being written", () => {
     );
 
     expect(progressSteps()).toEqual([
-      ["Turning your brain dump into tasks", "In progress"],
+      ["Turning what you told us into tasks", "In progress"],
       ["Finding experts who fit your work", "In progress"],
       ["Choosing who takes each task", "Pending"],
     ]);
@@ -703,7 +764,7 @@ describe("PlanPanel while the plan is being written", () => {
       />,
     );
     expect(progressSteps()).toEqual([
-      ["Turning your brain dump into tasks", "In progress"],
+      ["Turning what you told us into tasks", "In progress"],
       ["Finding experts who fit your work", "Completed"],
       ["Choosing who takes each task", "Pending"],
     ]);
@@ -716,7 +777,7 @@ describe("PlanPanel while the plan is being written", () => {
       />,
     );
     expect(progressSteps()).toEqual([
-      ["Turning your brain dump into tasks", "Completed"],
+      ["Turning what you told us into tasks", "Completed"],
       ["Finding experts who fit your work", "Completed"],
       ["Choosing who takes each task", "In progress"],
     ]);

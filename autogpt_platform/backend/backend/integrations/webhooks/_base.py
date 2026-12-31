@@ -14,6 +14,7 @@ from backend.util.exceptions import MissingConfigError, WebhookRegistrationError
 from backend.util.settings import Config
 from backend.util.url_redaction import mask_credential
 
+from .cleanup import WebhookCleanup
 from .utils import webhook_ingress_url
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,14 @@ class BaseWebhooksManager(ABC, Generic[WT]):
     PROVIDER_NAME: ClassVar[ProviderName]
 
     WebhookType: WT
+
+    # Whether finding or making a webhook can change one already live with its
+    # provider, as Telegram updates a bot's one webhook in place. A triggered
+    # preset sets up such a webhook inside its write's check, so a write the
+    # check refuses changes nothing with the provider
+    # (`backend.api.features.library.triggers`); any other registers first,
+    # holding none of the scope's locks while the provider answers.
+    CHANGES_LIVE_WEBHOOK_IN_PLACE: ClassVar[bool] = False
 
     async def get_suitable_auto_webhook(
         self,
@@ -54,28 +63,6 @@ class BaseWebhooksManager(ABC, Generic[WT]):
             if self._matches_tenancy(webhook, organization_id, team_id):
                 return webhook
 
-        # A legacy row predating tenancy stamping carries NULL org/team and
-        # is invisible to the tenancy-filtered lookup above; re-registering
-        # would duplicate the provider-side webhook. Rehome the legacy row
-        # instead (mirroring the manual-webhook path). It is looked up by its
-        # NULL tenancy, so the user's row for the same resource in another
-        # tenancy can't hide it, and by the same events (has_every), as a row
-        # subscribed to other events wouldn't fire the requested ones. A row
-        # in a DIFFERENT concrete tenancy still gets its own webhook below.
-        if organization_id is not None or team_id is not None:
-            if legacy := await integrations.find_webhook_by_credentials_and_props(
-                user_id=user_id,
-                credentials_id=credentials.id,
-                webhook_type=webhook_type,
-                resource=resource,
-                organization_id=None,
-                team_id=None,
-                events=events,
-            ):
-                return await integrations.set_webhook_tenancy(
-                    legacy.id, organization_id=organization_id, team_id=team_id
-                )
-
         return await self._create_webhook(
             user_id=user_id,
             webhook_type=webhook_type,
@@ -93,7 +80,8 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         events: list[str],
         graph_id: Optional[str] = None,
         preset_id: Optional[str] = None,
-        organization_id: str | None = None,
+        *,
+        organization_id: str,
         team_id: str | None = None,
     ) -> integrations.Webhook:
         """
@@ -154,7 +142,13 @@ class BaseWebhooksManager(ABC, Generic[WT]):
 
     async def prune_webhook_if_dangling(
         self, user_id: str, webhook_id: str, credentials: Optional[Credentials]
-    ) -> bool:
+    ) -> bool | WebhookCleanup:
+        """Remove the webhook if no trigger uses it.
+
+        Returns:
+            False if it is still attached, True if it was removed, or a
+            `WebhookCleanup` if the provider could not confirm its cleanup.
+        """
         webhook = await integrations.get_webhook(webhook_id)
         if await integrations.webhooks_have_triggers([webhook_id]):
             # Don't prune webhook if in use
@@ -164,7 +158,13 @@ class BaseWebhooksManager(ABC, Generic[WT]):
             return False
 
         if credentials:
-            await self._deregister_webhook(webhook, credentials)
+            cleanup = await self._deregister_webhook(webhook, credentials)
+            if cleanup is WebhookCleanup.UNCONFIRMED:
+                # The provider may still have the hook. Keep a row a trigger attached
+                # to during the request.
+                if not await integrations.delete_unused_webhook(user_id, webhook.id):
+                    return WebhookCleanup.KEPT_UNCONFIRMED
+                return cleanup
         await integrations.delete_webhook(user_id, webhook.id)
         logger.info(
             f"Webhook #{mask_credential(webhook_id)} deleted as it had no remaining triggers"
@@ -263,7 +263,7 @@ class BaseWebhooksManager(ABC, Generic[WT]):
     @abstractmethod
     async def _deregister_webhook(
         self, webhook: integrations.Webhook, credentials: Credentials
-    ) -> None: ...
+    ) -> WebhookCleanup | None: ...
 
     async def _create_webhook(
         self,
@@ -301,19 +301,36 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         else:
             provider_webhook_id, config = "", {}
 
-        return await integrations.create_webhook(
-            integrations.Webhook(
-                id=id,
-                user_id=user_id,
-                provider=provider_name,
-                credentials_id=credentials.id if credentials else "",
-                webhook_type=webhook_type,
-                resource=resource,
-                events=events,
-                provider_webhook_id=provider_webhook_id,
-                config=config,
-                secret=secret,
-                organization_id=organization_id,
-                team_id=team_id,
-            )
+        webhook = integrations.Webhook(
+            id=id,
+            user_id=user_id,
+            provider=provider_name,
+            credentials_id=credentials.id if credentials else "",
+            webhook_type=webhook_type,
+            resource=resource,
+            events=events,
+            provider_webhook_id=provider_webhook_id,
+            config=config,
+            secret=secret,
+            organization_id=organization_id,
+            team_id=team_id,
         )
+        try:
+            return await integrations.create_webhook(webhook)
+        except Exception:
+            if register and credentials:
+                try:
+                    cleanup = await self._deregister_webhook(webhook, credentials)
+                    if cleanup is WebhookCleanup.UNCONFIRMED:
+                        logger.error(
+                            "Could not confirm compensation of provider webhook "
+                            "registration for %s",
+                            id,
+                        )
+                except Exception:
+                    logger.error(
+                        "Failed to compensate provider webhook registration for %s",
+                        id,
+                        exc_info=True,
+                    )
+            raise

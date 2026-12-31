@@ -41,6 +41,8 @@ function mockSaveControl() {
     isSaving: false,
     graphVersion: undefined,
     handleSave: vi.fn(),
+    teamSelection: null,
+    isReady: true,
   });
 }
 

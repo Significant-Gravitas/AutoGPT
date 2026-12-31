@@ -6,8 +6,10 @@ import { markExpertThreadSource } from "@/services/experts/expert-thread-source"
 import { trackFunnel } from "@/services/experts/experts-analytics";
 import { useState } from "react";
 import { toast as sonnerToast } from "sonner";
+import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import type { ExpertIdentity, ExpertIdentityMap } from "../../useExpertMap";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import {
   countOpenTasks,
   focusTaskRow,
@@ -65,6 +67,8 @@ export function useSuggestedTasks({
   canSend,
   isRecipientResolving,
 }: Args) {
+  const organizationId = useChatUsageOrganization();
+  const labels = useExpertsLabels();
   const [sendingId, setSendingId] = useState<string | null>(null);
   const recipient = useTaskRecipient({
     recipientID,
@@ -121,6 +125,7 @@ export function useSuggestedTasks({
           title: "Could not start that task",
           error,
           recovery: "it is still in your suggestions",
+          organizationId,
         });
       })
       .finally(() => {
@@ -151,7 +156,7 @@ export function useSuggestedTasks({
     // says nothing about the team.
     if (owner.kind === "otto" && task.expert_template_id && !hasRosterFailed) {
       toast({
-        title: `${task.expert_name ?? "That expert"} isn't on your team, so Otto has this one.`,
+        title: `${labels.notHired(task.expert_name ?? "That expert")}, so Otto has this one.`,
       });
     }
     return true;

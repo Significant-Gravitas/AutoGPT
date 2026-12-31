@@ -3,7 +3,12 @@ import { ArrowDown01Icon, ArrowUp01Icon } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import { chargeLabel, formatActivityDate, type Transaction } from "../helpers";
+import {
+  chargeLabel,
+  formatActivityDate,
+  stepName,
+  type Transaction,
+} from "../helpers";
 import { TransactionAmount } from "./TransactionAmount";
 
 type Props = { transaction: Transaction };
@@ -13,10 +18,11 @@ export function ReceiptEntries({ transaction }: Props) {
   const [referenceOpen, setReferenceOpen] = useState(false);
   const entriesID = useId();
   const referenceID = useId();
-  const reference =
-    transaction.usage_execution_id ||
-    transaction.usage_chat_session_id ||
-    transaction.transaction_key;
+  const reference = transaction.details_hidden
+    ? null
+    : transaction.usage_execution_id ||
+      transaction.usage_chat_session_id ||
+      transaction.transaction_key;
   return (
     <div className="mt-3">
       <div className="flex flex-wrap items-center justify-between gap-x-4">
@@ -103,7 +109,12 @@ function ChargeEntries({ transaction }: Props) {
                   </Text>
                 </td>
                 <td className="py-2 pr-3 align-top">
-                  <Text variant="small">{chargeLabel(charge.charge_type)}</Text>
+                  <Text variant="small">
+                    {chargeLabel(charge.charge_type)}
+                    {charge.block_name
+                      ? ` · ${stepName(charge.block_name)}`
+                      : ""}
+                  </Text>
                 </td>
                 <td className="py-2 text-right align-top">
                   <TransactionAmount

@@ -49,6 +49,7 @@ def test_microsoft_scope_gate_normalizes_graph_prefix_and_case():
 def test_build_microsoft_queries_formats_kql_and_date():
     queries = build_microsoft_queries(since_date=date(2026, 3, 1))
     assert any(q.query_id == "d_github" for q in queries)
+    assert any(q.query_id == "d_zendesk" for q in queries)
     assert queries[-1].query_id == "wide_discovery"
     for q in queries:
         assert "received>=2026-03-01" in q.search_kql

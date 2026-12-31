@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { isLocalStoreMediaUrl } from "@/lib/store-media";
+import { shouldBypassImageOptimization } from "@/lib/utils/image";
 import Link from "next/link";
 import { motion, useReducedMotion } from "framer-motion";
 import type { StoreSubmission } from "@/app/api/__generated__/models/storeSubmission";
@@ -18,6 +18,7 @@ import {
 
 import type { EditPayload } from "../../helpers";
 import { formatRuns, formatSubmittedAt, getStatusVisual } from "../../helpers";
+import { pluralize } from "@/lib/pluralize";
 import { useSubmissionItem } from "../SubmissionItem/useSubmissionItem";
 import {
   Delete02Icon,
@@ -36,7 +37,7 @@ interface Props {
   rowIndex?: number;
   onView: (submission: StoreSubmission) => void;
   onEdit: (payload: EditPayload) => void;
-  onDelete: (submissionId: string) => Promise<void>;
+  onDelete: (submission: StoreSubmission) => Promise<void>;
   creatorUsername?: string;
 }
 
@@ -98,10 +99,10 @@ export function MobileSubmissionItem({
           {thumbnail ? (
             <Image
               src={thumbnail}
-              unoptimized={isLocalStoreMediaUrl(thumbnail)}
               alt={submission.name}
               fill
               sizes="64px"
+              unoptimized={shouldBypassImageOptimization(thumbnail)}
               draggable={false}
               className="pointer-events-none object-cover"
             />
@@ -251,7 +252,8 @@ export function MobileSubmissionItem({
           ·
         </span>
         <span className="text-caption whitespace-nowrap text-foreground-tertiary tabular-nums">
-          {formatRuns(submission.run_count ?? 0)} runs
+          {formatRuns(submission.run_count ?? 0)}{" "}
+          {pluralize(submission.run_count ?? 0, "run")}
         </span>
         {hasRating ? (
           <>

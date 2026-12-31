@@ -104,7 +104,7 @@ def test_get_or_create_user_route(
         "email": "test@example.com",
         "name": "Test User",
     }
-    mock_result = Mock(user=mock_user, was_created=False)
+    mock_result = Mock(user=mock_user, was_created=False, signup_reported=False)
 
     mocker.patch(
         "backend.api.features.user.routes.get_or_create_user_with_status",
@@ -136,7 +136,7 @@ def test_get_or_create_user_route_reports_creation(
 
     mocker.patch(
         "backend.api.features.user.routes.get_or_create_user_with_status",
-        return_value=Mock(user=mock_user, was_created=True),
+        return_value=Mock(user=mock_user, was_created=True, signup_reported=True),
     )
 
     response = client.post("/auth/user")
@@ -158,7 +158,7 @@ def test_setting_up_an_account_keeps_the_connection_its_sign_up_brought(
     mock_user.model_dump.return_value = {"id": test_user_id}
     mocker.patch(
         "backend.api.features.user.routes.get_or_create_user_with_status",
-        return_value=Mock(user=mock_user, was_created=True),
+        return_value=Mock(user=mock_user, was_created=True, signup_reported=True),
     )
 
     response = client.post("/auth/user")
@@ -168,9 +168,9 @@ def test_setting_up_an_account_keeps_the_connection_its_sign_up_brought(
     held_sign_in_connection.assert_awaited_once_with(test_user_id)
 
 
-@pytest.mark.parametrize("was_created", [False, True])
+@pytest.mark.parametrize("signup_reported", [False, True])
 def test_get_or_create_user_route_flags_an_internal_sign_in(
-    mocker: pytest_mock.MockFixture, test_user_id: str, was_created: bool
+    mocker: pytest_mock.MockFixture, test_user_id: str, signup_reported: bool
 ) -> None:
     """A sign-in sets is_internal again; a new account was sent it already."""
     mock_user = Mock(id=test_user_id, email="test@example.com")
@@ -178,22 +178,26 @@ def test_get_or_create_user_route_flags_an_internal_sign_in(
     mock_user.model_dump.return_value = {"id": test_user_id}
     mocker.patch(
         "backend.api.features.user.routes.get_or_create_user_with_status",
-        return_value=Mock(user=mock_user, was_created=was_created),
+        return_value=Mock(
+            user=mock_user,
+            was_created=signup_reported,
+            signup_reported=signup_reported,
+        ),
     )
     mark = mocker.patch("backend.api.features.user.routes.mark_internal_on_sign_in")
     mocker.patch("backend.api.features.user.routes.set_tier_on_sign_in")
 
     assert client.post("/auth/user").status_code == 200
 
-    if was_created:
+    if signup_reported:
         mark.assert_not_called()
     else:
         mark.assert_called_once_with(test_user_id, "test@example.com", "user")
 
 
-@pytest.mark.parametrize("was_created", [False, True])
+@pytest.mark.parametrize("signup_reported", [False, True])
 def test_get_or_create_user_route_sets_the_tier_at_a_sign_in(
-    mocker: pytest_mock.MockFixture, test_user_id: str, was_created: bool
+    mocker: pytest_mock.MockFixture, test_user_id: str, signup_reported: bool
 ) -> None:
     """A sign-in sets the stored tier on the PostHog person (SECRT-3411); a
     new account gets it from the signup sync."""
@@ -206,14 +210,18 @@ def test_get_or_create_user_route_sets_the_tier_at_a_sign_in(
     mock_user.model_dump.return_value = {"id": test_user_id}
     mocker.patch(
         "backend.api.features.user.routes.get_or_create_user_with_status",
-        return_value=Mock(user=mock_user, was_created=was_created),
+        return_value=Mock(
+            user=mock_user,
+            was_created=signup_reported,
+            signup_reported=signup_reported,
+        ),
     )
     mocker.patch("backend.api.features.user.routes.mark_internal_on_sign_in")
     fill = mocker.patch("backend.api.features.user.routes.set_tier_on_sign_in")
 
     assert client.post("/auth/user").status_code == 200
 
-    if was_created:
+    if signup_reported:
         fill.assert_not_called()
     else:
         fill.assert_called_once_with(test_user_id, SubscriptionTier.BUSINESS)
