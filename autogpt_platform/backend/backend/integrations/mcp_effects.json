@@ -5390,9 +5390,7 @@
       "update_popup_settings",
       "update_product_customizations",
       "update_site_theme",
-      "update_url_rule",
-      "vibe_edit_rows",
-      "vibe_edit_tables"
+      "update_url_rule"
     ],
     "irreversible": [
       "bulk_update_store_products",
@@ -5433,7 +5431,9 @@
       "update_product_variation",
       "update_site_permissions",
       "update_store_order",
-      "update_store_product"
+      "update_store_product",
+      "vibe_edit_rows",
+      "vibe_edit_tables"
     ]
   },
   "mcp_fathom_finance": {
