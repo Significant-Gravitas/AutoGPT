@@ -69,8 +69,12 @@ export function useCoveringOrganization(
   });
   // The waiting page isn't the wizard: it follows the plan, and once none waits
   // the wizard is laid out from a fresh answer. A look that couldn't be read
-  // says nothing of the plan.
-  const latest = useLastKnown(query.data, query.data?.isPlanWaiting !== null);
+  // says nothing of the plan. While an invitation is open, the page under it
+  // stays, also when a look that began before brings another answer.
+  const latest = useLastKnown(
+    query.data,
+    query.data?.isPlanWaiting !== null && !isAnswering,
+  );
   const [round, setRound] = useState(0);
   const [askedAgainAt, setAskedAgainAt] = useState<number | null>(null);
   const answeredAt = Math.max(query.dataUpdatedAt, query.errorUpdatedAt);
@@ -82,7 +86,13 @@ export function useCoveringOrganization(
     userID && `${userID}:${round}`,
     hasPayment !== null &&
       (!asking || query.dataUpdatedAt >= mountedAt || query.isError),
-    () => (asking ? (query.data ?? NO_COVER) : NO_COVER),
+    () => {
+      if (!asking || !query.data) return NO_COVER;
+      const { coveringOrgID, isPlanWaiting } = query.data;
+      return isPlanWaiting === null && latest
+        ? { ...latest, coveringOrgID }
+        : query.data;
+    },
   );
   const waiting = answer?.isPlanWaiting ? (latest ?? answer) : null;
   if (waiting && !waiting.isPlanWaiting) setRound(round + 1);

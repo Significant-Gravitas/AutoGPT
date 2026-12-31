@@ -127,7 +127,7 @@ function Paywall() {
             <>
               <PaywallHeader />
               <CoveringOrgNotice />
-              <PaywallInvitations hasTeamPlan={false} />
+              <PaywallInvitations hasTeamPlan={false} isDisabled={isCreating} />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
 
               <div className="relative mt-2 w-full">

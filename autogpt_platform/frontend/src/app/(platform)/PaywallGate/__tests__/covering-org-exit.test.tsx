@@ -133,7 +133,8 @@ const COMPANY_ORG = {
 function covering(
   orgID: string | null,
   teamPlanWaiting: boolean | null = false,
-  teamPlanName = "Acme",
+  teamPlanName: string | null = "Acme",
+  seats = 15,
 ) {
   server.use(
     getGetPlatformConfigMockHandler({ payment_enabled: true }),
@@ -146,6 +147,9 @@ function covering(
           team_plan_waiting: teamPlanWaiting,
           team_plan_organization_name: teamPlanWaiting ? teamPlanName : null,
           team_plan_about: null,
+          team_plan_terms: teamPlanWaiting
+            ? { tier: "BUSINESS", seats, ends_at: null, credits: 0 }
+            : null,
         }),
       ),
     ),
@@ -379,7 +383,8 @@ describe("Choose your plan, in the personal organization of someone a company's 
       },
     );
 
-    it("keeps to the organization that is being created", async () => {
+    /** Sends Acme, whose answer waits until `finish`. */
+    async function startCreating(status: number, detail: string) {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       onTestFinished(() => void vi.useRealTimers());
       let finish = () => {};
@@ -391,15 +396,74 @@ describe("Choose your plan, in the personal organization of someone a company's 
       server.use(
         http.post("*/api/orgs", async () => {
           await creating;
-          return HttpResponse.json({ detail: "Down" }, { status: 500 });
+          return HttpResponse.json({ detail }, { status });
         }),
       );
       render(<PaywallGate>protected</PaywallGate>);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Create Acme" }),
+      );
       const view = await screen.findByRole("button", {
         name: "View the invitation to Northwind",
       });
-      fireEvent.click(screen.getByRole("button", { name: "Create Acme" }));
       await waitFor(() => expect(view.hasAttribute("disabled")).toBe(true));
+      return { finish, view };
+    }
+
+    it("offers no invitation when the plan goes while it is being created", async () => {
+      const { finish } = await startCreating(500, "Down");
+      covering(null);
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+      await screen.findByRole("dialog", { name: "Choose your plan" });
+      const view = screen.getByRole("button", {
+        name: "View the invitation to Northwind",
+      });
+      expect(view.hasAttribute("disabled")).toBe(true);
+
+      finish();
+      await waitFor(() => expect(view.hasAttribute("disabled")).toBe(false));
+    });
+
+    it("says why beside the plan that is there by then, when that can't be read again", async () => {
+      const { finish } = await startCreating(409, "Your team plan changed.");
+      covering(null, true, "Globex");
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS + 1_000);
+      covering(null, null);
+      finish();
+
+      expect(
+        await screen.findByRole("button", { name: "Create Globex" }),
+      ).toBeDefined();
+      expect(await screen.findByText(/Your team plan changed\./)).toBeDefined();
+    });
+
+    it("takes back what it said of a plan once its seats change, and keeps what is typed", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      covering(null, true, null);
+      server.use(
+        http.post("*/api/orgs", () =>
+          HttpResponse.json({ detail: "Down" }, { status: 500 }),
+        ),
+      );
+      render(<PaywallGate>protected</PaywallGate>);
+      const name =
+        await screen.findByLabelText<HTMLInputElement>("Organization name");
+      fireEvent.change(name, { target: { value: "Initech" } });
+      fireEvent.click(screen.getByRole("button", { name: "Create Initech" }));
+      expect(await screen.findByText(/^We couldn't create it\./)).toBeDefined();
+
+      covering(null, true, null, 20);
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+      expect(await screen.findByText("20, one is yours")).toBeDefined();
+      await waitFor(() =>
+        expect(screen.queryByText(/^We couldn't create it\./)).toBeNull(),
+      );
+      expect(name.value).toBe("Initech");
+    });
+
+    it("keeps to the organization that is being created", async () => {
+      const { finish, view } = await startCreating(500, "Down");
 
       covering(null, true, "Globex");
       await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS + 1_000);

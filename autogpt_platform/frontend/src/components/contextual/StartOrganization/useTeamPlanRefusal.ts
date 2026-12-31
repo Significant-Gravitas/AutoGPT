@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FieldErrors } from "react-hook-form";
 
 import {
@@ -36,6 +36,12 @@ export function useTeamPlanRefusal(plan: WaitingPlan) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [refusal, setRefusal] = useState<Refusal | null>(null);
+  // What the page shows by the time the server refuses, not what it showed as
+  // the form was sent.
+  const latest = useRef(plan);
+  useEffect(() => {
+    latest.current = plan;
+  }, [plan]);
 
   const queryKey = getGetV2GetPersonalOrganizationContextQueryKey();
   function readContext() {
@@ -63,7 +69,9 @@ export function useTeamPlanRefusal(plan: WaitingPlan) {
 
   function showFailure(error: unknown) {
     const context = readContext();
-    const now = context?.team_plan_waiting ? toWaitingPlan(context) : plan;
+    const now = context?.team_plan_waiting
+      ? toWaitingPlan(context)
+      : latest.current;
     setRefusal({
       shownWith: planKey(now),
       errors: { name: { type: "server", message: creationError(error) } },
