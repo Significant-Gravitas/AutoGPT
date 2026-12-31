@@ -2,6 +2,7 @@ import {
   nameInSentence,
   startSentence,
 } from "@/components/molecules/TeamRow/helpers";
+import { OWN_LIMIT_SENTENCE } from "@/services/experts/expert-limit";
 import { listNames } from "@/services/experts/team-managers";
 import type { Team } from "@/services/org-team/store";
 import type { HireTargets } from "./useHireFor";
@@ -106,6 +107,8 @@ export interface HireOutcome {
   status: HireStatus;
   /** Workflows that didn't install. */
   failures: string[];
+  /** How many experts it can have, for one that is full. */
+  limit?: number | null;
 }
 
 function pickTargets(outcomes: HireOutcome[], statuses: HireStatus[]) {
@@ -142,6 +145,9 @@ export function describeOutcome(expertName: string, outcomes: HireOutcome[]) {
     const [first] = full.teams;
     const isOnlyFull =
       full.teams.length === 1 && !full.isYou && !isAnyone(failed);
+    const limit = outcomes.find(
+      ({ targets }) => first && targets.teams.includes(first),
+    )?.limit;
     const fullName = first ? nameInSentence(first.team.name) : "";
     const refused = {
       isYou: failed.isYou || full.isYou,
@@ -149,10 +155,9 @@ export function describeOutcome(expertName: string, outcomes: HireOutcome[]) {
     };
     const again = pickTargets(outcomes, ["failed", "unfinished"]);
     const details = [
-      full.isYou &&
-        "You have as many experts as you can have. Fire one on the Experts page first.",
-      first &&
-        `A team can have 20 experts at work. Fire one of ${fullName}'s on the Experts page first.`,
+      full.isYou && OWN_LIMIT_SENTENCE,
+      first && limit && `A team can have ${limit} experts at work.`,
+      first && `Fire one of ${fullName}'s on the Experts page first.`,
       isAnyone(unfinished) &&
         `Some workflows didn't install: ${listFailures(outcomes)}.`,
     ].filter(Boolean);
