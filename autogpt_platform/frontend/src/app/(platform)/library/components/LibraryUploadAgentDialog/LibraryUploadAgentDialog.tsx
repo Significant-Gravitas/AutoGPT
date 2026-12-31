@@ -2,7 +2,6 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { FileInput } from "@/components/atoms/FileInput/FileInput";
 import { Input } from "@/components/atoms/Input/Input";
-import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import {
   Form,
@@ -15,7 +14,7 @@ import { z } from "zod";
 import { useLibraryUploadAgentDialog } from "./useLibraryUploadAgentDialog";
 import { Upload03Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { TeamActionButton } from "@/components/contextual/TeamPicker/TeamActionButton";
 
 export const uploadAgentFormSchema = z.object({
   agentFile: z.string().min(1, "Workflow file is required"),
@@ -31,11 +30,7 @@ export default function LibraryUploadAgentDialog() {
     setIsOpen,
     form,
     agentObject,
-    teamId,
-    setTeamId,
-    hasTeams,
-    teamsFailed,
-    isReady,
+    teamSelection,
   } = useLibraryUploadAgentDialog();
 
   return (
@@ -48,6 +43,7 @@ export default function LibraryUploadAgentDialog() {
       }}
       onClose={() => {
         setIsOpen(false);
+        teamSelection.forgetCompanyWide();
       }}
     >
       <Dialog.Trigger>
@@ -126,29 +122,13 @@ export default function LibraryUploadAgentDialog() {
             )}
           />
 
-          <TeamPicker
-            hasTeams={hasTeams}
-            teamsFailed={teamsFailed}
-            value={teamId}
-            onChange={setTeamId}
-            wrapperClassName="!mb-4"
+          <TeamActionButton
+            action="upload"
+            selection={teamSelection}
+            isBusy={isUploading}
+            isDisabled={!agentObject}
+            isInDialog
           />
-
-          <Button
-            type="submit"
-            variant="primary"
-            className="min-w-[18rem]"
-            disabled={!agentObject || isUploading || !isReady}
-          >
-            {isUploading ? (
-              <div className="flex items-center gap-2">
-                <LoadingSpinner size="small" />
-                <span>Uploading...</span>
-              </div>
-            ) : (
-              "Upload"
-            )}
-          </Button>
         </Form>
       </Dialog.Content>
     </Dialog>

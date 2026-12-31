@@ -51,6 +51,7 @@ export function useFieldBehaviour({
 
     function endPress() {
       isPressing.current = false;
+      clearTimeout(closing);
       closing = setTimeout(() => {
         if (hasLeft.current) leave();
       });
@@ -91,6 +92,11 @@ export function useFieldBehaviour({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (isKey(event, "Enter") && activeIndex !== -1) {
+      // The keys are on the chip: the list must not tick its row.
+      event.preventDefault();
+      return;
+    }
     if (isKey(event, "ArrowDown", "ArrowUp", "Enter")) setOpen(true);
     else if (isKey(event, "Escape")) {
       if (activeIndex === -1) setOpen(false);

@@ -116,7 +116,8 @@ async def test_it_names_who_shared_it_and_the_team_if_one_may_see_that_team(
         "ivy": platform,
     }
     listed = await _get(api, company, company.grace)
-    assert ("Platform" in listed.text) is (policy == "OPEN")
+    for told_of_it in ("Platform", company.platform):
+        assert (told_of_it in listed.text) is (policy == "OPEN")
 
 
 async def test_someone_who_left_goes_by_a_name_they_gave_and_never_by_address(
@@ -203,6 +204,53 @@ async def test_it_starts_by_itself_if_the_version_the_team_opens_does(
         headers=company.grace.headers(company.org_id, company.design),
     )
     assert opened.json()["has_external_trigger"] is True
+
+
+async def test_a_share_that_opens_nothing_says_nothing_of_the_workflow(
+    api: httpx.AsyncClient, company: Company
+) -> None:
+    """One that follows a workflow, of which no version is active."""
+    followed = await company.workflow("Followed", description="As it was")
+    await _share(api, company, followed, follow_latest=True)
+    await prisma.agentgraph.update_many(
+        where={"id": followed}, data={"isActive": False}
+    )
+    # Another team of the reader's keeps the version it was shared at.
+    await _share(api, company, followed, principal_id=company.general, graph_version=1)
+
+    kept, row = sorted(
+        await _received(api, company, company.grace),
+        key=lambda row: row["follow_latest"],
+    )
+
+    assert (kept["graph_name"], kept["graph_description"]) == ("Followed", "As it was")
+    assert (row["agent_graph_id"], row["shared_by_name"]) == (followed, "Lee Chen")
+    said = ("graph_name", "graph_description", "from_team_id", "from_team_name")
+    assert [row[field] for field in said] == [None] * 4
+    assert (await _opened(api, company, followed)).status_code == 404
+
+
+async def test_of_two_active_versions_it_is_the_newest_as_in_opening_it(
+    api: httpx.AsyncClient, company: Company
+) -> None:
+    followed = await company.workflow("Followed")
+    await _share(api, company, followed, follow_latest=True)
+    for version, name in ((2, "Older"), (3, "Newer")):
+        await company.workflow(name, id=followed, version=version)
+
+    [row] = await _received(api, company, company.grace)
+
+    opened = await _opened(api, company, followed)
+    assert row["graph_name"] == opened.json()["name"] == "Newer"
+
+
+async def _opened(
+    api: httpx.AsyncClient, company: Company, graph_id: str
+) -> httpx.Response:
+    return await api.get(
+        f"/api/graphs/{graph_id}",
+        headers=company.grace.headers(company.org_id, company.design),
+    )
 
 
 async def test_more_shares_cost_no_more_reads(

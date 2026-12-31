@@ -135,6 +135,7 @@ from backend.copilot.pending_messages import (
 )
 from backend.copilot.permissions import allowed_providers, denied_tool_names
 from backend.copilot.prompting import (
+    ISOLATED_SHELL_NOTES,
     SHARED_TOOL_NOTES,
     approval_mode_supplement,
     get_chat_platform_supplement,
@@ -2476,6 +2477,8 @@ async def stream_chat_completion_baseline(
         system_prompt = (
             base_system_prompt
             + SHARED_TOOL_NOTES
+            # An interview has no shell to explain.
+            + ("" if interview or e2b_sandbox is not None else ISOLATED_SHELL_NOTES)
             # Empty unless the run's permissions restrict connected accounts.
             + get_provider_ceiling_supplement(permissions)
             + delegation_supplement

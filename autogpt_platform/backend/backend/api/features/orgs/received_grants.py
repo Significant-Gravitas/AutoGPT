@@ -8,6 +8,7 @@ from prisma.enums import OwnerType, TeamJoinPolicy
 from prisma.models import AgentGraph, AgentGraphGrant, AgentNode, OrgMember, Team
 
 from backend.blocks import get_webhook_block_ids
+from backend.data.grants import versions_opened
 from backend.data.org_people import person_names
 
 from .grant_model import ReceivedGrantResponse
@@ -16,10 +17,11 @@ from .grant_model import ReceivedGrantResponse
 async def describe_received(
     grants: list[AgentGraphGrant], reader_id: str, org_id: str
 ) -> list[ReceivedGrantResponse]:
-    """*grants*, each with its ``AgentGraph``, as *reader_id* reads them."""
+    """*grants* as *reader_id* reads them. One that opens nothing, as when no version
+    of a workflow it follows is active, says nothing of the workflow."""
     if not grants:
         return []
-    opened = await _opened_versions(grants, org_id)
+    opened = await versions_opened(grants)
     names, teams, starting = await asyncio.gather(
         person_names({grant.createdByUserId for grant in grants}, org_id),
         _teams_seen(list(opened.values()), reader_id, org_id),
@@ -42,36 +44,6 @@ async def describe_received(
             )
         )
     return described
-
-
-async def _opened_versions(
-    grants: list[AgentGraphGrant], org_id: str
-) -> dict[str, AgentGraph]:
-    """The version each grant opens, by the grant's id (`graph.get_graph`): the
-    active one for a grant that follows it, the one it was shared at otherwise."""
-    following = sorted({g.agentGraphId for g in grants if g.followLatest})
-    active = (
-        {
-            graph.id: graph
-            for graph in await AgentGraph.prisma().find_many(
-                where={
-                    "id": {"in": following},
-                    "organizationId": org_id,
-                    "isActive": True,
-                }
-            )
-        }
-        if following
-        else {}
-    )
-    return {
-        grant.id: graph
-        for grant in grants
-        if (
-            graph := (active.get(grant.agentGraphId) if grant.followLatest else None)
-            or grant.AgentGraph
-        )
-    }
 
 
 def _owning_team(graph: AgentGraph | None) -> str | None:

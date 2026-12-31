@@ -6,12 +6,13 @@ import { useOrgTeamStore } from "./store";
 // whose words the paid-feature check reuses), each with what a person reads:
 // their membership is suspended or gone (removal suspends it first), or the
 // organization was deleted. The backend's words are only the match key.
+const DELETED_DETAIL = "This organization has been deleted";
 const LOST_ORGANIZATION_COPY = new Map([
   [
     "User is not an active member of this organization",
     "You aren't an active member of this organization",
   ],
-  ["This organization has been deleted", "This organization has been deleted"],
+  [DELETED_DETAIL, DELETED_DETAIL],
 ]);
 
 // The paid-feature check's refusal in an archived organization
@@ -33,6 +34,13 @@ const LOST_TEAM_COPY = "You aren't an active member of this team";
 export function isLostOrganizationResponse(status: number, body: unknown) {
   const detail = refusalDetail(status, body);
   return detail !== undefined && LOST_ORGANIZATION_COPY.has(detail);
+}
+
+/** Why the person can no longer act in the organization a refused request
+ *  named; null when the refusal says something else. */
+export function lostOrganizationReason(status: number, body: unknown) {
+  if (!isLostOrganizationResponse(status, body)) return null;
+  return refusalDetail(status, body) === DELETED_DETAIL ? "deleted" : "removed";
 }
 
 export function isLostTeamResponse(status: number, body: unknown) {
@@ -66,8 +74,9 @@ export function handleRefusedScope(
   teamID?: string,
 ) {
   if (!orgID) return;
-  if (isLostOrganizationResponse(status, body)) {
-    useOrgTeamStore.getState().loseOrg(orgID);
+  const reason = lostOrganizationReason(status, body);
+  if (reason) {
+    useOrgTeamStore.getState().loseOrg(orgID, reason === "deleted");
   } else if (teamID && isLostTeamResponse(status, body)) {
     useOrgTeamStore.getState().loseTeam(orgID, teamID);
   }

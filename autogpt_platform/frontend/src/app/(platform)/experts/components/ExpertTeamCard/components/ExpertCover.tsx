@@ -2,12 +2,16 @@ import { expertPastel } from "@/components/molecules/ExpertAvatar/colors";
 import { coverClassFor } from "@/app/(platform)/raise/components/ColorStep/helpers";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { cn } from "@/lib/utils";
-import { Activity01Icon, Alert01Icon } from "@hugeicons/core-free-icons";
+import {
+  Activity01Icon,
+  Alert01Icon,
+  PauseIcon,
+} from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import Image from "next/image";
 import type { ExpertRosterStatus } from "../../../helpers";
 
-type CoverStatus = ExpertRosterStatus | "built-in";
+export type CoverStatus = ExpertRosterStatus | "built-in" | "paused";
 
 /** Only the states that ask something of the user get a badge; "idle" and
  *  "built-in" are the resting state and say nothing the card does not. */
@@ -26,6 +30,11 @@ const STATUS_STYLES: Partial<
     label: "Needs you",
     className: "bg-warning-surface text-warning-foreground",
     icon: Alert01Icon,
+  },
+  paused: {
+    label: "Paused",
+    className: "bg-warning-surface text-warning-foreground",
+    icon: PauseIcon,
   },
 };
 

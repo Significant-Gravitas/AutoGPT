@@ -13,11 +13,18 @@ import { ExpertTeamCard } from "./components/ExpertTeamCard/ExpertTeamCard";
 import { OwnExpertRow } from "./components/OwnExpertRow";
 import { SetupNeeded } from "./components/SetupNeeded/SetupNeeded";
 import { SoulDrawer } from "./components/SoulDrawer/SoulDrawer";
+import { TeamSoulDrawer } from "./components/SoulDrawer/TeamSoulDrawer";
+import { getFilterLabel } from "./components/TeamRoster/TeamFilterMenu";
 import { TeamHeaderActions } from "./components/TeamHeaderActions";
 import { TeamPageHeader } from "./components/TeamPageHeader/TeamPageHeader";
 import { TeamRoster } from "./components/TeamRoster/TeamRoster";
 import { TeamRosterToolbar } from "./components/TeamRoster/TeamRosterToolbar";
 import { useTeamRosterView } from "./components/TeamRoster/useTeamRosterView";
+import {
+  filterTeamExperts,
+  isOwnOnlyFilter,
+} from "./components/TeamSection/helpers";
+import { TeamSection } from "./components/TeamSection/TeamSection";
 import { useTeamPage } from "./useTeamPage";
 
 const MAIN_CLASS =
@@ -34,6 +41,8 @@ export default function TeamPage() {
     pickerExpertId,
     closeWorkflowPicker,
     soulExpert,
+    teamSoulExpert,
+    canEditTeamSoul,
     soulDrawerKey,
     openSoul,
     closeSoul,
@@ -43,6 +52,7 @@ export default function TeamPage() {
     closeChat,
     company,
     ownSentence,
+    teamSection,
     isReadOnly,
     isRows,
     isSearchShown,
@@ -55,6 +65,14 @@ export default function TeamPage() {
   });
 
   const companyName = company?.name ?? null;
+  const visibleTeamExperts = filterTeamExperts({
+    experts: teamSection.experts,
+    query: roster.query,
+    filter: roster.filter,
+  });
+  const ownOnlyFilter = isOwnOnlyFilter(roster.filter)
+    ? getFilterLabel(roster.filter)
+    : null;
   const isEmpty = !isLoading && !isError && hiredExperts.length === 0;
   const empty = isEmpty ? (
     <EmptyTeamState companyName={companyName} isReadOnly={isReadOnly} />
@@ -95,6 +113,7 @@ export default function TeamPage() {
           actions={
             <TeamHeaderActions
               isReadOnly={isReadOnly}
+              onHire={teamSection.chooseHire}
               search={
                 searchToggle && {
                   isOpen: searchToggle.isOpen,
@@ -131,9 +150,11 @@ export default function TeamPage() {
           <SetupNeeded />
           <TeamRoster
             isLoading={isLoading}
+            isError={isError}
             experts={hiredExperts}
             visibleExperts={roster.visibleExperts}
             isNarrowed={roster.isNarrowed}
+            isTeamShown={teamSection.team !== null || teamSection.isUnknown}
             heading={
               company && !isError ? (
                 <SectionHeading
@@ -156,6 +177,20 @@ export default function TeamPage() {
             onAutopilotChat={() => openChat(null)}
           />
 
+          {company && teamSection.team ? (
+            <TeamSection
+              company={company}
+              team={teamSection.team}
+              section={teamSection}
+              visibleExperts={visibleTeamExperts}
+              isNarrowed={roster.isNarrowed}
+              ownOnlyFilter={ownOnlyFilter}
+              onEditSoul={(expert) => openSoul(expert.id)}
+              isReadOnly={isReadOnly}
+              isRows={isRows}
+            />
+          ) : null}
+
           {company ? null : empty}
         </div>
 
@@ -168,6 +203,12 @@ export default function TeamPage() {
       </main>
 
       <SoulDrawer key={soulDrawerKey} expert={soulExpert} onClose={closeSoul} />
+      <TeamSoulDrawer
+        key={`team-${soulDrawerKey}`}
+        expert={teamSoulExpert}
+        canEdit={canEditTeamSoul}
+        onClose={closeSoul}
+      />
       <ExpertChatDrawer
         target={chatTarget}
         threadKey={chatDrawerKey}

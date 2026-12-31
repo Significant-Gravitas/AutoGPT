@@ -7,7 +7,11 @@ import { cn } from "@/lib/utils";
 import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 import { SpendMeter } from "../../components/ExpertTeamCard/components/SpendMeter";
-import { getWeeklySpend, getWeeklySpendLabel } from "../../helpers";
+import {
+  getThisWeekSpendLabel,
+  getWeeklySpend,
+  getWeeklySpendLabel,
+} from "../../helpers";
 import { EditBudgetDialog } from "./EditBudgetDialog/EditBudgetDialog";
 import { ShortWindowMeter } from "./ShortWindowMeter";
 import { useResetBudgetWindow } from "./useResetBudgetWindow";
@@ -98,6 +102,7 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
       <ShortWindowMeter expert={expert} window="day" color={color} />
       <EditBudgetDialog
         expert={expert}
+        note={`This week: ${getThisWeekSpendLabel(expert)}`}
         open={isEditOpen}
         onClose={() => setIsEditOpen(false)}
       />

@@ -31,6 +31,7 @@ interface Args {
   onCredentialChange: (key: string, value?: CredentialsMetaInput) => void;
   onAutoSelect?: (key: string, value: CredentialsMetaInput) => void;
   nodeCredentials: CredentialsMetaInput[];
+  stepKeyStates?: ReadonlyMap<string, "per-step" | "incomplete">;
   nodeCredentialsUnknown: boolean;
   clearedFields: string[];
   // Each field left for the user to pick, with the provider of the key it had
@@ -53,6 +54,7 @@ export function useCredentialsGroupedView({
   onCredentialChange,
   onAutoSelect,
   nodeCredentials,
+  stepKeyStates,
   nodeCredentialsUnknown,
   clearedFields,
   fieldsToPick,
@@ -78,6 +80,7 @@ export function useCredentialsGroupedView({
   // system credentials, so they can see which key the run will use, and so
   // is one left for them to pick, or a required one they have to add a key for.
   function isShownAbove([key, schema]: CredentialField) {
+    if (stepKeyStates?.has(key)) return true;
     if (pinnedAbove.includes(key) || isFieldToPick(fieldsToPick, key)) {
       return true;
     }
@@ -85,7 +88,12 @@ export function useCredentialsGroupedView({
     if (isOwnCredential(inputCredentials?.[key], allProviders)) return true;
     if (inputCredentials?.[key]) return false;
     const isRequired = requiredCredentials.has(key);
-    if (isRequired && !getPickerSchema(schema, undefined, allProviders)) {
+    // After reopening, a different provider's key cannot fill this choice.
+    if (
+      isRequired &&
+      (clearedFields.includes(key) ||
+        !getPickerSchema(schema, undefined, allProviders))
+    ) {
       return true;
     }
     return awaitsUserChoice({
@@ -130,7 +138,9 @@ export function useCredentialsGroupedView({
       // their choice: its picker doesn't take even its only key, which can
       // be the platform's
       autoSelect:
-        !clearedFields.includes(key) && !isFieldToPick(fieldsToPick, key),
+        !stepKeyStates?.has(key) &&
+        !clearedFields.includes(key) &&
+        !isFieldToPick(fieldsToPick, key),
     }));
   }
 
@@ -160,6 +170,7 @@ export function useCredentialsGroupedView({
       // left for them to pick waits for them.
       if (
         inputCredentials?.[key] ||
+        stepKeyStates?.has(key) ||
         clearedFields.includes(key) ||
         isFieldToPick(fieldsToPick, key)
       ) {
@@ -173,7 +184,12 @@ export function useCredentialsGroupedView({
       const credential = getStartingCredential({
         schema,
         isRequired,
-        nodeCredentials,
+        // Builder already checked the exact receiving inputs. An empty field
+        // may use its normal fallback, but never an unrelated step's key.
+        nodeCredentials:
+          stepKeyStates && "credential_bindings" in schema
+            ? []
+            : nodeCredentials,
         nodeCredentialsUnknown,
         allProviders,
         findFallbackCredential: () =>
@@ -199,6 +215,7 @@ export function useCredentialsGroupedView({
     onAutoSelect,
     onCredentialChange,
     requiredCredentials,
+    stepKeyStates,
     systemCredentialFields,
   ]);
 

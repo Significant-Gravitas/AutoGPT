@@ -21,6 +21,7 @@ the part of it given back later comes off those counters only (see
 ``add_weekly_spend``).
 """
 
+import asyncio
 import logging
 import math
 from datetime import datetime, timedelta, timezone
@@ -220,12 +221,14 @@ async def approve_spend(expert_id: str, window: SpendWindow) -> bool:
     return True
 
 
-async def spend_approved(expert_id: str, window: SpendWindow) -> bool:
-    """Whether more spend was approved in the current window; False when that
-    can't be read, as nobody is known to have said yes."""
+async def spend_approved(
+    expert_id: str, window: SpendWindow, now: datetime | None = None
+) -> bool:
+    """Whether more spend was approved in the window *now* falls in; False when
+    that can't be read, as nobody is known to have said yes."""
     try:
         redis = await get_redis_async()
-        key = _approved_key(spend_key(expert_id, window))
+        key = _approved_key(spend_key(expert_id, window, now))
         return await redis.get(key) is not None
     except Exception as e:
         logger.warning(
@@ -242,9 +245,17 @@ async def get_weekly_spend(expert_id: str) -> int:
 async def get_spend(
     expert_id: str, window: SpendWindow, now: datetime | None = None
 ) -> int:
-    """Current-window spend in whole credits; 0 on any read failure (errs
-    open — a gate must not block runs because Redis hiccuped). Clamped to
-    non-negative, as a guard against any counter left below zero.
+    """:func:`read_spend`, with 0 for one that can't be read (errs open — a gate
+    must not block runs because Redis hiccuped)."""
+    return await read_spend(expert_id, window, now) or 0
+
+
+async def read_spend(
+    expert_id: str, window: SpendWindow, now: datetime | None = None
+) -> int | None:
+    """Current-window spend in whole credits; None on any read failure, for
+    whoever shows it. Clamped to non-negative, as a guard against any counter left
+    below zero.
 
     Chat turns add fractions of a credit, and part of a credit counts as a
     whole one, as billing charges it (``credit_billing.credits_for``): 3.6
@@ -257,15 +268,63 @@ async def get_spend(
     """
     try:
         redis = await get_redis_async()
-        value = await redis.get(spend_key(expert_id, window, now))
-        if value is None:
-            return 0
-        return max(0, math.ceil(round(float(value), 6)))
+        return _whole_credits(await redis.get(spend_key(expert_id, window, now)))
     except Exception as e:
         logger.warning(
             f"Failed to read spend for expert #{expert_id}: " f"{type(e).__name__}: {e}"
         )
-        return 0
+        return None
+
+
+class WindowSpend(BaseModel):
+    """What an expert has spent in a window, None when that can't be read, and whether
+    more was approved in it."""
+
+    spent: int | None = None
+    approved: bool = False
+
+
+async def read_spends(
+    expert_ids: list[str], window: SpendWindow, now: datetime | None = None
+) -> dict[str, WindowSpend]:
+    """:func:`read_spend` and :func:`spend_approved` of all of them, read at once."""
+    now = now or spend_now()
+    keys = [spend_key(expert_id, window, now) for expert_id in expert_ids]
+    if not keys:
+        return {}
+    try:
+        redis = await get_redis_async()
+        values = await redis.mget_nonatomic([*keys, *map(_approved_key, keys)])
+        return {
+            expert_id: WindowSpend(
+                spent=_whole_credits(spent), approved=approved is not None
+            )
+            for expert_id, spent, approved in zip(
+                expert_ids, values, values[len(keys) :]
+            )
+        }
+    except Exception as e:
+        logger.warning(
+            f"Failed to read spend for {len(keys)} experts: {type(e).__name__}: {e}"
+        )
+    # A part of the cluster that is down fails all of them, so each is asked for alone.
+    alone = await asyncio.gather(
+        *(_read_window(expert_id, window, now) for expert_id in expert_ids)
+    )
+    return dict(zip(expert_ids, alone))
+
+
+async def _read_window(
+    expert_id: str, window: SpendWindow, now: datetime
+) -> WindowSpend:
+    spent, approved = await asyncio.gather(
+        read_spend(expert_id, window, now), spend_approved(expert_id, window, now)
+    )
+    return WindowSpend(spent=spent, approved=approved)
+
+
+def _whole_credits(counter: str | bytes | None) -> int:
+    return max(0, math.ceil(round(float(counter or 0), 6)))
 
 
 async def get_reset_count(

@@ -71,6 +71,11 @@ class TeamExpertStanding(BaseModel):
     # without being in the team.
     may_stop: bool
 
+    @property
+    def only_looks(self) -> bool:
+        """At a team they aren't in, without a say in its experts either."""
+        return self.access is ExpertAccess.VIEW and not self.may_stop
+
 
 def expert_access(
     user_id: str, expert: Expert, standing: TeamExpertStanding | None = None

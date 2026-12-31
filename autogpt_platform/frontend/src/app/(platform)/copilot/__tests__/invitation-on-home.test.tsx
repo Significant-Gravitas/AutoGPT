@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import userEvent from "@testing-library/user-event";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -12,8 +13,11 @@ import {
   getGetV2ListWorkspacesMockHandler,
   getGetV2ListWorkspacesMockHandler401,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2GetOrganizationPlanQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import type { InvitationRefusalCode } from "@/app/api/__generated__/models/invitationRefusalCode";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import {
   getInvitationHref,
@@ -31,6 +35,7 @@ import {
 } from "@/tests/integrations/test-utils";
 
 import { CopilotPage } from "../CopilotPage";
+import { usePlanCardStore } from "../components/EmptySession/components/HomePlan/planCardStore";
 
 const router = vi.hoisted(() => ({
   push: vi.fn(),
@@ -77,7 +82,8 @@ const ACME: UserInvitationResponse = {
   org_slug: "acme",
   is_admin: false,
   is_billing_manager: false,
-  expires_at: new Date("2026-12-28T12:00:00Z"),
+  invited_by: "Nicholas",
+  expires_at: new Date("2026-12-29T17:00:00Z"),
   created_at: new Date("2026-12-21T12:00:00Z"),
 };
 const BRIGHTBOOKS: UserInvitationResponse = {
@@ -86,7 +92,7 @@ const BRIGHTBOOKS: UserInvitationResponse = {
   org_id: "org-brightbooks",
   org_name: "Brightbooks",
   is_billing_manager: true,
-  expires_at: new Date("2026-12-29T12:00:00Z"),
+  expires_at: new Date("2026-12-30T17:00:00Z"),
 };
 
 const GENERAL: TeamResponse = {
@@ -145,7 +151,11 @@ let answered: string[] = [];
 let listedFor: (string | null)[] = [];
 let urlUpdates: URLSearchParams[] = [];
 
-function mockAnswer(verb: "accept" | "decline", refusal?: string) {
+function mockAnswer(
+  verb: "accept" | "decline",
+  refusal?: string,
+  code: InvitationRefusalCode = "no_longer_available",
+) {
   server.use(
     http.post(
       `/api/proxy/api/invitations/by-id/:invitationId/${verb}`,
@@ -153,7 +163,7 @@ function mockAnswer(verb: "accept" | "decline", refusal?: string) {
         const id = String(params.invitationId);
         answered.push(`${verb} ${id}`);
         if (refusal) {
-          return HttpResponse.json({ detail: refusal }, { status: 409 });
+          return HttpResponse.json({ detail: refusal, code }, { status: 409 });
         }
         const invitation = waiting.find((each) => each.id === id);
         waiting = waiting.filter((each) => each.id !== id);
@@ -181,7 +191,7 @@ function mockCompany(teams: TeamResponse[], members: OrgMemberResponse[]) {
   );
 }
 
-function openHome(href = "/home") {
+function openHome(href = "/home", queryClient?: QueryClient) {
   return render(
     <NuqsTestingAdapter
       hasMemory
@@ -190,6 +200,7 @@ function openHome(href = "/home") {
     >
       <CopilotPage />
     </NuqsTestingAdapter>,
+    { queryClient },
   );
 }
 
@@ -207,6 +218,10 @@ function press(container: HTMLElement, name: string | RegExp) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date("2026-12-22T17:00:00Z"),
+  });
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
   window.localStorage.clear();
   router.replace.mockClear();
@@ -224,10 +239,15 @@ beforeEach(() => {
   server.use(
     getGetV2ListPendingInvitationsForCurrentUserMockHandler(() => waiting),
     getGetV2ListUserOrganizationsMockHandler([]),
+    // No team plan waits for them either.
+    http.get("/api/proxy/api/orgs/default", () =>
+      HttpResponse.json({ id: "org-mei", team_plan_ready: false }),
+    ),
   );
 });
 
 afterEach(() => {
+  usePlanCardStore.setState({ isShown: null });
   vi.useRealTimers();
   vi.unstubAllEnvs();
 });
@@ -253,6 +273,65 @@ describe("Home's bar for an invitation", () => {
 
     expect(await screen.findByText(sentence)).toBeDefined();
     expect(screen.queryByText("Turn on notifications")).toBeNull();
+  });
+
+  describe("in a company", () => {
+    const BAR = /^You're invited to join Acme/;
+
+    async function openCompany(plan: OrgPlanResponse["state"]) {
+      const company = { id: "org-globex", name: "Globex", slug: "globex" };
+      useOrgTeamStore.setState({
+        activeOrgID: company.id,
+        orgs: [
+          { ...company, avatarUrl: null, isPersonal: false, memberCount: 3 },
+        ],
+      });
+      server.use(
+        http.get("*/api/orgs/org-globex/plan", () =>
+          HttpResponse.json({
+            org_id: "org-globex",
+            state: plan,
+            owner_name: "Dana",
+            can_renew: false,
+          }),
+        ),
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      openHome("/home", queryClient);
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryData(
+            getGetV2GetOrganizationPlanQueryKey("org-globex"),
+          ),
+        ).toBeDefined(),
+      );
+      // The bar waits for the invitations as well.
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    }
+
+    it("shows while its plan runs", async () => {
+      await openCompany("active");
+
+      expect(await screen.findByText(BAR)).toBeDefined();
+    });
+
+    it("gives way to Home's card about a plan that has ended", async () => {
+      await openCompany("ended");
+      expect(screen.queryByText(BAR)).toBeNull();
+
+      act(() => usePlanCardStore.setState({ isShown: true }));
+      expect(screen.queryByText(BAR)).toBeNull();
+    });
+
+    it("shows without a plan once Home knows that it has no card", async () => {
+      await openCompany("none");
+      expect(screen.queryByText(BAR)).toBeNull();
+
+      act(() => usePlanCardStore.setState({ isShown: false }));
+      expect(await screen.findByText(BAR)).toBeDefined();
+    });
   });
 
   it("counts several, and opens them as a list, the first to end first", async () => {
@@ -314,7 +393,7 @@ describe("Home's bar for an invitation", () => {
     );
     first.unmount();
 
-    waiting = [{ ...ACME, expires_at: new Date("2027-01-04T12:00:00Z") }];
+    waiting = [{ ...ACME, expires_at: new Date("2027-01-05T17:00:00Z") }];
     openHome();
     expect(
       await screen.findByText(
@@ -336,8 +415,11 @@ describe("Home's bar for an invitation", () => {
         HttpResponse.json({ detail: "Down" }, { status: 500 }),
       ),
     );
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     openHome();
 
+    // Past the pause before the list is asked for once more.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
     expect(await screen.findByText("Turn on notifications")).toBeDefined();
     expect(screen.queryByText(/invited/)).toBeNull();
   });
@@ -441,7 +523,9 @@ describe("the invitation's sheet", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(answered).toEqual([]);
-    expect(screen.getByText(/You're invited to join Acme/)).toBeDefined();
+    expect(
+      await screen.findByText(/You're invited to join Acme/),
+    ).toBeDefined();
   });
 
   it("asks before it declines, then says so on Home", async () => {
@@ -471,8 +555,33 @@ describe("the invitation's sheet", () => {
     expect(await screen.findByText("Turn on notifications")).toBeDefined();
   });
 
+  it.each(["accept", "decline"] as const)(
+    "takes an invitation away on %s though the list can't be read again",
+    async (answer) => {
+      mockAnswer(answer);
+      const dialog = await openAcme();
+      mockCompany([GENERAL], [NICHOLAS, MEI]);
+      server.use(
+        http.get("/api/proxy/api/invitations/pending", () =>
+          HttpResponse.json({ detail: "Down" }, { status: 500 }),
+        ),
+      );
+      if (answer === "accept") {
+        await press(dialog, "Join Acme");
+        await within(dialog).findByRole("heading", { name: "You're in Acme" });
+        await press(dialog, "Close");
+      } else {
+        await press(dialog, "Decline instead");
+        await press(dialog, "Decline");
+      }
+
+      expect(await screen.findByText("Turn on notifications")).toBeDefined();
+      expect(screen.queryByText(/You're invited to join/)).toBeNull();
+    },
+  );
+
   it("gives the server's reason when joining is refused, and can be tried again", async () => {
-    const reason = "All 5 seats on this organization's plan are taken.";
+    const reason = "Invitation is no longer available";
     mockAnswer("accept", reason);
     const dialog = await openAcme();
     await press(dialog, "Join Acme");
@@ -488,6 +597,20 @@ describe("the invitation's sheet", () => {
     expect(
       await within(dialog).findByRole("heading", { name: "You're in Acme" }),
     ).toBeDefined();
+  });
+
+  it("says who sent it, and who can make room when no seat is free", async () => {
+    mockAnswer("accept", "All 5 seats are taken.", "no_free_seat");
+    const dialog = await openAcme();
+    expect(
+      within(dialog).getByText("invited you as a member").parentElement
+        ?.textContent,
+    ).toMatch(/^Nicholas/);
+    await press(dialog, "Join Acme");
+
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      "Acme has no free seat right now. Ask Nicholas to make room, then try again.",
+    );
   });
 
   it("gives the server's reason when declining is refused", async () => {
@@ -544,10 +667,12 @@ describe("the welcome after joining", () => {
     const dialog = await join();
 
     expect(answered).toEqual(["accept inv-acme"]);
-    expect(within(dialog).getByText("You're a member.")).toBeDefined();
+    expect(
+      within(dialog).getByText("Nicholas invited you. You're a member."),
+    ).toBeDefined();
     const rows = await within(dialog).findAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringContaining("GeneralEveryone · 13 members"),
+      expect.stringContaining("GeneralEveryone at Acme · 13 members"),
       expect.stringContaining("Design6 members"),
       expect.stringContaining("FinancePrivate · 3 members"),
     ]);

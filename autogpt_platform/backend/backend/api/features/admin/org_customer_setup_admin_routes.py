@@ -2,9 +2,16 @@
 plan, seats and credits, saved under the buyer's email before or after they
 sign up."""
 
+import logging
+
 from autogpt_libs.auth import User, requires_admin_user
 from fastapi import APIRouter, Query, Security
 
+from backend.api.features.orgs.customer_setup_address import (
+    AddressToCheck,
+    CheckedAddress,
+    check_address,
+)
 from backend.api.features.orgs.customer_setup_admin import (
     CustomerSetupResult,
     NewCustomerSetup,
@@ -15,7 +22,11 @@ from backend.api.features.orgs.customer_setup_admin import (
     set_up_customer,
 )
 from backend.api.features.orgs.customer_setup_destination import ChangedCustomerSetup
+from backend.api.features.orgs.customer_setup_move import MovedCustomerSetup, move_setup
+from backend.data.setup_refusals import refused_with
 from backend.util.models import MAX_PAGE
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/admin/org-customer-setups",
@@ -37,7 +48,7 @@ async def get_customer_setups(
     return await list_setups(page, page_size)
 
 
-@router.post("", summary="Set up a customer")
+@router.post("", summary="Set up a customer", responses=refused_with(400, 409))
 async def post_customer_setup(
     request: NewCustomerSetup,
     admin: User = Security(requires_admin_user),
@@ -51,7 +62,27 @@ async def post_customer_setup(
     return await set_up_customer(admin.user_id, request)
 
 
-@router.put("/{setup_id}", summary="Change a waiting customer setup")
+@router.post(
+    "/check-address",
+    summary="Check a customer's address",
+    responses=refused_with(409),
+)
+async def post_address_to_check(
+    request: AddressToCheck,
+    admin: User = Security(requires_admin_user),
+) -> CheckedAddress:
+    """The account that signs in with an address, how it signs in, whether it can take
+    a setup, and its organizations. Saves nothing. Admin-only."""
+    # Never the address.
+    logger.info(f"Admin user {admin.user_id} is checking a customer's address")
+    return await check_address(request.email)
+
+
+@router.put(
+    "/{setup_id}",
+    summary="Change a waiting customer setup",
+    responses=refused_with(400, 404, 409),
+)
 async def put_customer_setup(
     setup_id: str,
     request: ChangedCustomerSetup,
@@ -62,8 +93,28 @@ async def put_customer_setup(
     return await change_setup(setup_id, admin.user_id, request)
 
 
+@router.post(
+    "/{setup_id}/move",
+    summary="Move a waiting customer setup",
+    responses=refused_with(400, 404, 409),
+)
+async def move_customer_setup(
+    setup_id: str,
+    request: MovedCustomerSetup,
+    admin: User = Security(requires_admin_user),
+) -> CustomerSetupResult:
+    """Give a setup that isn't applied yet to another address, with what was sold.
+    Asks about the account there as setting one up does, with nothing changed until
+    it is answered, and takes back the organization access it gave before.
+    Admin-only."""
+    return await move_setup(setup_id, admin.user_id, request)
+
+
 @router.delete(
-    "/{setup_id}", summary="Cancel a waiting customer setup", status_code=204
+    "/{setup_id}",
+    summary="Cancel a waiting customer setup",
+    status_code=204,
+    responses=refused_with(404, 409),
 )
 async def delete_customer_setup(
     setup_id: str,

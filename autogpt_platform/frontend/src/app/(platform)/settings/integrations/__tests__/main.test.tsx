@@ -566,10 +566,11 @@ describe("SettingsIntegrationsPage — connect dialog", () => {
     fireEvent.click(await within(dialog).findByText(/gpt models/i));
 
     // Two text inputs in the API-key form: title (placeholder "My … key") and
-    // the secret (placeholder "sk-...").
+    // the secret (placeholder "Paste your API key").
     const titleInput =
       await within(dialog).findByPlaceholderText(/my openai key/i);
-    const apiKeyInput = within(dialog).getByPlaceholderText(/^sk-\.\.\./);
+    const apiKeyInput =
+      within(dialog).getByPlaceholderText("Paste your API key");
     fireEvent.change(titleInput, { target: { value: "My OpenAI key" } });
     fireEvent.change(apiKeyInput, { target: { value: "sk-test-key-123" } });
 
@@ -737,6 +738,39 @@ describe("SettingsIntegrationsPage — webhook the provider keeps", () => {
         description:
           "Personal, Work. We couldn't remove the webhook at GitHub, so it may still be listed there; it no longer starts anything.",
         variant: "success",
+      }),
+    );
+  });
+});
+
+describe("SettingsIntegrationsPage — access only the business can end", () => {
+  test("says where to remove the app once a Facebook connection is removed", async () => {
+    server.use(
+      getGetV1ListCredentialsMockHandler([
+        makeCred({ id: "f1", provider: "facebook", title: "Maple Florist" }),
+      ]),
+      getDeleteV1DeleteCredentialsMockHandler({
+        deleted: true,
+        revoked: false,
+      }),
+    );
+
+    render(<SettingsIntegrationsPage />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Delete Maple Florist" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith({
+        title: "Removed Maple Florist",
+        description: expect.stringContaining(
+          "remove it in Meta Business settings, under Connected apps",
+        ),
+        variant: "success",
+        duration: Infinity,
       }),
     );
   });

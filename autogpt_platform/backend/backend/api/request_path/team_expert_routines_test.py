@@ -18,7 +18,11 @@ from backend.api.features.experts import (
     seed,
     team_expert_routines,
 )
-from backend.api.features.experts.team_expert_models import AddTeamExpertRoutineRequest
+from backend.api.features.experts.team_expert_models import (
+    LATEST,
+    AddTeamExpertRoutineRequest,
+)
+from backend.api.features.experts.team_routine_runs import claim_due_team_routines
 from backend.api.request_path.conftest import LOCK_WAIT, Account
 from backend.api.request_path.team_expert_runs_test import _waiting_for_a_row
 from backend.api.request_path.team_experts_test import (
@@ -714,6 +718,42 @@ async def test_one_that_runs_once_is_set_up_in_a_chat(
     assert row.runAt is not None and row.crons == []
     assert timedelta(minutes=59) < row.runAt - datetime.now(UTC) <= timedelta(hours=1)
     assert f"once at {row.runAt:%Y-%m-%d %H:%M} UTC" in made["message"], made
+
+
+@pytest.mark.parametrize("given_up", [False, True])
+async def test_one_whose_only_time_has_passed_gets_a_new_one_in_a_chat(
+    api: httpx.AsyncClient, scene: Scene, chats_on: None, given_up: bool
+) -> None:
+    """Also by somebody else than whoever was responsible for it, and when it is off by
+    then, as it never could start."""
+    await _every_member_manages(scene)
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    routine_id = (await _add(api, scene, expert_id)).json()["id"]
+    await _switch(api, scene, expert_id, routine_id, "enable")
+    ago = LATEST + timedelta(hours=1) if given_up else timedelta(hours=1)
+    passed = datetime.now(UTC).replace(microsecond=0) - ago
+    await db.expertroutine.update(
+        where={"id": routine_id},
+        data={"crons": [], "timezone": None, "runAt": passed, "nextRunAt": passed},
+    )
+    if given_up:
+        assert routine_id not in await claim_due_team_routines(1_000)
+        assert (await _rows(expert_id))[0].enabledAt is None
+    chat = await _chat(scene.member, expert_id)
+    asked = {"routine_id": routine_id, "enabled": True}
+
+    refused = await _tool(chat, "schedule_routine", **asked)
+    assert "'delay_seconds'" in refused["message"], refused
+    [row] = await _rows(expert_id)
+    lead = None if given_up else scene.lead.user_id
+    assert (row.runAt, row.responsibleUserId) == (passed, lead)
+
+    taken = await _tool(chat, "schedule_routine", **asked, delay_seconds=3600)
+    assert taken["type"] == "routine", taken
+    [row] = await _rows(expert_id)
+    assert row.enabledAt is not None
+    assert row.runAt is not None and row.runAt > datetime.now(UTC)
+    assert (row.nextRunAt, row.responsibleUserId) == (row.runAt, scene.member.user_id)
 
 
 async def test_a_routine_that_cant_be_switched_on_in_a_chat_isnt_added(

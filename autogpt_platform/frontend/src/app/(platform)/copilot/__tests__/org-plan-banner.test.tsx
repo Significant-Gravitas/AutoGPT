@@ -13,7 +13,12 @@ import { CopilotPage } from "../CopilotPage";
 // The plan banner above a chat tells of the chat's own organization, as its
 // composer does, whichever organization is open in the app.
 
-const chat = vi.hoisted(() => ({ organizationId: "" }));
+const chat = vi.hoisted(() => ({
+  organizationId: "",
+  newChatOrganizationId: "",
+  isNewChatOrganizationPending: false,
+  sessionId: "chat-1" as string | null,
+}));
 
 // The chat itself is stubbed: the page only needs its organization.
 vi.mock("../components/ChatContainer/ChatContainer", () => ({
@@ -42,8 +47,10 @@ vi.mock("@/components/molecules/Sidebar/Sidebar", () => ({
 }));
 vi.mock("../useCopilotPage", () => ({
   useCopilotPage: () => ({
-    sessionId: "chat-1",
+    sessionId: chat.sessionId,
     sessionOrganizationId: chat.organizationId,
+    chatOrganizationId: chat.newChatOrganizationId,
+    isUsageOrganizationPending: chat.isNewChatOrganizationPending,
     sessionTeamId: null,
     messages: [],
     status: "ready",
@@ -81,11 +88,18 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importActual) => ({
 }));
 
 afterEach(() => {
+  chat.isNewChatOrganizationPending = false;
   vi.useRealTimers();
 });
 
-function openChatIn(organizationId: string) {
+function openChatIn(
+  organizationId: string,
+  sessionId: string | null = "chat-1",
+  newChatOrganizationId = organizationId,
+) {
   chat.organizationId = organizationId;
+  chat.newChatOrganizationId = newChatOrganizationId;
+  chat.sessionId = sessionId;
   render(
     <>
       <CopilotPage />
@@ -109,6 +123,43 @@ describe("the plan banner above a chat", () => {
     openChatIn(PERSONAL.id);
 
     // Acme's status is in, so a banner asking about Acme would show by now.
+    await waitFor(() =>
+      expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
+    );
+    expect(await screen.findByTestId("chat-container")).toBeDefined();
+    expect(screen.queryByTestId("org-plan-banner")).toBeNull();
+  });
+});
+
+describe("the plan banner on Home", () => {
+  test.each(["ending", "grace", "ended"] as const)(
+    "is not there for a plan that is %s, which Home tells of itself",
+    async (state) => {
+      workInAcme(planStatus({ state, can_renew: true }));
+      openChatIn(ACME.id, null);
+
+      await waitFor(() =>
+        expect(screen.getByTestId("plan-state").textContent).toBe(state),
+      );
+      expect(await screen.findByTestId("chat-container")).toBeDefined();
+      expect(screen.queryByTestId("org-plan-banner")).toBeNull();
+    },
+  );
+
+  test("is there for a new chat with an expert from another organization", async () => {
+    workInAcme(planStatus({ state: "ended" }), { active: PERSONAL });
+    openChatIn(ACME.id, null, PERSONAL.id);
+
+    expect(
+      await screen.findByText(`${READ_ONLY_REASON} Ask Dana to renew.`),
+    ).toBeDefined();
+  });
+
+  test("waits until it is known where an expert's chat runs", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    chat.isNewChatOrganizationPending = true;
+    openChatIn(ACME.id, null, PERSONAL.id);
+
     await waitFor(() =>
       expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
     );

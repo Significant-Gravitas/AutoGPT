@@ -71,6 +71,7 @@ export default function ArtifactsPage() {
     isLoadingMore,
     loadMore,
     team,
+    isEveryTeam,
     showEveryTeam,
   } = useArtifactsPage({ folders, isFoldersLoading, isFoldersError });
   const { activeExperts, expertsById } = useExpertMap();
@@ -141,6 +142,11 @@ export default function ArtifactsPage() {
             Show all your files
           </Button>
         </div>
+      ) : null}
+      {isEveryTeam ? (
+        <Text variant="body" tone="secondary">
+          All your files, from every team. A file you add here is in no team.
+        </Text>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <motion.div

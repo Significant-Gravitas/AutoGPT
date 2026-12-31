@@ -96,6 +96,12 @@ class HireRequest(BaseModel):
     template_id: str
     name: str | None = Field(default=None, max_length=100)
     surface: HireSurface | None = None
+    kickoff: bool = Field(
+        default=False,
+        description="Have the server send the new expert's hello, for a client that "
+        "opens no page which sends it. Without a surface, and from Otto's chat, it "
+        "does anyway.",
+    )
 
 
 class InstallWorkflowRequest(BaseModel):
@@ -203,8 +209,8 @@ async def hire_expert(
         )
     # The expert page and onboarding open the new expert's thread, which
     # sends its kickoff. An API caller naming no surface lands nowhere, so
-    # the server sends it.
-    if request.surface in SERVER_KICKOFF_SURFACES:
+    # the server sends it, as for a client that asks it to.
+    if request.kickoff or request.surface in SERVER_KICKOFF_SURFACES:
         spawn_background_task(
             start_expert_kickoff(
                 user_id,

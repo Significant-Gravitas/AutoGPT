@@ -1,0 +1,57 @@
+import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
+import type { RefusalCode } from "../../failures";
+
+const NEEDS_A_NAME: (RefusalCode | null)[] = [
+  "owns_that_name",
+  "owns_one_with_a_plan",
+  "owns_one_somebody_else_created",
+];
+
+/** Whether another name for the organization is what a refusal asks for. */
+export function needsAName(code: RefusalCode | null) {
+  return NEEDS_A_NAME.includes(code);
+}
+
+/** Why nothing can be moved, now or any more. */
+export interface Stop {
+  why: string;
+  /** The address that shows what came of it. */
+  lookUp?: string;
+}
+
+export const LAST_DAY_PASSED: Stop = {
+  why: "The plan's last day has already passed. Change the last day first, then fix the address.",
+};
+
+/** A setup that is gone after moves to *emails* that weren't answered: one of
+ * them may have given it at once, or somebody canceled it. */
+export function describeGone(
+  setup: PendingCustomerSetup,
+  emails: string[],
+): Stop {
+  const what = setup.credits ? "the plan and credits" : "the plan";
+  const who = emails.join(" or ");
+  return {
+    why: `This setup isn't waiting any more. Either the move went through and ${who} has ${what} now, or it was canceled meanwhile. Look ${who} up to see.`,
+    lookUp: emails.at(-1),
+  };
+}
+
+/** Moved, but the receipt needs the plan, which a newer server saved. */
+export function describeUnknownPlan(email: string): Stop {
+  return {
+    why: `The setup moved to ${email}. This page doesn't know its plan yet, so it can't show a receipt.`,
+    lookUp: email,
+  };
+}
+
+/** What a question says of the setup until it is answered. */
+export function describeSoFar(unanswered: string[]) {
+  return unanswered.length > 0
+    ? `It isn't known yet whether the setup was moved to ${unanswered.join(" or ")}.`
+    : "Nothing has moved yet.";
+}
+
+export function hasEnded(setup: PendingCustomerSetup) {
+  return setup.ends_at !== null && setup.ends_at <= new Date();
+}

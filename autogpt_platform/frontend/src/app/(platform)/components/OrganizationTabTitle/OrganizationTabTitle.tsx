@@ -1,8 +1,10 @@
 "use client";
 
+import {
+  PLAIN_TITLE_ATTRIBUTE,
+  SITE_TITLE,
+} from "@/services/analytics/page-title";
 import { useOrganizationPlaces } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOrganizationPlaces";
-
-const SITE = "AutoGPT Platform";
 
 interface Props {
   page: string;
@@ -15,13 +17,15 @@ interface Props {
 export function OrganizationTabTitle({ page, otherwise }: Props) {
   const { active, isInOrganization } = useOrganizationPlaces();
 
+  if (active && isInOrganization) {
+    const plainTitle = { [PLAIN_TITLE_ATTRIBUTE]: `${page} – ${SITE_TITLE}` };
+    return (
+      <title {...plainTitle}>
+        {`${page} · ${active.name} – ${SITE_TITLE}`}
+      </title>
+    );
+  }
   return (
-    <title>
-      {active && isInOrganization
-        ? `${page} · ${active.name} – ${SITE}`
-        : otherwise
-          ? `${otherwise} – ${SITE}`
-          : SITE}
-    </title>
+    <title>{otherwise ? `${otherwise} – ${SITE_TITLE}` : SITE_TITLE}</title>
   );
 }

@@ -488,8 +488,6 @@ export function filterExpertSchedules(
   });
 }
 
-export const SETUP_POLL_MS = 2_000;
-
 export function isSettingUp(experts: Expert[]) {
   return experts.some((expert) => expert.setup_status === "installing");
 }

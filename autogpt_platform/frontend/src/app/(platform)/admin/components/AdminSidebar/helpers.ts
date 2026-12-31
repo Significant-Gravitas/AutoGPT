@@ -31,7 +31,7 @@ export function getAdminNavItems(): AdminNavItem[] {
   return [
     { label: "Users", href: ADMIN_HOME_HREF, Icon: UserIcon },
     {
-      label: "Organization Access",
+      label: "Team customers",
       href: "/admin/organizations",
       Icon: Building03Icon,
     },

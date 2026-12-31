@@ -20,6 +20,10 @@ interface Props {
 }
 
 export default function LibraryImportDialog({ isOpen, onOpenChange }: Props) {
+  const upload = useLibraryUploadAgentDialog({
+    onSuccess: handleClose,
+    verb: "Imported",
+  });
   const importWorkflow = useExternalWorkflowTab();
   const breakpoint = useBreakpoint();
   const isPhone = breakpoint === "base" || breakpoint === "sm";
@@ -28,9 +32,8 @@ export default function LibraryImportDialog({ isOpen, onOpenChange }: Props) {
     onOpenChange(false);
     importWorkflow.setFileValue("");
     importWorkflow.setUrlValue("");
+    upload.teamSelection.forgetCompanyWide();
   }
-
-  const upload = useLibraryUploadAgentDialog({ onSuccess: handleClose });
 
   return (
     <Dialog

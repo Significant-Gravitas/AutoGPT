@@ -3,18 +3,14 @@ import { useGetV1ListExecutionSchedulesForAUser } from "@/app/api/__generated__/
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { okData } from "@/app/api/helpers";
 import { useState } from "react";
+import { SETUP_POLL_MS } from "@/services/experts/useTeamExperts";
 import { useCompanyExperts } from "./useCompanyExperts";
 import {
   AUTOPILOT_CHAT_TARGET,
   ChatTarget,
   expertToChatTarget,
 } from "./components/ExpertChatDrawer/helpers";
-import {
-  getExpertSchedules,
-  getHiredExperts,
-  isSettingUp,
-  SETUP_POLL_MS,
-} from "./helpers";
+import { getExpertSchedules, getHiredExperts, isSettingUp } from "./helpers";
 
 export function useTeamPage() {
   const [pickerExpertId, setPickerExpertId] = useState<string | null>(null);
@@ -40,7 +36,7 @@ export function useTeamPage() {
   const schedules = schedulesQuery.data ?? [];
   const companyExperts = useCompanyExperts({
     hiredCount: hiredExperts.length,
-    isLoaded: expertsQuery.isSuccess,
+    isLoading: expertsQuery.isPending,
   });
 
   function schedulesForExpert(expert: Expert) {
@@ -63,7 +59,9 @@ export function useTeamPage() {
     setSoulExpertId(null);
   }
 
+  // An open one stays as it is: a new panel would lose what was typed.
   function openSoul(expertId: string) {
+    if (soulExpertId === expertId) return;
     setChatTarget(null);
     setSoulExpertId(expertId);
     setSoulDrawerKey((current) => current + 1);
@@ -95,6 +93,12 @@ export function useTeamPage() {
     closeWorkflowPicker,
     soulExpert:
       hiredExperts.find((expert) => expert.id === soulExpertId) ?? null,
+    teamSoulExpert:
+      companyExperts.teamSection.experts.find(
+        (expert) => expert.id === soulExpertId,
+      ) ?? null,
+    canEditTeamSoul:
+      companyExperts.teamSection.permissions?.can_manage ?? false,
     soulDrawerKey,
     openSoul,
     closeSoul,

@@ -5,6 +5,7 @@ import { EditBudgetDialog } from "../[expertId]/components/EditBudgetDialog/Edit
 import {
   getExpertCover,
   getExpertRosterStatus,
+  getThisWeekSpendLabel,
   type ExpertRosterStatus,
 } from "../helpers";
 import { ExpertNotices } from "./ExpertNotices";
@@ -75,6 +76,7 @@ export function OwnExpertRow({ expert, isReadOnly, onChat }: Props) {
       />
       <EditBudgetDialog
         expert={expert}
+        note={`This week: ${getThisWeekSpendLabel(expert)}`}
         open={card.isBudgetOpen}
         onClose={card.closeBudget}
       />
