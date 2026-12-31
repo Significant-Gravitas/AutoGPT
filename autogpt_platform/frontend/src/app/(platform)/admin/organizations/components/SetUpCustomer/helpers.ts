@@ -5,7 +5,7 @@ import { describeDaysAhead, formatDay, formatLastDay } from "../../dates";
 import { formatCreditCount, parseDollars } from "../../dollars";
 import type { CheckedAccount } from "../AddressCheck/checkAddress";
 import { getEnd, type SetupForm } from "../CustomerSetups/form";
-import { formatDollars } from "../TeamPlans/helpers";
+import { formatDollars } from "../../dollars";
 
 const COUNTS = ["one", "two", "three", "four", "five"];
 
@@ -25,6 +25,9 @@ export function describeBuyer(
     return `${address} · their account, made ${formatDay(serverAccount.created_at)}`;
   }
   if (!account) return `${address} · no account yet, so it waits`;
+  if (account.user.banned) {
+    return `${address} · their account, banned, so nothing is given while it is`;
+  }
   return account.user.emailVerified
     ? `${address} · their account, made ${formatDay(account.user.createdAt)}`
     : `${address} · their account, not verified yet, so it waits`;

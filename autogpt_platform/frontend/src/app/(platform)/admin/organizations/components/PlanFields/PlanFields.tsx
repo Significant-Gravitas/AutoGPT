@@ -10,15 +10,13 @@ import { CompanyAboutField } from "@/components/contextual/CompanyAboutField/Com
 import { cn } from "@/lib/utils";
 import { type ReactNode, useState } from "react";
 import { describeDaysAhead } from "../../dates";
-import { formatCreditCount, parseDollars } from "../../dollars";
-import { getEnd, getProblems, type SetupForm } from "../CustomerSetups/form";
-import { REFERENCE_MAX_LENGTH } from "../TeamPlans/components/AddCreditsDialog/helpers";
 import {
-  MAX_SEATS,
-  NOTE_MAX_LENGTH,
-  TIER_OPTIONS,
-  toTier,
-} from "../TeamPlans/components/SetPlanDialog/helpers";
+  formatCreditCount,
+  INVOICE_MAX_LENGTH,
+  parseDollars,
+} from "../../dollars";
+import { getEnd, getProblems, type SetupForm } from "../CustomerSetups/form";
+import { MAX_SEATS, NOTE_MAX_LENGTH, TIER_OPTIONS, toTier } from "../../plan";
 
 interface Props {
   idPrefix: string;
@@ -203,7 +201,7 @@ export function PlanFields({
           textSize="body-lg"
           autoComplete="off"
           spellCheck={false}
-          maxLength={REFERENCE_MAX_LENGTH}
+          maxLength={INVOICE_MAX_LENGTH}
           hint={hint("Adds its credits once")}
           placeholder="INV-1042"
           value={form.invoice}
