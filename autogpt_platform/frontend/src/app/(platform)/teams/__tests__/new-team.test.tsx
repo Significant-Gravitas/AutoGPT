@@ -596,7 +596,9 @@ describe("New team", () => {
     members = [teamMember(NICHOLAS, { is_admin: true, joined_at: later })];
     openMembers();
 
-    expect(await screen.findByText(/^Team admin · in Hiring since/)).toBeDefined();
+    expect(
+      await screen.findByText(/^Team admin · in Hiring since/),
+    ).toBeDefined();
     expect(screen.queryByText(/just now/)).toBeNull();
   });
 });

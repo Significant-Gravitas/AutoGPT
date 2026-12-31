@@ -81,10 +81,7 @@ export function describeMember({
   if (isYou) {
     return `${member.is_admin ? "Team admin" : "Member"} · in ${teamName} since ${day}`;
   }
-  return [
-    member.is_admin ? `Team admin · since ${day}` : `Since ${day}`,
-    owner,
-  ]
+  return [member.is_admin ? `Team admin · since ${day}` : `Since ${day}`, owner]
     .filter(Boolean)
     .join(" · ");
 }
