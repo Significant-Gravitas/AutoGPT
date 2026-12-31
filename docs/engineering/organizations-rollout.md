@@ -103,6 +103,14 @@ address is kept after it. The applying code locks the account, then the row
   account that claimed it. If another account has the address by the time it is
   saved, nothing is, and the admin is asked again. A buyer who signs up or signs
   in later is asked nothing: they have to prove the address.
+- **Moving it to another address** (`customer_setup_move.py`) is one write, so one
+  address or the other always has it. What was sold goes along; an organization
+  chosen for the address before doesn't. The new address's account is asked about
+  and refused as in a new setup, with nothing changed until then. The account
+  before loses the access the setup gave it, as when it is canceled. The audit row
+  names both accounts by id, never an address. A setup that was stopped stays
+  stopped for an account at the new address; an address without one takes it
+  without the stop, as staff chose it and can stop whoever proves it.
 - **A payment reference adds its credits once,** whichever organization they are
   for. Saving a setup with one that an organization's credits or another waiting
   setup has is refused, saying where it is; so is adding it by hand to a second

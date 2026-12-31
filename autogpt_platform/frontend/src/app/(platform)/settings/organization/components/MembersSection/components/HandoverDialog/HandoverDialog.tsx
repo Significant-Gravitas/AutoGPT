@@ -16,6 +16,7 @@ import {
   firstName,
   memberRoleLabel,
   memberRowId,
+  nameOnButton,
   personName,
 } from "../../helpers";
 import { hasBilling } from "../../plan";
@@ -141,7 +142,7 @@ export function HandoverDialog({
               ? "Check again"
               : state === "unchanged"
                 ? "Try again"
-                : `Make ${name} the owner`}
+                : `Make ${nameOnButton(member)} the owner`}
           </Button>
           <Button
             variant="secondary"

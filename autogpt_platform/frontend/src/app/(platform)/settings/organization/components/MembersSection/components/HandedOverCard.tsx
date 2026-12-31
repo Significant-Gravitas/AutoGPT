@@ -13,7 +13,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
-import { firstName, personName } from "../helpers";
+import { firstName, nameOnButton, personName } from "../helpers";
 import { handoverMail, mailText, mailtoHref } from "../mail";
 import { hasBilling } from "../plan";
 
@@ -96,7 +96,7 @@ export function HandedOverCard({
             size="small"
             leadingIcon={MailSend01Icon}
           >
-            Send {name} a note
+            Send {nameOnButton(newOwner)} a note
           </Button>
           <Button
             variant="secondary"
