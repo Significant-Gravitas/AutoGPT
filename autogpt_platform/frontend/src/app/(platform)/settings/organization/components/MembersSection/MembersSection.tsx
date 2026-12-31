@@ -21,7 +21,7 @@ import { MembersLine } from "./components/MembersLine";
 import { PlanAction } from "./components/PlanAction";
 import { PersonPanel } from "./components/PersonPanel/PersonPanel";
 import { RemoveMemberDialog } from "./components/RemoveMemberDialog/RemoveMemberDialog";
-import { membersHeading } from "./helpers";
+import { MEMBERS_SECTION_ID, membersHeading } from "./helpers";
 import { canTakeInvitations, isPlanStopped } from "./plan";
 import { useMembersSection } from "./useMembersSection";
 import { useOpened } from "./useOpened";
@@ -60,7 +60,13 @@ export function MembersSection({
     !list.isLoadingInvitations;
 
   return (
-    <section className="flex flex-col gap-5" data-testid="org-members-section">
+    <section
+      id={MEMBERS_SECTION_ID}
+      tabIndex={-1}
+      aria-label="Members"
+      className="flex flex-col gap-5 focus:outline-none"
+      data-testid="org-members-section"
+    >
       <div className="flex flex-col gap-4">
         <div className="flex items-start justify-between gap-4">
           <div className="flex min-w-0 flex-col gap-1">
