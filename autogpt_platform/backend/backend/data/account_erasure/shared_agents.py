@@ -76,6 +76,7 @@ from backend.data.graph import (
 )
 from backend.data.org_migration import personal_org_tenancy
 from backend.data.profile import ensure_user_profile
+from backend.util.exceptions import ConflictError
 
 logger = logging.getLogger(__name__)
 
@@ -382,6 +383,10 @@ _COUNT_RELABEL = """
      WHERE p."userId" = $1 AND la."userId" <> $1
 """
 _TRANSACTION_TIMEOUT = timedelta(minutes=2)
+PEOPLE_CHANGED = (
+    "Somebody else's place here changed at the same moment, so this didn't finish. Try "
+    "again in a moment."
+)
 
 
 class TransferPlan(BaseModel):
@@ -446,7 +451,10 @@ async def _transfer(subject: Subject) -> None:
     uid = subject.user_id
     placeholder_profile, placeholder_org_id, placeholder_team_id = await _placeholder()
     await _give_heirs_profiles(
-        uid, subject.kept_listing_ids, leaving=subject.sole_org_ids
+        uid,
+        subject.shared_graph_ids,
+        subject.kept_listing_ids,
+        leaving=subject.sole_org_ids,
     )
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
         # Only while the orgs it takes agents out of still go with it.
@@ -517,6 +525,11 @@ async def assert_somebody_takes_over(
         await _heir(None, user_id, organization_id, team_id, len(plan.graph_ids))
 
 
+class _TakerWithoutProfileError(Exception):
+    """A listing would go to somebody who has no profile yet, so to somebody else than
+    was chosen a moment before."""
+
+
 async def hand_over_in_org(
     user_id: str, organization_id: str, team_id: str | None = None
 ) -> TransferPlan:
@@ -527,7 +540,21 @@ async def hand_over_in_org(
     Raises:
         NobodyTakesOverError: nobody is left who could take it, although somebody was
             when `assert_somebody_takes_over` asked. Nothing went over.
+        ConflictError: whoever takes it changed twice meanwhile. Nothing went over.
     """
+    try:
+        return await _hand_over_in_org(user_id, organization_id, team_id)
+    except _TakerWithoutProfileError:
+        logger.info(f"Somebody else takes over from {user_id}; handing over again")
+    try:
+        return await _hand_over_in_org(user_id, organization_id, team_id)
+    except _TakerWithoutProfileError as e:
+        raise ConflictError(PEOPLE_CHANGED) from e
+
+
+async def _hand_over_in_org(
+    user_id: str, organization_id: str, team_id: str | None
+) -> TransferPlan:
     plan = await plan_transfer(user_id, organization_id, team_id)
     # Leaving the organization, their listings there of workflows a team or
     # the organization itself owns stay with those workflows, the org's
@@ -549,7 +576,7 @@ async def hand_over_in_org(
         # A listing names its creator's profile: the owner gets their default
         # one first, if account setup never made it.
         await ensure_user_profile(owner_now.userId)
-    await _give_heirs_profiles(user_id, plan.listing_ids)
+    await _give_heirs_profiles(user_id, plan.graph_ids, plan.listing_ids)
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
         if plan.graph_ids:
             heirs = await _hand_over_in_orgs(tx, user_id, plan.graph_ids)
@@ -645,6 +672,15 @@ async def _transfer_listings(
     listings = await StoreListing.prisma(tx).find_many(
         where={"id": {"in": listing_ids}, "owningUserId": user_id}
     )
+    takers = {
+        taker
+        for listing in listings
+        if (taker := heirs.get(listing.agentGraphId, others_to))
+    }
+    if takers and len(takers) > await Profile.prisma(tx).count(
+        where={"userId": {"in": list(takers)}}
+    ):
+        raise _TakerWithoutProfileError()
     moved: dict[str, list[str]] = {}
     for listing in listings:
         owner = heirs.get(listing.agentGraphId, others_to)
@@ -674,23 +710,38 @@ class _Heir(BaseModel):
 
 
 async def _give_heirs_profiles(
-    user_id: str, listing_ids: list[str], *, leaving: list[str] | None = None
+    user_id: str,
+    graph_ids: list[str],
+    listing_ids: list[str],
+    *,
+    leaving: list[str] | None = None,
 ) -> None:
     """A listing names its creator's profile, so whoever takes a listed agent over in
     an org gets their default one first, if account setup never made it. Before the
     transfer's transaction, which a taken username would end; it decides again who
-    takes them."""
+    takes them, and stops if they have none (`_TakerWithoutProfileError`)."""
     if not listing_ids:
         return
     listings = await StoreListing.prisma().find_many(where={"id": {"in": listing_ids}})
-    rows = await query_raw_with_schema(
-        _GRAPHS_IN_ORGS, user_id, [row.agentGraphId for row in listings], leaving or []
-    )
-    for organization_id, team_id in {
-        (row["organizationId"], row["teamId"]) for row in rows
-    }:
-        heir = await _heir(None, user_id, organization_id, team_id, len(rows))
+    listed = {listing.agentGraphId for listing in listings}
+    places = await _by_place(None, user_id, graph_ids, leaving or [])
+    for (organization_id, team_id), there in places.items():
+        if listed.isdisjoint(there):
+            continue
+        heir = await _heir(None, user_id, organization_id, team_id, len(there))
         await ensure_user_profile(heir.user_id)
+
+
+async def _by_place(
+    client: Prisma | None, user_id: str, graph_ids: list[str], leaving: list[str]
+) -> dict[tuple[str, str | None], list[str]]:
+    """Those of *graph_ids* that stay in an org, by the org and team they are in."""
+    places: dict[tuple[str, str | None], list[str]] = {}
+    for row in await query_raw_with_schema(
+        _GRAPHS_IN_ORGS, user_id, graph_ids, leaving, client=client
+    ):
+        places.setdefault((row["organizationId"], row["teamId"]), []).append(row["id"])
+    return places
 
 
 async def _hand_over_in_orgs(
@@ -700,14 +751,9 @@ async def _hand_over_in_orgs(
     module docstring), with the account's library entries for them; those in
     the orgs *leaving* names, which go with the account, stay with it. Returns
     who took each agent."""
-    rows = await query_raw_with_schema(
-        _GRAPHS_IN_ORGS, uid, graph_ids, leaving or [], client=tx
-    )
-    scopes: dict[tuple[str, str | None], list[str]] = {}
-    for row in rows:
-        scopes.setdefault((row["organizationId"], row["teamId"]), []).append(row["id"])
+    places = await _by_place(tx, uid, graph_ids, leaving or [])
     heirs: dict[str, str] = {}
-    for (organization_id, team_id), graph_ids in scopes.items():
+    for (organization_id, team_id), graph_ids in places.items():
         heir = await _heir(tx, uid, organization_id, team_id, len(graph_ids))
         if heir.joins_team and team_id is not None:
             await TeamMember.prisma(tx).upsert(

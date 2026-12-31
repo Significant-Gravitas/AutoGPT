@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import prisma.models
@@ -51,6 +52,20 @@ def _arm(
 
 
 @pytest.mark.asyncio
+async def test_a_teams_expert_is_read_as_of_one_moment(mocker) -> None:
+    """Its spend and its approval, both of the window that moment falls in."""
+    get_spend, _ = _arm(mocker, spent=250)
+    approved = mocker.patch.object(sa, "spend_approved", AsyncMock(return_value=False))
+    moment = datetime(2026, 12, 6, 23, 59, tzinfo=UTC)
+    expert = MagicMock(id="e-1", ownerType="TEAM", spendApprovalThreshold=100)
+
+    assert await sa.approval_needed_by_team(expert, now=moment) == (250, 100)
+
+    get_spend.assert_awaited_once_with("e-1", "week", moment)
+    approved.assert_awaited_once_with("e-1", "week", moment)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("spent,expected", [(249, None), (250, NEEDED)])
 async def test_check_fires_at_the_threshold_not_below(mocker, spent, expected) -> None:
     _arm(mocker, spent=spent)
@@ -78,7 +93,7 @@ async def test_an_approval_in_the_window_unlocks_it(mocker, window) -> None:
 
     assert await sa.spend_approval_required("owner", "e-1") is None
 
-    get_spend.assert_awaited_once_with("e-1", window)
+    get_spend.assert_awaited_once_with("e-1", window, None)
     where = reviews.find_first.call_args.kwargs["where"]
     assert where["userId"] == "owner"
     assert where["nodeExecId"] == {"contains": "expert-spend:e-1:"}

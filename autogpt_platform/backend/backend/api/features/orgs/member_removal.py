@@ -11,7 +11,7 @@ from datetime import timedelta
 from typing import Literal, ParamSpec
 
 import prisma.models
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.api.features.account_deletion.scheduled_work import (
     stop_member_work_in_org,
@@ -41,7 +41,10 @@ class TeamNotLeft(BaseModel):
     take over what others use of theirs there."""
 
     detail: str
-    code: Literal["only_one_in_team"]
+    code: Literal["only_one_in_team"] | None = Field(
+        default=None,
+        description="Absent when something changed meanwhile, and trying again may work.",
+    )
 
 
 # How long the step that ends a suspended membership, or the one that gives it
