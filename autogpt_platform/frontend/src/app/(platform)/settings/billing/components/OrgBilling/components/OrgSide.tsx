@@ -25,7 +25,7 @@ export function OrgSide({ billing }: Props) {
     spend.state === "shown" || (!isPlanLoading && plan?.state !== "none");
   const yourUse = hasUse ? (
     <YourUseCard
-      hasAllowance={!plan || hasAllowance(plan)}
+      hasAllowance={isPlanLoading || hasAllowance(plan)}
       onOpen={() => billing.setSide("you")}
     />
   ) : null;

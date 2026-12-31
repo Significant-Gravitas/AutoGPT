@@ -7,16 +7,17 @@ import { useOrgTeams } from "../../useOrgTeams";
 import { useSpendPart } from "../../useSpendPart";
 import { firstName } from "../PlanContact/message";
 import { managedTeams, wholeTeams } from "./components/SpendCard/spend-scope";
-import type { BillingSide } from "./helpers";
+import type { BillingSide, ManagedTeam } from "./helpers";
 
 export function useOrgBilling() {
   const { plan, orgName, updatedAt, isLoading, retry } = useOrgPlan();
   const people = useOrgPeople();
-  const { teams } = useOrgTeams();
+  const { teams, isAnswered: areTeamsAnswered } = useOrgTeams();
   const spend = useSpendPart({ plan, isPlanLoading: isLoading });
   const [tab, setTab] = useQueryState("tab", parseAsString);
 
   const { viewer } = people;
+  const managed = managedTeams(teams, spend.ever ? wholeTeams(spend.ever) : []);
   const looksAfterPlan =
     plan?.can_renew ??
     Boolean(viewer?.is_owner || viewer?.is_admin || viewer?.is_billing_manager);
@@ -34,16 +35,25 @@ export function useOrgBilling() {
     // Whether the viewer looks after the plan, which decides the page's shape.
     isRoleKnown: plan !== undefined || !people.isLoading,
     looksAfterPlan,
-    // The server's word: a team's own billing manager sees its spend too. Null
-    // for someone who manages none.
-    managedTeams:
-      spend.month?.view === "teams"
-        ? managedTeams(teams, wholeTeams(spend.month))
-        : null,
+    managedTeams: spend.seesTeams
+      ? whichTeams(managed, spend.ever !== undefined)
+      : null,
+    // Until then a tab's name and the closing line could still change.
+    isManagingKnown:
+      spend.isScopeKnown && (!spend.seesTeams || areTeamsAnswered),
     spend,
     side: (tab === "you" ? "you" : "org") as BillingSide,
     setSide: (side: string) => void setTab(side === "you" ? "you" : null),
     // `?tab=automation-credits` links land on the charges.
     opensAtCharges: tab === "automation-credits",
   };
+}
+
+// The teams somebody manages. Null for someone who manages none, or whose teams
+// can't be named: a team's own billing manager is known by its spend alone, and
+// there never was any. Empty while the spend of all days can't be read: one of
+// their teams may be missing then, so none is named and nothing left out.
+function whichTeams(managed: ManagedTeam[], isWhole: boolean) {
+  if (!isWhole) return [];
+  return managed.length > 0 ? managed : null;
 }

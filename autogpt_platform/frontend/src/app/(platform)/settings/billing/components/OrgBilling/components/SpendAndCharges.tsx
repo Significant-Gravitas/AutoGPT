@@ -9,7 +9,8 @@ import { useSpendCard } from "./SpendCard/useSpendCard";
 
 interface Props {
   orgName: string;
-  // Of someone who doesn't see the whole organization's.
+  // Of someone who doesn't see the whole organization's. Empty when it can't be
+  // told which: then the charges are as the server sends them.
   teams?: ManagedTeam[];
   scrollsIntoView: boolean;
 }
@@ -40,7 +41,7 @@ export function SpendAndCharges({ orgName, teams, scrollsIntoView }: Props) {
         // Without a day to pick there is nothing to narrow: credits added long
         // ago still show.
         days={card.isNeverUsed ? null : spendDays.days}
-        teams={onlyTeam ? undefined : teams}
+        teams={teams && teams.length > 1 ? teams : undefined}
         scrollsIntoView={scrollsIntoView}
         onShowAll={picked ? () => setPicked(null) : undefined}
         onShowEarlier={spendDays.showEarlier}
