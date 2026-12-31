@@ -101,9 +101,9 @@ describe("Emailing AutoGPT about an organization's plan", () => {
       body: "Hi, I'm Nicholas, the owner of Acme on AutoGPT.\n\nWe're on the Team plan: 15 seats, 14 taken, last day Jun 30, 2027.\n\nWe'd like 5 more seats, 20 in all.\n\nThanks,\nNicholas",
     });
 
-    expect(
-      dialog.getByText(/^Nothing is bought here\./).textContent,
-    ).toMatch(/This page then shows the new numbers\.$/);
+    expect(dialog.getByText(/^Nothing is bought here\./).textContent).toMatch(
+      /This page then shows the new numbers\.$/,
+    );
 
     const seats = dialog.getByRole<HTMLInputElement>("textbox", {
       name: "Seats",
@@ -520,9 +520,9 @@ describe("Asking the owner about the plan", () => {
 
     await user.click(screen.getByRole("button", { name: "and 2 others" }));
     const menu = within(await screen.findByRole("menu"));
-    expect(menu.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(
-      ["Tom Ashby, admin", "Mei Tanaka, admin"],
-    );
+    expect(
+      menu.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Tom Ashby, admin", "Mei Tanaka, admin"]);
     await user.click(menu.getByRole("menuitem", { name: "Mei Tanaka, admin" }));
 
     const mei = await screen.findByRole("radio", { name: "Mei, admin" });
