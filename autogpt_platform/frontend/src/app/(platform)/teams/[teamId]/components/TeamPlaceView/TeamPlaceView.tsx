@@ -9,6 +9,7 @@ import {
 } from "@/components/molecules/TabsLine/TabsLine";
 
 import { AddPeopleDialog } from "../../../components/AddPeopleDialog/AddPeopleDialog";
+import { LeaveTeamDialog } from "../../../components/LeaveTeamDialog/LeaveTeamDialog";
 import { TeamSettingsDialog } from "../../../components/TeamSettingsDialog/TeamSettingsDialog";
 import { isTeamTab } from "../../helpers";
 import { NotInTeam } from "../NotInTeam/NotInTeam";
@@ -42,6 +43,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
     canChange,
     dialog,
     setDialog,
+    handleLeft,
   } = useTeamPlaceView({ orgID, teamID });
 
   if (isUnavailable) {
@@ -97,6 +99,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
               team={team}
               onOpenTab={(next) => void setTab(next)}
               onAddPeople={() => setDialog("add-people")}
+              onLeave={() => setDialog("leave")}
             />
           </TabsLineContent>
           <TabsLineContent value="workflows" className="mt-5">
@@ -124,6 +127,15 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
           orgName={orgName}
           team={team}
           onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog === "leave" ? (
+        <LeaveTeamDialog
+          orgID={orgID}
+          orgName={orgName}
+          team={team}
+          onClose={() => setDialog(null)}
+          onLeft={handleLeft}
         />
       ) : null}
       {dialog === "add-people" ? (

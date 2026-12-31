@@ -11,15 +11,17 @@ import {
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
 
-import { TEAM_CHAT_LIMIT, ownChats } from "./helpers";
+/** The most chats one request returns. */
+const TEAM_CHAT_LIMIT = 100;
 
 interface Args {
   orgID: string;
   teamID: string;
 }
 
-/** The person's chats in one team, asked for with that team's scope: the
- *  server lists only that team's chats when the request names it. */
+/** The person's own chats in one team, asked for with that team's scope: the
+ *  server lists only that team's chats when the request names it. The ones
+ *  they share with others are left out, as they have no place here yet. */
 export function useTeamChats({ orgID, teamID }: Args) {
   // The box lists by when a chat last moved, pinned or not.
   const params = { limit: TEAM_CHAT_LIMIT, pinned_first: false };
@@ -40,7 +42,7 @@ export function useTeamChats({ orgID, teamID }: Args) {
     request: getTenantRequestInit(orgID, teamID),
   });
   const sessions = query.data?.sessions ?? [];
-  const chats = ownChats(sessions);
+  const chats = sessions.filter((session) => !session.is_multiplayer);
 
   return {
     chats,

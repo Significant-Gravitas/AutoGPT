@@ -116,6 +116,11 @@ export function useTakeBackSteps({ org, plan, ownerGoesToo }: Args) {
           failed: `The plan is canceled, but organizations ${isOn ? "are still on" : "may still be on"} for ${forWhom}.`,
         };
       }
+      if (!isCanceled(now.plan)) {
+        return {
+          failed: `Organizations are off for ${org.name}, but its plan isn't canceled any more. Somebody may have started it again.`,
+        };
+      }
     }
     if (!org.owner_user_id || !ownerGoesToo) return {};
     try {
