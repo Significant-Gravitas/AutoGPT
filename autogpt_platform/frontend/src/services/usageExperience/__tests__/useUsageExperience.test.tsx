@@ -16,10 +16,21 @@ import {
 } from "@/tests/integrations/test-utils";
 import { useUsageExperience } from "../useUsageExperience";
 
+const env = vi.hoisted(() => ({ cloud: false }));
+vi.mock("@/services/environment", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/services/environment")>();
+  return {
+    ...actual,
+    environment: { ...actual.environment, isCloud: () => env.cloud },
+  };
+});
+
 const { initialize } = useAuthStore.getState();
 
 afterEach(() => {
   cleanup();
+  env.cloud = false;
   useAuthStore.setState({ user: null, initialize });
   useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
 });
@@ -159,6 +170,28 @@ describe("useUsageExperience", () => {
     await waitFor(
       () =>
         expect(screen.getByRole("status").textContent).toBe("unknown, unread"),
+      { timeout: 10_000 },
+    );
+  });
+
+  it("on a hosted build, says billing is on before, and without, the setting's answer", async () => {
+    env.cloud = true;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    openBilling(async () => {
+      await held;
+      return HttpResponse.json({}, { status: 503 });
+    });
+
+    try {
+      expect((await screen.findByRole("status")).textContent).toBe("on");
+    } finally {
+      release();
+    }
+    await waitFor(
+      () => expect(screen.getByRole("status").textContent).toBe("on, unread"),
       { timeout: 10_000 },
     );
   });

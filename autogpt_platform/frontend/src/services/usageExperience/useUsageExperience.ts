@@ -4,6 +4,7 @@ import { useGetSubscriptionStatus } from "@/app/api/__generated__/endpoints/cred
 import { useCopilotUsage } from "@/app/(platform)/copilot/components/UsageLimits/useCopilotUsage";
 import { useTrialStatus } from "@/services/trials/useTrialStatus";
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
+import { environment } from "@/services/environment";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import {
   isLostOrganizationResponse,
@@ -64,11 +65,14 @@ export function useUsageExperience(organizationId?: string | null) {
   });
   const payment = usePlatformPayment();
   const isBillingEnabled = payment.isPaymentEnabled;
-  const billingStatus: BillingStatus = isBillingEnabled
-    ? "on"
-    : payment.isResolved && !payment.isError
-      ? "off"
-      : "unknown";
+  // The hosted platform always bills (`useIsBillingEnabled`), so its billing
+  // page is there before, or without, the setting's answer.
+  const billingStatus: BillingStatus =
+    environment.isCloud() || isBillingEnabled
+      ? "on"
+      : payment.isResolved && !payment.isError
+        ? "off"
+        : "unknown";
   const experience = getUsageExperience(usage.data, trialData, plan.tier, {
     isTeamPlan: isTeamOrg,
     isPlanRequired: isBillingEnabled,
