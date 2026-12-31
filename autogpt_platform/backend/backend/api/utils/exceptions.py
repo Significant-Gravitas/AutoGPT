@@ -61,6 +61,15 @@ REQUEST_SLOT_RETRY_AFTER_SECONDS = 5
 REQUEST_SLOT_UNAVAILABLE_DETAIL = "The server is busy. Try again in a moment."
 
 
+class CodedHTTPException(fastapi.HTTPException):
+    """A refusal whose body has a stable `code` beside its `detail`: the sentence
+    is for a person to read, the code for a page to tell refusals apart by."""
+
+    def __init__(self, status_code: int, *, detail: str, code: str) -> None:
+        super().__init__(status_code, detail=detail)
+        self.code = code
+
+
 def add_exception_handlers(
     app: fastapi.FastAPI,
     *,
@@ -144,6 +153,7 @@ def add_exception_handlers(
         RemovalUnfinishedError: _handle_error(
             status.HTTP_500_INTERNAL_SERVER_ERROR, log_error=False, expose_detail=True
         ),
+        CodedHTTPException: _handle_coded_refusal,
         SchedulerUnavailableError: _handle_scheduler_unavailable,
         RequestSlotUnavailableError: _handle_request_slot_unavailable,
         PrismaError: _handle_error(status.HTTP_500_INTERNAL_SERVER_ERROR),
@@ -191,6 +201,15 @@ def _error_handler(status_code: int, log_error: bool, server_error_detail: bool)
         )
 
     return handler
+
+
+def _handle_coded_refusal(
+    request: fastapi.Request, exc: Exception
+) -> fastapi.responses.Response:
+    assert isinstance(exc, CodedHTTPException)
+    return fastapi.responses.JSONResponse(
+        content={"detail": exc.detail, "code": exc.code}, status_code=exc.status_code
+    )
 
 
 def _handle_scheduler_unavailable(

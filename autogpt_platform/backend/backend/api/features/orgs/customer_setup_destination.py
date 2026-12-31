@@ -75,7 +75,7 @@ class OrganizationOption(BaseModel):
 
 class SetupChoice(BaseModel):
     """What the admin has to settle before the setup is saved, one thing at a
-    time. Either the email belongs to an account that has only a password
+    time. Either the email belongs to an account they haven't confirmed
     (``account``), and they save it again with ``confirmed_account_id``. Or the
     account created team organizations that have no plan, and the setup doesn't
     say it is for one of them: they save it again with the id of one of them, or

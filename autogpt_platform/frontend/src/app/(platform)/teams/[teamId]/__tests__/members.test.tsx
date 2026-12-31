@@ -1,13 +1,24 @@
+import { QueryClient, focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -53,7 +64,7 @@ let sent: string[];
 let members: TeamMemberResponse[];
 
 /** Design's Members tab. The server keeps what the page changes. */
-async function openMembers(place: Place = {}) {
+async function openMembers(place: Place = {}, queryClient?: QueryClient) {
   members = place.members ?? DESIGN_MEMBERS;
   serveTeam(place);
   server.use(
@@ -84,6 +95,7 @@ async function openMembers(place: Place = {}) {
       <TeamPlacePage />
       <Toaster />
     </NuqsTestingAdapter>,
+    { queryClient },
   );
 }
 
@@ -197,6 +209,12 @@ describe("The members of a team", () => {
       invitations: [
         invitation,
         { ...invitation, id: "i2", email: "else@acme.test", team_ids: [] },
+        {
+          ...invitation,
+          id: "i3",
+          email: "late@acme.test",
+          expires_at: new Date("2026-12-23T14:00:00Z"),
+        },
       ],
     });
 
@@ -206,6 +224,7 @@ describe("The members of a team", () => {
       ),
     ).toBeDefined();
     expect(screen.queryByText(/else@acme.test/)).toBeNull();
+    expect(screen.queryByText(/late@acme.test/)).toBeNull();
   });
 
   it("searches more than ten members, and shows twenty at first", async () => {
@@ -233,6 +252,30 @@ describe("The members of a team", () => {
     await userEvent.clear(search);
     await userEvent.click(screen.getByRole("button", { name: "Show all 24" }));
     expect(await rows()).toHaveLength(24);
+  });
+
+  it("keeps the search somebody is using when ten members are left", async () => {
+    const people = Array.from({ length: 11 }, (_, index) =>
+      teamMember({
+        id: `p${index}`,
+        name: `Person ${String.fromCharCode(65 + index)}`,
+        email: `p${index}@acme.test`,
+      }),
+    );
+    await openMembers({ members: people });
+    await userEvent.type(await screen.findByRole("searchbox"), "person c");
+
+    const panel = await openPerson("Person C");
+    await userEvent.click(panel.getByRole("button", { name: /^Remove/ }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Remove Person" }),
+    );
+
+    const search = await screen.findByRole("searchbox", {
+      name: "Search 10 members",
+    });
+    await userEvent.clear(search);
+    expect(await rows()).toHaveLength(10);
   });
 
   it("shows General's members by what they do at the organization", async () => {
@@ -326,6 +369,54 @@ describe("Adding people", () => {
     expect(await screen.findByText("Added Priya")).toBeDefined();
   });
 
+  it("keeps whom it couldn't add when reading the team again fails", async () => {
+    await openMembers(
+      {},
+      new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } }),
+    );
+    server.use(
+      http.post(MEMBERS_PATH, () =>
+        HttpResponse.json({ detail: "no" }, { status: 500 }),
+      ),
+    );
+    const dialog = await openAddPeople();
+    await userEvent.click(
+      await dialog.findByRole("checkbox", { name: "Priya Shah" }),
+    );
+    let failures = 0;
+    server.use(
+      http.get("/api/proxy/api/orgs/:orgId/workspaces/:wsId", () => {
+        failures += 1;
+        return HttpResponse.json({ detail: "no" }, { status: 500 });
+      }),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Add 1 person" }));
+
+    expect(await screen.findByText("Priya couldn't be added.")).toBeDefined();
+    expect(failures).toBeGreaterThan(0);
+    const priya = screen.getByRole("checkbox", { name: "Priya Shah" });
+    expect(priya.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("drops from the ticked ones somebody who got in another way", async () => {
+    await openMembers();
+    const dialog = await openAddPeople();
+    await userEvent.click(
+      await dialog.findByRole("checkbox", { name: "Priya Shah" }),
+    );
+
+    members = [...members, teamMember(PRIYA)];
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+
+    await waitFor(() =>
+      expect(dialog.getAllByRole("checkbox")).toHaveLength(1),
+    );
+    expect(isOff(dialog.getByRole("button", { name: "Add people" }))).toBe(
+      true,
+    );
+  });
+
   it("counts someone who got in meanwhile as added", async () => {
     await openMembers();
     server.use(
@@ -413,6 +504,12 @@ describe("One member", () => {
     expect(panel.getByText("lee@acme.test")).toBeDefined();
     expect(panel.getByText("In Design since Jun 18")).toBeDefined();
     expect(panel.queryByRole("button", { name: /^Make/ })).toBeNull();
+    expect(
+      panel.getByRole("radio", {
+        name: "Team admin",
+        description: /Also adds and removes people/,
+      }),
+    ).toBeDefined();
     await userEvent.click(panel.getByRole("radio", { name: "Team admin" }));
     await userEvent.click(
       panel.getByRole("button", { name: "Make Lee a team admin" }),
@@ -423,6 +520,97 @@ describe("One member", () => {
     await waitFor(async () =>
       expect((await rows())[1]).toBe("LCLee ChenTeam admin · since Jun 18"),
     );
+  });
+
+  it("keeps the role picked when the window gets narrower", async () => {
+    const width = window.innerWidth;
+    onTestFinished(() => {
+      window.innerWidth = width;
+    });
+    await openMembers();
+    const panel = await openPerson("Lee Chen");
+    await userEvent.click(panel.getByRole("radio", { name: "Team admin" }));
+
+    act(() => {
+      window.innerWidth = 390;
+      window.dispatchEvent(new Event("resize"));
+    });
+
+    expect(
+      screen.getByRole("button", { name: "Make Lee a team admin" }),
+    ).toBeDefined();
+  });
+
+  it("gives the focus back to the person's row", async () => {
+    await openMembers();
+    await openPerson("Lee Chen");
+
+    await userEvent.keyboard("{Escape}");
+
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: /Lee Chen/ }),
+      ),
+    );
+  });
+
+  it("stays open until the role is saved", async () => {
+    await openMembers();
+    const saved = Promise.withResolvers<void>();
+    onTestFinished(() => saved.resolve());
+    server.use(
+      http.patch(`${MEMBERS_PATH}/:uid`, async () => {
+        await saved.promise;
+      }),
+    );
+    const panel = await openPerson("Lee Chen");
+    await userEvent.click(panel.getByRole("radio", { name: "Team admin" }));
+    await userEvent.click(panel.getByRole("button", { name: /^Make/ }));
+
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("dialog", { name: "Lee Chen" })).toBeDefined();
+
+    saved.resolve();
+    expect(await screen.findByText("Lee is now a team admin")).toBeDefined();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("leaves the newest answer about the teams when an older one comes last", async () => {
+    await openMembers();
+    const olderAnswer = Promise.withResolvers<void>();
+    onTestFinished(() => olderAnswer.resolve());
+    let listReads = 0;
+    let teamReads = 0;
+    server.use(
+      http.get("/api/proxy/api/orgs/:orgId/workspaces/:wsId", () => {
+        teamReads += 1;
+      }),
+      http.get("/api/proxy/api/orgs/:orgId/workspaces", async () => {
+        listReads += 1;
+        if (listReads > 1) {
+          return HttpResponse.json([{ ...DESIGN, name: "Newest" }]);
+        }
+        await olderAnswer.promise;
+        return HttpResponse.json([{ ...DESIGN, name: "Older" }]);
+      }),
+    );
+    function teamNames() {
+      return useOrgTeamStore.getState().teams.map((team) => team.name);
+    }
+
+    for (const name of ["Lee Chen", "Grace Kim"]) {
+      const panel = await openPerson(name);
+      await userEvent.click(panel.getByRole("radio", { name: "Team admin" }));
+      await userEvent.click(panel.getByRole("button", { name: /^Make/ }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+    await waitFor(() => expect(teamNames()).toEqual(["Newest"]));
+    await waitFor(() => expect(teamReads).toBe(1));
+
+    olderAnswer.resolve();
+
+    await waitFor(() => expect(teamReads).toBe(2));
+    expect(teamNames()).toEqual(["Newest"]);
   });
 
   it("can't be changed while they are the only team admin", async () => {

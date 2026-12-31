@@ -15,6 +15,7 @@ from backend.api.features.orgs.customer_setup_admin import (
     set_up_customer,
 )
 from backend.api.features.orgs.customer_setup_destination import ChangedCustomerSetup
+from backend.api.features.orgs.customer_setup_move import MovedCustomerSetup, move_setup
 from backend.util.models import MAX_PAGE
 
 router = APIRouter(
@@ -44,8 +45,8 @@ async def post_customer_setup(
 ) -> CustomerSetupResult:
     """Give the buyer with this email organization access, a plan, seats and
     credits together. It applies at once to an account that has proved the
-    address, and otherwise waits for one. When the email belongs to an account
-    that has only a password, or the account created team organizations without a
+    address, and otherwise waits for one. When the email belongs to an account the
+    request doesn't confirm, or the account created team organizations without a
     plan and the request doesn't say it is for one of them, nothing is saved and
     the answer is what to confirm or choose. Admin-only."""
     return await set_up_customer(admin.user_id, request)
@@ -57,9 +58,22 @@ async def put_customer_setup(
     request: ChangedCustomerSetup,
     admin: User = Security(requires_admin_user),
 ) -> CustomerSetupResult:
-    """Replace everything but the email of a setup that isn't applied yet.
-    Admin-only."""
+    """Replace everything but the email of a setup that isn't applied yet. Asks
+    about its account and its organization as setting one up does. Admin-only."""
     return await change_setup(setup_id, admin.user_id, request)
+
+
+@router.post("/{setup_id}/move", summary="Move a waiting customer setup")
+async def move_customer_setup(
+    setup_id: str,
+    request: MovedCustomerSetup,
+    admin: User = Security(requires_admin_user),
+) -> CustomerSetupResult:
+    """Give a setup that isn't applied yet to another address, with what was sold.
+    Asks about the account there as setting one up does, with nothing changed until
+    it is answered, and takes back the organization access it gave before.
+    Admin-only."""
+    return await move_setup(setup_id, admin.user_id, request)
 
 
 @router.delete(

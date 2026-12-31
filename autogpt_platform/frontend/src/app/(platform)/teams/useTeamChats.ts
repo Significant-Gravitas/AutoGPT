@@ -4,6 +4,7 @@ import {
   getGetV2ListSessionsQueryKey,
   useGetV2ListSessions,
 } from "@/app/api/__generated__/endpoints/chat/chat";
+import { SESSION_LIST_REFETCH_INTERVAL_MS } from "@/app/(platform)/copilot/useSessionList";
 import { okData } from "@/app/api/helpers";
 import {
   getTeamScopedQueryKey,
@@ -22,7 +23,8 @@ interface Args {
  *  server lists only that team's chats when the request names it. The ones
  *  they share with others are left out, as they have no place here yet. */
 export function useTeamChats({ orgID, teamID }: Args) {
-  const params = { limit: TEAM_CHAT_LIMIT };
+  // The box lists by when a chat last moved, pinned or not.
+  const params = { limit: TEAM_CHAT_LIMIT, pinned_first: false };
   const query = useGetV2ListSessions(params, {
     query: {
       queryKey: getTeamScopedQueryKey(
@@ -31,6 +33,11 @@ export function useTeamChats({ orgID, teamID }: Args) {
         teamID,
       ),
       select: okData,
+      // Until every "Working" chat is done, as the sidebar does.
+      refetchInterval: ({ state }) =>
+        okData(state.data)?.sessions.some((session) => session.is_processing)
+          ? SESSION_LIST_REFETCH_INTERVAL_MS
+          : false,
     },
     request: getTenantRequestInit(orgID, teamID),
   });

@@ -11,7 +11,6 @@ import { BillingOffer } from "./BillingOffer";
 import { AutopilotUsageCard } from "./AutopilotUsageCard/AutopilotUsageCard";
 import { InvoicesCard } from "./InvoicesCard/InvoicesCard";
 import { PaymentMethodCard } from "./PaymentMethodCard/PaymentMethodCard";
-import { TeamPlan } from "./TeamPlan/TeamPlan";
 import { TrialPlanChoices } from "./TrialPlanChoices/TrialPlanChoices";
 import { useSubscriptionTab } from "./useSubscriptionTab";
 import { YourPlanCard } from "./YourPlanCard/YourPlanCard";
@@ -22,7 +21,6 @@ interface Props {
 
 export function SubscriptionTab({ isPlanCheckoutReturn = false }: Props) {
   const planScope = usePlanScope();
-  if (planScope === "team") return <TeamPlan />;
   if (planScope === "personal")
     return <PersonalPlan isPlanCheckoutReturn={isPlanCheckoutReturn} />;
   // Whose plan counts isn't known yet; the page itself says when it can't be.

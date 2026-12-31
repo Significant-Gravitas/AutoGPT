@@ -51,7 +51,7 @@ function setupMock(overrides: {
   graphVersion?: number;
   name?: string;
   description?: string;
-  showTeamPicker?: boolean;
+  offersTeam?: boolean;
 }) {
   const form = createMockForm({
     name: overrides.name ?? "",
@@ -63,9 +63,18 @@ function setupMock(overrides: {
     isSaving: overrides.isSaving ?? false,
     graphVersion: overrides.graphVersion,
     handleSave: mockHandleSave,
-    teamId: null,
-    setTeamId: vi.fn(),
-    showTeamPicker: overrides.showTeamPicker ?? false,
+    teamSelection: overrides.offersTeam
+      ? {
+          teamId: null,
+          setTeamId: vi.fn(),
+          forgetCompanyWide: vi.fn(),
+          hasTeams: true,
+          teamsFailed: false,
+          retryTeams: vi.fn(),
+          isReady: true,
+          teamRequestInit: {},
+        }
+      : null,
     isReady: true,
   });
 
@@ -121,7 +130,7 @@ describe("NewSaveControl", () => {
       isLoaded: true,
     });
     useControlPanelStore.setState({ saveControlOpen: true });
-    setupMock({ showTeamPicker: false });
+    setupMock({ offersTeam: false });
     const { rerender } = render(
       <TooltipProvider>
         <NewSaveControl />
@@ -130,7 +139,7 @@ describe("NewSaveControl", () => {
 
     expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
 
-    setupMock({ showTeamPicker: true });
+    setupMock({ offersTeam: true });
     rerender(
       <TooltipProvider>
         <NewSaveControl />

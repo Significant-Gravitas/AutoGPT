@@ -24,7 +24,7 @@ export function useOnlyYouBox({ orgID, teamID }: Args) {
   const [showsAll, setShowsAll] = useState(false);
   const chats = useTeamChats({ orgID, teamID });
   const files = useTeamFileCount({ orgID, teamID });
-  const { experts: ownExperts } = useOwnExpertsHere({ orgID, teamID });
+  const ownExperts = useOwnExpertsHere({ orgID, teamID });
   const experts = useExpertMap({ organizationId: orgID, teamId: null });
 
   const hasMoreToShow = !showsAll && chats.chats.length > CHATS_SHOWN;

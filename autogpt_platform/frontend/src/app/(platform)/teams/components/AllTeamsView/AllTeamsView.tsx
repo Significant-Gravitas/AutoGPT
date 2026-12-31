@@ -8,6 +8,8 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
+import { useHasPlaceChip } from "@/app/(platform)/PlatformChrome/components/PlaceChip/useHasPlaceChip";
+import { cn } from "@/lib/utils";
 
 import { MAX_TEAM_NAME_LENGTH } from "../../helpers";
 import { AllTeamsHead } from "../AllTeamsHead/AllTeamsHead";
@@ -57,6 +59,7 @@ export function AllTeamsView({ orgID, orgName }: Props) {
     openDialog,
     closeDialog,
   } = useAllTeamsView({ orgID, orgName });
+  const hasPlaceChip = useHasPlaceChip();
 
   function renderRow(team: TeamResponse) {
     return (
@@ -79,7 +82,12 @@ export function AllTeamsView({ orgID, orgName }: Props) {
   return (
     <main className="mx-auto flex w-full max-w-[1180px] flex-col gap-5 px-4 pt-6 pb-16 sm:px-8 md:px-12">
       <div className="flex flex-col gap-2">
-        <Text variant="small" tone="muted" className="mx-1">
+        {/* On a phone the name stands beside the organization's chip. */}
+        <Text
+          variant="small"
+          tone="muted"
+          className={cn("mx-1", hasPlaceChip && "max-md:sr-only")}
+        >
           All teams
         </Text>
         <AllTeamsHead
