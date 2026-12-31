@@ -289,18 +289,31 @@ async def test_any_other_text_is_typed(action, text):
     assert chat.done == [(action, "@e2", text)]
 
 
-async def test_what_was_typed_counts_where_the_call_began_too():
+@pytest.mark.parametrize("then", [_SHOP, "https://other.test/"])
+async def test_what_was_typed_counts_where_the_call_began_and_where_it_ended(then):
     """A choice in a list can lead to another site, with the form still filled behind it."""
     chat = Browser()
     with playing(chat):
         await chat.open()
         chat.leads_to = {"select": "https://other.test/"}
         await chat.act("select", target="@e2", value="Ana")
-        await chat.open()
+        await chat.open(then)
         await chat.act("click", target="@e1")
         _, prompt = chat.sonnet_read
 
     assert "Text was typed on this site earlier in this chat" in prompt
+
+
+async def test_a_click_is_no_typing():
+    chat = Browser()
+    with playing(chat):
+        await chat.open()
+        await chat.act("click", target="@e1")
+        await chat.act("click", target="@e1")
+        read = chat.jev_says.await_args.args[1]
+
+    assert "Text was typed on this site" not in read
+    assert chat.sonnet_says.await_count == 0
 
 
 def test_browser_calls_of_one_message_run_one_after_the_other():
@@ -489,6 +502,14 @@ async def test_nor_does_enter_where_nobody_knows_the_focus(redis):
 
 async def test_typing_on_the_desktop_is_remembered(redis):
     await _desktop(_FILL, [_ok()], _SEEN)
+
+    subject = await _subject(_CLICK)
+    assert subject.told is not None and not subject.told.light
+
+
+async def test_typing_on_the_desktop_counts_on_the_site_it_led_to(redis):
+    await _desktop(_CLICK, [_ok()], _SETTLED)
+    await _desktop(_FILL, [_ok()], [_ok({"url": "https://other.test/"}), *_SEEN[1:]])
 
     subject = await _subject(_CLICK)
     assert subject.told is not None and not subject.told.light
