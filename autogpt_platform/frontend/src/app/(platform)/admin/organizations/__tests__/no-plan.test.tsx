@@ -141,6 +141,8 @@ describe("The tab No plan", () => {
     expect(kai.getAllByText("No organization yet")).not.toHaveLength(0);
     expect(kai.getAllByText("Testing team pages")).not.toHaveLength(0);
     expect(kai.getByText("Dec 8, 2026")).toBeDefined();
+    // Under the reason, where the columns have no room.
+    expect(kai.getByText("On since Dec 8, 2026")).toBeDefined();
     expect(mira.getAllByText("Owns Oakline, Birch, no plan")).not.toHaveLength(
       0,
     );
@@ -176,6 +178,44 @@ describe("The tab No plan", () => {
       "?without_plan=true&page=1&page_size=200",
       "?without_plan=true&page=2&page_size=200",
     ]);
+  });
+
+  it("reads them again when one leaves the list meanwhile, and says so when that goes on", async () => {
+    let isMoving = true;
+    let all = Array.from({ length: 201 }, (_, index) =>
+      grant(`a${index}`, null, null),
+    );
+    serve(() => all);
+    server.use(
+      http.get(ACCESS, ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get("page"));
+        const answer = {
+          grants: all.slice((page - 1) * 200, page * 200),
+          total: all.length,
+          page,
+          page_size: 200,
+        };
+        // The first one leaves, so the 201st comes onto the page read already.
+        if (page === 1 && isMoving) {
+          all = [...all.slice(1), all[0]];
+          answer.total += 1;
+        }
+        return HttpResponse.json(answer);
+      }),
+    );
+    await openNoPlan();
+    const sentence =
+      "The list changed while it loaded, so an account may be missing.";
+    const row = (await screen.findByText(sentence)).closest("li");
+    expect(screen.getByRole("tab", { name: "No plan" })).toBeDefined();
+    expect(screen.getAllByTestId("no-plan-row")).toHaveLength(25);
+    isMoving = false;
+    fireEvent.click(within(row as HTMLElement).getByRole("button"));
+
+    expect(
+      await screen.findByRole("tab", { name: "No plan 201" }),
+    ).toBeDefined();
+    expect(screen.queryByText(sentence)).toBeNull();
   });
 
   it("says when there is none, and when they couldn't be loaded", async () => {
@@ -439,6 +479,56 @@ describe("Turning organizations on without a plan", () => {
     press(dialog, "Try again");
     await waitFor(() => expect(turnOn).toHaveProperty("disabled", false));
     expect(dialog.getByLabelText("Reason")).toHaveProperty("value", "Demo");
+  });
+
+  it("offers no second try after a lost answer until it is known what came of it", async () => {
+    const dialog = await openQuestion();
+    accounts({ email: MIRA.email, id: "mira" });
+    let isDown = false;
+    let isOn = false;
+    let looks = 0;
+    server.use(
+      http.get(`${ACCESS}/users/mira`, () => {
+        looks += 1;
+        return isDown
+          ? HttpResponse.json({}, { status: 500 })
+          : HttpResponse.json(
+              status([], isOn ? { grant: MIRA, has_access: true } : {}),
+            );
+      }),
+      http.put(`${ACCESS}/users/mira`, () => {
+        isDown = true;
+        isOn = true;
+        return HttpResponse.error();
+      }),
+    );
+    type(dialog, "Account email", MIRA.email);
+    press(dialog, "Check");
+    await dialog.findByText(/^What/);
+    type(dialog, "Reason", "Demo");
+    const turnOn = dialog.getByRole("button", {
+      name: "Turn on without a plan",
+    });
+    await waitFor(() => expect(turnOn).toHaveProperty("disabled", false));
+    fireEvent.click(turnOn);
+
+    const unknown = /it isn't known whether organizations are on/;
+    await dialog.findByText(unknown);
+    // The first look after it fails, and the next comes a second later.
+    await waitFor(() => expect(looks).toBeGreaterThan(1));
+    expect(dialog.queryByText(/^Couldn't load whether/)).toBeNull();
+    expect(turnOn).toHaveProperty("disabled", true);
+    await dialog.findByText(/^Couldn't load whether/);
+    expect(turnOn).toHaveProperty("disabled", true);
+    expect(dialog.getByText(unknown)).toBeDefined();
+    isDown = false;
+    press(dialog, "Try again");
+    expect(
+      await dialog.findByText(
+        `Organizations are on for ${MIRA.email} already.`,
+      ),
+    ).toBeDefined();
+    expect(dialog.queryByText(unknown)).toBeNull();
   });
 
   it.each([

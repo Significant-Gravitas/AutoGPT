@@ -976,7 +976,7 @@ describe("Taking a setup back", () => {
 
   it.each([
     ["plan", acme({ status: "canceled" })],
-    ["organization", acme({}, { access_enabled: false })],
+    ["organization", acme({ status: "canceled" }, { access_enabled: false })],
   ])(
     "goes on when the step %s reads as done, though its answer was lost",
     async (step, now) => {
@@ -990,6 +990,28 @@ describe("Taking a setup back", () => {
       expect(steps).toEqual(["plan", "organization", "account"]);
     },
   );
+
+  it("stops when the plan was started again meanwhile", async () => {
+    const { steps } = serveSteps(() => status(FROM_SETUP), {
+      step: "organization",
+    });
+    const dialog = await openTakeBack();
+    await dialog.findByText(/^Turns organizations off for/);
+    server.use(
+      http.get(ACME, () =>
+        HttpResponse.json(acme({}, { access_enabled: false })),
+      ),
+    );
+    await takeBack(dialog);
+
+    expect(
+      await dialog.findByText(
+        "Organizations are off for Acme, but its plan isn't canceled any more. Somebody may have started it again.",
+      ),
+    ).toBeDefined();
+    expect(steps).toEqual(["plan", "organization"]);
+    expect(mockToast).not.toHaveBeenCalled();
+  });
 
   it("counts the account as off when it reads as off, though its answer was lost", async () => {
     let hasGrant = true;
@@ -1085,6 +1107,24 @@ describe("Turning an organization off and on", () => {
       press(record, "Try again");
       await waitFor(() => expect(record.queryByText(why)).toBeNull());
       expect(record.getByText("In effect")).toBeDefined();
+
+      // Off again, on purpose: the old question isn't asked anew.
+      server.use(
+        http.delete(`${ACCESS}/orgs/org-acme`, () => {
+          server.use(
+            http.get(ACME, () =>
+              HttpResponse.json(acme({}, { access_enabled: false })),
+            ),
+          );
+          return HttpResponse.json({});
+        }),
+      );
+      await choose(record, "Turn organizations off…");
+      press(await findDialog("Turn organizations off for Acme?"), "Turn off");
+      expect(
+        await record.findByText("Organizations are off for Acme."),
+      ).toBeDefined();
+      expect(record.queryByText(why)).toBeNull();
     },
   );
 
