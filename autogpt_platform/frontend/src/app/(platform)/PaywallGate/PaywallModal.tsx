@@ -12,6 +12,7 @@ import { PaymentRecoveryCard } from "@/components/organisms/UsageExperience/Paym
 import { HOME_PATH } from "@/services/org-team/useOrganizationNavigation";
 import { usePaymentRecovery } from "@/services/usageExperience/usePaymentRecovery";
 import { usePathname } from "next/navigation";
+import { useState } from "react";
 import { SwitchTierDialog } from "../settings/billing/components/SubscriptionTab/YourPlanCard/SwitchTierDialog";
 import { CoveringOrgNotice } from "./components/CoveringOrgNotice/CoveringOrgNotice";
 import { PausedSchedulesNotice } from "./components/PausedSchedulesNotice";
@@ -61,6 +62,7 @@ function Paywall() {
   // The gate only opens this modal for accounts without a plan.
   const recovery = usePaymentRecovery("NO_TIER");
   const waitingTeamPlan = useWaitingTeamPlan();
+  const [isCreating, setIsCreating] = useState(false);
   const teamPlan = recovery.paymentFailed ? null : waitingTeamPlan;
 
   return (
@@ -110,9 +112,9 @@ function Paywall() {
             </>
           ) : teamPlan ? (
             <>
-              <PaywallInvitations hasTeamPlan />
+              <PaywallInvitations hasTeamPlan isDisabled={isCreating} />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
-              <TeamPlanForm plan={teamPlan} />
+              <TeamPlanForm plan={teamPlan} onBusyChange={setIsCreating} />
             </>
           ) : (
             <>

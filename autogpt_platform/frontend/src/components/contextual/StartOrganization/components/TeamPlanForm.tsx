@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
@@ -10,29 +12,48 @@ import { PlanFacts } from "./PlanFacts";
 
 interface Props {
   plan: WaitingPlan;
+  onBusyChange: (isBusy: boolean) => void;
 }
 
 /**
  * The same form as the dialog's, for the buyer's first page and the paywall,
  * which show it as long as the plan waits.
  */
-export function TeamPlanForm({ plan }: Props) {
+export function TeamPlanForm({ plan: latestPlan, onBusyChange }: Props) {
   const refusal = useTeamPlanRefusal();
-  // A plan for another name is another form.
-  return <Form key={plan.name} plan={plan} refusal={refusal} />;
+  // While an organization is being created, its form stays the one that was
+  // sent, whatever is read about the plan meanwhile.
+  const [sentPlan, setSentPlan] = useState<WaitingPlan | null>(null);
+  const plan = sentPlan ?? latestPlan;
+
+  function handleBusyChange(isBusy: boolean) {
+    setSentPlan(isBusy ? plan : null);
+    onBusyChange(isBusy);
+  }
+
+  return (
+    <Form
+      // A plan for another name is another form.
+      key={plan.name}
+      plan={plan}
+      refusal={refusal}
+      onBusyChange={handleBusyChange}
+    />
+  );
 }
 
 interface FormProps extends Props {
   refusal: ReturnType<typeof useTeamPlanRefusal>;
 }
 
-function Form({ plan, refusal }: FormProps) {
+function Form({ plan, refusal, onBusyChange }: FormProps) {
   const organization = useNewOrganization({
     lockedName: plan.name,
     about: plan.about,
     isForPlan: true,
     errors: refusal.errors,
     onPlanRefused: refusal.handlePlanRefused,
+    onBusyChange,
   });
   const { isCreating, lockedName, name } = organization;
 

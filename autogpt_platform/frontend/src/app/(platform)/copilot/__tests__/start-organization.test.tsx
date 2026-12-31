@@ -876,6 +876,25 @@ describe("without a plan", () => {
       screen.getByRole("dialog", { name: "Your team plan is ready" }),
     ).toBeDefined();
   });
+
+  it("doesn't take Home's earlier answer for a question that failed", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { staleTime: Infinity } },
+    });
+    context = NOTHING;
+    const home = openHome("/home", queryClient);
+    await screen.findByText("Turn on notifications");
+    home.unmount();
+
+    server.use(
+      http.get("/api/proxy/api/orgs/default", () => refusal(500, "Down")),
+    );
+    openHome(START_ORGANIZATION_HREF, queryClient);
+    await screen.findByRole("dialog");
+    expect(
+      screen.getByRole("dialog", { name: "We couldn't check your team plan" }),
+    ).toBeDefined();
+  });
 });
 
 it("opens nothing while organizations are off", async () => {

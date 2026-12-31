@@ -7,11 +7,12 @@ import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations
 
 interface Props {
   hasTeamPlan: boolean;
+  isDisabled?: boolean;
 }
 
 /** Joining a company may be all they came for. Answered over Home, where the
  *  paywall gives way to it. */
-export function PaywallInvitations({ hasTeamPlan }: Props) {
+export function PaywallInvitations({ hasTeamPlan, isDisabled }: Props) {
   const router = useRouter();
   const { invitations } = useWaitingInvitations();
   if (invitations.length === 0) return null;
@@ -22,6 +23,7 @@ export function PaywallInvitations({ hasTeamPlan }: Props) {
         invitations={invitations}
         onPick={(invitation) => router.push(getInvitationHref(invitation.id))}
         isAside
+        isDisabled={isDisabled}
       />
       <Text variant="small" tone="muted" className="break-words">
         {hasTeamPlan

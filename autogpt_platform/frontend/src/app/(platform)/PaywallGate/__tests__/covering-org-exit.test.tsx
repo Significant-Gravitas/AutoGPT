@@ -15,7 +15,15 @@ import { http, HttpResponse } from "msw";
 import { useQueryState } from "nuqs";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 // Someone a company's plan covers, with no plan of their own, opens their
 // personal organization: "Choose your plan" says the company's plan covers
@@ -370,6 +378,42 @@ describe("Choose your plan, in the personal organization of someone a company's 
         );
       },
     );
+
+    it("keeps to the organization that is being created", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      let finish = () => {};
+      const creating = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      onTestFinished(() => finish());
+      covering(null, true, "Acme");
+      server.use(
+        http.post("*/api/orgs", async () => {
+          await creating;
+          return HttpResponse.json({ detail: "Down" }, { status: 500 });
+        }),
+      );
+      render(<PaywallGate>protected</PaywallGate>);
+      const view = await screen.findByRole("button", {
+        name: "View the invitation to Northwind",
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Create Acme" }));
+      await waitFor(() => expect(view.hasAttribute("disabled")).toBe(true));
+
+      covering(null, true, "Globex");
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS + 1_000);
+      const create = screen.getByRole("button", { name: "Create Acme" });
+      expect(create.hasAttribute("disabled")).toBe(true);
+      expect(view.hasAttribute("disabled")).toBe(true);
+
+      finish();
+      await waitFor(() => expect(view.hasAttribute("disabled")).toBe(false));
+      // What was read meanwhile shows now.
+      expect(
+        await screen.findByRole("button", { name: "Create Globex" }),
+      ).toBeDefined();
+    });
 
     function AddressBar() {
       const [, setParam] = useQueryState(INVITATION_PARAM);

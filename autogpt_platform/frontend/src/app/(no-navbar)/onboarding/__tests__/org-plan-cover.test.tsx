@@ -423,6 +423,11 @@ describe("onboarding for someone a team organization's plan covers", () => {
     onTestFinished(() => void vi.useRealTimers());
     vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
     onTestFinished(() => void vi.unstubAllEnvs());
+    let finish = () => {};
+    const creating = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    onTestFinished(() => finish());
     serveAccount({ covered: false, teamPlanWaiting: true });
     server.use(
       getGetV2ListPendingInvitationsForCurrentUserMockHandler([
@@ -441,6 +446,10 @@ describe("onboarding for someone a team organization's plan covers", () => {
         serveAccount({ covered: true });
         return HttpResponse.json({ message: "Invitation accepted" });
       }),
+      http.post("*/api/orgs", async () => {
+        await creating;
+        return HttpResponse.json({ detail: "Down" }, { status: 500 });
+      }),
     );
     render(
       <NuqsTestingAdapter hasMemory>
@@ -448,11 +457,19 @@ describe("onboarding for someone a team organization's plan covers", () => {
       </NuqsTestingAdapter>,
     );
 
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: "View the invitation to Northwind",
-      }),
-    );
+    const view = await screen.findByRole("button", {
+      name: "View the invitation to Northwind",
+    });
+    fireEvent.change(screen.getByLabelText("Organization name"), {
+      target: { value: "Acme" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create Acme" }));
+    // Not while their own is being created.
+    await waitFor(() => expect(view.hasAttribute("disabled")).toBe(true));
+    finish();
+    await waitFor(() => expect(view.hasAttribute("disabled")).toBe(false));
+
+    fireEvent.click(view);
     fireEvent.click(
       await screen.findByRole("button", { name: "Join Northwind" }),
     );

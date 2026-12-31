@@ -18,7 +18,13 @@ interface Props {
 // they create it, onboarding starts over there, covered by the plan.
 export function TeamPlanStart({ plan }: Props) {
   const { user } = useAuth();
-  const { invitations, handleView, handleAnswered } = useTeamPlanStart();
+  const {
+    invitations,
+    isCreating,
+    setIsCreating,
+    handleView,
+    handleAnswered,
+  } = useTeamPlanStart();
 
   return (
     <div className="flex min-h-svh w-full flex-col items-center justify-center bg-canvas px-4 py-6 md:py-16">
@@ -31,6 +37,7 @@ export function TeamPlanStart({ plan }: Props) {
                 invitations={invitations}
                 onPick={handleView}
                 isAside
+                isDisabled={isCreating}
               />
             </div>
             <Text variant="small" tone="muted">
@@ -48,7 +55,7 @@ export function TeamPlanStart({ plan }: Props) {
                 Your team plan is ready
               </Text>
             </div>
-            <TeamPlanForm plan={plan} />
+            <TeamPlanForm plan={plan} onBusyChange={setIsCreating} />
           </div>
         </Card>
         <div className="mt-2 md:absolute md:bottom-6 md:left-6 md:mt-0">
