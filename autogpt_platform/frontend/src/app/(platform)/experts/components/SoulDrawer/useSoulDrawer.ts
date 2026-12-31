@@ -1,52 +1,25 @@
 import { getGetExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
-import { useUpdateExpertSoul } from "@/services/experts/scoped-mutations";
-import { Expert } from "@/app/api/__generated__/models/expert";
-import { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdate";
-import { toast } from "@/components/molecules/Toast/use-toast";
+import type { Expert } from "@/app/api/__generated__/models/expert";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
+import { useUpdateExpertSoul } from "@/services/experts/scoped-mutations";
 import { useQueryClient } from "@tanstack/react-query";
-import { FormEvent, useEffect, useRef, useState } from "react";
+import type { KeptSoul } from "./useKeptSoul";
+import { useSoulForm } from "./useSoulForm";
 
 interface Args {
-  expert: Expert | null;
+  expert: Expert;
+  keptSoul?: KeptSoul;
   onClose: () => void;
 }
 
-const EMPTY_SOUL: ExpertSoulUpdate = {
-  name: "",
-  identity: "",
-  voice_preferences: "",
-  boundaries: "",
-};
-
-export function useSoulDrawer({ expert, onClose }: Args) {
+export function useSoulDrawer({ expert, keptSoul, onClose }: Args) {
   const queryClient = useQueryClient();
-  const [soul, setSoul] = useState<ExpertSoulUpdate>(() =>
-    expert ? soulFromExpert(expert) : EMPTY_SOUL,
-  );
-  // What stands in the fields by the time a save is done.
-  const latest = useRef(soul);
   const { mutateAsync: updateSoul, isPending } = useUpdateExpertSoul();
-  // Each opening is a drawer of its own: one that was closed while it saved must
-  // not close the next.
-  const isCurrent = useRef(true);
-  useEffect(() => {
-    isCurrent.current = true;
-    return () => {
-      isCurrent.current = false;
-    };
-  }, []);
-
-  function updateField(field: keyof ExpertSoulUpdate, value: string) {
-    latest.current = { ...latest.current, [field]: value };
-    setSoul(latest.current);
-  }
-
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!expert) return;
-
-    try {
+  const form = useSoulForm({
+    expert,
+    keptSoul,
+    onClose,
+    send: async (soul) => {
       await updateSoul({ expertId: expert.id, data: soul });
       await Promise.all([
         invalidateExpertRosterQueries(queryClient),
@@ -54,39 +27,7 @@ export function useSoulDrawer({ expert, onClose }: Args) {
           queryKey: getGetExpertQueryKey(expert.id),
         }),
       ]);
-      toast({ title: "Soul saved", variant: "success" });
-      // It stays open for what was typed since.
-      if (isCurrent.current && isSameSoul(latest.current, soul)) onClose();
-    } catch {
-      toast({
-        title: "Couldn't save Soul",
-        description: isCurrent.current
-          ? "Your edits are still here. Please try again."
-          : `Your changes weren't saved. Open ${expert.name}'s Soul to try again.`,
-        variant: "destructive",
-      });
-    }
-  }
-
-  return {
-    soul,
-    updateField,
-    save,
-    isPending,
-    canSave: Boolean(soul.name.trim() && soul.identity.trim()),
-  };
-}
-
-function isSameSoul(one: ExpertSoulUpdate, other: ExpertSoulUpdate) {
-  const fields = Object.keys(one) as (keyof ExpertSoulUpdate)[];
-  return fields.every((field) => one[field] === other[field]);
-}
-
-function soulFromExpert(expert: Expert): ExpertSoulUpdate {
-  return {
-    name: expert.name,
-    identity: expert.identity,
-    voice_preferences: expert.voice_preferences,
-    boundaries: expert.boundaries,
-  };
+    },
+  });
+  return { ...form, isPending };
 }

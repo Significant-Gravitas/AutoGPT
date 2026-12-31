@@ -13,6 +13,7 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { getExpertSchedules, msUntilLimitReset } from "../helpers";
+import { useKeptSoul } from "../components/SoulDrawer/useKeptSoul";
 
 interface Args {
   expertId: string;
@@ -45,6 +46,7 @@ export function useExpertDetailPage({ expertId }: Args) {
   const [isFireOpen, setIsFireOpen] = useState(false);
   const [isSoulOpen, setIsSoulOpen] = useState(false);
   const [soulDrawerKey, setSoulDrawerKey] = useState(0);
+  const keptSoul = useKeptSoul();
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatDrawerKey, setChatDrawerKey] = useState(0);
   const [chatSeed, setChatSeed] = useState<string | null>(null);
@@ -84,7 +86,7 @@ export function useExpertDetailPage({ expertId }: Args) {
     setIsFireOpen(false);
   }
 
-  // An open one stays as it is: closing it would lose what was typed.
+  // An open one stays as it is.
   function openSoul() {
     if (isSoulOpen) return;
     setIsChatOpen(false);
@@ -142,6 +144,9 @@ export function useExpertDetailPage({ expertId }: Args) {
     closeFire,
     isSoulOpen,
     soulDrawerKey,
+    keptSoul,
+    /** Typed, not saved, and out of sight. */
+    isSoulWaiting: keptSoul.kept !== null && !isSoulOpen,
     openSoul,
     closeSoul,
     isChatOpen,

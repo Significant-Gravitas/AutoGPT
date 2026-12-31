@@ -291,6 +291,21 @@ describe("Handing the organization over", () => {
     ).toMatch(/^Hi,\n/);
   });
 
+  it("greets nobody by an address that stands for their name", async () => {
+    const { email } = ADMIN_MEMBER;
+    serveOrg([OWNER_MEMBER, { ...ADMIN_MEMBER, name: email }]);
+    render(<OrganizationSettingsPage />);
+    const panel = await open(email);
+    await userEvent.click(panel.getByRole("button", { name: /the owner/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await userEvent.click(
+      dialog.getByRole("button", { name: /^Make .* the owner$/ }),
+    );
+
+    const note = await screen.findByRole("link", { name: /a note$/ });
+    expect(mailOf(note).body).toMatch(/^Hi,\n/);
+  });
+
   it("can't be left while it happens, and can be tried again", async () => {
     let isDown = true;
     let answer = () => {};
@@ -612,6 +627,37 @@ describe("Leaving", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("speaks of an owner without a name by their role, and greets nobody by address", async () => {
+    const [owner, ...others] = membersViewedAs(PLAIN_MEMBER);
+    serveOrg([{ ...owner, name: null }, ...others]);
+    render(<OrganizationSettingsPage />);
+    const panel = await open("Bob");
+    await userEvent.click(
+      panel.getByRole("button", { name: /^Leave Acme Inc/ }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Leaving Acme Inc" }),
+    );
+
+    expect(
+      dialog.getByText(
+        "You can't leave by yourself yet. The owner can remove you. When that happens:",
+      ),
+    ).toBeDefined();
+    expect(
+      dialog.getByText(
+        "The button opens an email to the owner. Nothing is removed until the owner does it.",
+      ),
+    ).toBeDefined();
+    expect(
+      mailOf(dialog.getByRole("link", { name: "Ask the owner to remove you" })),
+    ).toEqual({
+      to: "jane@acme.test",
+      subject: "Please remove me from Acme Inc",
+      body: "Hi, please remove me from Acme Inc on AutoGPT. I know my chats, files, runs and experts there will be deleted.\n\nThanks, Bob",
+    });
+  });
+
   it("leaves a long name out of the button and the mark", async () => {
     const org = { ...TEAM_ORG, name: "Northwind Trading Company" };
     seedActiveOrg(org);
@@ -637,6 +683,11 @@ describe("Leaving", () => {
     [
       ["1", "2", "3", "4"].map((id) => ({ ...ADMIN_MEMBER, user_id: id })),
       "Olivia or an admin can remove you.",
+    ],
+    [[{ ...ADMIN_MEMBER, name: null }], "Olivia or an admin can remove you."],
+    [
+      [{ ...ADMIN_MEMBER, name: null }, ADMIN_BILLING_MEMBER],
+      "Olivia or an admin (Abby) can remove you.",
     ],
   ])("doesn't list no admins, or many", async (admins, sentence) => {
     serveOrg(membersViewedAs(PLAIN_MEMBER, admins));

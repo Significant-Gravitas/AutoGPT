@@ -55,6 +55,7 @@ function person(
     is_owner: false,
     is_admin: false,
     is_billing_manager: false,
+    is_you: false,
     joined_at: new Date("2026-03-03T00:00:00Z"),
     ...role,
   };
@@ -132,6 +133,14 @@ export function teamOf(
   };
 }
 
+// The members as the server lists them to one of them.
+export function asReadBy(viewer: OrgMemberResponse, people = PEOPLE) {
+  return people.map((member) => ({
+    ...member,
+    is_you: member.user_id === viewer.user_id,
+  }));
+}
+
 function viewOf(viewer: OrgMemberResponse) {
   if (viewer.is_owner || viewer.is_admin) return "org";
   return viewer.is_billing_manager ? "billing" : "own";
@@ -185,7 +194,7 @@ export function openOrgBilling({
     getGetV2GetOrganizationPlanMockHandler(plan),
     getGetPlatformConfigMockHandler({ payment_enabled: true }),
     getGetV2GetOrganizationPlanStatusMockHandler(planStatus(status)),
-    getGetV2ListOrganizationMembersMockHandler(people),
+    getGetV2ListOrganizationMembersMockHandler(asReadBy(viewer, people)),
     getGetV2SpendByTeamAndPersonMockHandler(spend),
     getGetV2ListWorkspacesMockHandler(teams),
     getGetV2GetOrganizationDetailsMockHandler({

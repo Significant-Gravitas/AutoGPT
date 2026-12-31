@@ -92,6 +92,7 @@ export function orgMember(person: Person): OrgMemberResponse {
     is_owner: false,
     is_admin: false,
     is_billing_manager: false,
+    is_you: false,
     joined_at: new Date("2026-01-01T00:00:00Z"),
     ...person.role,
   };
