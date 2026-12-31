@@ -9,11 +9,16 @@ interface Props {
 export function SignedInAs({ email, onSwitchAccount }: Props) {
   if (!email) return null;
   return (
-    <div className="flex w-full flex-wrap items-center justify-between gap-2">
-      <Text variant="small" tone="muted">
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-separator pt-4">
+      <Text variant="small" tone="secondary" className="min-w-0 truncate">
         Signed in as {email}
       </Text>
-      <Button variant="link-quiet" size="inline" onClick={onSwitchAccount}>
+      <Button
+        variant="link-quiet"
+        size="inline-xs"
+        tone="secondary"
+        onClick={onSwitchAccount}
+      >
         Not you? Sign out
       </Button>
     </div>

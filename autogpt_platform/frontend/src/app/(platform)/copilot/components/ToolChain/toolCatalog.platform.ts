@@ -292,6 +292,7 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "integration",
     running: "Connecting",
     done: "Connected",
+    declined: "Didn't connect",
     subject: (input) => strField(input, "provider"),
   },
   search_feature_requests: {

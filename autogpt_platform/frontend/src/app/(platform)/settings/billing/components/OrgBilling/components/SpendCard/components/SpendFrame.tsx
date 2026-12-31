@@ -30,7 +30,16 @@ export function SpendFrame({
   children,
 }: Props) {
   if (isError)
-    return <ErrorCard context="what used credits" onRetry={onRetry} />;
+    return (
+      <section
+        id={id}
+        tabIndex={-1}
+        aria-label={title}
+        className="scroll-mt-4 focus:outline-none"
+      >
+        <ErrorCard context="what used credits" onRetry={onRetry} />
+      </section>
+    );
   return (
     <section
       id={id}
@@ -93,16 +102,20 @@ export function TotalRow({ label, cents }: { label: string; cents: number }) {
 }
 
 export function NothingUsedCard({
+  id,
   title,
   message,
 }: {
+  id?: string;
   title: string;
   message: string;
 }) {
   return (
     <section
+      id={id}
+      tabIndex={-1}
       aria-label={title}
-      className="flex flex-col gap-1 rounded-2xl border border-border-base bg-surface px-5 py-4 sm:px-6"
+      className="flex scroll-mt-4 flex-col gap-1 rounded-2xl border border-border-base bg-surface px-5 py-4 focus:outline-none sm:px-6"
     >
       <Text variant="body" weight="medium" as="h2">
         {title}

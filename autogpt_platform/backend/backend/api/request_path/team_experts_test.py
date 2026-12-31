@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
 from backend.api.features.experts import (
+    spend_approval,
     team_expert_hiring,
     team_expert_workflows,
     team_expert_writes,
@@ -434,9 +435,11 @@ async def test_a_hire_takes_only_a_built_in_picture_from_its_template(
 
 
 async def test_the_limits_and_who_hired_it_are_for_the_team_and_the_organizations_admins(
-    api: httpx.AsyncClient, scene: Scene
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The profile is everyone's who may see the team, its prompts included."""
+    config = spend_approval.settings.config
+    monkeypatch.setattr(config, "expert_spend_approval_window", "day")
     expert_id = (await _hire(api, scene)).json()["expert"]["id"]
     await prisma.team.update(where={"id": scene.squad}, data={"joinPolicy": "OPEN"})
     await api.patch(
@@ -460,6 +463,7 @@ async def test_the_limits_and_who_hired_it_are_for_the_team_and_the_organization
         "daily": 500,
         "five_hour": None,
         "approval_threshold": 250,
+        "approval_window": "day",
     }
     assert budgets == {
         **dict.fromkeys(("lead", "member", "owner"), limits),
