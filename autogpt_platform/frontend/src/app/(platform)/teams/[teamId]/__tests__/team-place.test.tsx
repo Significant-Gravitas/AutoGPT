@@ -28,8 +28,10 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import BackendAPI from "@/lib/autogpt-server-api/client";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
+import { PLAIN_TITLE_ATTRIBUTE } from "@/services/analytics/page-title";
 import { TEAM_HEADER_NAME } from "@/services/org-team/header-names";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { tabTitle } from "@/tests/integrations/tab-title";
 import {
   act,
   render,
@@ -249,6 +251,20 @@ describe("A member's team place", () => {
       "/api/proxy/api/library/agents",
     );
     await waitFor(() => expect(usesRecorded()).toHaveLength(1));
+  });
+
+  it("names the tab after the team, and scripts read only that it is one", async () => {
+    openTeam(DESIGN);
+    render(<TeamPlacePage />);
+
+    await waitFor(() =>
+      expect(tabTitle()).toBe("Design · Acme – AutoGPT Platform"),
+    );
+    expect(
+      document
+        .querySelector("title")
+        ?.getAttribute(PLAIN_TITLE_ATTRIBUTE),
+    ).toBe("Team – AutoGPT Platform");
   });
 
   it("shows a workflow running in this team, whatever runs elsewhere", async () => {

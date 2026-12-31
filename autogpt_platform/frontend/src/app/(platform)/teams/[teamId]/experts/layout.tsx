@@ -7,6 +7,6 @@ interface Props {
   children: ReactNode;
 }
 
-export default function TeamPlaceLayout({ children }: Props) {
+export default function TeamExpertLayout({ children }: Props) {
   return children;
 }

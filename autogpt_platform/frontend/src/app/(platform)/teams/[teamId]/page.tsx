@@ -2,6 +2,7 @@
 
 import { notFound, useParams } from "next/navigation";
 
+import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { TeamPagesError } from "../components/TeamPagesError";
 import { useTeamPagesGate } from "../useTeamPagesGate";
 import { TeamElsewhere } from "./components/TeamElsewhere/TeamElsewhere";
@@ -20,6 +21,7 @@ export default function TeamPlacePage() {
     case "loading":
       return (
         <main className={MAIN_CLASS}>
+          <OrganizationTabTitle page="Team" />
           <TeamPlaceSkeleton />
         </main>
       );

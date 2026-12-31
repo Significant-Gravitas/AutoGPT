@@ -99,6 +99,17 @@ async function lines(dialog: Awaited<ReturnType<typeof openLeave>>) {
   return dialog.getAllByRole("listitem").map((line) => line.textContent);
 }
 
+/** The server's rule: within a team only its team admins may ask for keys. */
+function serveKeysAsMember(keys: ReturnType<typeof apiKey>[]) {
+  server.use(
+    http.get("/api/proxy/api/api-keys", ({ request }) =>
+      request.headers.get(TEAM_HEADER_NAME) === ORG_HOME_TEAM_SENTINEL
+        ? HttpResponse.json(keys)
+        : HttpResponse.json({ detail: "no" }, { status: 403 }),
+    ),
+  );
+}
+
 beforeEach(() => {
   sent = [];
   route.push.mockClear();
@@ -167,27 +178,25 @@ describe("Leaving a team", () => {
     expect(await screen.findByText("You're not in Design")).toBeDefined();
   });
 
-  it("names the keys of the team that is left, even a suspended one", async () => {
+  it("names a member's keys for this team, suspended ones too, whatever team is open", async () => {
     useOrgTeamStore.setState({ activeTeamID: GENERAL.id });
     openPage();
-    server.use(
-      http.get("/api/proxy/api/api-keys", ({ request }) =>
-        HttpResponse.json(
-          request.headers.get(TEAM_HEADER_NAME) === DESIGN.id
-            ? [
-                apiKey({
-                  team_id_restriction: DESIGN.id,
-                  status: "SUSPENDED",
-                }),
-              ]
-            : [],
-        ),
-      ),
-    );
+    serveKeysAsMember([
+      apiKey({ team_id_restriction: DESIGN.id, status: "SUSPENDED" }),
+    ]);
 
     expect(await lines(await openLeave())).toContain(
       "API keys you made for DesignAnything built on them stops working.Deleted",
     );
+  });
+
+  it("names no keys to a member who has none", async () => {
+    openPage();
+    serveKeysAsMember([apiKey({ team_id_restriction: GENERAL.id })]);
+
+    const dialog = await openLeave();
+    expect(await lines(dialog)).toHaveLength(6);
+    expect(dialog.queryByText(/API keys/)).toBeNull();
   });
 
   it("names experts the person fired, which may have been here", async () => {
