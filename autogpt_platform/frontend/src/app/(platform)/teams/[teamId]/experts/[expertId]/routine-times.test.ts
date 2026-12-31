@@ -46,15 +46,24 @@ describe("describeTimes", () => {
 
   it("says when one that runs once does", () => {
     const now = new Date(2026, 11, 29, 12);
-    const at = (run_at: Date) =>
-      describeTimes({ crons: [], timezone: null, run_at }, LONDON, now);
+    const at = (run_at: Date, stopped_by?: "nobody_responsible") =>
+      describeTimes(
+        { crons: [], timezone: null, run_at, stopped_by },
+        LONDON,
+        now,
+      );
     expect(at(new Date(2026, 11, 31, 9))).toBe("Once, on Dec 31 at 9:00 AM");
     expect(at(new Date(2027, 1, 7, 15, 30))).toBe(
       "Once, on Feb 7, 2027 at 3:30 PM",
     );
-    // Whether it ran then isn't said here.
-    expect(at(new Date(2026, 11, 28, 9))).toBe(
+    // One that is over may have run. Without anybody responsible it hasn't.
+    const over = new Date(2026, 11, 28, 9);
+    expect(at(over)).toBe("Once, on Dec 28 at 9:00 AM");
+    expect(at(over, "nobody_responsible")).toBe(
       "Was due once, on Dec 28 at 9:00 AM",
+    );
+    expect(at(new Date(2026, 11, 30, 9), "nobody_responsible")).toBe(
+      "Once, on Dec 30 at 9:00 AM",
     );
   });
 });
