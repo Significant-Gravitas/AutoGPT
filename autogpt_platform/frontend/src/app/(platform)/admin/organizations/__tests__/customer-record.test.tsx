@@ -11,9 +11,12 @@ import { TeamCustomers } from "../components/TeamCustomers/TeamCustomers";
 import {
   accounts,
   answers,
+  customers,
   EMAIL,
   expectPrivate,
   findDialog,
+  listed,
+  openRecord,
   ORGANIZATION,
   press,
   SETUP,
@@ -84,8 +87,9 @@ function renderPage(account?: string) {
 
 async function openAcme(org = acme(), setups: (typeof SETUP)[] = []) {
   serve(() => org, setups);
+  accounts({ email: EMAIL, organizations: [org] });
   renderPage(EMAIL);
-  const record = await findDialog("Acme");
+  const record = await openRecord("Acme");
   await record.findByText("Balance");
   return record;
 }
@@ -122,100 +126,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-});
-
-describe("Find a customer", () => {
-  it("opens the record of the only organization, and keeps the address out of the page's own", async () => {
-    serve(() => acme());
-    renderPage();
-    fireEvent.change(screen.getByLabelText("Owner or member email"), {
-      target: { value: EMAIL },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Look up" }));
-
-    const record = await findDialog("Acme");
-    expect(await record.findByText(`Owner: ${EMAIL}`)).toBeDefined();
-    expect(window.location.href).not.toContain("acme");
-  });
-
-  it("looks up the address it was opened with, and takes it out of the page's own", async () => {
-    serve(() => acme());
-    renderPage(EMAIL);
-
-    expect(await findDialog("Acme")).toBeDefined();
-    expect(window.location.pathname).toBe("/admin/organizations");
-    expect(window.location.search).toBe("");
-  });
-
-  it("lists several organizations, and opens the one that is chosen", async () => {
-    serve(() => acme());
-    server.use(
-      http.get(ORGS, () =>
-        HttpResponse.json([
-          { ...acme(), org_id: "org-lab", name: "Acme Lab" },
-          acme(),
-        ]),
-      ),
-    );
-    renderPage(EMAIL);
-    expect(
-      await screen.findByText(`${EMAIL} is in 2 team organizations.`),
-    ).toBeDefined();
-    expect(screen.queryByRole("dialog")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Open Acme" }));
-
-    expect(await findDialog("Acme")).toBeDefined();
-  });
-
-  it.each([
-    [
-      { status: 404, body: { detail: "No" } },
-      `No account signs in with ${EMAIL}.`,
-    ],
-    [{ body: [] }, `${EMAIL} isn't in any team organization.`],
-    [
-      { status: 500, body: {} },
-      `Couldn't load the team organizations of ${EMAIL}.`,
-    ],
-  ])("says when there is nothing to open", async (answer, sentence) => {
-    waiting(() => []);
-    server.use(http.get(ORGS, answers(answer).handler));
-    renderPage(EMAIL);
-
-    expect(await screen.findByText(sentence)).toBeDefined();
-  });
-});
-
-describe("An answer that comes late", () => {
-  it("doesn't take away the form that staff opened meanwhile, and is there to open afterwards", async () => {
-    serve(() => acme());
-    let answer = () => {};
-    const isHeld = new Promise<void>((resolve) => {
-      answer = resolve;
-    });
-    server.use(
-      http.get(ORGS, async () => {
-        await isHeld;
-        return HttpResponse.json([acme()]);
-      }),
-    );
-    renderPage(EMAIL);
-    press(screen, "Set up a customer");
-    const form = await findDialog("Set up a customer");
-    type(form, "Buyer's email", "sam@globex.test");
-    answer();
-
-    expect(
-      await screen.findByText(`${EMAIL} is in 1 team organization.`),
-    ).toBeDefined();
-    expect(form.getByLabelText("Buyer's email")).toHaveProperty(
-      "value",
-      "sam@globex.test",
-    );
-    press(form, "Close");
-    press(screen, "Open Acme");
-    expect(await findDialog("Acme")).toBeDefined();
-  });
 });
 
 describe("A customer's record", () => {
@@ -277,6 +187,52 @@ describe("A customer's record", () => {
     ).toBeDefined();
   });
 
+  it("takes the owner out of the tab No plan once only a plan is set", async () => {
+    let grants = [{ user_id: "user-1", email: EMAIL, name: null }];
+    serve(() => acme(null));
+    accounts({ email: EMAIL, organizations: [acme(null)] });
+    server.use(
+      http.get(ACCESS, () =>
+        HttpResponse.json({
+          grants: grants.map((grant) => ({
+            ...grant,
+            granted_at: "2026-12-08T10:00:00Z",
+            granted_by_user_id: "admin-1",
+            granted_by_email: null,
+            note: null,
+          })),
+          total: grants.length,
+          page: 1,
+          page_size: 200,
+        }),
+      ),
+      http.put(ACME, () => {
+        grants = [];
+        return HttpResponse.json(acme());
+      }),
+    );
+    renderPage(EMAIL);
+    function openTab(name: RegExp) {
+      fireEvent.mouseDown(screen.getByRole("tab", { name }), { button: 0 });
+    }
+    await screen.findByRole("tab", { name: /^All \d/ });
+    openTab(/^No plan/);
+    await screen.findByRole("tab", { name: "No plan 1" });
+    openTab(/^All/);
+    const record = await openRecord("Acme");
+    await record.findByText("Balance");
+    await choose(record, "Set only a plan…");
+    const dialog = await findDialog("Set a plan for Acme");
+    fireEvent.click(dialog.getByRole("combobox", { name: "Tier" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Pro" }));
+    fireEvent.click(dialog.getByRole("checkbox", { name: "No last day" }));
+    press(dialog, "Set Acme's plan");
+
+    expect(
+      await screen.findByRole("tab", { name: "No plan 0", hidden: true }),
+    ).toBeDefined();
+  });
+
   it("sets only a plan, for an organization that a setup can't go on", async () => {
     const sent = savingPlan({ body: acme() });
     const record = await openAcme(acme(null));
@@ -313,8 +269,9 @@ describe("A customer's record", () => {
   it("says when the record can't be loaded", async () => {
     serve(() => acme());
     server.use(http.get(ACME, answers({ status: 500, body: {} }).handler));
-    renderPage(EMAIL);
-    const record = await findDialog("Acme");
+    customers(() => [listed("Acme")]);
+    renderPage();
+    const record = await openRecord("Acme");
 
     expect(
       await record.findByText("Couldn't load this customer."),
@@ -488,8 +445,9 @@ describe("Changing a plan", () => {
     let org = acme({ ends_at: "2027-01-01T00:00:00Z" });
     serve(() => org);
     savingPlan({ status: 0 });
-    renderPage(EMAIL);
-    const record = await findDialog("Acme");
+    customers(() => [listed("Acme")]);
+    renderPage();
+    const record = await openRecord("Acme");
     fireEvent.click(await record.findByRole("button", { name: "Renew" }));
     const dialog = await findDialog("Renew Acme for a year?");
     org = acme({ ends_at: "2028-01-01T00:00:00Z" });
@@ -775,9 +733,11 @@ describe("Taking a setup back", () => {
     ).toBeDefined();
     expect(
       dialog.getByText(
-        "Take back the credits it gave. Acme's balance stays as it is, $2,174.40.",
+        "Take back credits. Acme's balance stays as it is, $2,174.40.",
       ),
     ).toBeDefined();
+    // No setup may have made this plan, so none is said to have paid for it.
+    expect(dialog.queryByText(/invoice|it gave/)).toBeNull();
     await takeBack(dialog);
 
     await waitFor(() =>
@@ -808,7 +768,7 @@ describe("Taking a setup back", () => {
     [
       "has another setup waiting",
       status(FROM_SETUP),
-      [SETUP],
+      [{ ...SETUP, organization_name: "Acme Two" }],
       `${EMAIL} keeps organizations: another setup is waiting for them.`,
     ],
   ])(
@@ -839,6 +799,21 @@ describe("Taking a setup back", () => {
 
     await waitFor(() => expect(mockToast).toHaveBeenCalled());
     expect(steps).toEqual(["plan", "organization"]);
+  });
+
+  it("leaves a plan that is canceled already as it is", async () => {
+    const { steps } = serveSteps(() => status(FROM_SETUP));
+    const record = await openAcme(
+      acme({ status: "canceled", in_effect: false }),
+    );
+    await choose(record, "Take back this setup…");
+    const dialog = await findDialog("Take back Acme's setup?");
+    await dialog.findByText(/^Turns organizations off for/);
+    expect(dialog.queryByText(/^Cancels the/)).toBeNull();
+    await takeBack(dialog);
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    expect(steps).toEqual(["organization", "account"]);
   });
 
   it("finishes what is left when it is tried again after a failed step", async () => {
@@ -959,9 +934,200 @@ describe("Taking a setup back", () => {
       expect(mockToast).not.toHaveBeenCalled();
     },
   );
+
+  // The first answer to *step* is lost, and the next try is refused.
+  async function loseThenRefuse(
+    step: string,
+    lost: string | RegExp,
+    onRetry: () => void = () => {},
+  ) {
+    const failing: { step?: string; status?: number } = { step };
+    const served = serveSteps(() => status(FROM_SETUP), failing);
+    const dialog = await openTakeBack();
+    await dialog.findByText(/^Turns organizations off for/);
+    onRetry();
+    await takeBack(dialog);
+    await dialog.findByText(lost);
+    failing.status = 429;
+    const before = served.steps.length;
+    press(dialog, "Try again");
+    await waitFor(() => expect(served.steps.length).toBeGreaterThan(before));
+    return { dialog, ...served };
+  }
+
+  function failReads() {
+    server.use(http.get(ACME, () => HttpResponse.error()));
+  }
+
+  it("doesn't say that access is still on when a try after a lost answer is refused", async () => {
+    const lost = `The plan is canceled, but organizations may still be on for Acme and for ${EMAIL}.`;
+    const { dialog } = await loseThenRefuse("organization", lost, failReads);
+
+    await waitFor(() =>
+      expect(dialog.getByRole("button", { name: "Try again" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    expect(dialog.getByText(lost)).toBeDefined();
+    expect(dialog.queryByText(/are still on/)).toBeNull();
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["plan", acme({ status: "canceled" })],
+    ["organization", acme({ status: "canceled" }, { access_enabled: false })],
+  ])(
+    "goes on when the step %s reads as done, though its answer was lost",
+    async (step, now) => {
+      const { steps } = serveSteps(() => status(FROM_SETUP), { step });
+      const dialog = await openTakeBack();
+      await dialog.findByText(/^Turns organizations off for/);
+      server.use(http.get(ACME, () => HttpResponse.json(now)));
+      await takeBack(dialog);
+
+      await waitFor(() => expect(mockToast).toHaveBeenCalled());
+      expect(steps).toEqual(["plan", "organization", "account"]);
+    },
+  );
+
+  it("stops when the plan was started again meanwhile", async () => {
+    const { steps } = serveSteps(() => status(FROM_SETUP), {
+      step: "organization",
+    });
+    const dialog = await openTakeBack();
+    await dialog.findByText(/^Turns organizations off for/);
+    server.use(
+      http.get(ACME, () =>
+        HttpResponse.json(acme({}, { access_enabled: false })),
+      ),
+    );
+    await takeBack(dialog);
+
+    expect(
+      await dialog.findByText(
+        "Organizations are off for Acme, but its plan isn't canceled any more. Somebody may have started it again.",
+      ),
+    ).toBeDefined();
+    expect(steps).toEqual(["plan", "organization"]);
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it("counts the account as off when it reads as off, though its answer was lost", async () => {
+    let hasGrant = true;
+    const { steps } = serveSteps(
+      () => (hasGrant ? status(FROM_SETUP) : status(null, ["Acme"], false)),
+      { step: "account" },
+    );
+    server.use(
+      http.delete(`${ACCESS}/users/user-1`, () => {
+        steps.push("account");
+        hasGrant = false;
+        return HttpResponse.error();
+      }),
+    );
+    const dialog = await openTakeBack();
+    await dialog.findByText(/^Turns organizations off for/);
+    await takeBack(dialog);
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    expect(steps).toEqual(["plan", "organization", "account"]);
+  });
+
+  it("doesn't say that the account is still on when a try after a lost answer is refused", async () => {
+    const lost = `The plan is canceled and organizations are off for Acme, but they may still be on for ${EMAIL}.`;
+    const failing: { step: string; status?: number } = { step: "account" };
+    const { steps } = serveSteps(() => status(FROM_SETUP), failing);
+    function countTries() {
+      return steps.filter((step) => step === "account").length;
+    }
+    server.use(
+      http.get(`${ACCESS}/users/user-1`, () =>
+        countTries() === 2
+          ? HttpResponse.error()
+          : HttpResponse.json(status(FROM_SETUP)),
+      ),
+    );
+    const dialog = await openTakeBack();
+    await dialog.findByText(/^Turns organizations off for/);
+    await takeBack(dialog);
+    await dialog.findByText(lost);
+    failing.status = 429;
+    press(dialog, "Try again");
+    await waitFor(() => expect(countTries()).toBe(2));
+
+    expect(await dialog.findByText(lost)).toBeDefined();
+    expect(dialog.queryByText(/are still on/)).toBeNull();
+  });
+
+  it("says that the plan may be canceled when a try after a lost answer is refused", async () => {
+    const { dialog } = await loseThenRefuse(
+      "plan",
+      /it isn't known whether the plan was canceled/,
+      failReads,
+    );
+
+    expect(
+      await dialog.findByText(
+        "No It isn't known whether the try before it canceled the plan.",
+      ),
+    ).toBeDefined();
+  });
 });
 
 describe("Turning an organization off and on", () => {
+  it.each([
+    ["the record loads again", false],
+    ["the record doesn't load again either", true],
+  ])(
+    "says that it isn't known when no answer came and %s",
+    async (_, isDown) => {
+      const record = await openAcme(acme({}, { access_enabled: false }));
+      server.use(
+        http.put(`${ACCESS}/orgs/org-acme`, () => {
+          if (isDown) {
+            server.use(
+              http.get(ACME, () => HttpResponse.json({}, { status: 500 })),
+            );
+          }
+          return HttpResponse.json({}, { status: 500 });
+        }),
+      );
+      await choose(record, "Turn organizations on");
+
+      const why =
+        "No answer came, so it isn't known whether organizations are on for Acme. Its record shows it once it loads again.";
+      expect(await record.findByText(why)).toBeDefined();
+      expect(mockToast).not.toHaveBeenCalled();
+      if (!isDown) return;
+      await record.findByText("We couldn't refresh this customer.");
+      expect(record.getByText(why)).toBeDefined();
+
+      server.use(http.get(ACME, () => HttpResponse.json(acme())));
+      press(record, "Try again");
+      await waitFor(() => expect(record.queryByText(why)).toBeNull());
+      expect(record.getByText("In effect")).toBeDefined();
+
+      // Off again, on purpose: the old question isn't asked anew.
+      server.use(
+        http.delete(`${ACCESS}/orgs/org-acme`, () => {
+          server.use(
+            http.get(ACME, () =>
+              HttpResponse.json(acme({}, { access_enabled: false })),
+            ),
+          );
+          return HttpResponse.json({});
+        }),
+      );
+      await choose(record, "Turn organizations off…");
+      press(await findDialog("Turn organizations off for Acme?"), "Turn off");
+      expect(
+        await record.findByText("Organizations are off for Acme."),
+      ).toBeDefined();
+      expect(record.queryByText(why)).toBeNull();
+    },
+  );
+
   it("asks before it turns one off, and turns one on at once", async () => {
     let isOn = true;
     serve(() => acme({}, { access_enabled: isOn }));
@@ -975,8 +1141,9 @@ describe("Turning an organization off and on", () => {
         return HttpResponse.json({});
       }),
     );
-    renderPage(EMAIL);
-    const record = await findDialog("Acme");
+    customers(() => [listed("Acme")]);
+    renderPage();
+    const record = await openRecord("Acme");
     await record.findByText("Balance");
     await choose(record, "Turn organizations off…");
     const dialog = await findDialog("Turn organizations off for Acme?");

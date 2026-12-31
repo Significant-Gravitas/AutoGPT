@@ -7,6 +7,7 @@ import {
   WorkflowIcon,
 } from "@hugeicons/core-free-icons";
 import { useRouter } from "next/navigation";
+import { useId } from "react";
 
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -43,6 +44,7 @@ export function TeamBox({
   onAddPeople,
 }: Props) {
   const router = useRouter();
+  const aboutID = useId();
   const {
     now,
     mayChange,
@@ -164,6 +166,7 @@ export function TeamBox({
                 <button
                   type="button"
                   data-row
+                  aria-describedby={aboutID}
                   onClick={() => onOpenTab("members")}
                   className="shrink-0 rounded-sm after:absolute after:inset-0 focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none"
                 >
@@ -171,7 +174,7 @@ export function TeamBox({
                     {countMembers(team.member_count)}
                   </Text>
                 </button>
-                <Text variant="small" tone="muted">
+                <Text variant="small" tone="muted" id={aboutID}>
                   {aboutMembers}
                 </Text>
               </div>

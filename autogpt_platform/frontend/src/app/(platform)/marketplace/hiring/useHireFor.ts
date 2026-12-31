@@ -60,12 +60,18 @@ export function useHireFor({ templateID, isYours }: Args) {
     if (!company) return [JUST_YOU];
     // A team that hasn't answered never turns into a hire for the person alone.
     if (chosen?.orgID === company.id) {
-      const isPossible = hiringTeams.some(
+      const teams = hiringTeams.filter(
         (option) =>
-          option.mayHire ||
-          (isUnanswered(option) && chosen.ids.includes(option.team.id)),
+          chosen.ids.includes(option.team.id) &&
+          (option.mayHire || isUnanswered(option)),
       );
-      return isPossible ? chosen.ids : [JUST_YOU];
+      if (!mayHireForTeams && teams.length === 0) return [JUST_YOU];
+      const ids = chosen.ids.filter(
+        (id) => id === JUST_YOU || teams.some(({ team }) => team.id === id),
+      );
+      // With nobody left whom they may hire for, it starts as if nothing had
+      // been chosen. Having taken everybody off is a choice.
+      if (ids.length > 0 || chosen.ids.length === 0) return ids;
     }
     const last = getLastUsedTeam(company.id);
     const isPossible = hiringTeams.some(

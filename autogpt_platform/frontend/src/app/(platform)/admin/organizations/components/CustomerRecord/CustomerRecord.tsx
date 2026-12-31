@@ -8,6 +8,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { useState } from "react";
+import { useOrganizationSwitch } from "../TurnOffDialog/useOrganizationSwitch";
 import { CustomerMark } from "../CustomerMark";
 import { CustomerPanel } from "../CustomerPanel";
 import { CustomerActions } from "./components/CustomerActions";
@@ -43,12 +44,22 @@ export function CustomerRecord({
 }: Props) {
   const [job, setJob] = useState<CustomerJob | null>(initialJob ?? null);
   const query = useGetAdminGetATeamOrganizationSPlan(orgID, {
-    query: { select: okData, staleTime: 0 },
+    query: { select: okData, staleTime: 0, retry: 1 },
   });
   const org = query.data;
+  const toggle = useOrganizationSwitch({
+    org_id: orgID,
+    name: org?.name ?? name,
+  });
   // What is here may be from before a save, until a read works again.
   const isOld = !!org && (query.isError || query.failureCount > 0);
   const notInEffect = org ? describeNotInEffect(org) : null;
+
+  function openJob(next: CustomerJob) {
+    // They went on after all, and what opens may turn them off again.
+    if (org?.access_enabled) toggle.forgetError();
+    setJob(next);
+  }
 
   return (
     <>
@@ -121,8 +132,19 @@ export function CustomerRecord({
               ) : null}
             </dl>
             {isOld ? null : (
-              <CustomerActions org={org} onJob={setJob} onSetUp={onSetUp} />
+              <CustomerActions
+                org={org}
+                isTurning={toggle.isSending}
+                onTurnOn={() => toggle.turn(true)}
+                onJob={openJob}
+                onSetUp={onSetUp}
+              />
             )}
+            {toggle.error && (isOld || !org.access_enabled) ? (
+              <Text variant="small" tone="error" className="break-words">
+                {toggle.error}
+              </Text>
+            ) : null}
           </>
         ) : query.isError ? (
           <NotLoaded retryLabel="Retry" onRetry={() => void query.refetch()}>

@@ -1,17 +1,22 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
   useDeleteV2RevokeInvitation,
   usePostV2CreateInvitation,
 } from "@/app/api/__generated__/endpoints/invitations/invitations";
+import {
+  getGetV2GetOrganizationPlanQueryKey,
+  type getV2GetOrganizationPlanResponse,
+} from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { hourlyLimitReached } from "@/services/org-team/invitation-words";
 
 import { refreshPeople } from "../../../../refreshPeople";
 import { roleToFlags, type OrgRole } from "../../../../roleAccess";
@@ -55,6 +60,7 @@ export function useInviteDialog({
   );
   const [retrying, setRetrying] = useState<string | null>(null);
   const [results, setResults] = useState<Result[] | null>(null);
+  const timesSent = useRef(0);
   // The answers hold the links, so nothing keeps them after the dialog.
   const { mutateAsync: createInvitation } = usePostV2CreateInvitation({
     mutation: { gcTime: 0 },
@@ -113,7 +119,8 @@ export function useInviteDialog({
       if (error instanceof ApiError && error.status === 429)
         return {
           kind: "refused",
-          reason: `Not sent. ${org.name} has sent 60 invitations this hour. Try again later.`,
+          isForAll: true,
+          reason: `Not sent. ${hourlyLimitReached(org.name)}`,
         };
       return failed(error instanceof Error ? error.message : "");
     }
@@ -134,18 +141,55 @@ export function useInviteDialog({
     const total = list.filter((address) => address.isSent).length;
     const done: Result[] = [];
     let count = 0;
+    let refusal: Outcome | null = null;
     for (const address of list) {
       if (!address.isSent) {
         done.push({ email: address.email, outcome: leftOut(address) });
         continue;
       }
+      if (refusal) {
+        done.push({ email: address.email, outcome: refusal });
+        continue;
+      }
       count += 1;
       setSending({ at: count, of: total });
-      done.push({ email: address.email, outcome: await send(address) });
+      const outcome = await send(address);
+      done.push({ email: address.email, outcome });
+      if (outcome.kind === "refused" && outcome.isForAll) refusal = outcome;
     }
+    timesSent.current += 1;
+    const thisTime = timesSent.current;
     setResults(done);
     setSending(null);
-    void refreshPeople(queryClient, org.id);
+    const refreshed = refreshPeople(queryClient, org.id);
+    if (done.some(({ outcome }) => outcome.kind === "failed")) {
+      await refreshed;
+      // More may have been invited since: their own reading offers what is free.
+      if (thisTime === timesSent.current) offerSeatsLeft();
+    }
+  }
+
+  // One that failed may have left its seat to somebody who got none.
+  function offerSeatsLeft() {
+    const now = queryClient.getQueryState<getV2GetOrganizationPlanResponse>(
+      getGetV2GetOrganizationPlanQueryKey(org.id),
+    );
+    // Still marked as old when it couldn't be read again.
+    if (now?.isInvalidated || now?.data?.status !== 200) return;
+    const free = seatCount(now.data.data)?.free ?? 0;
+    setResults((current) => {
+      const helped = (current ?? [])
+        .filter(({ outcome }) => outcome.kind === "no-seat")
+        .slice(0, free)
+        .map(({ email }) => email);
+      return (
+        current?.map((result) =>
+          helped.includes(result.email)
+            ? { ...result, outcome: failed("A seat is free again.") }
+            : result,
+        ) ?? null
+      );
+    });
   }
 
   async function handleRetry(email: string) {

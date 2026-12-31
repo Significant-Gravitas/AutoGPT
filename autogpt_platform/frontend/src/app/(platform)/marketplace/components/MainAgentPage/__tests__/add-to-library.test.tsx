@@ -141,9 +141,7 @@ test("without organizations, Add to library adds the listed version and opens it
   );
   // No workspace picker: with a team in the store, the picker would be named
   // after the team or the org.
-  expect(
-    screen.queryByRole("button", { name: "Choose where to add Listed Agent" }),
-  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Change the team" })).toBeNull();
   expect(
     screen.queryByRole("button", { name: /^Add Listed Agent to / }),
   ).toBeNull();
@@ -190,9 +188,7 @@ test("without organizations, a workflow already in the Library shows See runs an
   );
   expect(addRequests).toEqual([]);
   expect(screen.queryByRole("button", { name: "Add to library" })).toBeNull();
-  expect(
-    screen.queryByRole("button", { name: "Choose where to add Listed Agent" }),
-  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Change the team" })).toBeNull();
 });
 
 test("without organizations, a failed add shows an error and stays on the listing", async () => {

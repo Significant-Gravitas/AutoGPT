@@ -9,7 +9,7 @@ import {
 import { getV1GetUserCredits } from "@/app/api/__generated__/endpoints/credits/credits";
 import { Providers } from "@/app/providers";
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
-import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { TeamActionButton } from "@/components/contextual/TeamPicker/TeamActionButton";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import { AccountMenu } from "@/components/layout/Navbar/components/AccountMenu/AccountMenu";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -97,7 +97,12 @@ function Composer() {
   const selection = useCreateTeamSelection();
   return (
     <>
-      <TeamPicker selection={selection} />
+      <TeamActionButton
+        action="save"
+        selection={selection}
+        isBusy={false}
+        isDisabled={false}
+      />
       <button
         onClick={() => void getV1GetUserCredits(selection.teamRequestInit)}
       >
@@ -178,11 +183,11 @@ async function switchList() {
 async function expectPlainMenu() {
   expect(await switchList()).toBeNull();
   expect(screen.queryByTestId("account-menu-place")).toBeNull();
-  expect(screen.queryByTestId("create-organization-button")).toBeNull();
+  expect(screen.queryByTestId("start-organization-row")).toBeNull();
 }
 
 function picker() {
-  return screen.queryByRole("combobox", { name: "Team" });
+  return screen.queryByRole("button", { name: /^Save to/ });
 }
 
 async function create() {

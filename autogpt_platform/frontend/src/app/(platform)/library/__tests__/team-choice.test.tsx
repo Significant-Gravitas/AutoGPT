@@ -124,7 +124,8 @@ describe.each([
     const dialog = await openImport();
 
     expect(
-      within(dialog).queryByRole("combobox", { name: "Team" }) !== null,
+      within(dialog).queryByRole("button", { name: "Change the team" }) !==
+        null,
     ).toBe(offered);
   });
 
@@ -132,7 +133,8 @@ describe.each([
     const dialog = await openNewFolder();
 
     expect(
-      within(dialog).queryByRole("combobox", { name: "Team" }) !== null,
+      within(dialog).queryByRole("button", { name: "Change the team" }) !==
+        null,
     ).toBe(offered);
   });
 });

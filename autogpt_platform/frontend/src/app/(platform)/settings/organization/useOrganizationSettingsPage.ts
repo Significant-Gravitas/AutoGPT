@@ -39,7 +39,8 @@ export function useOrganizationSettingsPage() {
     isAdmin,
     isLoading:
       !isOrgContextLoaded || orgQuery.isLoading || membersQuery.isLoading,
-    isError: orgQuery.isError || membersQuery.isError,
+    // Not when reading again fails: what is open on the page would be lost.
+    isError: orgQuery.isLoadingError || membersQuery.isLoadingError,
     errorMessage:
       activeOrg && !activeOrg.isPersonal
         ? `We couldn't load ${activeOrg.name}'s settings.`
