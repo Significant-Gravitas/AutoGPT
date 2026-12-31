@@ -17,8 +17,14 @@ import {
   workInAcme,
 } from "@/tests/integrations/org-plan-status";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { http, HttpResponse } from "msw";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { http, HttpResponse, type RequestHandler } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 import { setTabIntroSeen } from "../../components/TabIntroCard/helpers";
@@ -36,13 +42,29 @@ const USER_ID = "user-1";
 const GRAPH_ID = "graph-1";
 const DESIGN = "team-design";
 
-vi.mock("@/lib/auth/hooks/useAuth", () => ({
-  useAuth: () => ({
-    user: { id: "user-1", email: "builder@example.com" },
-    isUserLoading: false,
-    isLoggedIn: true,
-  }),
-}));
+const signedIn = vi.hoisted(() => ({ waits: null as Promise<void> | null }));
+
+vi.mock("@/lib/auth/hooks/useAuth", async () => {
+  const { useEffect, useState } = await import("react");
+  return {
+    // Known at once, unless a test holds it back.
+    useAuth: () => {
+      const [isUserLoading, setIsUserLoading] = useState(
+        signedIn.waits !== null,
+      );
+      useEffect(() => {
+        void signedIn.waits?.then(() => setIsUserLoading(false));
+      }, []);
+      return {
+        user: isUserLoading
+          ? null
+          : { id: "user-1", email: "builder@example.com" },
+        isUserLoading,
+        isLoggedIn: !isUserLoading,
+      };
+    },
+  };
+});
 
 // The websocket only reports run progress; a stand-in keeps the real client
 // from opening one.
@@ -140,12 +162,22 @@ const GRANT: ReceivedGrantResponse = {
 
 const LOAD_WAIT = { timeout: 10_000 };
 
+/** The builder's address, once the page has changed it. */
+let address = "";
+const linkIsUsed = () =>
+  waitFor(() => {
+    expect(address).toContain("flowID=");
+    expect(address).not.toContain("run=");
+  }, LOAD_WAIT);
+
 beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
   setTabIntroSeen("build", USER_ID);
 });
 
 afterEach(() => {
+  signedIn.waits = null;
+  address = "";
   useNodeStore.getState().setNodes([]);
   useNodeStore.getState().setNodeCounter(0);
   useEdgeStore.getState().setEdges([]);
@@ -157,7 +189,16 @@ afterEach(() => {
 
 function openFromTheCard(
   grants: ReceivedGrantResponse[],
-  { opensRunDialog = false, plan = planStatus({ state: "none" }) } = {},
+  {
+    opensRunDialog = false,
+    plan = planStatus({ state: "none" }),
+    answers = [],
+  }: {
+    opensRunDialog?: boolean;
+    plan?: ReturnType<typeof planStatus>;
+    /** What the server answers otherwise than here. */
+    answers?: RequestHandler[];
+  } = {},
 ) {
   const runs: {
     version: string;
@@ -187,6 +228,7 @@ function openFromTheCard(
       return HttpResponse.json({ detail: "not found" }, { status: 404 });
     }),
   );
+  server.use(...answers);
   const href = getBuilderHref({
     graphId: GRAPH_ID,
     graphVersion: 3,
@@ -203,6 +245,9 @@ function openFromTheCard(
       <NuqsTestingAdapter
         searchParams={href.slice(href.indexOf("?"))}
         hasMemory
+        onUrlUpdate={({ queryString }) => {
+          address = queryString;
+        }}
         resetUrlUpdateQueueOnMount={false}
       >
         <OnboardingProvider>
@@ -305,6 +350,7 @@ describe("opened with Run, from the list of what was shared", () => {
       LOAD_WAIT,
     );
     expect(runs).toEqual([]);
+    await linkIsUsed();
 
     fireEvent.click(run);
     await waitFor(() =>
@@ -323,6 +369,7 @@ describe("opened with Run, from the list of what was shared", () => {
       undefined,
       LOAD_WAIT,
     );
+    await linkIsUsed();
     expect(screen.queryByRole("button", { name: "Manual Run" })).toBeNull();
     expect(runs).toEqual([]);
   });
@@ -333,16 +380,89 @@ describe("opened with Run, from the list of what was shared", () => {
       plan: planStatus({ state: "ended" }),
     });
 
+    await linkIsUsed();
     await screen.findByTestId("builder-plan-notice", undefined, LOAD_WAIT);
-    await waitFor(() =>
-      expect(useGraphStore.getState().loadedGraph).not.toBeNull(),
-    );
     expect(
       screen
         .getByRole("button", { name: "Run workflow" })
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(screen.queryByRole("button", { name: "Manual Run" })).toBeNull();
+  });
+
+  it.each([
+    ["has ended", "ended" as const, 0],
+    ["goes on", "none" as const, 1],
+  ])(
+    "waits to hear whether the plan has ended, when it %s",
+    async (_what, state, dialogs) => {
+      let tell = () => {};
+      const told = new Promise<void>((resolve) => (tell = resolve));
+      openFromTheCard([GRANT], {
+        opensRunDialog: true,
+        answers: [
+          http.get("/api/proxy/api/orgs/:orgID/plan-status", async () => {
+            await told;
+            return HttpResponse.json(planStatus({ state }));
+          }),
+        ],
+      });
+
+      await screen.findByRole("button", { name: "Run workflow" }, LOAD_WAIT);
+      await waitFor(() =>
+        expect(useGraphStore.getState().loadedGraph).not.toBeNull(),
+      );
+      await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+      expect(screen.queryByRole("button", { name: "Manual Run" })).toBeNull();
+
+      tell();
+      await linkIsUsed();
+      await waitFor(() =>
+        expect(
+          screen.queryAllByRole("button", { name: "Manual Run" }),
+        ).toHaveLength(dialogs),
+      );
+    },
+  );
+
+  it("still opens the dialog when the workflow loads before the person is known", async () => {
+    let know = () => {};
+    signedIn.waits = new Promise((resolve) => (know = resolve));
+    openFromTheCard([GRANT], { opensRunDialog: true });
+    await waitFor(
+      () => expect(useGraphStore.getState().loadedGraph).not.toBeNull(),
+      LOAD_WAIT,
+    );
+    await screen.findByRole("button", { name: "Run workflow" }, LOAD_WAIT);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+
+    know();
+    await screen.findByText(
+      /This workflow is shared with your team to run\./,
+      undefined,
+      LOAD_WAIT,
+    );
+    expect(
+      await screen.findByRole("button", { name: "Manual Run" }),
+    ).toBeDefined();
+  });
+
+  it("opens the dialog for somebody who may change the workflow too", async () => {
+    openFromTheCard([GRANT], {
+      opensRunDialog: true,
+      answers: [
+        getGetV1GetSpecificGraphMockHandler200({
+          ...SHARED_COPY,
+          user_id: USER_ID,
+          owner_type: "USER",
+        }),
+      ],
+    });
+
+    expect(
+      await screen.findByRole("button", { name: "Manual Run" }, LOAD_WAIT),
+    ).toBeDefined();
+    expect(screen.queryByText(/This workflow is shared/)).toBeNull();
   });
 
   it("opens no dialog when only looking inside", async () => {

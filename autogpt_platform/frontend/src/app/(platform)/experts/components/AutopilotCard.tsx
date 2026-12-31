@@ -9,7 +9,7 @@ import {
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
 import { cn } from "@/lib/utils";
-import { useExpertWords } from "@/services/experts/experts-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import Link from "next/link";
 import { useId } from "react";
 import { AUTOPILOT_ROLE } from "../helpers";
@@ -29,6 +29,8 @@ interface Props {
   skillCount: number;
   scheduleCount: number;
   workflowCount: number;
+  companyName: string | null;
+  isReadOnly: boolean;
   onChat: () => void;
 }
 
@@ -36,11 +38,18 @@ export function AutopilotCard({
   skillCount,
   scheduleCount,
   workflowCount,
+  companyName,
+  isReadOnly,
   onChat,
 }: Props) {
   const totalsID = useId();
-  const words = useExpertWords();
+  const words = useExpertsLabels();
   const hasTotals = skillCount + scheduleCount + workflowCount > 0;
+  const totalsLine = companyName
+    ? `Built in. Everyone at ${companyName} has ${AUTOPILOT_NAME}.`
+    : hasTotals
+      ? words.across
+      : null;
 
   return (
     <section
@@ -52,7 +61,7 @@ export function AutopilotCard({
       <Link
         href="/experts/autopilot"
         aria-label={`View ${AUTOPILOT_NAME}`}
-        aria-describedby={hasTotals ? totalsID : undefined}
+        aria-describedby={totalsLine ? totalsID : undefined}
         className="flex flex-1 flex-col items-start p-2 pb-4"
       >
         <ExpertCover color={AUTOPILOT_COVER_COLOR} status="built-in" />
@@ -115,9 +124,9 @@ export function AutopilotCard({
               count={workflowCount}
             />
           </CardStats>
-          {hasTotals ? (
+          {totalsLine ? (
             <Text variant="small" tone="muted" className="mt-1">
-              Across your team
+              {totalsLine}
             </Text>
           ) : null}
         </div>
@@ -129,6 +138,7 @@ export function AutopilotCard({
           size="small"
           className="flex-1"
           leadingIcon={BubbleChatIcon}
+          disabled={isReadOnly}
           onClick={onChat}
         >
           Chat
