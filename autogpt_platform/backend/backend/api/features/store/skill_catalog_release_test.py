@@ -158,6 +158,31 @@ def test_a_local_publish_of_a_folder_outside_git_is_marked_local(
     assert resolve_catalog(tmp_path).revision == "local"
 
 
+def test_a_local_publish_refuses_a_checkout_git_cannot_read(
+    nothing_configured: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    root = _committed_catalog(tmp_path)
+    monkeypatch.setattr(skill_catalog_release, "_git_head", lambda path: None)
+    monkeypatch.setenv("SKILLS_CATALOG_PATH", str(root))
+
+    with pytest.raises(CatalogError, match="git could not read"):
+        resolve_catalog(tmp_path)
+
+
+def test_a_local_publish_checks_its_own_checkout_when_git_points_elsewhere(
+    nothing_configured: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    clean = _committed_catalog(tmp_path / "clean")
+    dirty = _committed_catalog(tmp_path / "dirty")
+    (dirty / "catalog.yml").write_text("changed\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_DIR", str(clean / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(clean))
+    monkeypatch.setenv("SKILLS_CATALOG_PATH", str(dirty))
+
+    with pytest.raises(CatalogError, match="commit or remove"):
+        resolve_catalog(tmp_path)
+
+
 def test_a_release_loads_its_packages_experts_and_retirements(tmp_path: Path):
     write_catalog(
         tmp_path,

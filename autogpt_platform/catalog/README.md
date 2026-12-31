@@ -56,9 +56,10 @@ built there.
 
 ## Retiring a skill
 
-Delete its folder and its `catalog.yml` entry, remove it from every expert's `skills`,
-and add its slug to `retirements` in `release.json`. CI fails when a package or an
-expert file is removed without being listed as retired.
+Delete its folder and its `catalog.yml` entry, remove it from every expert's `skills`
+and its files from `executable_files`, and add its slug to `retirements` in
+`release.json`. CI fails when a package or an expert file is removed without being
+listed as retired.
 
 ## Editing an expert
 
