@@ -23,6 +23,7 @@ import { newWorkflowInTeam } from "../../startInTeam";
 import { useTeamWorkflows } from "../../useTeamWorkflows";
 import { CountedHeading } from "./components/CountedHeading";
 import { SharedWithTeam } from "./components/SharedWithTeam";
+import { useBriefWait } from "./useBriefWait";
 import { useRunsAfterReconnect } from "./useRunsAfterReconnect";
 
 interface Props {
@@ -35,6 +36,7 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
   const router = useRouter();
   const headingId = useId();
   const { isFirstAsked } = useReceivedGrants({ orgId: orgID, isShown: true });
+  const isWaiting = useBriefWait(isFirstAsked);
   const {
     workflows,
     total,
@@ -49,9 +51,9 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
   const name = teamInSentence(teamName);
   useRunsAfterReconnect({ orgID, teamID });
 
-  // What was shared comes first on the page, so the rest waits for its answer
-  // instead of being pushed down by it.
-  if (isFirstAsked) return <Skeleton className="h-40 w-full" />;
+  // What was shared comes first on the page, so the rest waits a moment for its
+  // answer instead of being pushed down by it.
+  if (isWaiting) return <Skeleton className="h-40 w-full" />;
 
   return (
     <div className="flex flex-col gap-8">
