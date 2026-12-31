@@ -1352,6 +1352,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_tiktok_ads",
     "mcp_togal_ai",
     "mcp_trello",
+    "mcp_tutorcruncher",
     "mcp_whitespark",
     "mcp_wisk",
     "mcp_wrike",
