@@ -15,7 +15,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
-import { useExpertWords } from "@/services/experts/experts-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { useExpertSettingsSection } from "./useExpertSettingsSection";
 
 const VISIBLE_PAUSE_NAMES = 4;
@@ -41,7 +41,7 @@ export function ExpertSettingsSection({ expert, onFire }: Props) {
     hasMoreFiles,
   } = useExpertSettingsSection(expert.id);
   const workflowCount = expert.workflows.length;
-  const words = useExpertWords();
+  const words = useExpertsLabels();
   const pauseNames = pauseItems.slice(0, VISIBLE_PAUSE_NAMES);
   const hiddenPauseCount = pauseItems.length - pauseNames.length;
 

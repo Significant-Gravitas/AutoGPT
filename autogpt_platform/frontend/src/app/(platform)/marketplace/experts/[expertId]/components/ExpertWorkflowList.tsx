@@ -1,6 +1,6 @@
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { useExpertWords } from "@/services/experts/experts-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { Calendar03Icon, FlashIcon } from "@hugeicons/core-free-icons";
 import { getCadenceLabel } from "./ExpertWorkflowCard/helpers";
 import { ExpertSection } from "./ExpertSection";
@@ -13,7 +13,7 @@ interface Props {
 /** A quiet list at the foot of the page: the name, one line on what it does
  *  and its cadence. The story above sells the expert; this is the detail. */
 export function ExpertWorkflowList({ name, workflows }: Props) {
-  const words = useExpertWords();
+  const words = useExpertsLabels();
   if (workflows.length === 0) return null;
 
   return (

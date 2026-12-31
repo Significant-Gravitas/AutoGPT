@@ -56,7 +56,13 @@ It works before or after the buyer signs up, and they never hold an organization
   plan, seats and credits, in the same transaction. Until then onboarding and
   the paywall ask them to create it rather than to buy a personal plan
   (`team_plan_waiting` in `GET /api/orgs/default`). With payments off neither
-  page shows, so they create it from the account menu.
+  page shows, so they create it from the account menu. `team_plan_ready` in the
+  same answer says that a plan waits to every account that may create an
+  organization, also to one no paywall would stop: it has a plan of its own, or
+  another organization's covers it. `team_plan_terms` gives them its tier,
+  seats, last day and credits, never the note or the payment reference. This
+  costs one read by an indexed column per call, and none for an account that may
+  not create.
 - **With a name,** the organization is made for them, ready the first time they
   sign in.
 - **An account that created one team organization without a plan** gets
@@ -91,12 +97,14 @@ Setting a plan by hand locks too: one set meanwhile stays, and the setup waits.
   doesn't verify email (`AUTH_REQUIRE_EMAIL_VERIFICATION=false`) shows a
   password sign-up as "Email not verified" and gives it nothing. An
   admin cancels the setup there and uses the steps below on the account.
-- **An account that exists already.** When the email belongs to an account that
-  signs in with a password only, the form shows when it was created and last
-  signed in, and nothing is saved until the admin confirms it is the customer's
-  (`confirmed_account_id`). If another account has the address by the time it is
-  saved, nothing is, and the admin is asked again. One that also signs in with Google or another
-  provider goes straight through.
+- **An account that exists already.** When the email belongs to an account,
+  whatever it signs in with, the form shows when it was created and last signed
+  in, and nothing is saved until the admin confirms it is the customer's
+  (`confirmed_account_id`): saved, the plan and the credits are theirs at once.
+  Changing a waiting setup, or giving it again, asks the same, also about an
+  account that claimed it. If another account has the address by the time it is
+  saved, nothing is, and the admin is asked again. A buyer who signs up or signs
+  in later is asked nothing: they have to prove the address.
 - **A payment reference adds its credits once,** whichever organization they are
   for. Saving a setup with one that an organization's credits or another waiting
   setup has is refused, saying where it is; so is adding it by hand to a second
@@ -211,13 +219,15 @@ The organization never disappears, and nothing in it is removed
 
 - **From 14 days before the end date,** its owners, admins and billing managers
   see a banner in the organization: "Acme's plan ends on Jan 15. Contact us to
-  renew." Members don't.
+  renew." Members don't see that banner, but
+  `GET /api/orgs/{org_id}/plan-status` tells every member the last day from then
+  on (`state` is `ending`, with `ends_at`).
 - **At the end date, plus the grace days,** it turns read-only. The grace days
   are one installation setting, `ORG_PLAN_GRACE_DAYS` (0 by default). During
   them everyone keeps full access under a banner: "The plan ended on Jan 15.
   Full access until Jan 22."
-- **Read-only:** everything stays visible, so workflows, chats and past results
-  still open. Runs, Otto turns (on any AI connection, onboarding interview
+- **Read-only:** everything stays visible, so workflows, chats, files and past
+  results still open. Runs, Otto turns (on any AI connection, onboarding interview
   turns included) and scheduled runs are refused with the `org_plan_ended`
   message, which ends "Contact AutoGPT to renew it." for owners, admins and
   billing managers and "Ask its owner to renew it." for everyone else. In
@@ -269,8 +279,9 @@ plan or upgrade. `backend/data/org_plan_details.py` decides who sees what:
   canceled or was never set up, their own usage, and who to ask for a change.
   With payments off, that no plan is needed.
 - **Owners, admins and billing managers:** also the seats, how many are taken,
-  and the last day, with a link that emails sales. Members are told a date only
-  once it has passed, as in the banner. The roles are those the live check
+  and the last day, with a link that emails sales. This call tells members a
+  date only once it has passed; from two weeks before it, `plan-status` tells
+  them. The roles are those the live check
   reads, so someone demoted while their request waits gets a member's answer.
 
 The page says only what the server refuses: without a plan, running workflows
@@ -307,10 +318,10 @@ and converting a personal organization, drop the cached copy at once.
   expired invitation takes a seat again, since expiring gave its seat back.
 - Only the owner makes someone an admin or billing manager, or takes that away,
   on a member or on an invitation. Admins still invite and remove plain members.
-- The owner, admins and billing managers list who is invited, expired
-  invitations included (`OrgAction.VIEW_INVITATIONS`). Inviting, sending an
-  invitation again and taking it back stay with the owner and admins, and the
-  list never carries an invitation's link or token.
+- The owner, admins and billing managers list who is invited, and to which
+  teams, expired invitations included (`OrgAction.VIEW_INVITATIONS`). Inviting,
+  sending an invitation again and taking it back stay with the owner and admins,
+  and the list never carries an invitation's link or token.
 - One invitation to an address is pending at a time; creating another is
   refused. The exception: the owner's invitation of a plain member revokes a
   pending one that makes the same address an admin or billing manager, and takes
@@ -331,11 +342,17 @@ and converting a personal organization, drop the cached copy at once.
   or resending an invitation drops the cached access answers of the accounts
   it reaches, and the join page and Accept ask the database again before a
   cached "no" stands.
+- A refused answer to an invitation carries a `code` beside its sentence
+  (`orgs/invitation_refusal.py`), so a page can say it in words of its own:
+  `no_plan` when the organization's plan has ended or is missing, `no_free_seat`
+  when its seats are taken, and one for each other reason. One that isn't found
+  is a plain 404. Inviting without a free seat is refused with the same two.
 - "My invitations" in organization settings accepts or declines by id
   (`/api/invitations/by-id/{id}/accept|decline`), so a lost email isn't the
   end of it. Without the link's token, the account must have proved its email
   address is its own (its sign-in is marked verified, and is for that address);
-  until it has, its list (`GET /api/invitations/pending`) is empty.
+  until it has, its list (`GET /api/invitations/pending`) is empty. The list says
+  who sent each one, as the email and its link do.
 
 ### Turning it off
 
