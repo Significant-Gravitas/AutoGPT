@@ -385,7 +385,9 @@ and converting a personal organization, drop the cached copy at once.
   `other_organization`, `setup_waiting`, `turned_on_by_admin`). It is decided under
   the account's lock, so an organization or a setup saved at the same moment counts.
   Whether an admin turned on by hand an account a setup had given it is recorded from
-  2026-12-31 on; before that it counts as the setup's.
+  2026-12-31 on; before that it counts as the setup's. While the release with
+  that column deploys, a server from before it doesn't record it: staff don't turn
+  organizations on by hand meanwhile, or do it again afterwards.
 - To turn one organization off whoever owns it, for example after its buyer
   handed it to a colleague, use the switch on its **Team plans** row
   (`DELETE /api/admin/org-access/orgs/{org_id}`; `PUT` turns it back on and

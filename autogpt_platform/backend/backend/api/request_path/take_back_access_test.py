@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from backend.api.features.orgs import db as orgs_db
+from backend.api.request_path.conftest import waiting_on
 from backend.api.request_path.customer_setup_test import (
     Shop,
     _team_owner,
@@ -152,16 +153,20 @@ async def test_an_organization_being_started_meanwhile_keeps_it(
         return org
 
     monkeypatch.setattr(orgs_db, "write_team_org", writes_slowly)
-    starting = asyncio.create_task(shop.create_org(buyer, "Second"))
-    await asyncio.wait_for(written.wait(), 30)
-    taking = asyncio.create_task(_take_back(shop, buyer, org_id))
-    done, _ = await asyncio.wait({taking}, timeout=1)
-    go_on.set()
-    started = await starting
+    tasks = [asyncio.create_task(shop.create_org(buyer, "Second"))]
+    try:
+        await asyncio.wait_for(written.wait(), 30)
+        tasks.append(asyncio.create_task(_asks(shop, shop.staff, buyer, org_id)))
+        await waiting_on([f"org-memberships:{buyer}"])
+    finally:
+        go_on.set()
+        answers = await asyncio.gather(*tasks, return_exceptions=True)
 
-    assert not done
+    started, asked = answers
+    assert isinstance(started, httpx.Response) and isinstance(asked, httpx.Response)
     assert started.status_code == 200, started.text
-    taken = await taking
+    assert asked.status_code == 200, asked.text
+    taken = asked.json()
     assert (taken["outcome"], taken["kept_because"]) == ("kept", ["other_organization"])
 
 
