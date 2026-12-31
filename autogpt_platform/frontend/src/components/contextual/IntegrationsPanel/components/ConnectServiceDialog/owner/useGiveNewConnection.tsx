@@ -1,10 +1,12 @@
 "use client";
 
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
+import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import { Button } from "@/components/atoms/Button/Button";
 import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import { whoCanUseIt } from "@/components/contextual/SharedConnections/helpers";
 import { useGiveConnection } from "@/components/contextual/SharedConnections/useGiveConnection";
+import { startSentence } from "@/components/molecules/TeamRow/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
 import type { ConnectOwner } from "./ConnectOwner";
@@ -25,8 +27,12 @@ interface Giving {
 const STILL_YOURS = "Connected, but it is still only yours";
 
 /** For a form that can't say which connection it just made. */
-export function sayStillYours(description = "It is on your own list.") {
-  toast({ title: STILL_YOURS, description, variant: "destructive" });
+export function sayStillYours() {
+  toast({
+    title: STILL_YOURS,
+    description: "It is on your own list.",
+    variant: "destructive",
+  });
 }
 
 /** The second half of connecting for others: what was just connected is the
@@ -38,17 +44,14 @@ export function useGiveNewConnection({ orgID, isOpen }: Args) {
 
   async function giveIfNew(giving: Giving) {
     const { credential, owner } = giving;
-    const account = accountOf(credential);
     const isNew = await wasMadeHere(credential.id);
     if (isNew) return handOver(giving);
-    if (isNew === null)
-      return sayStillYours(
-        `We couldn't check whether you had ${account} connected before, so ${owner.name} didn't get it.`,
-      );
     toast({
-      title: `${account} stays yours`,
-      description: `You had it connected already, so ${owner.name} didn't get it. Use another account for ${owner.name}.`,
+      ...(isNew === null
+        ? couldBeTheirs(credential, owner)
+        : wasTheirs(credential, owner)),
       variant: "destructive",
+      duration: Infinity,
     });
   }
 
@@ -95,5 +98,30 @@ export function useGiveNewConnection({ orgID, isOpen }: Args) {
 }
 
 function accountOf(credential: CredentialsMetaResponse) {
-  return credential.username || credential.title || serviceName(credential);
+  return namedAccount(credential) ?? serviceName(credential);
+}
+
+/** An MCP server's connection has its address for a title, not an account. */
+function namedAccount({ username, title, provider }: CredentialsMetaResponse) {
+  return username || (provider === "mcp" ? null : title) || null;
+}
+
+function wasTheirs(credential: CredentialsMetaResponse, owner: ConnectOwner) {
+  const name = teamInSentence(owner.name, "the team");
+  const it = namedAccount(credential) ? "it" : "this account";
+  return {
+    title: `${startSentence(name)} didn't get ${accountOf(credential)}`,
+    description: `You already had ${it} connected as your own, so it stays yours. Sign in with another account for ${name}.`,
+  };
+}
+
+function couldBeTheirs(
+  credential: CredentialsMetaResponse,
+  owner: ConnectOwner,
+) {
+  const name = teamInSentence(owner.name, "the team");
+  return {
+    title: STILL_YOURS,
+    description: `We couldn't check whether you already had ${accountOf(credential)} connected, so ${name} didn't get it. It is on your own list.`,
+  };
 }

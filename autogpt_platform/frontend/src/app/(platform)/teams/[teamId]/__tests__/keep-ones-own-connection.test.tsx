@@ -77,6 +77,16 @@ function serveSignIn(before: Account[], made: Account, after: Account[]) {
       own = after;
       return HttpResponse.json(made);
     }),
+    http.post("*/api/mcp/oauth/login", () =>
+      HttpResponse.json({
+        login_url: "https://service.test/login",
+        state_token: "a-state",
+      }),
+    ),
+    http.post("*/api/mcp/oauth/callback", () => {
+      own = after;
+      return HttpResponse.json(made);
+    }),
     http.post("*/api/integrations/credentials/:id/give", ({ params }) => {
       given.push(params.id);
       own = own.filter(({ id }) => id !== params.id);
@@ -86,8 +96,12 @@ function serveSignIn(before: Account[], made: Account, after: Account[]) {
   return { given, ownIDs: () => own.map(({ id }) => id) };
 }
 
-async function openService(name: string, label: RegExp) {
-  serveTeam({ team: { ...DESIGN, is_team_admin: true } });
+async function openService(
+  name: string,
+  label: RegExp,
+  teamName = DESIGN.name,
+) {
+  serveTeam({ team: { ...DESIGN, name: teamName, is_team_admin: true } });
   serveTeamExperts({ connections: [STRIPE] });
   server.use(
     getGetV1ListProvidersMockHandler([
@@ -102,7 +116,7 @@ async function openService(name: string, label: RegExp) {
   );
   renderExpertsTab();
   await userEvent.click(
-    await screen.findByRole("button", { name: "Connect for Design" }),
+    await screen.findByRole("button", { name: /^Connect for / }),
   );
   const dialog = within(await screen.findByRole("dialog"));
   await userEvent.click(await dialog.findByRole("button", { name: label }));
@@ -145,9 +159,10 @@ describe("Connecting for a team with a sign-in", () => {
     await waitFor(() =>
       expect(toastSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          title: "nadia@acme.test stays yours",
+          title: "Design didn't get nadia@acme.test",
           description:
-            "You had it connected already, so Design didn't get it. Use another account for Design.",
+            "You already had it connected as your own, so it stays yours. Sign in with another account for Design.",
+          duration: Infinity,
         }),
       ),
     );
@@ -156,18 +171,55 @@ describe("Connecting for a team with a sign-in", () => {
     expect(ownIDs()).toEqual(["mine"]);
   });
 
-  it("keeps a new connection that took the place of one the person had", async () => {
-    const instead = account("made-here", "google", "nadia@acme.test");
-    const { given, ownIDs } = serveSignIn([GOOGLE], instead, [instead]);
-    const dialog = await openService("google", /^Google/);
+  it("leaves the new connection with the person when an MCP sign-in took the old one's place", async () => {
+    const old = {
+      ...account("mine", "mcp", ""),
+      title: "MCP: tools.test",
+      service_name: "Tools",
+    };
+    const instead = { ...old, id: "made-here" };
+    const { given, ownIDs } = serveSignIn([old], instead, [instead]);
+    const dialog = await openService("mcp", /^MCP/i);
+    await userEvent.type(
+      await dialog.findByLabelText("Server URL"),
+      "https://tools.test/mcp",
+    );
     await userEvent.click(
-      await dialog.findByRole("button", { name: "Sign in for Design" }),
+      dialog.getByRole("button", { name: "Sign in for Design" }),
     );
     await waitFor(() =>
-      expect(said()).toEqual(["nadia@acme.test stays yours"]),
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Design didn't get Tools",
+          description:
+            "You already had this account connected as your own, so it stays yours. Sign in with another account for Design.",
+        }),
+      ),
     );
     expect(given).toEqual([]);
     expect(ownIDs()).toEqual(["made-here"]);
+  });
+
+  it("leaves a long team name out", async () => {
+    const { given } = serveSignIn([GOOGLE], GOOGLE, [GOOGLE]);
+    const dialog = await openService(
+      "google",
+      /^Google/,
+      "International Partnerships and Alliances",
+    );
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Sign in for this team" }),
+    );
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "The team didn't get nadia@acme.test",
+          description:
+            "You already had it connected as your own, so it stays yours. Sign in with another account for the team.",
+        }),
+      ),
+    );
+    expect(given).toEqual([]);
   });
 
   it("gives nothing when it can't be told what the person had", async () => {
@@ -187,7 +239,8 @@ describe("Connecting for a team with a sign-in", () => {
         expect.objectContaining({
           title: "Connected, but it is still only yours",
           description:
-            "We couldn't check whether you had design@acme.test connected before, so Design didn't get it.",
+            "We couldn't check whether you already had design@acme.test connected, so Design didn't get it. It is on your own list.",
+          duration: Infinity,
         }),
       ),
     );
