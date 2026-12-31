@@ -15,6 +15,7 @@ import { CopilotPage } from "../CopilotPage";
 
 const chat = vi.hoisted(() => ({
   organizationId: "",
+  newChatOrganizationId: "",
   sessionId: "chat-1" as string | null,
 }));
 
@@ -47,6 +48,8 @@ vi.mock("../useCopilotPage", () => ({
   useCopilotPage: () => ({
     sessionId: chat.sessionId,
     sessionOrganizationId: chat.organizationId,
+    chatOrganizationId: chat.newChatOrganizationId,
+    isUsageOrganizationPending: false,
     sessionTeamId: null,
     messages: [],
     status: "ready",
@@ -90,8 +93,10 @@ afterEach(() => {
 function openChatIn(
   organizationId: string,
   sessionId: string | null = "chat-1",
+  newChatOrganizationId = organizationId,
 ) {
   chat.organizationId = organizationId;
+  chat.newChatOrganizationId = newChatOrganizationId;
   chat.sessionId = sessionId;
   render(
     <>
@@ -138,6 +143,15 @@ describe("the plan banner on Home", () => {
       expect(screen.queryByTestId("org-plan-banner")).toBeNull();
     },
   );
+
+  test("is there for a new chat with an expert from another organization", async () => {
+    workInAcme(planStatus({ state: "ended" }), { active: PERSONAL });
+    openChatIn(ACME.id, null, PERSONAL.id);
+
+    expect(
+      await screen.findByText(`${READ_ONLY_REASON} Ask Dana to renew.`),
+    ).toBeDefined();
+  });
 
   test("is there during the grace days", async () => {
     workInAcme(planStatus({ state: "grace", can_renew: true }));
