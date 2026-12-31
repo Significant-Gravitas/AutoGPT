@@ -8,6 +8,7 @@ from pydantic import SecretStr, TypeAdapter
 from backend.blocks import llm
 from backend.data.block_cost_config import BLOCK_COSTS
 from backend.data.model import APIKeyCredentials
+from backend.integrations.credentials_store import DEFAULT_CREDENTIALS
 from backend.integrations.providers import ProviderName
 from backend.util.llm import providers
 
@@ -41,26 +42,34 @@ def test_openrouter_grok_models_stay_on_openrouter():
     assert llm.LLMModel("x-ai/grok-4.7").metadata.provider == "open_router"
 
 
-def test_an_openrouter_spelling_never_picks_a_direct_model():
+@pytest.mark.parametrize(
+    "spelling", ["x-ai/grok-4.3", "xai/grok-4.3", "openrouter/grok-4.7"]
+)
+def test_a_prefixed_spelling_never_picks_a_direct_model(spelling):
     with pytest.raises(ValueError):
-        llm.LLMModel("x-ai/grok-4.3")
+        llm.LLMModel(spelling)
 
 
 @pytest.mark.parametrize("slug", DIRECT_MODELS)
-def test_prompts_stop_below_xais_long_prompt_price(slug):
-    assert llm.LLMModel(slug).max_input_tokens == 200_000
+def test_prompts_stop_well_below_xais_long_prompt_price(slug):
+    assert llm.LLMModel(slug).max_input_tokens == 180_000
 
 
 @pytest.mark.parametrize("slug", DIRECT_MODELS)
-def test_no_block_charges_credits_for_a_call_on_the_users_own_key(slug):
-    priced = [
-        cost
+def test_blocks_show_a_call_on_the_users_own_key_as_free(slug):
+    amounts = {
+        cost.cost_amount
         for costs in BLOCK_COSTS.values()
         for cost in costs
         if cost.cost_filter.get("model") == llm.LLMModel(slug)
-    ]
+    }
 
-    assert priced == []
+    assert amounts == {0}
+
+
+def test_the_platform_has_no_xai_key_to_give_free_calls_on():
+    """Direct Grok models cost no credits, so they must never run on our key."""
+    assert ProviderName.XAI not in {c.provider for c in DEFAULT_CREDENTIALS}
 
 
 async def test_the_call_goes_to_xai_with_the_users_key(mocker):

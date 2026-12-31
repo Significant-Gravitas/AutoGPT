@@ -132,14 +132,15 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
         alias = _OPENROUTER_ALIASES.get(value)
         if alias is not None:
             return alias
-        # "x-ai/" is OpenRouter's namespace: it must not reach a direct xAI
-        # model, which runs only on the user's own key.
-        if "/" in value and not value.startswith("x-ai/"):
+        if "/" in value:
             stripped = value.split("/", 1)[1]
             try:
-                return cls(stripped)
+                model = cls(stripped)
             except ValueError:
                 return None
+            # A direct xAI model runs only on the user's own key, so a
+            # prefixed spelling such as OpenRouter's must not reach it.
+            return None if model.metadata.provider == "xai" else model
         return None
 
     # OpenAI models

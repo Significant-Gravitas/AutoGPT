@@ -4632,7 +4632,10 @@ def test_llm_block_union_is_left_intact_without_model():
     slots = _slots(graph)
     assert list(slots) == [
         "aiml_api-anthropic-groq-llama_api-ollama-open_router-openai-v0_api_key_credentials"
-    ]
+    ], (
+        "Saved presets and triggers store credentials under this name. When a "
+        "provider joins the AI blocks, map the new name to it in data/model.py."
+    )
     providers, types, required = slots[list(slots)[0]]
     assert providers == {
         "aiml_api",

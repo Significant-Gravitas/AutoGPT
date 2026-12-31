@@ -294,9 +294,10 @@ LLM_COST = (
         for model in MODEL_COST
         if MODEL_METADATA[model].provider == "aiml_api"
     ]
-    # Ollama: self-hosted, no provider charge. Explicit zero-cost entry so
-    # the builder UI can render "Free" instead of an empty cost label (which
-    # the user reads as "unknown" / missing data).
+    # Ollama (self-hosted) and direct xAI (the user's own key) cost us
+    # nothing. Explicit zero-cost entry so the builder UI can render "Free"
+    # instead of an empty cost label (which the user reads as "unknown" /
+    # missing data).
     + [
         BlockCost(
             cost_type=BlockCostType.RUN,
@@ -304,7 +305,7 @@ LLM_COST = (
             cost_filter={"model": model},
         )
         for model in MODEL_COST
-        if MODEL_METADATA[model].provider == "ollama"
+        if MODEL_METADATA[model].provider in ("ollama", "xai")
     ]
 )
 
