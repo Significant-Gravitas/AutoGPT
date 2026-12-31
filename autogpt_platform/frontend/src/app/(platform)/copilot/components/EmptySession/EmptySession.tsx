@@ -25,10 +25,10 @@ import { useSuggestedTasks } from "../SuggestedTasks/useSuggestedTasks";
 import { ChatOwnerLine } from "./components/ChatOwnerLine";
 import { EmptyHero } from "./components/EmptyHero";
 import { PlanCard } from "./components/HomePlan/PlanCard";
-import { PlanEndingStrip } from "./components/HomePlan/PlanEndingStrip";
+import { PlanStrip } from "./components/HomePlan/PlanStrip";
 import { ReadableChats } from "./components/HomePlan/ReadableChats";
 import { getCardCopy } from "./components/HomePlan/helpers";
-import { useEndingStrip } from "./components/HomePlan/useEndingStrip";
+import { usePlanStrip } from "./components/HomePlan/usePlanStrip";
 import { useHomePlan } from "./components/HomePlan/useHomePlan";
 import { ExecutionTargetPicker } from "./components/ExecutionTargetPicker/ExecutionTargetPicker";
 import { ExpertKickoffLoader } from "./components/ExpertKickoffLoader/ExpertKickoffLoader";
@@ -71,6 +71,8 @@ interface Props {
   isSendPaused?: boolean;
   /** Sending is paused because the chat's organization has no plan. */
   needsTeamPlan?: boolean;
+  /** Whether it needs one isn't known yet. */
+  isUsageLoading?: boolean;
   isKickoffStarting?: boolean;
   expertName?: string;
   createTeamId: string | null;
@@ -102,6 +104,7 @@ export function EmptySession({
   isInteractionLocked,
   isSendPaused: isUsagePaused = false,
   needsTeamPlan = false,
+  isUsageLoading = false,
   isKickoffStarting,
   expertName,
   createTeamId,
@@ -153,11 +156,10 @@ export function EmptySession({
       ? rosterScope.organizationId
       : organizationId,
     needsPlan: needsTeamPlan,
+    isUsageLoading,
   });
-  const endingStrip = useEndingStrip(plan.status);
-  const planHint = plan.notice
-    ? getCardCopy(plan.notice.kind, plan.notice.status).boxHint
-    : null;
+  const planStrip = usePlanStrip(plan.status);
+  const planHint = plan.notice ? getCardCopy(plan.notice).boxHint : null;
   // A message goes to a team, so it waits while the teams can't be loaded, and
   // the draft stays editable.
   const teamsFailed = useTeamsFailed() && !isTeamContextReady;
@@ -304,8 +306,8 @@ export function EmptySession({
               >
                 {plan.notice ? (
                   <PlanCard
-                    key={`${plan.notice.status.org_id}-${plan.notice.kind}`}
-                    {...plan.notice}
+                    key={`${plan.notice.organizationId}-${plan.notice.kind}`}
+                    notice={plan.notice}
                     onCheckAgain={plan.checkAgain}
                   />
                 ) : usageNotice && !plan.isUnsettled ? (
@@ -320,7 +322,7 @@ export function EmptySession({
                   }
                   draftKey={`new:${selectedExpert?.id ?? expertId ?? "default"}`}
                   stacked
-                  topStrip={endingStrip && <PlanEndingStrip {...endingStrip} />}
+                  topStrip={planStrip && <PlanStrip {...planStrip} />}
                   voiceMode={voiceMode}
                   modeSelector={modeSelector}
                   onSend={onSend}
@@ -381,7 +383,7 @@ export function EmptySession({
 
           {plan.notice && (
             <ReadableChats
-              organizationId={plan.notice.status.org_id}
+              organizationId={plan.notice.organizationId}
               expertsById={expertsById}
             />
           )}

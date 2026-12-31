@@ -6,34 +6,38 @@ import { useNowMinute } from "@/hooks/useNowMinute";
 import {
   canCloseStrip,
   closedNow,
-  getEndingMessage,
+  getStripMessage,
   isStripClosed,
   readClosedStrip,
   rememberClosedStrip,
 } from "./helpers";
 
-export interface EndingStrip {
+export interface PlanStripProps {
   organizationId: string;
   message: string;
   canRenew: boolean;
+  /** The plan has ended, and its grace days run. */
+  isGrace: boolean;
   /** Null in the last days, when it stays. */
   onClose: (() => void) | null;
 }
 
-/** The strip for a plan that ends within two weeks; null when there is
- *  nothing to say, or the person has closed it. */
-export function useEndingStrip(status: OrgPlanStatus | null) {
-  const isEnding = status?.state === "ending";
-  const now = useNowMinute(isEnding);
+/** The strip for a plan that ends within two weeks, or has ended with its grace
+ *  days still to run; null when there is nothing to say, or the person has
+ *  closed it. */
+export function usePlanStrip(status: OrgPlanStatus | null) {
+  const isGrace = status?.state === "grace";
+  const isShown = isGrace || status?.state === "ending";
+  const now = useNowMinute(isShown);
   // Closing is written to the browser's storage, which React doesn't watch.
   const [closed, setClosed] = useState<{
     organizationId: string;
     strip: ReturnType<typeof readClosedStrip>;
   } | null>(null);
-  if (!status || !isEnding) return null;
+  if (!status || !isShown) return null;
 
   const { org_id: organizationId, can_renew: canRenew } = status;
-  const message = getEndingMessage(status, now);
+  const message = getStripMessage(status, now);
   if (!message) return null;
 
   const isClosable = canCloseStrip(status, now);
@@ -54,6 +58,7 @@ export function useEndingStrip(status: OrgPlanStatus | null) {
     organizationId,
     message,
     canRenew,
+    isGrace,
     onClose: isClosable ? close : null,
   };
 }

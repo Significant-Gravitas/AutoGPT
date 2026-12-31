@@ -672,7 +672,7 @@ test.describe("organizations journey: a plan that ends", () => {
       "a card on Home should say why",
     ).toBeVisible();
     await expect(
-      card.getByRole("link", { name: /^Ask .+ to renew$/ }),
+      card.getByRole("button", { name: /^Ask .+ to renew$/ }),
       "a member can ask the owner to renew",
     ).toBeVisible();
 

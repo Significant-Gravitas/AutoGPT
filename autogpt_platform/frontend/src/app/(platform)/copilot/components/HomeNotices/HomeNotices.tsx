@@ -18,6 +18,7 @@ import { Building03Icon, Mail01Icon } from "@hugeicons/core-free-icons";
 
 import { HomeBar } from "../HomeBar/HomeBar";
 import { NotificationBanner } from "../NotificationBanner/NotificationBanner";
+import { useGivesWayToPlanCard } from "./useGivesWayToPlanCard";
 import { useInvitationBar } from "./useInvitationBar";
 import { usePlanBar } from "./usePlanBar";
 
@@ -52,13 +53,15 @@ interface Props {
 
 // In this order: a waiting invitation, a team plan that waits for its
 // organization, the offer to turn on notifications. None until it is known
-// what waits, so that one bar never gives way to another as the page opens.
+// what waits, so that one bar never gives way to another as the page opens, and
+// none while Home has a card about the plan.
 function HomeNotice({ onStart }: Props) {
   const invitationBar = useInvitationBar();
   const planBar = usePlanBar();
+  const isGivingWay = useGivesWayToPlanCard();
   const { invitations } = invitationBar;
 
-  if (invitationBar.isLoading || planBar.isLoading) return null;
+  if (invitationBar.isLoading || planBar.isLoading || isGivingWay) return null;
   if (invitationBar.isVisible) {
     const isOne = invitations.length === 1;
     return (

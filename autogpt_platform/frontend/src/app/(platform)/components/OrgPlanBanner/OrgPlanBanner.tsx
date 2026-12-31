@@ -10,8 +10,7 @@ interface Props {
   // The organization whose plan it tells of, such as a chat's own; the one
   // open in the app when left out.
   organizationId?: string | null;
-  // Home says itself that this organization's plan ends or has ended, and
-  // leaves only the grace days between the two to the banner.
+  // Home says all of it itself, for this organization.
   isToldOnHome?: boolean;
 }
 
@@ -22,7 +21,7 @@ export function OrgPlanBanner({
 }: Props) {
   const { status } = useOrgPlanStatus(organizationId);
   const copy = status ? getBannerCopy(status) : null;
-  if (!copy || (isToldOnHome && status?.state !== "grace")) return null;
+  if (!copy || isToldOnHome) return null;
 
   return (
     <div className={className} data-testid="org-plan-banner">

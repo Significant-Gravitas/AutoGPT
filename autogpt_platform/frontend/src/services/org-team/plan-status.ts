@@ -82,6 +82,23 @@ export function msUntilPlanStatusChanges(
   return Math.min(PLAN_STATUS_POLL_MS, ...boundaries);
 }
 
+const DAY_MS = 24 * 60 * 60_000;
+
+// How long until a plan should be asked again to see it come back. One that has
+// stopped can be back at any time. One in force is asked just after it can stop,
+// and once a day until then, since a timer can't wait for months.
+export function msUntilPlanReturns(
+  plan: OrgPlanResponse | undefined,
+  now = Date.now(),
+) {
+  if (!plan || hasStopped(plan)) return PLAN_STATUS_POLL_MS;
+  const until = [plan.ends_at, plan.full_access_until]
+    .filter((at): at is Date => at != null)
+    .map((at) => new Date(at).getTime() + BOUNDARY_GRACE_MS - now)
+    .filter((untilAsked) => untilAsked > 0);
+  return until.length > 0 && Math.min(DAY_MS, ...until);
+}
+
 // Why Run, Schedule and Otto's chat are off while the organization is
 // read-only: the same words its banner starts with.
 export function readOnlyReason(status: OrgPlanStatus) {
