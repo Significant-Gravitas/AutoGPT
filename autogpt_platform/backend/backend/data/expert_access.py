@@ -27,7 +27,7 @@ from prisma.enums import (
     ResourceVisibility,
     TeamExpertManagers,
 )
-from prisma.models import Expert
+from prisma.models import Expert, OrgMember, Team
 from prisma.types import (
     ExpertRoutineUpdateManyMutationInput,
     ExpertWhereInput,
@@ -136,6 +136,48 @@ async def manages_team_experts(
 ) -> bool:
     standing = await team_expert_standing(user_id, organization_id, team_id)
     return standing is not None and standing.may_manage
+
+
+async def who_manages_team_experts(organization_id: str, team_id: str) -> list[str]:
+    """Everybody `manages_team_experts` says yes for: the team's admins first, then the
+    others, each in the order they joined it. Nobody for a team that isn't a live one of
+    a company organization *organization_id*."""
+    team = await Team.prisma().find_first(
+        where={
+            "id": team_id,
+            "orgId": organization_id,
+            "archivedAt": None,
+            "Org": {"is": {"deletedAt": None, "isPersonal": False}},
+        },
+        include={
+            "Members": {
+                "where": {"status": OrgMemberStatus.ACTIVE},
+                "order_by": [{"joinedAt": "asc"}, {"id": "asc"}],
+            }
+        },
+    )
+    in_team = (team.Members if team else None) or []
+    if team is None or not in_team:
+        return []
+    in_organization = {
+        member.userId: member.isOwner or member.isAdmin
+        for member in await OrgMember.prisma().find_many(
+            where={
+                "orgId": organization_id,
+                "userId": {"in": [member.userId for member in in_team]},
+                "status": OrgMemberStatus.ACTIVE,
+            }
+        )
+    }
+    everyone = team.expertManagers == TeamExpertManagers.MEMBERS
+    managers = [
+        member
+        for member in in_team
+        if member.userId in in_organization
+        and (member.isAdmin or in_organization[member.userId] or everyone)
+    ]
+    managers.sort(key=lambda member: not member.isAdmin)
+    return [member.userId for member in managers]
 
 
 def team_experts_where(standing: TeamExpertStanding) -> ExpertWhereInput:

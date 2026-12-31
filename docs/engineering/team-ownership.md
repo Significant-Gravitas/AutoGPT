@@ -346,7 +346,9 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     held, also for a workflow inside one that runs already, because the member may
     not be the one to approve; whoever manages the
     team's experts approves for all (`team_expert_spending.py`), resets a limit
-    or resumes it, each with an audit row.
+    or resumes it, each with an audit row. While it waits or is paused, everybody who
+    sees the expert reads that and who those people are (`managed_by`), without amounts
+    or reasons: whoever sees it may read the team's list of members too.
   - It runs with the settings of the entry the expert has, never another of the
     team's, and the workflows inside it with the same. When that entry gives way to
     another of the team's that moves onto its version, the one that stays takes over
