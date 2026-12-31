@@ -5,10 +5,15 @@ import { PlainNote } from "./PlainNote";
 
 interface EveryonesProps {
   organizationName: string;
+  /** Whether teams it was shared with before are listed above. */
+  hasShares: boolean;
 }
 
 /** A workflow of the organization itself: everybody in it has it already. */
-export function EveryonesWorkflow({ organizationName }: EveryonesProps) {
+export function EveryonesWorkflow({
+  organizationName,
+  hasShares,
+}: EveryonesProps) {
   return (
     <div className="flex items-start gap-3 rounded-2xl border border-border-base p-3">
       <span
@@ -25,6 +30,9 @@ export function EveryonesWorkflow({ organizationName }: EveryonesProps) {
         </Text>
         <Text variant="small" tone="muted" className="break-words">
           It belongs to all of {organizationName}, not to one team.
+          {hasShares
+            ? " You can still stop sharing with the teams above."
+            : null}
         </Text>
       </div>
     </div>

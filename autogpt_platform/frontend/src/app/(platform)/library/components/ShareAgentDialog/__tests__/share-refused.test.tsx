@@ -368,13 +368,13 @@ describe("a workflow nobody can share", () => {
       ];
     });
 
-    async function saysEveryoneHasIt() {
+    const WHOSE = "It belongs to all of Acme, not to one team.";
+
+    async function saysEveryoneHasIt(whose = WHOSE) {
       expect(
         await screen.findByText("Everyone at Acme can already use this."),
       ).toBeDefined();
-      expect(
-        screen.getByText("It belongs to all of Acme, not to one team."),
-      ).toBeDefined();
+      expect(await screen.findByText(whose)).toBeDefined();
     }
 
     it.each([
@@ -393,8 +393,14 @@ describe("a workflow nobody can share", () => {
       acme.grants = [grant("sales", { agent_graph_version: 1 })];
       openBox();
 
-      await saysEveryoneHasIt();
-      expect(await rowOf("Sales")).toBeDefined();
+      await saysEveryoneHasIt(
+        `${WHOSE} You can still stop sharing with the teams above.`,
+      );
+      expect(
+        (await rowOf("Sales")).compareDocumentPosition(
+          screen.getByText("Everyone at Acme can already use this."),
+        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
       expect(screen.queryByRole("region", { name: "Add a team" })).toBeNull();
 
       await openTerms("Sales");

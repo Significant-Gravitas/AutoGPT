@@ -56,21 +56,24 @@ export function ShareBox({ agent, orgId }: Props) {
   if (view.kind === "everyones") {
     return (
       <div className="flex flex-col gap-5">
-        <EveryonesWorkflow organizationName={organizationName} />
         {rows.length > 0 ? (
-          <>
-            <SharedWith
-              owner={owner}
-              rows={rows}
-              teams={teams}
-              versions={box.versions}
-              organizationName={organizationName}
-              mayShare={box.mayShare}
-              whoCanShareAgain={null}
-              actions={actions}
-            />
-            <OwnConnections organizationName={organizationName} />
-          </>
+          <SharedWith
+            owner={owner}
+            rows={rows}
+            teams={teams}
+            versions={box.versions}
+            organizationName={organizationName}
+            mayShare={box.mayShare}
+            whoCanShareAgain={null}
+            actions={actions}
+          />
+        ) : null}
+        <EveryonesWorkflow
+          organizationName={organizationName}
+          hasShares={box.grants.length > 0}
+        />
+        {rows.length > 0 ? (
+          <OwnConnections organizationName={organizationName} />
         ) : null}
       </div>
     );
