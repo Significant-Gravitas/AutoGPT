@@ -5,7 +5,7 @@ import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 
 import { useOrgTeams } from "../../useOrgTeams";
 import { useSpendPart } from "../../useSpendPart";
-import { firstName } from "../PlanContact/message";
+import { firstName } from "@/components/contextual/PlanContact/message";
 import { managedTeams, wholeTeams } from "./components/SpendCard/spend-scope";
 import type { BillingSide, ManagedTeam } from "./helpers";
 

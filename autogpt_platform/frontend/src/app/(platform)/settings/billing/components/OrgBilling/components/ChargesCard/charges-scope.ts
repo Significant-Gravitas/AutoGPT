@@ -1,7 +1,7 @@
 import type { SpendDays } from "../../../../spend-days";
-import { asQueryDate } from "../../../../org-dates";
+import { asQueryDate } from "@/services/org-team/query-date";
 import type { HistoryPart } from "../../../AutomationCreditsTab/TransactionHistoryCard/useTransactionHistoryCard";
-import { firstName } from "../../../PlanContact/message";
+import { firstName } from "@/components/contextual/PlanContact/message";
 
 // The team or the person a list of charges is narrowed to. A team without an
 // id is the organization's own work.

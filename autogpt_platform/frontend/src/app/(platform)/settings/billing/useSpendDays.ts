@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useNowMinute } from "@/hooks/useNowMinute";
 
 import { describeDays, type ChosenDays, type DaysChoice } from "./spend-days";
-import { useOrgDetails } from "./useOrgDetails";
+import { useOrgDetails } from "@/services/org-team/useOrgDetails";
 
 export function useSpendDays(orgName: string) {
   const now = new Date(useNowMinute());
