@@ -332,7 +332,7 @@ async def test_one_that_runs_once_never_does_twice(
         assert refused.nextRunAt > datetime.now(UTC)
         # No empty chat is left, only that of the run nobody can tell of.
         assert await db.chatsession.count(where={"expertId": refused.expertId}) == 1
-    assert not await team_routine_runs.start_team_routine_once(unsure.id)
+    assert not await team_routine_runs.start_team_routine_once(unsure.id, unsure.runAt)
 
     # Another start was first, just before this one's turn is queued.
     mocker.patch.object(

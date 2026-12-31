@@ -13,6 +13,7 @@ from backend.api.features.experts.team_expert_models import TeamExpertRoutine
 from backend.api.features.experts.team_routine_runs import (
     ROUTINE_GOES_ON,
     ROUTINE_STOPPED,
+    _wait_for_a_chat,
     claim_due_team_routines,
     start_team_routine_once,
     team_routine_not_started,
@@ -275,19 +276,52 @@ async def test_a_new_time_is_not_lost_to_a_run_of_the_old_one(
         return await db.expertroutine.find_unique_or_raise(where={"id": routine.id})
 
     # It ran while somebody looked at it: they see that first.
-    assert await start_team_routine_once(routine.id)
+    assert routine.id in await claim_due_team_routines(1_000)
+    run = (await team_routine_to_run(routine.id)).run
+    assert run is not None and run.run_at == passed
+    claimed = await row()
+    assert await start_team_routine_once(routine.id, passed)
     assert (await takes_over(seen)).status_code == 409
     done = await row()
     assert (done.firedAt is None, done.runAt) == (False, passed)
     # Knowing that, they may have it run again.
     assert (await takes_over(TeamExpertRoutine.of(done).version)).status_code == 200
 
-    # A run of the old time, on its way as the new one is set, doesn't use it up.
+    # A run of the old time, on its way as the new one is set, doesn't use it up, nor
+    # when the new one is due by then.
     waits = await row()
     assert (waits.firedAt, waits.runAt, waits.nextRunAt) == (None, later, later)
-    assert not await start_team_routine_once(routine.id)
-    await team_routine_not_started(routine.id)
+    due = now - timedelta(minutes=1)
+    for time in (later, due):
+        await db.expertroutine.update(
+            where={"id": routine.id}, data={"runAt": time, "nextRunAt": time}
+        )
+        waits = await row()
+        assert (await team_routine_to_run(routine.id)).not_now == "has_a_new_time"
+        assert not await start_team_routine_once(routine.id, passed)
+        await team_routine_not_started(routine.id, passed)
+        await _wait_for_a_chat(claimed)
+        assert await row() == waits
+
+    # Nor does one of a time it repeated at.
+    assert not await start_team_routine_once(routine.id, None)
+    await team_routine_not_started(routine.id, None)
     assert await row() == waits
+
+    # Its own run does.
+    assert routine.id in await claim_due_team_routines(1_000)
+    run = (await team_routine_to_run(routine.id)).run
+    assert run is not None and run.run_at == due
+    assert await start_team_routine_once(routine.id, due)
+    await team_routine_not_started(routine.id, due)
+    again = await row()
+    assert again.firedAt is None and again.nextRunAt > datetime.now(UTC)
+
+    # Repeating now, it has nothing left of its single time to run.
+    await db.expertroutine.update(
+        where={"id": routine.id}, data={"runAt": None, "crons": ["0 9 * * 1"]}
+    )
+    assert not await start_team_routine_once(routine.id, due)
 
 
 async def test_one_that_is_off_and_never_had_a_time_is_given_its_first(

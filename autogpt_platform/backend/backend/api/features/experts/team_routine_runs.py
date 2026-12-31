@@ -87,6 +87,8 @@ NotNow = Literal[
     "past_its_limits",
     # As many chats of theirs work or wait as may at once. Asked again soon.
     "too_many_chats",
+    # The single time it was claimed for isn't its time any more. It waits for that.
+    "has_a_new_time",
 ]
 
 
@@ -102,6 +104,8 @@ class TeamRoutineRun(BaseModel):
     prompt: str
     # Or it runs a single time.
     repeats: bool = True
+    # That time, which starting it uses up.
+    run_at: datetime | None = None
     # The expert's connections it may use.
     connection_ids: list[str] = []
     last_result: LastResult | None = None
@@ -200,31 +204,31 @@ def _time_of(row: prisma.models.ExpertRoutine, was_due: datetime) -> datetime:
         time, before = at, at + _A_MINUTE
 
 
-async def start_team_routine_once(routine_id: str) -> bool:
-    """Just before a run of it is queued: whether it may be. One that runs a single
-    time is done with it, so that nothing starts it again, also when it can't be said
-    whether the run was queued. One that got a new time since it was claimed waits for
-    that one."""
-    now = datetime.now(UTC)
-    row = await prisma.models.ExpertRoutine.prisma().find_unique(
-        where={"id": routine_id}
-    )
-    if row is None or row.runAt is None:
-        return row is not None
+async def start_team_routine_once(routine_id: str, run_at: datetime | None) -> bool:
+    """Just before the run for *run_at* is queued, None for one that repeats: whether it
+    may be. One that runs a single time is done with it, so that nothing starts it
+    again, also when it can't be said whether the run was queued. Another time it got
+    since it was claimed is left for a run of its own."""
+    if run_at is None:
+        row = await prisma.models.ExpertRoutine.prisma().find_unique(
+            where={"id": routine_id}
+        )
+        return row is not None and row.runAt is None
     done = await prisma.models.ExpertRoutine.prisma().update_many(
-        where={"id": routine_id, "firedAt": None, "runAt": {"lte": now}},
-        data={"firedAt": now, "nextRunAt": None},
+        where={"id": routine_id, "firedAt": None, "runAt": run_at},
+        data={"firedAt": datetime.now(UTC), "nextRunAt": None},
     )
     return done > 0
 
 
-async def team_routine_not_started(routine_id: str) -> None:
-    """Its run was refused as it was to be queued: one that runs a single time is
-    tried again, unless it got a new time meanwhile."""
-    now = datetime.now(UTC)
+async def team_routine_not_started(routine_id: str, run_at: datetime | None) -> None:
+    """The run for *run_at* was refused as it was to be queued: one that runs a single
+    time is tried again, unless it got another one meanwhile."""
+    if run_at is None:
+        return
     await prisma.models.ExpertRoutine.prisma().update_many(
-        where={"id": routine_id, "runAt": {"lte": now}, "NOT": [{"enabledAt": None}]},
-        data={"firedAt": None, "nextRunAt": now + TRY_AGAIN},
+        where={"id": routine_id, "runAt": run_at, "NOT": [{"enabledAt": None}]},
+        data={"firedAt": None, "nextRunAt": datetime.now(UTC) + TRY_AGAIN},
     )
 
 
@@ -302,6 +306,9 @@ async def team_routine_to_run(routine_id: str) -> TeamRoutineCheck:
         return _not_now(routine_id, "off")
     if not TeamExpertRoutine.of(row).enabled:
         return _not_now(routine_id, "off")
+    if row.runAt is not None and row.nextRunAt == row.runAt:
+        # Claiming it moves its next time on, and only a new time sets it back.
+        return _not_now(routine_id, "has_a_new_time")
     if row.responsibleUserId is None:
         return _not_now(routine_id, "nobody_responsible")
     if not await team_expert_chats_enabled(row.responsibleUserId):
@@ -341,6 +348,7 @@ async def team_routine_to_run(routine_id: str) -> TeamRoutineCheck:
             title=row.title,
             prompt=row.prompt,
             repeats=row.runAt is None,
+            run_at=row.runAt,
             connection_ids=row.connectionIds,
             last_result=await _last_result(row),
         )
@@ -410,16 +418,19 @@ async def _record_a_stop_or_its_end(
 
 
 async def _wait_for_a_chat(row: prisma.models.ExpertRoutine) -> None:
-    """Have it claimed again soon, unless it is due before that anyway or its time is
-    too long past. It starts late then, and no chat is made for it meanwhile."""
+    """Have it claimed again soon, unless it is due before that anyway, its time is too
+    long past or it got another one meanwhile. It starts late then, and no chat is made
+    for it meanwhile."""
     now = datetime.now(UTC)
     if row.runAt is None:
         time = next_run(row.crons, None, row.timezone or "UTC", after=now - LATEST)
         if time is None or time > now:
             return
     soon = now + WAIT_FOR_A_CHAT
+    if row.nextRunAt is None or row.nextRunAt <= soon:
+        return
     await prisma.models.ExpertRoutine.prisma().update_many(
-        where={"id": row.id, "nextRunAt": {"gt": soon}}, data={"nextRunAt": soon}
+        where={"id": row.id, "nextRunAt": row.nextRunAt}, data={"nextRunAt": soon}
     )
 
 
