@@ -15,7 +15,7 @@ interface Props {
   org: OrgResponse;
   member: OrgMemberResponse;
   currentMember: OrgMemberResponse;
-  ownerName: string;
+  ownerName: string | null;
   plan: OrgPlanResponse | undefined;
   isAlone: boolean;
   isOpen: boolean;

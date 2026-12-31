@@ -540,29 +540,96 @@ describe("Fix the address", () => {
     expect(sent).toHaveLength(2);
   });
 
-  it.each([
-    [
-      SETUP,
-      "If they have proved this address, the plan and credits are given at once. Credits can't be taken back.",
-    ],
-    [
-      { ...SETUP, credits: null, credit_reference: null },
-      "If they have proved this address, the plan is given at once.",
-    ],
-  ])(
-    "says what can follow at once before staff confirm an account that only the server named",
-    async (setup, sentence) => {
-      accounts();
-      moving(ASKED);
-      const dialog = await openFixAddress(setup);
-      await check(dialog);
-      expect(dialog.queryByText(sentence)).toBeNull();
-      press(dialog, "Move it");
+  const UNANSWERED: { status?: number; body?: unknown }[] = [
+    { status: 0 },
+    {
+      status: 409,
+      body: {
+        detail: "This setup is for that address already.",
+        code: "setup_has_that_address",
+      },
+    },
+  ];
 
-      await dialog.findByText("Is this the buyer's account?");
-      expect(dialog.getByText(sentence)).toBeDefined();
+  it.each([
+    ["an answer that says so", [{ body: { pending: MOVED } }]],
+    ["one that never came", UNANSWERED],
+  ])(
+    "says that it moved, after %s, also when somebody saved a plan meanwhile that this page doesn't know",
+    async (_, given) => {
+      accounts();
+      const sent = moving(...given);
+      let now = [SETUP];
+      const dialog = await openFixAddress(SETUP, () => now);
+      await check(dialog);
+      if (given === UNANSWERED) {
+        press(dialog, "Move it");
+        await dialog.findByText(/^No answer came/);
+      }
+      now = [{ ...SETUP, tier: null, email: THIRD }];
+      vi.setSystemTime(new Date("2026-12-23T16:00:00Z"));
+      fireEvent(window, new Event("visibilitychange"));
+      await dialog.findByText(THIRD);
+      press(dialog, given === UNANSWERED ? "Try again" : "Move it");
+
+      const stopped = await findDialog("Fix the address");
+      expect(
+        await stopped.findByText(
+          `The setup moved to ${NEW}. This page doesn't know its plan yet, so it can't show a receipt.`,
+        ),
+      ).toBeDefined();
+      press(stopped, `Look up ${NEW}`);
+      expect(
+        screen.getByRole("searchbox", { name: "Find a company" }),
+      ).toHaveProperty("value", NEW);
+      expect(mockToast).toHaveBeenCalledWith({
+        title: `Moved the setup to ${NEW}.`,
+        variant: "success",
+      });
+      expect(sent).toHaveLength(given.length);
     },
   );
+
+  it("moves it back to the address before when somebody else moved it meanwhile", async () => {
+    accounts();
+    const before = { ...SETUP, gave_access: true };
+    const sent = moving({ body: { pending: before } });
+    let now = [before];
+    const dialog = await openFixAddress(before, () => now);
+    now = [{ ...before, email: THIRD }];
+    fireEvent(window, new Event("visibilitychange"));
+    expect(await dialog.findByText(THIRD)).toBeDefined();
+    type(dialog, "New address", EMAIL);
+    press(dialog, "Check");
+
+    // Off for whoever has it now, and not for whom it goes back to.
+    expect(
+      await dialog.findByText(
+        `The setup moves to ${EMAIL}, with the same plan, seats, last day and credits. Organizations turn off for ${THIRD}, except one that has a plan. An account that only changed its address keeps them.`,
+      ),
+    ).toBeDefined();
+    press(dialog, "Move it");
+    await waitFor(() => expect(sent).toEqual([{ ...PLAIN, email: EMAIL }]));
+  });
+
+  it("doesn't say that organizations turn off for the address that it moves to", async () => {
+    accounts();
+    const before = { ...SETUP, gave_access: true };
+    const sent = moving({ status: 0 });
+    const dialog = await openFixAddress(before, () => [
+      sent.length > 0 ? { ...before, email: NEW } : before,
+    ]);
+    await check(dialog);
+    expect(dialog.getByText(/Organizations turn off for/)).toBeDefined();
+    press(dialog, "Move it");
+    await dialog.findByText(/^No answer came/);
+
+    // The move was made after all, as the list says now.
+    await waitFor(() =>
+      expect(dialog.queryByText(/Organizations turn off for/)).toBeNull(),
+    );
+    expect(dialog.getByText(/^The setup moves to/)).toBeDefined();
+  });
 
   it("has nothing to move for the address that the setup is for", async () => {
     accounts();
@@ -612,45 +679,6 @@ describe("Fix the address", () => {
       dialog.queryByRole("button", { name: /^(Move it|Try again|Look up)/ }),
     ).toBeNull();
   });
-
-  it.each([
-    [
-      "an account that proved it",
-      {},
-      SETUP,
-      `${NEW} has proved this address, so the plan and credits are given at once. Credits can't be taken back.`,
-    ],
-    [
-      "a setup without credits",
-      {},
-      { ...SETUP, credits: null, credit_reference: null },
-      `${NEW} has proved this address, so the plan is given at once.`,
-    ],
-    [
-      "a setup that was stopped",
-      {},
-      { ...SETUP, state: "access_revoked" },
-      `${NEW} has proved this address, so the plan and credits may be given at once. Credits can't be taken back.`,
-    ],
-    ["one that hasn't", { emailVerified: false }, SETUP, null],
-    ["a banned one", { banned: true }, SETUP, null],
-  ])(
-    "says when the move gives it at once: %s",
-    async (_, account, setup, sentence) => {
-      accounts({ email: NEW, id: "user-9", ...account });
-      const dialog = await openFixAddress(setup as typeof SETUP);
-      type(dialog, "New address", NEW);
-      press(dialog, "Check");
-      await dialog.findByText("Is this the buyer's account?");
-      expect(dialog.queryByText(/has proved this address/)).toBeNull();
-      press(dialog, "Yes, it's theirs");
-
-      await dialog.findByText(/^The setup moves to/);
-      expect(
-        dialog.queryByText(/has proved this address/)?.textContent ?? null,
-      ).toBe(sentence);
-    },
-  );
 
   it("leads to the setup that waits for the new address already", async () => {
     accounts();

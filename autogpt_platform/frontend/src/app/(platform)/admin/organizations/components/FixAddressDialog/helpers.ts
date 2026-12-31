@@ -1,7 +1,5 @@
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
-import { PendingCustomerSetupState } from "@/app/api/__generated__/models/pendingCustomerSetupState";
 import type { RefusalCode } from "../../failures";
-import type { CheckedAccount } from "../AddressCheck/checkAddress";
 
 const NEEDS_A_NAME: (RefusalCode | null)[] = [
   "owns_that_name",
@@ -39,6 +37,14 @@ export function describeGone(
   };
 }
 
+/** Moved, but the receipt needs the plan, which a newer server saved. */
+export function describeUnknownPlan(email: string): Stop {
+  return {
+    why: `The setup moved to ${email}. This page doesn't know its plan yet, so it can't show a receipt.`,
+    lookUp: email,
+  };
+}
+
 /** What a question says of the setup until it is answered. */
 export function describeSoFar(unanswered: string[]) {
   return unanswered.length > 0
@@ -48,34 +54,4 @@ export function describeSoFar(unanswered: string[]) {
 
 export function hasEnded(setup: PendingCustomerSetup) {
   return setup.ends_at !== null && setup.ends_at <= new Date();
-}
-
-/** For an account that only the server's question names: whether it has proved
- * the address isn't said there. */
-export function describeMaybeAtOnce(setup: PendingCustomerSetup) {
-  return setup.credits
-    ? "If they have proved this address, the plan and credits are given at once. Credits can't be taken back."
-    : "If they have proved this address, the plan is given at once.";
-}
-
-/** What a move does at once, or null when the setup waits on. */
-export function describeGivenAtOnce(
-  setup: PendingCustomerSetup,
-  account: CheckedAccount | null,
-) {
-  if (!account?.user.emailVerified || account.user.banned) return null;
-  const what = setup.credits ? "the plan and credits" : "the plan";
-  // The server keeps some of those that were stopped until staff give them again.
-  const given =
-    setup.state === PendingCustomerSetupState.access_revoked
-      ? "may be"
-      : setup.credits
-        ? "are"
-        : "is";
-  return [
-    `${account.user.email} has proved this address, so ${what} ${given} given at once.`,
-    setup.credits ? "Credits can't be taken back." : null,
-  ]
-    .filter(Boolean)
-    .join(" ");
 }

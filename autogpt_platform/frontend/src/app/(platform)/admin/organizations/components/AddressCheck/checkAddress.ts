@@ -11,7 +11,10 @@ import type { AdminUser } from "../../../users/helpers";
 type CheckedUser = Pick<
   AdminUser,
   "id" | "email" | "name" | "image" | "createdAt" | "emailVerified" | "banned"
->;
+> & {
+  /** Its owner asked to delete it. */
+  isClosed: boolean;
+};
 
 export interface CheckedAccount {
   user: CheckedUser;
@@ -33,6 +36,7 @@ export async function findUser(address: string): Promise<CheckedUser | null> {
     createdAt: new Date(account.created_at),
     emailVerified: account.is_verified,
     banned: account.is_banned,
+    isClosed: account.is_closed,
   };
 }
 

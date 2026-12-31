@@ -27,6 +27,7 @@ interface Props {
   expert: TeamExpert;
   team: TeamResponse;
   permissions: TeamExpertPermissions;
+  isSoulWaiting: boolean;
   onEditSoul: () => void;
   onFired: () => void;
 }
@@ -36,6 +37,7 @@ export function TeamExpertHeader({
   expert,
   team,
   permissions,
+  isSoulWaiting,
   onEditSoul,
   onFired,
 }: Props) {
@@ -86,6 +88,7 @@ export function TeamExpertHeader({
           expert={expert}
           team={team}
           permissions={permissions}
+          isSoulWaiting={isSoulWaiting}
           onEditSoul={onEditSoul}
           onFired={onFired}
         />
