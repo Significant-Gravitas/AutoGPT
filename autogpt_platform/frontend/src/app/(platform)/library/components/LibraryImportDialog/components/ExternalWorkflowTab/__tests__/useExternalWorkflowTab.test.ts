@@ -1,4 +1,6 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const push = vi.fn();
@@ -51,7 +53,14 @@ describe("useExternalWorkflowTab", () => {
       name: "workflow.json",
       mime_type: "application/json",
     });
-    const { result } = renderHook(() => useExternalWorkflowTab());
+    const { result } = renderHook(() => useExternalWorkflowTab(), {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(
+          QueryClientProvider,
+          { client: new QueryClient() },
+          children,
+        ),
+    });
 
     act(() => {
       result.current.setUrlValue("https://n8n.io/workflows/6270");

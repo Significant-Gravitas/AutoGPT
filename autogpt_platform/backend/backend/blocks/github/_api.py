@@ -1,5 +1,6 @@
+import json
 import re
-from typing import Callable, Optional, overload
+from typing import Any, Callable, Optional, overload
 
 from backend.blocks.github._auth import (
     GithubCredentials,
@@ -9,6 +10,26 @@ from backend.util.request import URL, Requests, parse_url
 
 _API_HOSTNAME = "api.github.com"
 GITHUB_API_URL = f"https://{_API_HOSTNAME}"
+
+# The GitHub blocks' own cap on what one run returns, JSON-encoded. They apply
+# it in graph runs too, where the executor has no such limit, so a result is
+# the same however the block is run. It is the value of
+# DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE in backend.executor.direct_block_run_parent,
+# the most a block run on its own may return, so such a run never fails on
+# size. That module imports backend.blocks, so importing it here would make a
+# cycle; a test keeps the two equal.
+MAX_BLOCK_OUTPUT_BYTES = 32 * 2**20
+
+
+def encoded_size(value: Any) -> int:
+    """Bytes `value` takes in a block's output once it is JSON-encoded the
+    way a block run on its own encodes it: UTF-8, compact, with quotes,
+    backslashes and control characters escaped."""
+    return len(
+        json.dumps(
+            value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+        ).encode()
+    )
 
 
 @overload
@@ -147,11 +168,16 @@ async def get_paginated(
     keep: Optional[Callable[[dict], bool]] = None,
     max_page_size: int = 100,
     start_page: int = 1,
+    on_page: Optional[Callable[[list[dict]], None]] = None,
 ) -> list[dict]:
     """
     Fetches items from a paginated GitHub list endpoint until `limit` items
     are collected or no pages are left. Items are filtered by `keep` (if given)
     before counting towards `limit`. Fetching starts at `start_page`.
+
+    `on_page` (if given) is called with each page's kept items, trimmed to
+    what still fits under `limit`, before they are collected. It can raise to
+    stop fetching, so no further page is requested.
     """
     items: list[dict] = []
     page_size = max_page_size if keep else min(limit, max_page_size)
@@ -162,7 +188,10 @@ async def get_paginated(
             params={**(params or {}), "per_page": str(page_size), "page": str(page)},
         )
         batch = response.json()
-        items.extend(item for item in batch if keep is None or keep(item))
+        kept = [item for item in batch if keep is None or keep(item)]
+        if on_page is not None:
+            on_page(kept[: limit - len(items)])
+        items.extend(kept)
         if len(batch) < page_size:
             break
         page += 1

@@ -65,7 +65,7 @@ function parseSeats(value: string) {
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // The chosen day is the plan's last day: it stops at 00:00 UTC the day after.
-function parseEndDate(value: string) {
+export function parseLastDay(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
   const lastDay = new Date(`${value}T00:00:00Z`);
   if (Number.isNaN(lastDay.getTime())) return null;
@@ -78,13 +78,13 @@ export function getSeatsError(form: PlanForm) {
 }
 
 export function getEndDateError(form: PlanForm) {
-  if (!form.endDate || parseEndDate(form.endDate) !== null) return undefined;
+  if (!form.endDate || parseLastDay(form.endDate) !== null) return undefined;
   return "Enter a date, or leave it empty.";
 }
 
 export function toPlanInput(form: PlanForm): OrgPlanInput | null {
   const seats = parseSeats(form.seats);
-  const endsAt = form.endDate ? parseEndDate(form.endDate) : null;
+  const endsAt = form.endDate ? parseLastDay(form.endDate) : null;
   if (!form.tier || seats === null) return null;
   if (form.endDate && endsAt === null) return null;
   return {

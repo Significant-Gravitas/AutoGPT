@@ -348,7 +348,7 @@ describe("Removing someone", () => {
     ]);
     expect(
       dialog.getByText(
-        "This frees a seat: 13 of 15 will be taken. Bob keeps their own AutoGPT account and isn't told by email.",
+        "This frees Bob's seat. Bob keeps their own AutoGPT account and isn't told by email.",
       ),
     ).toBeDefined();
 

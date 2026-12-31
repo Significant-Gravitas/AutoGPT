@@ -1,0 +1,20 @@
+import { ApiError } from "@/lib/api-error";
+
+// Given by a server or a gateway that stopped waiting, not as a no.
+const GAVE_UP = new Set([408, 499]);
+
+// The server says no with a 4xx. Anything else, a dropped connection or a
+// gateway that gave up, leaves open whether it did what was asked.
+export function isRefusal(error: unknown): error is ApiError {
+  return (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    !GAVE_UP.has(error.status)
+  );
+}
+
+/** The server's own sentence for a no, and *unknown* when no answer came. */
+export function describeFailure(error: unknown, unknown: string) {
+  return isRefusal(error) ? error.message : unknown;
+}
