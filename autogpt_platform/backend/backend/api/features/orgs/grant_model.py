@@ -76,7 +76,10 @@ class TeamToJoin(BaseModel):
 
     id: str
     name: str
-    can_join: bool = Field(description="Whether they may join it themselves")
+    can_join: bool = Field(
+        description="Whether it is open, so that anybody joins it. The organization's "
+        "owner and admins may add themselves to a private one too."
+    )
 
 
 class GrantListResponse(BaseModel):

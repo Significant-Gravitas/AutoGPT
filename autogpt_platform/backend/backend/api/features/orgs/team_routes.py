@@ -257,6 +257,8 @@ async def join_team(
     ws_id: str,
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> TeamResponse:
+    """Anybody in the organization joins an open team. Its owner and admins may add
+    themselves to a private one too: the members' list then says that they did."""
     await require_org_collaboration(ctx.user_id)
     if ctx.org_id != org_id:
         raise HTTPException(403, detail="Not a member of this organization")

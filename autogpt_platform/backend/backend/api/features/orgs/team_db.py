@@ -538,7 +538,9 @@ async def _archive_experts(
 
 
 async def join_team(ws_id: str, user_id: str, org_id: str) -> TeamResponse:
-    """Self-join an OPEN workspace. User must be an org member."""
+    """Join a team oneself: an open one as anybody in the organization, a private
+    one as the organization's owner or an admin, who look into it anyway. That is
+    recorded, and the list of its members says so (`TeamMemberResponse`)."""
     async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
         if (
             await lock_live_org_permission_scope(
@@ -555,7 +557,8 @@ async def join_team(ws_id: str, user_id: str, org_id: str) -> TeamResponse:
             raise NotFoundError(f"Workspace {ws_id} not found")
         if ws.orgId != org_id:
             raise ValueError("Workspace does not belong to this organization")
-        if ws.joinPolicy != "OPEN":
+        is_private = ws.joinPolicy != "OPEN"
+        if is_private and not await _is_org_admin(tx, org_id, user_id):
             raise ValueError("Cannot self-join a PRIVATE workspace. Request an invite.")
         existing = await tx.teammember.find_unique(
             where={"teamId_userId": {"teamId": ws_id, "userId": user_id}}
@@ -563,14 +566,29 @@ async def join_team(ws_id: str, user_id: str, org_id: str) -> TeamResponse:
         if existing is not None and existing.status != "ACTIVE":
             raise ValueError("Workspace membership is being removed")
         if existing is None:
-            await _add_joiner(tx, ws, user_id)
+            await _add_joiner(tx, ws, user_id, by_themselves=is_private)
         return await _team_response_after_write(tx, ws, user_id)
 
 
-async def _add_joiner(tx: Prisma, ws: Team, user_id: str) -> None:
+async def _is_org_admin(tx: Prisma, org_id: str, user_id: str) -> bool:
+    """Whether they are its owner or an admin of it, under the lock of the caller."""
+    member = await tx.orgmember.find_unique(
+        where={"orgId_userId": {"orgId": org_id, "userId": user_id}}
+    )
+    return (
+        member is not None
+        and member.status == OrgMemberStatus.ACTIVE
+        and (member.isOwner or member.isAdmin)
+    )
+
+
+async def _add_joiner(
+    tx: Prisma, ws: Team, user_id: str, *, by_themselves: bool
+) -> None:
     """Make *user_id* a member of *ws*: of the organization's default team with
     their organization role (`general_team`), of any other team as a plain
-    member."""
+    member. *by_themselves*, into a private team nobody of which let them in, is
+    recorded."""
     is_admin = is_billing_manager = False
     if ws.isDefault:
         org_member = await tx.orgmember.find_unique_or_raise(
@@ -585,8 +603,20 @@ async def _add_joiner(tx: Prisma, ws: Team, user_id: str) -> None:
             "status": OrgMemberStatus.ACTIVE,
             "isAdmin": is_admin,
             "isBillingManager": is_billing_manager,
+            "invitedByUserId": user_id if by_themselves else None,
         }
     )
+    if by_themselves:
+        await tx.auditlog.create(
+            data={
+                "organizationId": ws.orgId,
+                "teamId": ws.id,
+                "actorUserId": user_id,
+                "entityType": "Team",
+                "entityId": ws.id,
+                "action": "TEAM_JOINED_BY_ORGANIZATION_ADMIN",
+            }
+        )
 
 
 async def _team_member_ids(client: Prisma, ws_id: str) -> list[str]:

@@ -115,6 +115,11 @@ class TeamMemberResponse(BaseModel):
     is_admin: bool
     is_billing_manager: bool
     joined_at: datetime
+    added_themselves: bool = Field(
+        default=False,
+        description="Whether they added themselves to this private team, as the "
+        "organization's owner or an admin of it",
+    )
 
     @staticmethod
     def from_db(member) -> "TeamMemberResponse":
@@ -126,6 +131,7 @@ class TeamMemberResponse(BaseModel):
             is_admin=member.isAdmin,
             is_billing_manager=member.isBillingManager,
             joined_at=member.joinedAt,
+            added_themselves=member.invitedByUserId == member.userId,
         )
 
 
