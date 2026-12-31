@@ -288,6 +288,8 @@ async function expectSlice(person: Person, org: Org, slice: Slice) {
   }
 
   const history = page.getByRole("region", { name: slice.heading });
+  // Asked again for the days just picked.
+  await expect(history).not.toHaveAttribute("aria-busy");
   await expect(history).toBeVisible();
   await showAll(history);
   await expect
