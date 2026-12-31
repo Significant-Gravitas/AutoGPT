@@ -9,7 +9,7 @@ import { isTeamNotThere } from "../../helpers";
 
 /** The team, looked for in the person's other organizations: its address
  *  doesn't say whose it is. Only among the teams each of them lists for this
- *  person, so that a private one they aren't in is never named. */
+ *  person, so that a private one is named only to somebody who may see it. */
 export function useFindTeam(teamID: string) {
   const { organizations, active } = useOrganizationPlaces();
   const others = organizations.filter(

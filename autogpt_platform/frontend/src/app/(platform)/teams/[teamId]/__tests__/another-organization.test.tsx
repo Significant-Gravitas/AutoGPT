@@ -169,7 +169,7 @@ test("somebody added to the team since the list was read is told where it is, an
   ).toBeDefined();
 });
 
-// A private team they aren't in is in no list, whoever's it is.
+// So reads a private team they may not see: it is in no list they are given.
 test("a team that no other organization lists isn't available, and is asked for by its id in the open one alone", async () => {
   inAcme();
   northwindLists(() => HttpResponse.json([{ ...GENERAL, org_id: NORTHWIND }]));
