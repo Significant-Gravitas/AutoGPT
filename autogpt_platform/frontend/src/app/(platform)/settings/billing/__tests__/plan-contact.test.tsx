@@ -559,6 +559,21 @@ describe("Asking the owner about the plan", () => {
     expect(sentEmail().to).toBe("nicholas@acme.com");
   });
 
+  it("offers no button when nobody it could ask has an email address", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      people: PEOPLE.map((member) => ({ ...member, email: "" })),
+    });
+
+    expect(
+      await screen.findByRole("region", { name: "Your allowance" }),
+    ).toBeDefined();
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /^Ask/ })).toBeNull(),
+    );
+  });
+
   it("offers nobody to write to where no plan is needed", async () => {
     openOrgBilling({
       viewer: SAM,

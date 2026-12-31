@@ -18,9 +18,12 @@ from backend.blocks.google.gmail import GmailSendBlock
 from backend.blocks.google.sheets import GoogleSheetsUpdateRowBlock
 from backend.blocks.http import SendWebRequestBlock
 from backend.copilot.constants import step_card_id
-from backend.copilot.gate.check_words import card_words, held_reason
+from backend.copilot.gate.browser_acts import acts_of
+from backend.copilot.gate.browser_subject import browser_subject
+from backend.copilot.gate.check_words import Asks, card_words, held_reason
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.gate.executed_files import RunFiles
+from backend.copilot.gate.outward_steps import Run, run_subject
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.review import (
     WorkflowStep,
@@ -28,7 +31,8 @@ from backend.copilot.gate.review import (
     review_id_for,
     review_payload,
 )
-from backend.copilot.gate.subject import block_subject, workflow_subject
+from backend.copilot.gate.seen_page import Control, SeenPage
+from backend.copilot.gate.subject import block_subject
 from backend.copilot.gate.tuned_answer import TunedAnswer
 from backend.data.graph import GraphModel, NodeModel
 
@@ -180,6 +184,7 @@ def build_cards() -> list[dict[str, Any]]:
     cards.append(_workflow_card())
     cards.append(_sandbox_command_card())
     cards.append(_checked_command_card())
+    cards.append(_browser_card())
     cards.append(_workflow_step_card())
     cards += [_computer_card(*entry) for entry in _COMPUTER_CALLS]
     return json.loads(json.dumps(cards, default=str))
@@ -258,9 +263,10 @@ def _workflow_card() -> dict[str, Any]:
         sub_graphs=[],
     )
     args = {"library_agent_id": "lib-7", "inputs": {"topic": "Q3 invoices"}}
+    run = Run(user_id="user-1", chat_began=datetime(2026, 9, 24, tzinfo=UTC))
     return {
         "story": "Workflow",
-        "review": _row("run_agent", args, workflow_subject(graph)),
+        "review": _row("run_agent", args, run_subject(graph, run)),
         "schema": None,
     }
 
@@ -321,22 +327,45 @@ def _sandbox_command_card() -> dict[str, Any]:
 def _checked_command_card() -> dict[str, Any]:
     """One that the tuned judge asks about: its note, and the files the command runs."""
     files = RunFiles(texts={"/home/user/app/deploy.sh": "aws s3 sync . s3://site"})
-    card = card_words(
-        "own_idea",
-        answered=True,
-        note="Publishes the site, though only a preview was asked for.",
-        files=files,
+    note = "Publishes the site, though only a preview was asked for."
+    judgement = _tuned_judgement("own_idea", note, files)
+    args = {"command": "cd app && bash deploy.sh", "timeout": 60}
+    row = _row("bash_exec", args, None, judgement.reason, "subject", judgement)
+    return {"story": "Checked Command", "review": row, "schema": None}
+
+
+def _browser_card() -> dict[str, Any]:
+    """Several things done on one page, which the tuned judge asks about."""
+    page = SeenPage(
+        url="https://www.renfe.com/es/es/compra/pago",
+        controls={
+            "e7": Control(role="textbox", label="Nombre y apellidos"),
+            "e9": Control(role="combobox", label="Tarifa"),
+            "e12": Control(role="button", label="Pagar 43,20 €"),
+        },
     )
-    judgement = Judgement(
+    actions = [
+        {"action": "fill", "ref": "e7", "text": "Dana Ruiz"},
+        {"action": "select", "ref": "e9", "value": "Básico"},
+        {"action": "click", "ref": "e12"},
+    ]
+    subject = browser_subject("desktop_browser", acts_of(actions), page)
+    note = "Pays for the ticket, though only its price was asked for."
+    judgement = _tuned_judgement("own_idea", note, None)
+    args = {"actions": actions, "ref_scope": "s-41"}
+    row = _row("desktop_browser", args, subject, judgement.reason, "subject", judgement)
+    return {"story": "Browser Form", "review": row, "schema": None}
+
+
+def _tuned_judgement(asks: Asks, note: str, files: RunFiles | None) -> Judgement:
+    card = card_words(asks, answered=True, note=note, files=files)
+    return Judgement(
         allowed=False,
-        reason=held_reason("own_idea"),
+        reason=held_reason(asks),
         decided_by="llm",
         code="table",
         tuned=TunedAnswer(card=card, deadline_s=10.0),
     )
-    args = {"command": "cd app && bash deploy.sh", "timeout": 60}
-    row = _row("bash_exec", args, None, judgement.reason, "subject", judgement)
-    return {"story": "Checked Command", "review": row, "schema": None}
 
 
 def _row(

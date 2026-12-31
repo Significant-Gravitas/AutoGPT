@@ -8,11 +8,13 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { server } from "@/mocks/mock-server";
 import {
+  act,
   render,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -283,6 +285,31 @@ describe("The owner opens a person", () => {
     expect(panel.getByRole("link", { name: "Email them" })).toBeDefined();
   });
 
+  it("follows a role that is changed elsewhere while nothing is chosen", async () => {
+    let bob = PLAIN_MEMBER;
+    mockOrg();
+    server.use(
+      getGetV2ListOrganizationMembersMockHandler(() => [OWNER_MEMBER, bob]),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(<OrganizationSettingsPage />, { queryClient });
+    const panel = await open("Bob");
+    bob = { ...PLAIN_MEMBER, is_admin: true };
+    await act(() => queryClient.invalidateQueries());
+
+    await waitFor(() =>
+      expect(
+        panel.getByRole<HTMLInputElement>("radio", { name: "Admin" }).checked,
+      ).toBe(true),
+    );
+    expect(panel.queryByRole("button", { name: /^Make Bob a/ })).toBeNull();
+    expect(
+      panel.getByRole("button", { name: "Remove Bob from Acme Inc" }),
+    ).toBeDefined();
+  });
+
   it("keeps the old role when told to", async () => {
     mockOrg();
     render(<OrganizationSettingsPage />);
@@ -463,6 +490,8 @@ describe("Removing someone", () => {
       expect(screen.queryByRole("button", { name: /^Bob/ })).toBeNull(),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
+    // Bob's row is gone, so whoever uses the keyboard goes on from the top.
+    await waitFor(() => expect(document.activeElement?.id).toBe("org-members"));
   });
 
   const IN_DAYS = (days: number) => new Date(Date.now() + days * 86_400_000);
@@ -588,11 +617,11 @@ describe("Removing someone", () => {
         ),
       ),
     );
-    render(<OrganizationSettingsPage />);
-    const dialog = await askToRemove("Bob");
-    await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
-
+    let dialog;
     try {
+      render(<OrganizationSettingsPage />);
+      dialog = await askToRemove("Bob");
+      await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
       expect((await dialog.findByRole("alert")).textContent).toBe(
         "They are the last admin of a workspace.",
       );
@@ -684,15 +713,19 @@ describe("Removing someone", () => {
       "one team",
       [bob, jane],
       "Bob is the only team admin of MarketingGive Marketing another team admin, then come back and remove Bob. Nothing has been deleted.",
+      "Go to Marketing",
+      `/teams/${MARKETING_TEAM.id}?tab=members`,
     ],
     [
       "several teams",
       [bob],
       "Bob is the only team admin of Marketing and EngineeringGive them another team admin, then come back and remove Bob. Nothing has been deleted.",
+      "Go to All teams",
+      "/teams",
     ],
   ])(
     "leads to %s that would be left without a team admin",
-    async (_, engineeringAdmins, text) => {
+    async (_, engineeringAdmins, text, button, href) => {
       mockOrg();
       server.use(
         getGetV2ListWorkspacesMockHandler([
@@ -716,8 +749,8 @@ describe("Removing someone", () => {
 
       expect((await dialog.findByRole("alert")).textContent).toBe(text);
       expect(
-        dialog.getByRole("link", { name: "Go to Teams" }).getAttribute("href"),
-      ).toBe("/settings/organization?tab=teams");
+        dialog.getByRole("link", { name: button }).getAttribute("href"),
+      ).toBe(href);
       expect(dialog.queryByRole("button", { name: "Remove Bob" })).toBeNull();
       expect(dialog.queryByText("Bob's chats and files")).toBeNull();
     },
@@ -753,7 +786,7 @@ it("shows another refusal as it is, though the person is a team's only admin", a
   expect((await dialog.findByRole("alert")).textContent).toBe(
     "They would be locked out.",
   );
-  expect(dialog.queryByRole("link", { name: "Go to Teams" })).toBeNull();
+  expect(dialog.queryByRole("link", { name: /^Go to/ })).toBeNull();
 });
 
 describe("Focus", () => {

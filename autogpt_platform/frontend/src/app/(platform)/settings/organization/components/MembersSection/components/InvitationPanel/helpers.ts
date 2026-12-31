@@ -12,6 +12,7 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import {
   daysStillOpen,
   formatOpenUntil,
+  INVITATION_DAYS,
 } from "@/services/org-team/invitation-words";
 
 import { flagsToRole, getRole } from "../../../../roleAccess";
@@ -25,7 +26,6 @@ import { canTakeInvitations, seatCount } from "../../plan";
 import type { Fact } from "../Facts";
 
 const DAY = 86_400_000;
-export const INVITATION_DAYS = 7;
 
 // The server keeps when an invitation was made and when it ends; sending it
 // again moves the end.
