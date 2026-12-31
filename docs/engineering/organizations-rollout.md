@@ -358,7 +358,8 @@ and converting a personal organization, drop the cached copy at once.
   end of it. Without the link's token, the account must have proved its email
   address is its own (its sign-in is marked verified, and is for that address);
   until it has, its list (`GET /api/invitations/pending`) is empty. The list says
-  who sent each one, as the email and its link do.
+  who sent each one, as the email and its link do, and so does the answer to
+  accepting one.
 
 ### Turning it off
 
