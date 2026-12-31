@@ -120,6 +120,24 @@ class TeamExpertBudgets(BaseModel):
     )
 
 
+class UsedOfALimit(BaseModel):
+    used: int = Field(
+        description="In credits. A part of one counts as a whole, and a reset or a "
+        "resume begins at zero again."
+    )
+    from_zero_at: datetime = Field(description="When it next begins at zero by itself.")
+
+
+class TeamExpertLimitsUsed(BaseModel):
+    """What the expert has used in the time each limit counts in, whether it has that
+    limit or not. The approval threshold counts in the one its `approval_window`
+    names."""
+
+    weekly: UsedOfALimit
+    daily: UsedOfALimit
+    five_hour: UsedOfALimit
+
+
 class TeamExpertBudgetUpdate(ExpertBudgetUpdate):
     """``approval_threshold``: ``None`` falls back to the platform default, ``0`` lets
     it spend up to its limits without asking."""
@@ -231,24 +249,6 @@ class TeamExpert(BaseModel):
                 None if only_looks else needs_someone_responsible
             ),
         )
-
-
-class UsedOfALimit(BaseModel):
-    used: int = Field(
-        description="In credits. A part of one counts as a whole, and a reset or a "
-        "resume begins at zero again."
-    )
-    from_zero_at: datetime = Field(description="When it next begins at zero by itself.")
-
-
-class TeamExpertLimitsUsed(BaseModel):
-    """What the expert has used in the time each limit counts in, whether it has that
-    limit or not. The approval threshold counts in the one its `approval_window`
-    names."""
-
-    weekly: UsedOfALimit
-    daily: UsedOfALimit
-    five_hour: UsedOfALimit
 
 
 class TeamExpertDetail(BaseModel):

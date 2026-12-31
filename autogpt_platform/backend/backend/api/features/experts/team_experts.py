@@ -124,21 +124,6 @@ async def get_team_expert(
     )
 
 
-async def _limits_used(expert_id: str) -> TeamExpertLimitsUsed:
-    now = spend_now()
-
-    async def used(window: SpendWindow) -> UsedOfALimit:
-        return UsedOfALimit(
-            used=await get_spend(expert_id, window, now),
-            from_zero_at=window_end(window, now),
-        )
-
-    weekly, daily, five_hour = await asyncio.gather(
-        used("week"), used("day"), used("fivehour")
-    )
-    return TeamExpertLimitsUsed(weekly=weekly, daily=daily, five_hour=five_hour)
-
-
 async def update_profile(
     user_id: str,
     organization_id: str,
@@ -324,6 +309,21 @@ async def _chat_refusal(user_id: str, expert_id: str, *, chats: bool) -> str | N
         "Approvals aren't on for your account yet, so you can't chat with it. Chat "
         "with Otto or one of your own experts instead."
     )
+
+
+async def _limits_used(expert_id: str) -> TeamExpertLimitsUsed:
+    now = spend_now()
+
+    async def used(window: SpendWindow) -> UsedOfALimit:
+        return UsedOfALimit(
+            used=await get_spend(expert_id, window, now),
+            from_zero_at=window_end(window, now),
+        )
+
+    weekly, daily, five_hour = await asyncio.gather(
+        used("week"), used("day"), used("fivehour")
+    )
+    return TeamExpertLimitsUsed(weekly=weekly, daily=daily, five_hour=five_hour)
 
 
 async def _connected_services(
