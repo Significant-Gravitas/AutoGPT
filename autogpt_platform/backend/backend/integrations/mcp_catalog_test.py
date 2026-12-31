@@ -1522,8 +1522,9 @@ def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name)
     "name, tool", [("mcp_cloudflare", "execute"), ("mcp_jobtread", "query")]
 )
 def test_a_catch_all_tool_that_reads_and_writes_is_external(name, tool):
-    # As read, its writes would run unchecked; as irreversible, every read would
-    # count as permanent (docs/engineering/hosted-mcp-catalog.md).
+    # As read, its writes would run unchecked even with the approval gate on; as
+    # irreversible, every read would count as permanent
+    # (docs/engineering/hosted-mcp-catalog.md).
     assert get_mcp_effect_maps()[name].effect_of(tool) == "external"
 
 

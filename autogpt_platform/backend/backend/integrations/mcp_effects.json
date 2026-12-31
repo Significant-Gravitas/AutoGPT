@@ -5399,12 +5399,12 @@
       "create_photo_upload",
       "create_scope_of_work",
       "export_scope_of_work_pdf",
-      "remove_scope_of_work_items",
       "update_content_item",
       "update_scope_of_work_items"
     ],
     "irreversible": [
-      "delete_content_item"
+      "delete_content_item",
+      "remove_scope_of_work_items"
     ]
   },
   "mcp_maintainx": {
