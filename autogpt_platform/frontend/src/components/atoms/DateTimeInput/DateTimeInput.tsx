@@ -73,10 +73,10 @@ export const DateTimeInput = ({
   "aria-describedby": ariaDescribedBy,
 }: DateTimeInputProps) => {
   const selected = React.useMemo(() => parseISODateTimeString(value), [value]);
-  const [open, setIsOpen] = React.useState(false);
-  const setOpen = (isOpen: boolean) => {
-    setIsOpen(isOpen);
-    onOpenChange?.(isOpen);
+  const [isOpen, setIsOpen] = React.useState(false);
+  const handleOpenChange = (willBeOpen: boolean) => {
+    setIsOpen(willBeOpen);
+    onOpenChange?.(willBeOpen);
   };
   const [timeValue, setTimeValue] = React.useState("");
   const timeInputId = React.useId();
@@ -95,7 +95,7 @@ export const DateTimeInput = ({
   const setDate = (d?: Date) => {
     if (!d) {
       onChange?.(undefined);
-      setOpen(false);
+      handleOpenChange(false);
       return;
     }
 
@@ -108,7 +108,7 @@ export const DateTimeInput = ({
     }
 
     onChange?.(toLocalISODateTimeString(d));
-    setOpen(false);
+    handleOpenChange(false);
   };
 
   const handleTimeChange = (time: string) => {
@@ -190,7 +190,7 @@ export const DateTimeInput = ({
       data-slot="date-time-input-field"
       className={cn("relative", error ? "mb-6" : "", wrapperClassName)}
     >
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={isOpen} onOpenChange={handleOpenChange}>
         <PopoverTrigger asChild>
           <button
             data-slot="date-time-input-trigger"

@@ -80,6 +80,7 @@ JOIN_TO_READ = "Join this team to see what its experts do on their own."
 NOT_THE_EXPERTS = "Give the expert that connection first."
 ITS_ROUTINES = "the expert's routines"
 IT_REPEATS = "This routine repeats. Change its times instead."
+NOT_BOTH = "Give a new time or other changes, not both."
 CHANGED = "Somebody has changed this routine meanwhile. Look at it again first."
 GOES_ON = "It has a new name and goes on as before, for whoever is responsible for it."
 
@@ -311,8 +312,11 @@ async def switch_team_routine_on(
         NotAuthorizedError: they may not manage the team's experts.
         RoutineUnansweredAsksError: what it asks isn't answered.
         ValueError: its times don't work, such as a single one that has passed, or
-            the expert doesn't have one of the connections.
+            the expert doesn't have one of the connections, or both *wanted* and
+            *run_at* are given.
     """
+    if wanted is not None and run_at is not None:
+        raise ValueError(NOT_BOTH)
     timezone = await _timezone(user_id)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         row = await _locked_routine(change, expert_id, routine_id)
@@ -607,6 +611,9 @@ def _what_to_know(
     expert: prisma.models.Expert,
     organization: prisma.models.Organization,
 ) -> str:
+    # The frontend shows one sentence to a line. It knows where one begins by its
+    # first word (`splitNotice` in services/experts/routine-notice.ts): give it any
+    # other than It, Before, After, An and Its.
     uses = [given[id] for id in row.connectionIds if id in given]
     opens = addresses_in(row.prompt)
     return (

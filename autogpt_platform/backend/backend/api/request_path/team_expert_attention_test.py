@@ -8,9 +8,16 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from backend.api.features.experts import spend_approval, team_experts
+from backend.api.features.experts import (
+    spend_approval,
+    team_expert_routines,
+    team_experts,
+)
 from backend.api.features.experts.scheduling import WEEKLY_PAUSE_REASON_PREFIX
-from backend.api.features.experts.team_expert_models import TeamExpertRoutine
+from backend.api.features.experts.team_expert_models import (
+    ChangeTeamExpertRoutineRequest,
+    TeamExpertRoutine,
+)
 from backend.api.features.experts.team_routine_runs import (
     ROUTINE_GOES_ON,
     ROUTINE_STOPPED,
@@ -252,6 +259,20 @@ async def test_one_whose_time_has_passed_is_taken_over_with_a_new_one(
     assert after.runAt == after.nextRunAt == datetime.fromisoformat(later)
     assert after.responsibleUserId == second.user_id
     assert await _needs(api, scene, second) == []
+
+
+async def test_a_new_time_is_given_alone() -> None:
+    """Not dropped, nor the changes that come with it."""
+    with pytest.raises(ValueError, match="not both"):
+        await team_expert_routines.switch_team_routine_on(
+            "lead",
+            "company",
+            "design",
+            "maria",
+            "digest",
+            ChangeTeamExpertRoutineRequest(title="Rankings"),
+            run_at=datetime.now(UTC) + timedelta(days=1),
+        )
 
 
 async def test_a_new_time_is_not_lost_to_a_run_of_the_old_one(

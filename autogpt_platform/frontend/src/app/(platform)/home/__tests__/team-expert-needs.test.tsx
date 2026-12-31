@@ -337,7 +337,7 @@ test.each([
     await userEvent.click(field);
     expect(within(dialog).queryByText(tooLate)).toBeNull();
     await userEvent.click(
-      await screen.findByRole("button", { name: /January 2nd, 2027/ }),
+      await screen.findByRole("button", { name: /January 2nd, 2027$/ }),
     );
     expect(within(dialog).queryByText(tooLate)).toBeNull();
     await userEvent.click(takeOver);

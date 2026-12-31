@@ -9,10 +9,10 @@ interface Props {
 export function RoutineNotice({ notice }: Props) {
   return (
     <ul className="flex list-disc flex-col gap-1.5 pl-5 marker:text-foreground-subtle">
-      {splitNotice(notice).map((sentence) => (
+      {splitNotice(notice).map((sentence, index) => (
         <Text
           as="li"
-          key={sentence}
+          key={index}
           variant="body"
           tone="secondary"
           className="break-words"
