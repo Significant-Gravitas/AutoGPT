@@ -348,7 +348,7 @@ describe("Removing someone", () => {
     ]);
     expect(
       dialog.getByText(
-        "This frees a seat: 13 of 15 will be taken. Bob keeps their own AutoGPT account and isn't told by email.",
+        "This frees Bob's seat. Bob keeps their own AutoGPT account and isn't told by email.",
       ),
     ).toBeDefined();
 
@@ -732,7 +732,6 @@ describe("Your own row", () => {
       "To delete Acme Inc, email AutoGPT.",
     );
     expect(email.getAttribute("href")).toBe("/settings/billing?email=delete");
-    expect(panel.queryByText(/hand/i)).toBeNull();
   });
 
   it("doesn't send the owner to AutoGPT where payments are off", async () => {

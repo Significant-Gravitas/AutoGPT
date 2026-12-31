@@ -80,7 +80,6 @@ function OrganizationSettingsPageContent() {
           isOwner={isOwner}
           isAdmin={isAdmin}
           onOrgChanged={refetchOrg}
-          onMembersChanged={refetchMembers}
         />
       </div>
     );

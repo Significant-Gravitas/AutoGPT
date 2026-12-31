@@ -1,10 +1,12 @@
 "use client";
 
 import { parseAsStringLiteral, useQueryState } from "nuqs";
+import { useState } from "react";
 
 import { useGetV2GetWorkspaceDetails } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
 
+import { useTeamRights } from "../../../useTeamRights";
 import { TEAM_TABS, isTeamUnavailable } from "../../helpers";
 import { useRecordTeamUse } from "./useRecordTeamUse";
 
@@ -29,6 +31,10 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
   const isMember = team?.is_member === true;
   const isUnavailable = isTeamUnavailable(teamQuery.error);
 
+  const { canChange } = useTeamRights(orgID);
+
+  const [isEditing, setIsEditing] = useState(false);
+
   useRecordTeamUse({ orgID, teamID, isMember });
 
   return {
@@ -38,7 +44,12 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
     setTab,
     isLoading: teamQuery.isLoading,
     isUnavailable,
-    isError: teamQuery.isError && !isUnavailable,
+    // Once it has been read, a failed read in the background takes nothing
+    // away, least of all what somebody is typing in its settings.
+    isError: teamQuery.isError && !isUnavailable && !team,
     refetch: teamQuery.refetch,
+    canChange: team !== null && canChange(team),
+    isEditing,
+    setIsEditing,
   };
 }

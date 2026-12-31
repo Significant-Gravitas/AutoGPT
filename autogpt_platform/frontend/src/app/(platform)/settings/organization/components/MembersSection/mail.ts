@@ -18,6 +18,52 @@ export function mailtoHref({ to, subject, lines }: Mail) {
   return `${mailAddressHref(to)}?subject=${encodeURIComponent(subject)}&body=${body}`;
 }
 
+export function mailText({ subject, lines }: Omit<Mail, "to">) {
+  return [subject, ...lines].join("\n\n").replaceAll("\r\n", "\n");
+}
+
+interface HandoverMailArgs {
+  orgName: string;
+  newOwner: { email: string; name: string };
+  senderName: string;
+  // Null where payments are off.
+  credits: { isSenderBillingManager: boolean; areOthersTold: boolean } | null;
+  membersUrl: string;
+}
+
+// What an owner tells the person they handed the organization to.
+export function handoverMail({
+  orgName,
+  newOwner,
+  senderName,
+  credits,
+  membersUrl,
+}: HandoverMailArgs): Mail {
+  const only = [
+    "- change people's roles, or remove an admin",
+    credits
+      ? `- see ${orgName}'s credit balance${credits.areOthersTold ? " (billing managers can too)" : ""}`
+      : null,
+    `- hand ${orgName} over to someone else`,
+  ];
+  return {
+    to: newOwner.email,
+    subject: `You own ${orgName} on AutoGPT now`,
+    lines: [
+      `Hi ${newOwner.name},`,
+      [
+        `I've made you the owner of ${orgName} on AutoGPT. From now on you are the only one who can:`,
+        ...only.filter((line) => line !== null),
+      ].join("\r\n"),
+      credits && !credits.isSenderBillingManager
+        ? "I'm still here as an admin. If you want me to keep an eye on the credits, make me a billing manager too."
+        : "I'm still here as an admin.",
+      membersUrl,
+      senderName,
+    ],
+  };
+}
+
 interface LeaveMailArgs {
   orgName: string;
   ownerEmail: string;

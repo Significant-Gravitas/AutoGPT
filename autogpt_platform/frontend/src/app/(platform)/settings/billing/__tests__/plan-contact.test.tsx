@@ -174,8 +174,10 @@ describe("Emailing AutoGPT about an organization's plan", () => {
       .click(await screen.findByRole("button", { name: "Close" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(addressChanged.mock.lastCall?.[0].queryString).toBe(
-      "?tab=subscription",
+    await waitFor(() =>
+      expect(addressChanged.mock.lastCall?.[0].queryString).toBe(
+        "?tab=subscription",
+      ),
     );
   });
 
@@ -281,7 +283,7 @@ describe("Emailing AutoGPT about an organization's plan", () => {
     [
       "ends within two weeks",
       planOf({ ends_at: LAST_DAY_DEC_31 }),
-      "Email AutoGPT",
+      "Email AutoGPT to renew",
       "We're on the Team plan: 15 seats, 14 taken, last day Thu, Dec 31.",
     ],
     [
