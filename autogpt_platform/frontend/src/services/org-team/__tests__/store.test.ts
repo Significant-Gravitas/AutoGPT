@@ -1,13 +1,6 @@
 import type { Org } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
-import {
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { useOrgTeamStore } from "../store";
 

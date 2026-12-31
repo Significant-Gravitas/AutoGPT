@@ -901,7 +901,9 @@ test("on a phone with a chip, the menu leaves the invitation and the dot to it",
   await within(menu).findByRole("link", { name: "Your settings" });
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   expect(screen.queryByTestId("invitation-row")).toBeNull();
-  expect(screen.queryByRole("button", { name: /An invitation is waiting$/ })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: /An invitation is waiting$/ }),
+  ).toBeNull();
 });
 
 test.each([
@@ -958,7 +960,9 @@ test("invitations that couldn't be read leave the button and the menu as they ar
 
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   expect(screen.queryByTestId("invitation-row")).toBeNull();
-  expect(screen.queryByRole("button", { name: /An invitation is waiting$/ })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: /An invitation is waiting$/ }),
+  ).toBeNull();
 });
 
 test("organizations that start alike have different letters on the button", async () => {
