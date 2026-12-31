@@ -5,7 +5,7 @@
 // MANAGE_BILLING is owner + billing_manager only — admins do NOT get it), so
 // all four flag combinations are meaningful roles.
 //
-// Capabilities below are derived directly from _ORG_PERMISSIONS in
+// The descriptions below follow _ORG_PERMISSIONS in
 // autogpt_libs/auth/permissions.py; keep them in sync if that map changes.
 
 export const ORG_ROLE_VALUES = [
@@ -25,50 +25,53 @@ export interface OrgRoleFlags {
 export interface OrgRoleDefinition {
   value: OrgRole;
   label: string;
+  // In a sentence: "Keep as billing manager", "is now a billing manager".
+  name: string;
+  withArticle: string;
+  description: string;
   flags: OrgRoleFlags;
-  // Short, human-readable summary of what the role can do.
-  capabilities: string[];
 }
 
 export const ORG_ROLES: OrgRoleDefinition[] = [
   {
     value: "member",
     label: "Member",
+    name: "member",
+    withArticle: "a member",
+    description:
+      "Chats, workflows and files in their teams. Can't manage people, teams or billing.",
     flags: { is_admin: false, is_billing_manager: false },
-    capabilities: [
-      "View the organization",
-      "Create and share resources",
-      "Publish to the store",
-    ],
   },
   {
     value: "billing_manager",
     label: "Billing manager",
+    name: "billing manager",
+    withArticle: "a billing manager",
+    description:
+      "A member who also sees the plan, seats, credits and all spend. Can't manage people or teams.",
     flags: { is_admin: false, is_billing_manager: true },
-    capabilities: ["Everything a member can do", "Manage billing"],
   },
   {
     value: "admin",
     label: "Admin",
+    name: "admin",
+    withArticle: "an admin",
+    description:
+      "A member who also invites people, removes members and manages every team. Can't change roles or see credits.",
     flags: { is_admin: true, is_billing_manager: false },
-    capabilities: [
-      "Rename org, manage members & teams",
-      "Transfer resources",
-      "Create and share resources, publish to the store",
-      "No billing access",
-    ],
   },
   {
     value: "admin_billing",
     label: "Admin & billing",
+    name: "admin and billing manager",
+    withArticle: "an admin and billing manager",
+    description: "An admin who also sees credits. Can't change roles.",
     flags: { is_admin: true, is_billing_manager: true },
-    capabilities: ["Everything an admin can do", "Manage billing"],
   },
 ];
 
-// The org owner is never selectable here — ownership is transferred separately in
-// the danger zone — so the owner role has no entry in the ladder above; owner
-// rows render a static "Owner" badge instead of this dropdown.
+// The org owner is never selectable here: ownership is handed over separately, so
+// the owner role has no entry in the ladder above.
 
 const ORG_ROLE_BY_VALUE = new Map<OrgRole, OrgRoleDefinition>(
   ORG_ROLES.map((role) => [role.value, role]),
@@ -94,14 +97,7 @@ export function roleLabel(role: OrgRole): string {
   return getRole(role).label;
 }
 
-// Markdown bullet list of the role's capabilities, for the info tooltip.
-export function roleCapabilitiesMarkdown(role: OrgRole): string {
-  const def = getRole(role);
-  const bullets = def.capabilities.map((cap) => `- ${cap}`).join("\n");
-  return `**${def.label}**\n\n${bullets}`;
-}
-
-function getRole(role: OrgRole): OrgRoleDefinition {
+export function getRole(role: OrgRole): OrgRoleDefinition {
   const def = ORG_ROLE_BY_VALUE.get(role);
   if (!def) throw new Error(`Unknown org role: ${role}`);
   return def;
