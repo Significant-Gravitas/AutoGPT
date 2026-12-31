@@ -1,5 +1,5 @@
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -30,6 +30,9 @@ beforeEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   getCurrentUser.mockReset().mockResolvedValue({ user: null });
 });
+
+// Takes the store's listeners off the window and the document again.
+afterEach(() => useAuthStore.getState().cleanup());
 
 // Anything on the page that reads the session, as the form itself does. With
 // nobody signed in, each one that mounts has the store check again.

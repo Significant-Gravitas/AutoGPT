@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { SessionCookieProvider } from "@/components/auth/SessionCookieProvider";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -18,6 +18,9 @@ beforeEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   getCurrentUser.mockReset().mockResolvedValue({ user: null });
 });
+
+// Takes the store's listeners off the window and the document again.
+afterEach(() => useAuthStore.getState().cleanup());
 
 // The browser still holds the cookie of a session that has ended, and the
 // person comes from another page of the app, which knows nobody is signed in.
