@@ -479,7 +479,7 @@ describe("The Routines tab of a team's expert", () => {
     },
   );
 
-  it("says of one that ran its single time that it is done, and counts it nowhere", async () => {
+  it("says of one that ran its single time that it is done, and doesn't count it as on", async () => {
     const at = new Date("2026-12-01T09:00:00Z");
     routines = [
       routine("Launch", {
@@ -496,13 +496,10 @@ describe("The Routines tab of a team's expert", () => {
     const tile = await screen.findByRole("button", {
       name: /^Routines\s*1 on/,
     });
-    expect(tile.textContent).toBe("Routines1 onAll are on");
+    expect(tile.textContent).toBe("Routines1 on1 is done");
     await userEvent.click(tile);
-    expect(
-      await screen.findByRole("button", {
-        name: /^LaunchRan once, on .*Done$/,
-      }),
-    ).toBeDefined();
+    const row = await screen.findByRole("button", { name: /^Launch/ });
+    expect(row.textContent).toMatch(/^LaunchRan once, on .*Done$/);
   });
 
   it("says on the Overview that nothing runs while the expert is paused", async () => {
