@@ -83,6 +83,9 @@ async def list_team_expert_needs(
     pauses, approvals = await asyncio.gather(
         pauses_of(rows, now), approvals_needed_by_teams(rows, now)
     )
+    await managers.ask_of_responsible(
+        (routine, str(row.teamId)) for row in rows for routine in row.Routines or []
+    )
     needs: list[TeamExpertNeed] = []
     for row in rows:
         pause, past = pauses.get(row.id), approvals.get(row.id)

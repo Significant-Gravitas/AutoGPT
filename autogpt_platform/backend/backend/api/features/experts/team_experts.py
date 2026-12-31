@@ -134,7 +134,7 @@ async def get_team_expert(
         waits_for_spend_approval=(
             limits_used is not None
             and await approval_needed_by_team(
-                row, spent=_in_the_approval_window(limits_used) or 0, now=now
+                row, now, spent=_in_the_approval_window(limits_used) or 0
             )
             is not None
         ),
@@ -387,6 +387,9 @@ async def _need_someone_responsible(
         where={"expertId": {"in": [expert.id for expert in experts]}, **STILL_ON}
     )
     managers = Managers(standing.organization_id)
+    await managers.ask_of_responsible(
+        (routine, standing.team_id) for routine in routines
+    )
     return {
         routine.expertId
         for routine in routines
