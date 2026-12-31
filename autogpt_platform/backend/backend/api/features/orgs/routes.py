@@ -438,7 +438,7 @@ async def list_members(
     await require_org_collaboration(ctx.user_id)
     if ctx.org_id != org_id:
         raise HTTPException(403, detail="Not a member of this organization")
-    return await org_db.list_org_members(org_id)
+    return await org_db.list_org_members(org_id, ctx.user_id)
 
 
 @router.patch(

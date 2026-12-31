@@ -42157,6 +42157,11 @@
             "type": "boolean",
             "title": "Is Billing Manager"
           },
+          "is_you": {
+            "type": "boolean",
+            "title": "Is You",
+            "description": "Whether this is the person asking, or the one staff act as."
+          },
           "joined_at": {
             "type": "string",
             "format": "date-time",
@@ -42172,6 +42177,7 @@
           "is_owner",
           "is_admin",
           "is_billing_manager",
+          "is_you",
           "joined_at"
         ],
         "title": "OrgMemberResponse"

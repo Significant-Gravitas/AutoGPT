@@ -298,10 +298,14 @@ class OrgMemberResponse(BaseModel):
     is_owner: bool
     is_admin: bool
     is_billing_manager: bool
+    is_you: bool = Field(
+        description="Whether this is the person asking, or the one staff act as."
+    )
     joined_at: datetime
 
     @staticmethod
-    def from_db(member) -> "OrgMemberResponse":
+    def from_db(member, viewer_id: str | None) -> "OrgMemberResponse":
+        """*member* as *viewer_id* reads them."""
         return OrgMemberResponse(
             id=member.id,
             user_id=member.userId,
@@ -310,6 +314,7 @@ class OrgMemberResponse(BaseModel):
             is_owner=member.isOwner,
             is_admin=member.isAdmin,
             is_billing_manager=member.isBillingManager,
+            is_you=member.userId == viewer_id,
             joined_at=member.joinedAt,
         )
 
