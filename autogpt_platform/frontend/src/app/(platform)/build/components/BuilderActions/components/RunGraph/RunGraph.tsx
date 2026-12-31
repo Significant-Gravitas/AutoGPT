@@ -48,7 +48,12 @@ export const RunGraph = ({
     isTerminatingGraph,
     isSaving,
     runTarget,
-  } = useRunGraph({ isShared, isSettled, isBlocked });
+  } = useRunGraph({
+    isShared,
+    isSettled,
+    // Even while a run is still going: what stays on then is Stop.
+    isBlocked: blockedReason !== null,
+  });
 
   const isLoading = isExecutingGraph || isTerminatingGraph || isSaving;
   const simulateLabel = "Simulate workflow";

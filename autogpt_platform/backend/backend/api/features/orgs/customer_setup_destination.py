@@ -220,10 +220,10 @@ _NOT_AVAILABLE = (
 def _already_theirs(called_that: list[OwnedOrg]) -> str:
     name = called_that[0].name
     with_plan = any(org.has_plan for org in called_that)
-    what = "Change it" if with_plan else "Set its plan"
+    what = "change" if with_plan else "set"
     return (
         f"This account already owns {name}{', with a plan' if with_plan else ''}. "
-        f"{what} under Team plans, or give another name."
+        f"Open its record to {what} its plan, or give another name."
     )
 
 
@@ -232,12 +232,12 @@ def _only_others(orgs: list[OwnedOrg]) -> str:
     if planned:
         return (
             f"This account owns {', '.join(planned)}, which already has a plan. "
-            "Change that plan under Team plans, or give an organization name to "
+            "Open its record to change that plan, or give an organization name to "
             "set up another one."
         )
     return (
         f"This account owns {', '.join(org.name for org in orgs)}, which someone "
-        "else created. Set its plan under Team plans, or give an organization "
+        "else created. Open its record to set its plan, or give an organization "
         "name to set up another one."
     )
 
