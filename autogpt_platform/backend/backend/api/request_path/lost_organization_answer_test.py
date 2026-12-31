@@ -29,6 +29,7 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
         ("removed", NOT_AN_ACTIVE_MEMBER_DETAIL),
         ("deleted", ORGANIZATION_DELETED_DETAIL),
     ],
+    ids=["still in it", "removed", "deleted"],
 )
 async def test_with_organizations_off_the_answer_says_whether_they_are_in_it(
     api: httpx.AsyncClient, accounts: Accounts, happened: str, says: str
