@@ -219,6 +219,26 @@ describe("useHireFlow", () => {
     expect(pushMock).not.toHaveBeenCalled();
   });
 
+  test("says that the person has as many experts as they can have", async () => {
+    server.use(
+      http.post("/api/proxy/api/experts", () =>
+        HttpResponse.json(
+          { detail: { code: "active_expert_limit", limit: 20 } },
+          { status: 409 },
+        ),
+      ),
+    );
+    const { result } = renderHireFlow();
+    await act(() => result.current.hire());
+
+    expect(await screen.findByText("Couldn't hire Maria")).toBeDefined();
+    expect(
+      screen.getByText(
+        "You have as many experts as you can have. Fire one on the Experts page first.",
+      ),
+    ).toBeDefined();
+  });
+
   test("says so and stays put when the hire itself fails", async () => {
     server.use(
       http.post("/api/proxy/api/experts", () =>
