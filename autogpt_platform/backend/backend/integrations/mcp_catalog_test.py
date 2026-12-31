@@ -5,7 +5,10 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
-from backend.api.features.mcp.oauth_registration import PREREGISTERED_APPS
+from backend.api.features.mcp.oauth_registration import (
+    PREREGISTERED_APPS,
+    requested_scopes,
+)
 from backend.copilot.capabilities.mcp_review import looks_like_write, needs_review
 from backend.integrations.mcp_catalog import (
     MCPCatalogEntry,
@@ -560,6 +563,29 @@ def test_dial_is_connected_through_oauth_at_its_hosted_url():
     assert entry.mcp_server.auth_methods == ["oauth"]
 
 
+def test_fathom_finance_sign_in_asks_for_a_token_that_can_be_refreshed():
+    # The resource lists only connect-mcp, and offline_access is what makes the
+    # sign-in return a refresh token.
+    entry = get_mcp_catalog_entry_for_url("https://api.fathom.dev/mcp")
+    assert entry is not None and entry.name == "mcp_fathom_finance"
+    assert entry.mcp_server.oauth_scopes == ["connect-mcp", "offline_access"]
+
+
+def test_gleantap_sign_in_asks_for_the_scopes_its_resource_leaves_out():
+    entry = get_mcp_catalog_entry_for_url("https://mcp.gleantap.com/mcp")
+    assert entry is not None and entry.name == "mcp_gleantap"
+    resource = {"scopes_supported": ["contacts:read", "tasks:manage"]}
+    server = {"scopes_supported": ["contacts:read", "tasks:manage", "tasks:read"]}
+    assert "tasks:read" in requested_scopes(entry.mcp_server, resource, server)
+
+
+def test_tutorcruncher_defaults_to_the_usual_address_and_takes_another():
+    entry = get_mcp_catalog_entry_for_url("https://app.tutorcruncher.com/mcp")
+    assert entry is not None and entry.name == "mcp_tutorcruncher"
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.allow_custom_url
+
+
 @pytest.mark.parametrize(
     "name",
     [
@@ -671,6 +697,13 @@ def test_stripe_key_connections_name_the_kind_of_key_to_create():
             [
                 "https://mcp.pandadoc.com/v1/mcp",
                 "https://mcp.pandadoc.eu/v1/mcp",
+            ],
+        ),
+        (
+            "mcp_duda",
+            [
+                "https://mcp.duda.co/mcp",
+                "https://mcp.eu.duda.co/mcp",
             ],
         ),
         (
