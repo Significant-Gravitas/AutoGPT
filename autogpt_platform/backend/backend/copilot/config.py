@@ -83,7 +83,7 @@ def is_cloud_vendor_slug(model: str) -> bool:
 
 
 TransportName = Literal["subscription", "openrouter", "direct_anthropic", "local"]
-CopilotLlmAuthProvider = Literal["platform", "codex", "microsoft_365_copilot"]
+CopilotLlmAuthProvider = Literal["platform", "codex", "microsoft_365_copilot", "xai"]
 
 
 class TransportProfile(BaseModel):

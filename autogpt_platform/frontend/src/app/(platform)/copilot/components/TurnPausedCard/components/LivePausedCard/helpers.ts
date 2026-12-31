@@ -19,10 +19,10 @@ export const PLATFORM_BUDGET: ProviderFailure = {
   reconnectFixesIt: false,
 };
 
-/** A task can only be picked back up where tools run: ChatGPT runs them,
- *  Microsoft 365 Copilot returns text only. */
+/** A task can only be picked back up where tools run: ChatGPT and Grok run
+ *  them, Microsoft 365 Copilot returns text only. */
 export function canContinueTask(offer: AIConnectionOffer): boolean {
-  return offer.auth_provider === "codex";
+  return offer.auth_provider === "codex" || offer.auth_provider === "xai";
 }
 
 interface PrimaryArgs {

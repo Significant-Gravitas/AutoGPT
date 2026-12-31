@@ -128,6 +128,7 @@ export function useAIConnectionsSection() {
     isConnectingChatGPT,
     isChatGPTLinked: isProviderLinked(offers, "codex"),
     isMicrosoftLinked: isProviderLinked(offers, "microsoft_365_copilot"),
+    isGrokLinked: isProviderLinked(offers, "xai"),
     connections: offers,
     accountFor,
     credentialFor,

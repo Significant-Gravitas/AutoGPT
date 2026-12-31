@@ -53,11 +53,13 @@ interface UsageLike {
   weekly?: UsageWindowLike | null;
 }
 
-/** Whether a chat on this connection spends the AutoPilot budget. ChatGPT and
- *  Microsoft 365 Copilot turns are paid by the user's own subscription; any
+const OWN_ACCOUNT_PROVIDERS = ["codex", "microsoft_365_copilot", "xai"];
+
+/** Whether a chat on this connection spends the AutoPilot budget. ChatGPT,
+ *  Microsoft 365 Copilot and xAI turns are paid by the user's own account; any
  *  other value, including one not loaded yet, counts as the platform. */
 export function spendsPlatformBudget(authProvider: string | null | undefined) {
-  return authProvider !== "codex" && authProvider !== "microsoft_365_copilot";
+  return !OWN_ACCOUNT_PROVIDERS.includes(authProvider ?? "");
 }
 
 export function isUsageExhausted(usage: UsageLike | null | undefined): boolean {

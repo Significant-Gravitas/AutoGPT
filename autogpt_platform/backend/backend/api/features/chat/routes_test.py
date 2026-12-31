@@ -2544,10 +2544,12 @@ def test_list_chat_transports_hosted_omits_codex_without_required_plan(
         ]
     }
     access.assert_awaited_once_with(test_user_id)
-    # Only Microsoft connections are read; ChatGPT ones are never looked up.
+    # Only Microsoft and xAI connections are read; ChatGPT ones are never
+    # looked up.
     assert [call.args for call in lookup.await_args_list] == [
         (test_user_id, ProviderName.MICROSOFT),
         (test_user_id, ProviderName.MICROSOFT_365_COPILOT),
+        (test_user_id, ProviderName.XAI),
     ]
 
 
@@ -4205,7 +4207,7 @@ async def test_create_session_abandoned_mid_lookup_leaves_no_lookup_running(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
     """The client goes away while the expert and the connection are being
-    looked up: every lookup stops with the request, the connection's three
+    looked up: every lookup stops with the request, the connection's four
     reads included, and nothing is created."""
     mock_create = _mock_create_chat_session(mocker)
     started: list[str] = []
@@ -4214,7 +4216,7 @@ async def test_create_session_abandoned_mid_lookup_leaves_no_lookup_running(
 
     async def lookup(name: str) -> None:
         started.append(name)
-        if len(started) == 4:
+        if len(started) == 5:
             all_started.set()
         try:
             await asyncio.Event().wait()
@@ -4226,7 +4228,7 @@ async def test_create_session_abandoned_mid_lookup_leaves_no_lookup_running(
         await lookup("expert")
 
     async def connections(_user_id: str, provider: str) -> None:
-        await lookup("chatgpt" if provider == "codex" else "microsoft")
+        await lookup({"codex": "chatgpt", "xai": "xai"}.get(provider, "microsoft"))
 
     async def saved_default(_user_id: str) -> None:
         await lookup("saved default")
@@ -4254,7 +4256,13 @@ async def test_create_session_abandoned_mid_lookup_leaves_no_lookup_running(
             request.cancel()
             await asyncio.gather(request, return_exceptions=True)
 
-    assert sorted(started) == ["chatgpt", "expert", "microsoft", "saved default"]
+    assert sorted(started) == [
+        "chatgpt",
+        "expert",
+        "microsoft",
+        "saved default",
+        "xai",
+    ]
     assert sorted(stopped) == sorted(started)
     mock_create.assert_not_called()
 

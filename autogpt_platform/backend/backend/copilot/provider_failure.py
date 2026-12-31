@@ -28,6 +28,7 @@ from openai import (
     APIStatusError,
     APITimeoutError,
     AuthenticationError,
+    BadRequestError,
     InternalServerError,
     NotFoundError,
     PermissionDeniedError,
@@ -242,12 +243,22 @@ def _kind_of(
         return ProviderFailureKind.MODEL_UNAVAILABLE
     if isinstance(exc, (APIConnectionError, APITimeoutError, InternalServerError)):
         return ProviderFailureKind.TRANSIENT
+    if auth_provider == "xai" and _xai_refused_key(exc):
+        return ProviderFailureKind.INVALID_CREDENTIAL
     if isinstance(exc, APIStatusError):
         # Any other 5xx is worth another attempt; a 4xx we have not named
         # above is a request we built wrong, which is ours, not the
         # provider's, and must not be dressed up as a provider refusal.
         return ProviderFailureKind.TRANSIENT if exc.status_code >= 500 else None
     return None
+
+
+def _xai_refused_key(exc: BaseException) -> bool:
+    """xAI answers a wrong or revoked key with a 400 that says so, not a 401."""
+    return (
+        isinstance(exc, BadRequestError)
+        and "incorrect api key" in str(exc.body).lower()
+    )
 
 
 def _resets_at(exc: BaseException, auth_provider: str | None = None) -> int | None:

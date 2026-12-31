@@ -101,6 +101,7 @@ from backend.copilot.turn_tracing import (
     turn_transaction,
 )
 from backend.copilot.unwatched_run import UnwatchedRun, running_unwatched
+from backend.copilot.xai import is_usable_xai_credential
 from backend.data.acting_for import acting_for, set_acting_for
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
@@ -1279,6 +1280,34 @@ class CoPilotProcessor:
                 stream_fn = cast(Callable, stream_chat_completion_microsoft_365)
                 engine = "microsoft_365_copilot"
                 log.info("Using Microsoft 365 Copilot Chat API transport")
+            elif entry.llm_auth_provider == "xai":
+                if entry.user_id is None:
+                    raise RuntimeError("xai_user_required")
+                if entry.llm_credential_id is None:
+                    raise RuntimeError("xai_credential_required")
+                try:
+                    credential_lease = (
+                        await IntegrationCredentialsManager().acquire_lease(
+                            entry.user_id,
+                            entry.llm_credential_id,
+                        )
+                    )
+                    if not is_usable_xai_credential(credential_lease.credentials):
+                        raise ValueError("invalid xAI credential")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    if credential_lease is not None:
+                        await credential_lease.release()
+                        credential_lease = None
+                    raise RuntimeError(
+                        "xai_credential_not_found"
+                        if isinstance(error, ValueError)
+                        else "xai_credential_unavailable"
+                    ) from error
+                stream_fn = stream_chat_completion_baseline
+                engine = "baseline"
+                log.info("Using baseline service on the user's xAI key")
             else:
                 if entry.llm_credential_id is not None:
                     raise RuntimeError("codex_session_route_mismatch")
@@ -1369,7 +1398,8 @@ class CoPilotProcessor:
             set_turn_span(entry.turn_id)
             set_turn_credential_pins(entry.credential_pins)
             turn.engine_started(engine)
-            raw_stream = stream_fn(
+            # The engines differ in which lease they read, if any.
+            raw_stream = cast(Callable, stream_fn)(
                 session_id=entry.session_id,
                 message=entry.message or None,
                 is_user_message=entry.is_user_message,

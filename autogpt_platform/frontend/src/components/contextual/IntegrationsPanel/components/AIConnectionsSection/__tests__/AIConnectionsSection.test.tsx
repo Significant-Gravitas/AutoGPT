@@ -292,6 +292,7 @@ describe("AIConnectionsSection", () => {
     expect(buttons.map((button) => button.textContent)).toEqual([
       "ChatGPT",
       "Microsoft 365 Copilot",
+      "Grok",
     ]);
     expect(buttons[0].querySelector("img")?.getAttribute("src")).toBe(
       "/integrations/openai.png",
@@ -641,11 +642,8 @@ describe("AIConnectionsSection", () => {
     render(<AIConnectionsSection />);
 
     expect(await screen.findByText("GitHub Copilot")).toBeDefined();
-    expect(screen.getByText("Grok")).toBeDefined();
-    expect(screen.getAllByText("Coming soon")).toHaveLength(2);
-    expect(
-      screen.queryByRole("button", { name: /GitHub Copilot|Grok/ }),
-    ).toBeNull();
+    expect(screen.getAllByText("Coming soon")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /GitHub Copilot/ })).toBeNull();
   });
 
   it("names the models each connection runs", async () => {
@@ -695,5 +693,35 @@ describe("AIConnectionsSection", () => {
     ).toBeDefined();
     expect(screen.queryByRole("radiogroup")).toBeNull();
     expect(screen.queryByRole("radio")).toBeNull();
+  });
+});
+
+describe("AIConnectionsSection with Grok", () => {
+  it("offers to connect an xAI API key", async () => {
+    mockTransports([platform(true)]);
+
+    render(<AIConnectionsSection />);
+
+    expect(await screen.findByRole("button", { name: /Grok/ })).toBeDefined();
+  });
+
+  it("drops the connect box once a key is linked", async () => {
+    mockTransports([
+      platform(true),
+      {
+        ...chatgpt(false, "cred-x"),
+        offer_id: "xai:cred-x",
+        auth_provider: "xai",
+        provider_family: "xai",
+        display_name: "Grok",
+        auth_method: "api_key",
+        backed_by_label: "Your xAI API key",
+      } as AIConnectionOffer,
+    ]);
+
+    render(<AIConnectionsSection />);
+
+    expect(await screen.findByText("Grok")).toBeDefined();
+    expect(screen.queryByRole("button", { name: /Grok/ })).toBeNull();
   });
 });

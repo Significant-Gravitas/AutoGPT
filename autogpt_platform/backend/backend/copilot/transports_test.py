@@ -15,7 +15,7 @@ from backend.copilot.transports import (
     resolve_default_chat_route,
     save_default_chat_route,
 )
-from backend.data.model import OAuth2Credentials
+from backend.data.model import APIKeyCredentials, OAuth2Credentials
 from backend.integrations.codex.auth_bundle import (
     CodexAuthBundleV1,
     CodexAuthTokensV1,
@@ -581,3 +581,60 @@ async def test_expired_microsoft_token_without_refresh_is_not_listed() -> None:
         for transport in await get_chat_transports(USER_ID)
         if transport.auth_provider == "microsoft_365_copilot"
     ]
+
+
+# ─── a user's own xAI API key ──────────────────────────────────────────
+
+
+def _xai_key(credential_id: str = "cred-xai", **overrides) -> APIKeyCredentials:
+    return APIKeyCredentials(
+        id=credential_id,
+        provider="xai",
+        api_key=SecretStr("xai-key"),
+        title="My xAI key",
+        **overrides,
+    )
+
+
+def _store(*credentials) -> None:
+    async def by_provider(user_id: str, provider: str):
+        return [c for c in credentials if c.provider == provider]
+
+    transports.credentials_manager.store.get_creds_by_provider.side_effect = by_provider
+
+
+@pytest.mark.asyncio
+async def test_an_xai_key_is_a_transport_of_its_own() -> None:
+    _store(_xai_key())
+
+    xai = [t for t in await get_chat_transports(USER_ID) if t.auth_provider == "xai"]
+
+    assert [(t.credential_id, t.label, t.available) for t in xai] == [
+        ("cred-xai", "Grok", True)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_expired_xai_key_is_not_offered() -> None:
+    _store(_xai_key(expires_at=1))
+
+    providers = [t.auth_provider for t in await get_chat_transports(USER_ID)]
+
+    assert providers == ["platform"]
+
+
+@pytest.mark.asyncio
+async def test_connecting_an_xai_key_leaves_the_platform_the_default() -> None:
+    _store(_xai_key())
+
+    assert _default_of(await get_chat_transports(USER_ID)) == ("platform", None)
+
+
+@pytest.mark.asyncio
+async def test_a_saved_xai_default_reaches_unattended_chats() -> None:
+    _store(_xai_key())
+    _saved("xai", "cred-xai")
+
+    route = await transports.resolve_default_chat_route(USER_ID)
+
+    assert route == ("xai", "cred-xai")

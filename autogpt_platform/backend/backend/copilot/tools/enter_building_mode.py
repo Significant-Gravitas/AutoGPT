@@ -83,7 +83,11 @@ class EnterAgentBuildingModeTool(BaseTool):
                 ),
                 session_id=session_id,
             )
-        if chat_config.transport.supports_sdk:
+        # A chat on the user's xAI key only ever runs on the baseline engine.
+        if (
+            chat_config.transport.supports_sdk
+            and session.metadata.llm_auth_provider != "xai"
+        ):
             # Baseline turn on an SDK-capable deployment: register the
             # switch — the baseline loop ends this turn at the next
             # iteration boundary and the processor dispatches an SDK
@@ -109,8 +113,8 @@ class EnterAgentBuildingModeTool(BaseTool):
                 ),
                 session_id=session_id,
             )
-        # SDK-less deployment (local LLM): no engine to switch to — degrade
-        # to serving the guide inline, exactly like get_agent_building_guide.
+        # No engine to switch to (a local LLM, or an xAI chat) — degrade to
+        # serving the guide inline, exactly like get_agent_building_guide.
         content = await load_guide_for_user(user_id)
         return BuildingModeResponse(
             message="Agent building guide loaded.",

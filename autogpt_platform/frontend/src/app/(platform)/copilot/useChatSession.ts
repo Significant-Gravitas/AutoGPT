@@ -632,9 +632,11 @@ export function useChatSession({
     | "platform"
     | "codex"
     | "microsoft_365_copilot"
+    | "xai"
     | null = sessionId
     ? storedLlmAuthProvider === "codex" ||
-      storedLlmAuthProvider === "microsoft_365_copilot"
+      storedLlmAuthProvider === "microsoft_365_copilot" ||
+      storedLlmAuthProvider === "xai"
       ? storedLlmAuthProvider
       : "platform"
     : null;

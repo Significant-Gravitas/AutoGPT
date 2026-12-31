@@ -12,7 +12,7 @@ import logging
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType, SimpleNamespace
@@ -81,7 +81,7 @@ from backend.copilot.turn_tracing import TurnTrace
 from backend.copilot.usage_activation import get_ready_usage_state
 from backend.data import db_accessors, tenancy
 from backend.data.acting_for import ACTING_FOR_HEADER, ActingFor, acting_for_headers
-from backend.data.model import OAuth2Credentials
+from backend.data.model import APIKeyCredentials, OAuth2Credentials
 from backend.data.pro_activation import UsageActivationState
 from backend.integrations.codex.transport import (
     CodexCredentialBusyError,
@@ -3499,3 +3499,112 @@ class TestExecuteAsyncLoadTestAccounts:
 
         assert calls == {}
         assert [call.args[1] for call in tagged.call_args_list] == ["dummy"]
+
+
+def _xai_entry() -> CoPilotExecutionEntry:
+    return CoPilotExecutionEntry(
+        session_id="sess-xai",
+        turn_id="turn-xai",
+        user_id="user-1",
+        message="hi",
+        llm_auth_provider="xai",
+        llm_credential_id="cred-xai",
+    )
+
+
+def _xai_session() -> ChatSession:
+    session = ChatSession.new(
+        "user-1",
+        dry_run=False,
+        llm_auth_provider="xai",
+        llm_credential_id="cred-xai",
+    )
+    session.session_id = "sess-xai"
+    return session
+
+
+async def _run_xai_turn(
+    credentials, refused_with: str | None = None
+) -> tuple[MagicMock, MagicMock, MagicMock]:
+    """Run one xAI turn; returns the lease and the two engines."""
+    lease = MagicMock()
+    lease.credentials = credentials
+    lease.release = AsyncMock()
+    manager = MagicMock()
+    manager.acquire_lease = AsyncMock(return_value=lease)
+    baseline_stream = MagicMock()
+    sdk_stream = MagicMock()
+
+    with (
+        patch(
+            "backend.copilot.model.get_chat_session",
+            new=AsyncMock(return_value=_xai_session()),
+        ),
+        patch(
+            "backend.copilot.executor.processor.IntegrationCredentialsManager",
+            return_value=manager,
+        ),
+        patch(
+            "backend.copilot.executor.processor.stream_chat_completion_baseline",
+            baseline_stream,
+        ),
+        patch(
+            "backend.copilot.sdk.service.stream_chat_completion_sdk",
+            sdk_stream,
+        ),
+        patch(
+            "backend.copilot.executor.processor.wrap_stream_with_heartbeat",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "backend.copilot.executor.processor.stream_registry.stream_and_publish",
+            return_value=_TrackedStream(events=[]),
+        ),
+        patch(
+            "backend.copilot.executor.processor.stream_registry.publish_chunk",
+            new=AsyncMock(),
+        ),
+        patch(
+            "backend.copilot.executor.processor.stream_registry.mark_session_completed",
+            new=AsyncMock(),
+        ),
+    ):
+        with (
+            pytest.raises(RuntimeError, match=refused_with)
+            if refused_with
+            else nullcontext()
+        ):
+            await CoPilotProcessor()._execute_async(
+                _xai_entry(), threading.Event(), MagicMock(), _make_log()
+            )
+
+    manager.acquire_lease.assert_awaited_once_with("user-1", "cred-xai")
+    lease.release.assert_awaited_once()
+    return lease, baseline_stream, sdk_stream
+
+
+@pytest.mark.asyncio
+async def test_xai_route_leases_the_users_key_and_runs_the_baseline_engine():
+    key = APIKeyCredentials(
+        id="cred-xai", provider="xai", api_key=SecretStr("xai-key"), title="k"
+    )
+
+    lease, baseline_stream, sdk_stream = await _run_xai_turn(key)
+
+    baseline_stream.assert_called_once()
+    assert baseline_stream.call_args.kwargs["credential_lease"] is lease
+    sdk_stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_xai_route_refuses_another_providers_key():
+    other = APIKeyCredentials(
+        id="cred-xai", provider="openai", api_key=SecretStr("sk"), title="k"
+    )
+
+    _, baseline_stream, sdk_stream = await _run_xai_turn(
+        other, refused_with="xai_credential_not_found"
+    )
+
+    baseline_stream.assert_not_called()
+    sdk_stream.assert_not_called()
