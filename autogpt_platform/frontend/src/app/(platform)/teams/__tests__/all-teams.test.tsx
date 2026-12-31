@@ -333,6 +333,29 @@ describe("All teams with only General", () => {
   });
 });
 
+describe("What the organization says about itself", () => {
+  it("stands in the head, for everybody", async () => {
+    serveTeam({ about: "Tools for small shops" });
+    listTeams([GENERAL, DESIGN]);
+    openPage();
+
+    const about = await screen.findByRole("region", { name: "About Acme" });
+    expect(within(about).getByText("Tools for small shops")).toBeDefined();
+  });
+
+  it("leaves nothing in its place when nothing is written", async () => {
+    signInAs(NICHOLAS);
+    listTeams([GENERAL, DESIGN]);
+    openPage();
+
+    expect(await screen.findByText("12 members · 2 teams")).toBeDefined();
+    expect(
+      await screen.findByRole("button", { name: "New team" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("region", { name: "About Acme" })).toBeNull();
+  });
+});
+
 describe("All teams while the workspace loads", () => {
   it("already names its tab", async () => {
     openCompany();
