@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Literal, Self
 
 import prisma.models
@@ -347,6 +347,10 @@ class GiveTeamExpertConnectionRequest(BaseModel):
     credential_id: str = Field(min_length=1, max_length=128)
 
 
+# A run missed while nothing asked still happens, once, unless it is older.
+LATEST = timedelta(hours=6)
+
+
 class TeamExpertRoutine(BaseModel):
     """Work a team's expert does on its own, each run in a new chat."""
 
@@ -365,6 +369,11 @@ class TeamExpertRoutine(BaseModel):
         "for one that runs once, and for one from the roster until it is switched on."
     )
     run_at: datetime | None = Field(description="When it runs, if only once.")
+    ran_at: datetime | None = Field(
+        default=None,
+        description="When the run for `run_at` started. Null while it hasn't, also when "
+        "that time has passed without one, and for a routine that repeats.",
+    )
     asks: list[str] = Field(
         description="What it needs to know before it can be switched on. New "
         "instructions or a new time answer it."
@@ -414,6 +423,7 @@ class TeamExpertRoutine(BaseModel):
             crons=row.crons,
             timezone=row.timezone,
             run_at=row.runAt,
+            ran_at=_ran_at(row),
             asks=row.asks,
             from_roster=row.source == ExpertRoutineSource.TEMPLATE,
             enabled=enabled,
@@ -421,6 +431,15 @@ class TeamExpertRoutine(BaseModel):
             connection_ids=row.connectionIds,
             version=_version(row),
         )
+
+
+def _ran_at(row: prisma.models.ExpertRoutine) -> datetime | None:
+    """A new time that isn't switched on yet leaves the run of the old one on the row.
+    One that was given up, for being past `LATEST`, used to get the mark of a run."""
+    if row.runAt is None or row.firedAt is None:
+        return None
+    started_in_time = row.runAt <= row.firedAt <= row.runAt + LATEST
+    return row.firedAt if started_in_time else None
 
 
 def _version(row: prisma.models.ExpertRoutine) -> str:
