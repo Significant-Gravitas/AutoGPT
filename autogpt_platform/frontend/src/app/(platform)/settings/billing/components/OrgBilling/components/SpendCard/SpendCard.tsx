@@ -55,6 +55,7 @@ export function SpendCard({
       <SpendFrame
         id={SPEND_CARD_ID}
         title={title}
+        errorContext="where the credits went"
         line={card.line}
         daysButton={<DaysButton orgName={orgName} spendDays={card.spendDays} />}
         isError={card.isError}

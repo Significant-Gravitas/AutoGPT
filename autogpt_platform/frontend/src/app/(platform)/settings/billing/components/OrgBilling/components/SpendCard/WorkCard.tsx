@@ -11,29 +11,32 @@ import type { useWorkCard } from "./useWorkCard";
 interface Props {
   card: ReturnType<typeof useWorkCard>;
   orgName: string;
+  hasPlans: boolean;
 }
 
 // The viewer's own use, by team.
-export function WorkCard({ card, orgName }: Props) {
+export function WorkCard({ card, orgName, hasPlans }: Props) {
   const { spendDays, describeTeam, usage, rows } = card;
   const cents = usage.cents ?? 0;
   const { days } = spendDays;
+  const whoPays = hasPlans ? ` ${orgName} pays, not you.` : "";
 
   if (usage.isNeverUsed)
     return (
       <NothingUsedCard
         title="You haven't used any credits yet"
-        message={`When a workflow you start runs, what it used shows here, by team. ${orgName} pays for it, not you. Chats use your allowance instead.`}
+        message={`When a workflow you start runs, what it used shows here, by team.${hasPlans ? ` ${orgName} pays for it, not you. Chats use your allowance instead.` : ""}`}
       />
     );
 
   return (
     <SpendFrame
       title="What your work used"
+      errorContext="what your work used"
       line={
         usage.isLoading || usage.cents === null
           ? null
-          : `${formatCents(cents)} ${days.when}. ${orgName} pays, not you.`
+          : `${formatCents(cents)} ${days.when}.${whoPays}`
       }
       daysButton={<DaysButton orgName={orgName} spendDays={spendDays} />}
       isError={usage.isError}

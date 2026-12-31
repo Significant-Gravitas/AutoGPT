@@ -1,4 +1,4 @@
-import { usePathname, useSearchParams } from "next/navigation";
+import { usePathname } from "next/navigation";
 
 import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
 import type {
@@ -11,7 +11,6 @@ import { useOwnProfile } from "@/components/layout/Navbar/components/Organizatio
 import { useBillingStatus } from "@/hooks/useIsBillingEnabled";
 import { matchesRoute } from "@/lib/utils";
 
-import { SPEND_TAB } from "../../organization/components/TeamOrgSettings/helpers";
 import { BILLING, MEMBERS, SPEND, yourNavItems } from "./helpers";
 
 export interface OrgAnswers {
@@ -25,11 +24,6 @@ export function useSettingsSidebar(answers: OrgAnswers = {}) {
   const pathname = usePathname();
   const { isBillingEnabled, isResolved } = useBillingStatus();
   const hasSpend = isResolved && !isBillingEnabled;
-  // Spend is a tab on the members' page, so the tab says which of them is open.
-  const isSpendOpen =
-    useSearchParams().get("tab") === SPEND_TAB &&
-    hasSpend &&
-    matchesRoute(pathname, MEMBERS.href);
   const { active, isInOrganization } = useOrganizationPlaces();
   const org = isInOrganization ? active : null;
   const { data: profile } = useOwnProfile();
@@ -39,9 +33,7 @@ export function useSettingsSidebar(answers: OrgAnswers = {}) {
       .filter((item) => item.href !== BILLING.href || isBillingEnabled)
       .map((item) => ({
         ...item,
-        isActive: isSpendOpen
-          ? item.href === SPEND.href
-          : matchesRoute(pathname, item.href),
+        isActive: matchesRoute(pathname, item.href),
       }));
   }
 

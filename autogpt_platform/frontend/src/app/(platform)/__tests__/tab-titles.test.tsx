@@ -33,6 +33,9 @@ import SettingsCreatorDashboardLayout, {
 import SettingsMemoryLayout, {
   metadata as memoryMetadata,
 } from "../settings/memory/layout";
+import SettingsSpendLayout, {
+  metadata as spendMetadata,
+} from "../settings/spend/layout";
 import TeamPlaceLayout, {
   metadata as teamPlaceMetadata,
 } from "../teams/[teamId]/layout";
@@ -87,6 +90,11 @@ const LAYOUTS: RouteLayout[] = [
     route: "/settings/memory",
     Layout: SettingsMemoryLayout,
     metadata: memoryMetadata,
+  },
+  {
+    route: "/settings/spend",
+    Layout: SettingsSpendLayout,
+    metadata: spendMetadata,
   },
 ];
 

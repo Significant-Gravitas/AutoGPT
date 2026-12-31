@@ -17,7 +17,9 @@ export function ErrorMessage({
   return (
     <div data-slot="error-card-message" className="space-y-2">
       <Text variant={textSize} data-slot="error-card-context" tone="body">
-        We had the following error when retrieving {context ?? "your data"}:
+        {errorMessage || hint
+          ? `We had the following error when retrieving ${context}:`
+          : `Couldn't load ${context}.`}
       </Text>
       {errorMessage ? (
         <div

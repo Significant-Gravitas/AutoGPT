@@ -37,6 +37,8 @@ export function useSpendPart({ plan, isPlanLoading }: Args) {
   return {
     // As much of the month's spend as the server gives this reader.
     month: month.data,
+    isMonthError: month.isError,
+    retryMonth: () => void month.refetch(),
     seesTeams,
     // Every team that ever used something, which the month alone can't say.
     ever: ever.data && everOrMonth,
