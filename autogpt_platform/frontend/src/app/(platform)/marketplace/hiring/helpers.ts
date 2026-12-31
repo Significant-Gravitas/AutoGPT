@@ -54,7 +54,7 @@ export function describeHire(expertName: string, targets: HireTargets) {
       teams.length === 1
         ? `${team.name}'s with the team's`
         : "each team's with its own";
-    return `You and ${countTeams(teams)} each get a ${expertName}: yours with your connections, ${theirs}. Each has its own weekly limit.`;
+    return `You and ${countTeams(teams)} each get your own ${expertName}: yours with your connections, ${theirs}. Each has its own weekly limit.`;
   }
   if (isYou) {
     return `Only you can use ${expertName}. ${expertName} uses your connections.`;
@@ -107,7 +107,7 @@ function isAnyone({ isYou, teams }: HireTargets) {
 function describeJoined(expertName: string, joined: HireTargets) {
   if (!joined.isYou) return `${expertName} joined ${nameHired(joined)}`;
   if (joined.teams.length === 0) return `${expertName} joined as your expert`;
-  return `You and ${countTeams(joined.teams)} each have a ${expertName} now`;
+  return `You and ${countTeams(joined.teams)} each have your own ${expertName} now`;
 }
 
 function listFailures(outcomes: HireOutcome[]) {

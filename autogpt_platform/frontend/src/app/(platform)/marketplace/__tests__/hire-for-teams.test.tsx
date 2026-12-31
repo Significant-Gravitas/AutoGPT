@@ -103,13 +103,33 @@ function serveTeams(...names: string[]) {
   });
 }
 
-function renderList() {
+function renderList(queryClient?: QueryClient) {
   return render(
     <>
       <ExpertsSection />
       <Toaster />
     </>,
+    { queryClient },
   );
+}
+
+/** Time only passes when the test says so, however slow the machine is. */
+function stopClock() {
+  const pause = globalThis.setTimeout;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => void vi.useRealTimers());
+  const step = (milliseconds: number) =>
+    act(() => vi.advanceTimersByTimeAsync(milliseconds));
+  return {
+    step,
+    /** Lets requests be answered without time passing. */
+    settle: async (isSettled: () => boolean) => {
+      do {
+        await act(() => new Promise<void>((resolve) => pause(resolve, 1)));
+        await step(0);
+      } while (!isSettled());
+    },
+  };
 }
 
 function renderPage() {
@@ -316,7 +336,7 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
       within(panel).getByRole("button", { name: "Hire for you and Platform" }),
     );
     expect(
-      await screen.findByText("You and Platform each have a Remy now."),
+      await screen.findByText("You and Platform each have your own Remy now."),
     ).toBeDefined();
     // Named no surface, the server starts the person's own expert: they stay
     // here, and don't open its chat.
@@ -326,8 +346,7 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
   });
 
   it("hires for whoever is known once one team is slow to answer", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    onTestFinished(() => void vi.useRealTimers());
+    const clock = stopClock();
     let answer = () => {};
     server.use(
       http.get("*/api/orgs/org-acme/workspaces/Platform/experts", async () => {
@@ -341,10 +360,15 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
       }),
     );
     onTestFinished(() => answer());
-    renderList();
-    const [plain] = await screen.findAllByRole("button", { name: "Hire" });
+    const queryClient = new QueryClient();
+    renderList(queryClient);
+    // Everything else has answered.
+    await clock.settle(() => queryClient.isFetching() === 1);
+    const [plain] = screen.getAllByRole("button", { name: "Hire" });
+    await clock.step(1_999);
     expect(plain.hasAttribute("disabled")).toBe(true);
-    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    await clock.step(1);
+    vi.useRealTimers();
 
     // The team the person works in stays the choice, and waits.
     const [waiting] = await screen.findAllByRole("button", {
@@ -356,7 +380,9 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     await tick("Design");
     const panel = screen.getByRole("dialog");
     expect(
-      within(panel).getByRole("button", { name: /2 teams/ }),
+      within(panel).getByRole("button", {
+        name: "Hire for 2 teams",
+      }),
     ).toHaveProperty("disabled", true);
     await userEvent.click(
       within(panel).getByRole("button", { name: "Remove Platform" }),
@@ -366,6 +392,41 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     );
     expect(await screen.findByText("Remy joined Design")).toBeDefined();
     expect(asked).toEqual(["Design"]);
+  });
+
+  it("keeps the team the person works in while its first request is tried again", async () => {
+    let tries = 0;
+    let answer = () => {};
+    server.use(
+      http.get("*/api/orgs/org-acme/workspaces/Platform/experts", async () => {
+        tries += 1;
+        if (tries === 1) {
+          return HttpResponse.json({ detail: "Down" }, { status: 500 });
+        }
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return HttpResponse.json({
+          experts: [],
+          permissions: { can_manage: true, can_chat: false },
+        });
+      }),
+    );
+    onTestFinished(() => answer());
+    renderList(
+      new QueryClient({
+        defaultOptions: { queries: { retry: 3, retryDelay: 1 } },
+      }),
+    );
+    const [waiting] = await screen.findAllByRole("button", {
+      name: "Hire for Platform",
+    });
+    await waitFor(() => expect(tries).toBe(2));
+    expect(waiting.hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Hire" })).toBeNull();
+
+    answer();
+    await waitFor(() => expect(waiting.hasAttribute("disabled")).toBe(false));
   });
 
   it("never turns a chosen team that didn't load into the person", async () => {
@@ -589,7 +650,7 @@ describe("Hiring for teams, on an expert's own page", () => {
     field.focus();
     await userEvent.keyboard("{Enter}");
     const drawer = await screen.findByRole("dialog", { name: "Hire for" });
-    fireEvent.click(within(drawer).getByRole("option", { name: /Design/ }));
+    fireEvent.click(within(drawer).getByRole("option", { name: /^.?Design/ }));
     fireEvent.click(
       within(drawer).getByRole("button", { name: "Hire for Design" }),
     );

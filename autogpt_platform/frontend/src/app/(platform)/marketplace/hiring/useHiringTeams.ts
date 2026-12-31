@@ -61,8 +61,8 @@ export function useHiringTeams(company: Org | null, templateID: string) {
 
   const hiringTeams = answers.flatMap(({ team, query }): HiringTeam[] => {
     const answer = query.data;
-    // One that failed is tried again, but holds nobody up meanwhile.
-    const isLoading = query.isPending && query.failureCount === 0;
+    // Also while a failed first request is tried again.
+    const isLoading = query.isPending;
     if (!answer && !isLoading) return [];
     return [
       {
@@ -77,7 +77,10 @@ export function useHiringTeams(company: Org | null, templateID: string) {
       },
     ];
   });
-  const isAnyLoading = hiringTeams.some(({ isLoading }) => isLoading);
+  // One that failed is tried again, but holds nobody up meanwhile.
+  const isAnyLoading = answers.some(
+    ({ query }) => query.isPending && query.failureCount === 0,
+  );
   const hasWaited = useHasWaited(isAnyLoading, LONGEST_WAIT_MS);
 
   return {

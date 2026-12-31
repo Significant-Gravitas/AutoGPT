@@ -73,11 +73,11 @@ describe("describeHire", () => {
     ],
     [
       who(true, DESIGN),
-      "You and Design each get a Remy: yours with your connections, Design's with the team's. Each has its own weekly limit.",
+      "You and Design each get your own Remy: yours with your connections, Design's with the team's. Each has its own weekly limit.",
     ],
     [
       who(true, DESIGN, PLATFORM),
-      "You and 2 teams each get a Remy: yours with your connections, each team's with its own. Each has its own weekly limit.",
+      "You and 2 teams each get your own Remy: yours with your connections, each team's with its own. Each has its own weekly limit.",
     ],
   ])("%#", (targets, line) => {
     expect(describeHire("Remy", targets)).toBe(line);
@@ -123,8 +123,8 @@ describe("describeOutcome", () => {
   });
 
   it.each([
-    [[DESIGN], "You and Design each have a Remy now."],
-    [[DESIGN, PLATFORM], "You and 2 teams each have a Remy now."],
+    [[DESIGN], "You and Design each have your own Remy now."],
+    [[DESIGN, PLATFORM], "You and 2 teams each have your own Remy now."],
   ])("counts the person in (%#)", (teams, title) => {
     expect(
       describeOutcome("Remy", [

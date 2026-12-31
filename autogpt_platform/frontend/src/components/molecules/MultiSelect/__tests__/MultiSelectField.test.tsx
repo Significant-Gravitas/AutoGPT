@@ -356,12 +356,17 @@ describe("MultiSelector as a field", () => {
     expect(getChips()).toHaveLength(1);
   });
 
-  it.each(["ltr", "rtl"] as const)("leaves room for the count in %s", (dir) => {
-    mockChips({ chip: 90 });
-    render(<HireFor initial={["t-1", "t-2", "t-3", "t-4", "t-5"]} dir={dir} />);
-    // A fourth would fill the second line.
-    expect(getChips()).toHaveLength(3);
-  });
+  it.each(["ltr", "rtl"] as const)(
+    "leaves the count the same room in %s",
+    (dir) => {
+      mockChips({ chip: 90 });
+      render(
+        <HireFor initial={["t-1", "t-2", "t-3", "t-4", "t-5"]} dir={dir} />,
+      );
+      // A fourth would fill the second line.
+      expect(getChips()).toHaveLength(3);
+    },
+  );
 
   it("lets a press on the count show every chip, until the list closes", async () => {
     mockChips({ chip: 180 });

@@ -295,6 +295,23 @@ describe("One team's experts on the Experts page", () => {
     });
   });
 
+  it.each([
+    ["the person may not hire for", "design", MEMBER],
+    ["nobody can be hired for", "general", MANAGER],
+  ])(
+    "leaves the Marketplace its own start from a team that %s",
+    async (_, shown, may) => {
+      permissions = may;
+      setLastUsedTeam("org-acme", shown);
+      renderPage();
+      await screen.findByRole("region", { name: /experts$/ });
+      await userEvent.click(
+        screen.getAllByRole("link", { name: "Hire expert" })[0],
+      );
+      expect(useHireTargetStore.getState().chosen).toBeNull();
+    },
+  );
+
   it("pauses, then offers to resume", async () => {
     server.use(
       http.post(`${EXPERTS_URL}/:expertID/pause`, () => {

@@ -1,5 +1,5 @@
 import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
-import { JUST_YOU, useHireTargetStore } from "@/services/experts/hire-target";
+import { useHireTargetStore } from "@/services/experts/hire-target";
 import { useTeamExperts } from "@/services/experts/useTeamExperts";
 import { type Org, useOrgTeamStore } from "@/services/org-team/store";
 import { sortTeams } from "@/services/org-team/team-order";
@@ -46,13 +46,13 @@ export function useTeamSection(company: Org | null) {
     // where another team is picked.
     team: !isClosed && (experts || isError || pickedID) ? team : null,
     pick: setPickedID,
-    /** The Marketplace then hires for the team shown here, if the person may. */
+    /** The Marketplace then hires for the team shown here, if the person may.
+     *  Otherwise it starts as it always does. */
     chooseHire: () => {
-      if (!company || !team || isClosed) return;
+      if (!company || !team || team.isDefault || isClosed) return;
       // Not known yet whether they may: the Marketplace finds out.
       const mayHire = rest.permissions?.can_manage ?? true;
-      const id = mayHire && !team.isDefault ? team.id : JUST_YOU;
-      chooseTarget({ orgID: company.id, ids: [id] });
+      if (mayHire) chooseTarget({ orgID: company.id, ids: [team.id] });
     },
   };
 }

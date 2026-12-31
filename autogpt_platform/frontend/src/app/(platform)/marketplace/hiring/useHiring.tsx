@@ -71,8 +71,8 @@ export function useHiring({ expert, isYours, hireForYou }: Args) {
       surface: "expert_page",
     });
     try {
-      // The person stays here. Without a surface the server starts the
-      // expert, which the chat does that a hire for them alone opens.
+      // Without a surface the server sends the expert's first message itself,
+      // since this hire opens no chat that would.
       await hireExpert({ template_id: expert.id }, ownRequest);
       return { targets, status: "joined", failures: [] };
     } catch {
