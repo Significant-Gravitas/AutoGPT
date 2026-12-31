@@ -190,6 +190,45 @@ describe("a member the server lets neither share nor see who has it", () => {
     ]);
   });
 
+  it("leaves out a team admin who is no longer in the organization", async () => {
+    acme.teamMembers = [
+      inTeam("lee", "Lee Chen", true),
+      inTeam("gone", "Gil Ortega", true),
+    ];
+    openBox();
+
+    expect(
+      await screen.findByRole("heading", { name: "Lee can share this" }),
+    ).toBeDefined();
+    expect(people()).toHaveLength(1);
+  });
+
+  it.each([
+    ["the organization's", () => (acme.members = { failsWith: 500 })],
+    ["the team's", () => (acme.teamMembers = { failsWith: 500 })],
+  ])(
+    "names nobody from an older list once %s members can't be read again",
+    async (_whose, fails) => {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      openBox(WORKFLOW, queryClient);
+      await screen.findByRole("heading", {
+        name: "Lee or Nicholas can share this",
+      });
+
+      fails();
+      await act(() => queryClient.invalidateQueries());
+
+      expect(
+        await screen.findByRole("heading", {
+          name: /^A team admin of Platform/,
+        }),
+      ).toBeDefined();
+      expect(inBox().queryAllByRole("listitem")).toHaveLength(0);
+    },
+  );
+
   it.each([
     [
       "the team's members can't be read",
@@ -206,7 +245,7 @@ describe("a member the server lets neither share nor see who has it", () => {
 
     expect(
       await screen.findByRole("heading", {
-        name: "A team admin of Platform can share this, and Acme's owner and admins",
+        name: "A team admin of Platform can share this, and Acme's owner and admins in that team",
       }),
     ).toBeDefined();
     expect(inBox().queryAllByRole("listitem")).toHaveLength(0);

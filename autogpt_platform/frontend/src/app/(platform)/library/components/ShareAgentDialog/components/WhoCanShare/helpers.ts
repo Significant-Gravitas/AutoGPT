@@ -29,9 +29,12 @@ export function whoCanShare(args: {
   const byUserId = new Map(orgMembers.map((each) => [each.user_id, each]));
   for (const member of teamMembers) {
     const inOrg = byUserId.get(member.user_id);
-    const orgRole = inOrg?.is_owner
+    // Being removed from the organization, they can be in the team a while
+    // longer, but no longer share.
+    if (!inOrg) continue;
+    const orgRole = inOrg.is_owner
       ? `Owner of ${organizationName}, in ${team.name}`
-      : inOrg?.is_admin
+      : inOrg.is_admin
         ? `Admin of ${organizationName}, in ${team.name}`
         : null;
     // General's admins are the organization's owner and admins.

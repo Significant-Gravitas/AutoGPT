@@ -128,6 +128,8 @@ export const MEMBERS = [
   member("lee", "Lee Chen"),
   member("nadia", "Nadia Rahman", true),
   member("mo", "Mo Haddad"),
+  member("lee-b", "Lee Brown"),
+  member("sam", "Sam Okafor"),
 ];
 
 type Failure = { failsWith: number; detail?: string };

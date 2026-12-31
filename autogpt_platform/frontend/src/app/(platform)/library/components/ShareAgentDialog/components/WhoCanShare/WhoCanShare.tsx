@@ -40,20 +40,21 @@ export function WhoCanShare({
   organizationName,
 }: Props) {
   const { isCopied, copyLink } = useCopyLink();
-  const { data: teamMembers, isLoading } = useGetV2ListWorkspaceMembers(
-    orgId,
-    team.id,
-    {
-      query: {
-        select: (res) => res.data as TeamMemberResponse[],
-        retry: false,
-      },
+  const {
+    data: teamMembers,
+    isLoading,
+    isError,
+  } = useGetV2ListWorkspaceMembers(orgId, team.id, {
+    query: {
+      select: (res) => res.data as TeamMemberResponse[],
+      retry: false,
     },
-  );
-  const sharers = orgMembers
+  });
+  const canName = orgMembers !== null && teamMembers !== undefined && !isError;
+  const sharers = canName
     ? whoCanShare({
         team,
-        teamMembers: teamMembers ?? [],
+        teamMembers,
         orgMembers,
         makerId,
         organizationName,
@@ -69,7 +70,7 @@ export function WhoCanShare({
         <Text variant="large" weight="medium" as="h3" className="break-words">
           {sharers.length > 0
             ? headline(sharers)
-            : `A team admin of ${team.name} can share this, and ${organizationPossessive(organizationName)} owner and admins`}
+            : `A team admin of ${team.name} can share this, and ${organizationPossessive(organizationName)} owner and admins in that team`}
         </Text>
         <Text variant="body" tone="secondary" className="break-words">
           It is {team.name}&apos;s workflow, so they choose which other teams

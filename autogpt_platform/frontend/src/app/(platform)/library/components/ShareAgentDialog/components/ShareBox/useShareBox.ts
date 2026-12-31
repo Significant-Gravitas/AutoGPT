@@ -145,7 +145,8 @@ export function useShareBox(orgId: string, agent: LibraryAgent) {
     grants,
     teams,
     mayShare: listing?.may_share ?? false,
-    members: membersQuery.data ?? null,
+    // An older list can name somebody who has left or lost their role.
+    members: membersQuery.isError ? null : (membersQuery.data ?? null),
     isLoadingMembers: membersQuery.isLoading,
     versions,
     owner,
