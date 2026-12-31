@@ -20,10 +20,7 @@ const PLACES: [RegExp, Place][] = [
   [/^More than one account signs in with this address/, { step: "buyer" }],
   [/^(The email|Email) has a character that/, { step: "buyer" }],
   [/^This account is being erased/, { step: "buyer" }],
-  [
-    /^This payment reference (was|is) already/,
-    { step: "plan", field: "invoice" },
-  ],
+  [/^This invoice (was|is) already/, { step: "plan", field: "invoice" }],
   [
     /^The plan's last day has already passed/,
     { step: "plan", field: "last-day" },

@@ -10,6 +10,8 @@ export function personName(member: OrgMemberResponse) {
   return member.name?.trim() || member.email;
 }
 
+export const MEMBERS_SECTION_ID = "org-members";
+
 export function memberRowId(member: OrgMemberResponse) {
   return `org-member-${member.user_id}`;
 }

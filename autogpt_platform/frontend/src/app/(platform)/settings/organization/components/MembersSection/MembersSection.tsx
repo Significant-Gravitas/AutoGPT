@@ -22,8 +22,9 @@ import { MembersLine } from "./components/MembersLine";
 import { NewOwnerCard } from "./components/NewOwnerCard/NewOwnerCard";
 import { PlanAction } from "./components/PlanAction";
 import { PersonDialogs } from "./components/PersonDialogs";
-import { membersHeading } from "./helpers";
+import { MEMBERS_SECTION_ID, membersHeading } from "./helpers";
 import { canTakeInvitations, isPlanStopped } from "./plan";
+import { useInviteAddress } from "./useInviteAddress";
 import { useLastSeenOwner } from "./useLastSeenOwner";
 import { useMembersSection } from "./useMembersSection";
 import { useOpened } from "./useOpened";
@@ -56,13 +57,26 @@ export function MembersSection({
   const doesPlanAllow = canTakeInvitations(plan);
   // Who is invited already decides what an address gets, so it comes first.
   const canInviteNow = doesPlanAllow && list.hasInvitations;
+  useInviteAddress({
+    canInvite:
+      isAdmin && (list.isPlanLoading || list.isLoadingInvitations)
+        ? null
+        : isAdmin && canInviteNow,
+    onInvite: () => inviting.open(true),
+  });
   const isAlone =
     members.length === 1 &&
     list.invitedCount === 0 &&
     !list.isLoadingInvitations;
 
   return (
-    <section className="flex flex-col gap-5" data-testid="org-members-section">
+    <section
+      id={MEMBERS_SECTION_ID}
+      tabIndex={-1}
+      aria-label="Members"
+      className="flex flex-col gap-5 focus:outline-none"
+      data-testid="org-members-section"
+    >
       {currentMember && handedTo && !isOwner ? (
         <HandedOverCard
           orgName={org.name}

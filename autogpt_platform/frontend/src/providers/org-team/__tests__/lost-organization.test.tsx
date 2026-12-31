@@ -532,6 +532,13 @@ describe("an organization the server stops letting the member use", () => {
       expect(router.replace).toHaveBeenCalledTimes(1);
     });
 
+    it("ends with the session, whose login page stays", async () => {
+      act(() => useAuthStore.setState({ user: null }));
+      await openPage("/login");
+
+      expect(router.replace).toHaveBeenCalledTimes(1);
+    });
+
     it("is told from one pressed since, which is followed", async () => {
       fireEvent.click(document.body);
       await openPage("/library");
@@ -715,6 +722,29 @@ describe("an organization the server stops letting the member use", () => {
 
     await waitFor(() => expect(scope.result.current).toBe("personal"));
     expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
+  });
+
+  it("is asked for again when a page that misses it retries", async () => {
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    let isDown = true;
+    answerPersonalLookup = async () =>
+      isDown
+        ? HttpResponse.json({ detail: "unavailable" }, { status: 503 })
+        : HttpResponse.json(defaultOrgAnswer(PERSONAL_ORG));
+    openTheApp();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    act(() => useOrgTeamStore.getState().missPersonalOrg());
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().personalOrgFailed).toBe(true),
+    );
+
+    isDown = false;
+    act(() => useOrgTeamStore.getState().retryLookup());
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().personalOrgID).toBe(PERSONAL_ORG.id),
+    );
+    expect(useOrgTeamStore.getState().personalOrgFailed).toBe(false);
   });
 
   it("doesn't ask again for a member who signed out while the lookup a lost organization waited on was still out", async () => {

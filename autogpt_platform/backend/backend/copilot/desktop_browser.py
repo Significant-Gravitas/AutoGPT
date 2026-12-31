@@ -57,6 +57,8 @@ from backend.util.e2b_template import AGENT_BROWSER_VERSION
 from backend.util.sandbox_login import LoginChainChanged, run_internal
 from backend.util.sandbox_output import read_sandbox_file
 
+from .typed_keys import presses_a_key
+
 CDP_PORT = 9222
 # agent-browser keeps a daemon per session, attached to one Chrome. A Chrome
 # started anew gets a session of its own, recorded here, because the old
@@ -218,6 +220,8 @@ class Observation(BaseModel):
     title: str = ""
     snapshot: str = ""
     refs: list[str] = Field(default_factory=list)
+    # What agent-browser itself says of each ref: its role and name.
+    named: dict[str, Any] = Field(default_factory=dict)
     # The document was stamped: the next call's ref actions can check it.
     stamped: bool = False
 
@@ -285,7 +289,9 @@ def _parse_action(i: int, raw: Any) -> Action:
             )
         if "time_ms" in params and "timeout_ms" in params:
             raise CallRefused(f"action {i} (wait): timeout_ms is for text waits")
-    if name == "type" and params["text"] in _TYPE_FLAGS:
+    if name == "type" and (
+        params["text"] in _TYPE_FLAGS or presses_a_key(params["text"])
+    ):
         raise CallRefused(f"action {i} (type): use fill for this text")
     if name == "dialog" and "text" in params and params["answer"] != "accept":
         raise CallRefused(f"action {i} (dialog): text is only for accept")
@@ -609,6 +615,7 @@ def observation_from(
         title=str(title.get("title", "")),
         snapshot=text,
         refs=sorted((snap.get("refs") or {}).keys()),
+        named=snap.get("refs") or {},
         stamped=bool(stamp) and bool(stamp[0].get("success")),
     )
 

@@ -12,7 +12,16 @@ export function invitedRole({ is_admin, is_billing_manager }: InvitedRole) {
 }
 
 /** The server's INVITATION_TTL_DAYS (orgs/invitation_routes.py). */
-export const INVITATIONS_STAY_OPEN = "Invitations stay open for 7 days.";
+export const INVITATION_DAYS = 7;
+
+export const INVITATIONS_STAY_OPEN = `Invitations stay open for ${INVITATION_DAYS} days.`;
+
+/** How many an organization can send in an hour (orgs/invitation_limits.py). */
+export const INVITATIONS_PER_HOUR = 60;
+
+export function hourlyLimitReached(orgName: string) {
+  return `${orgName} has sent ${INVITATIONS_PER_HOUR} invitations this hour. Try again later.`;
+}
 
 const DAY = { weekday: "short", month: "short", day: "numeric" } as const;
 
@@ -78,7 +87,7 @@ function onOneLine(text: string) {
 export function invitationRowDetail(
   invitation: InvitedRole & { expires_at: Date | string },
 ) {
-  return `As ${invitedRole(invitation)} · until ${formatOpenUntil(invitation.expires_at)}`;
+  return `As ${invitedRole(invitation)} · until\u00a0${formatOpenUntil(invitation.expires_at)}`;
 }
 
 /** What joining means for the person, by the role they are invited to. */
@@ -101,6 +110,8 @@ function workThere(
 const LONGEST_NAME_ON_A_BUTTON = 24;
 
 /** "Join Acme", or "Join" when the name is too long for a button. */
-export function buttonWithName(verb: string, name: string) {
-  return [...name].length > LONGEST_NAME_ON_A_BUTTON ? verb : `${verb} ${name}`;
+export function buttonWithName(verb: string, name: string, short = verb) {
+  return [...name].length > LONGEST_NAME_ON_A_BUTTON
+    ? short
+    : `${verb} ${name}`;
 }

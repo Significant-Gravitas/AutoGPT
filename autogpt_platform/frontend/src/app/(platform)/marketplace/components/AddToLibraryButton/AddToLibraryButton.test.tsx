@@ -176,6 +176,7 @@ beforeEach(() => {
 
 afterEach(() => {
   queryClient.clear();
+  useAuthStore.setState({ user: null });
   vi.unstubAllEnvs();
 });
 
@@ -441,16 +442,22 @@ describe("AddToLibraryButton", () => {
 
       status = 200;
       await userEvent.click(retry);
-      await waitFor(() =>
-        expect(screen.queryByRole("button", { name: /Try again$/ })).toBeNull(),
-      );
-      expect(
-        screen.getByRole("button", {
-          name: inLibrary.length
-            ? "Add Test Agent to Acme"
-            : "Add Test Agent to General",
-        }),
-      ).toHaveProperty("disabled", false);
+      // Only the viewer's role, once read, brings Acme.
+      if (inLibrary.length) {
+        const addToAcme = await screen.findByRole("button", {
+          name: "Add Test Agent to Acme",
+        });
+        expect(addToAcme).toHaveProperty("disabled", false);
+      } else {
+        fireEvent.pointerDown(
+          screen.getByRole("button", {
+            name: "Choose where to add Test Agent",
+          }),
+          { button: 0 },
+        );
+        await screen.findByRole("menuitem", { name: "Add to Acme" });
+      }
+      expect(screen.queryByText(/Try again$/)).toBeNull();
     },
   );
 
