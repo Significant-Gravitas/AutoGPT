@@ -34,6 +34,7 @@ import {
   readAbandonedPlan,
   type AbandonedPlan,
 } from "./components/CheckoutAbandonedPrompt/helpers";
+import { OrgBilling } from "./components/OrgBilling/OrgBilling";
 import { SubscriptionTab } from "./components/SubscriptionTab/SubscriptionTab";
 import { billingTabURL, isBillingTab, type BillingTab } from "./helpers";
 import { useTopupCheckoutReturn } from "./useTopupCheckoutReturn";
@@ -125,6 +126,18 @@ function SettingsBillingPage() {
     [trialStatus],
   );
 
+  const abandonedPrompt = abandonedCheckout ? (
+    <CheckoutAbandonedPrompt plan={abandonedCheckout.plan} />
+  ) : null;
+
+  if (planScope === "team")
+    return (
+      <>
+        <OrgBilling />
+        {abandonedPrompt}
+      </>
+    );
+
   return (
     <div className="mx-auto flex w-full max-w-[900px] flex-col gap-5 px-4 pb-8 sm:px-6">
       <header className="space-y-1">
@@ -144,9 +157,7 @@ function SettingsBillingPage() {
           />
         </div>
         <Text variant="body" tone="secondary">
-          {planScope === "team"
-            ? "Your organization's plan and credits, and your usage."
-            : "Everything you need to manage your plan."}
+          Everything you need to manage your plan.
         </Text>
       </header>
 
@@ -180,9 +191,7 @@ function SettingsBillingPage() {
         onOpenChange={setIsExplainerOpen}
         showBillingLink={false}
       />
-      {abandonedCheckout ? (
-        <CheckoutAbandonedPrompt plan={abandonedCheckout.plan} />
-      ) : null}
+      {abandonedPrompt}
     </div>
   );
 }
