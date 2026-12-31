@@ -21,7 +21,7 @@ export default function OrganizationSettingsPage() {
 }
 
 function OrganizationSettingsSkeleton() {
-  const tab = resolveTab(useSearchParams().get("tab"));
+  const tab = resolveTab(useSearchParams().get("tab"), true);
   const { activeOrgID, orgs } = useOrgTeamStore();
   const org = orgs.find((org) => org.id === activeOrgID);
   if (org && !org.isPersonal && tab === "members")

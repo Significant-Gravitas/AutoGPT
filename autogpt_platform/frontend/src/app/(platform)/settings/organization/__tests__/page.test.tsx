@@ -57,6 +57,12 @@ vi.mock("next/navigation", async (importOriginal) => {
   };
 });
 
+// An installation without payments has no Billing page and keeps its Spend here.
+vi.mock("@/hooks/useIsBillingEnabled", () => ({
+  useIsBillingEnabled: () => false,
+  useBillingStatus: () => ({ isBillingEnabled: false, isResolved: true }),
+}));
+
 const toastSpy = vi.hoisted(() => vi.fn());
 
 const dangerZoneToggle = vi.hoisted(() => ({ showDelete: false }));

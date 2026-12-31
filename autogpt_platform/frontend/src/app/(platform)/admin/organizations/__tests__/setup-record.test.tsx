@@ -393,27 +393,34 @@ Dana, AutoGPT`,
     expect(mockToast).not.toHaveBeenCalled();
   });
 
-  it("gives the focus back to the row that opened it, or to the page's header once that is gone", async () => {
-    let isCanceled = false;
-    waiting(() => (isCanceled ? [] : [SETUP]));
-    server.use(
-      http.delete(`${SETUPS}/setup-1`, () => {
-        isCanceled = true;
-        return new HttpResponse(null, { status: 204 });
-      }),
-    );
-    render(<TeamCustomers />);
-    const row = await screen.findByRole("button", { name: "Open Acme" });
-    row.focus();
-    press(await openRecord("Acme"), "Close");
-    await waitFor(() => expect(document.activeElement).toBe(row));
+  it.each([
+    ["a computer", 1440],
+    ["a phone", 390],
+  ])(
+    "gives the focus back on %s to the row, or to the page's header once that is gone",
+    async (_, width) => {
+      vi.stubGlobal("innerWidth", width);
+      let isCanceled = false;
+      waiting(() => (isCanceled ? [] : [SETUP]));
+      server.use(
+        http.delete(`${SETUPS}/setup-1`, () => {
+          isCanceled = true;
+          return new HttpResponse(null, { status: 204 });
+        }),
+      );
+      render(<TeamCustomers />);
+      const row = await screen.findByRole("button", { name: "Open Acme" });
+      row.focus();
+      press(await openRecord("Acme"), "Close");
+      await waitFor(() => expect(document.activeElement).toBe(row));
 
-    press(await openRecord("Acme"), "Cancel setup");
-    press(await findDialog("Cancel this setup?"), "Cancel setup");
-    await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole("banner")),
-    );
-  });
+      press(await openRecord("Acme"), "Cancel setup");
+      press(await findDialog("Cancel this setup?"), "Cancel setup");
+      await waitFor(() =>
+        expect(document.activeElement).toBe(screen.getByRole("banner")),
+      );
+    },
+  );
 
   it("keeps the address out of what clicks and replays record", async () => {
     waiting(() => [SETUP]);
