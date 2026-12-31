@@ -1,0 +1,247 @@
+"""Taking a customer's setup back also takes the owner's organizations away, but only if
+nothing else needs them: decided by the server in one step, end to end through the real
+app and Postgres."""
+
+import asyncio
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+import pytest
+
+from backend.api.features.orgs import db as orgs_db
+from backend.api.request_path.customer_setup_test import (
+    Shop,
+    _team_owner,
+    payments_on,
+    shop,
+)
+from backend.data.db import prisma
+
+__all__ = ["payments_on", "shop"]
+
+pytestmark = [
+    pytest.mark.asyncio(loop_scope="session"),
+    pytest.mark.real_org_access,
+]
+
+
+async def test_it_goes_off_when_only_the_setups_organization_had_it(
+    shop: Shop,
+) -> None:
+    buyer, org_id = await _customer(shop)
+    # In somebody else's organization they are only a member, which needs nothing of
+    # theirs.
+    other = await _team_owner(shop, "Theirs")
+    [others_org] = await shop.orgs(other)
+    await prisma.orgmember.create(
+        data={"orgId": others_org["org_id"], "userId": buyer, "status": "ACTIVE"}
+    )
+
+    taken = await _take_back(shop, buyer, org_id)
+
+    assert (taken["outcome"], taken["kept_because"]) == ("turned_off", [])
+    assert taken["status"]["grant"] is None
+    assert [org["enabled"] for org in taken["status"]["owned_organizations"]] == [False]
+    [theirs] = await shop.orgs(other)
+    assert theirs["access_enabled"] is True
+    assert await _recorded(buyer) == ["org_access.grant", "org_access.revoke"]
+
+    # Asked again, there is nothing left to take.
+    again = await _take_back(shop, buyer, org_id)
+    assert (again["outcome"], again["kept_because"]) == ("was_off", [])
+    assert len(await _recorded(buyer)) == 2
+
+
+async def test_another_organization_of_theirs_keeps_it(shop: Shop) -> None:
+    buyer, org_id = await _customer(shop)
+    second = await shop.create_org(buyer, "Second")
+    assert second.status_code == 200, second.text
+
+    await _is_kept(shop, buyer, org_id, "other_organization")
+
+    # A deleted one doesn't.
+    await prisma.organization.update(
+        where={"id": second.json()["id"]}, data={"deletedAt": datetime.now(UTC)}
+    )
+    assert (await _take_back(shop, buyer, org_id))["outcome"] == "turned_off"
+
+
+@pytest.mark.parametrize("proven", [True, False])
+async def test_a_setup_for_their_address_keeps_it(shop: Shop, proven: bool) -> None:
+    buyer, org_id = await _customer(shop)
+    await prisma.authuser.update(where={"id": buyer}, data={"emailVerified": proven})
+    setup = await _another_setup(shop, buyer)
+
+    await _is_kept(shop, buyer, org_id, "setup_waiting")
+
+    waiting = await prisma.orgcustomersetup.find_unique_or_raise(where={"id": setup})
+    assert waiting.accessRevoked is False
+
+
+async def test_a_setup_they_claimed_keeps_it_whatever_its_address(shop: Shop) -> None:
+    buyer, org_id = await _customer(shop)
+    setup = await _another_setup(shop, buyer)
+    elsewhere: Any = {"email": f"old-{uuid.uuid4().hex}@example.com"}
+
+    await prisma.orgcustomersetup.update(
+        where={"id": setup}, data={**elsewhere, "claimedByUserId": buyer}
+    )
+    await _is_kept(shop, buyer, org_id, "setup_waiting")
+
+    # Claimed by somebody else, it is none of theirs.
+    await prisma.orgcustomersetup.update(
+        where={"id": setup}, data={"claimedByUserId": shop.buyer()}
+    )
+    assert (await _take_back(shop, buyer, org_id))["outcome"] == "turned_off"
+
+
+@pytest.mark.parametrize("when", ["before the setup", "after it"])
+async def test_an_admin_who_turned_it_on_by_hand_keeps_it(
+    shop: Shop, when: str
+) -> None:
+    buyer = shop.buyer()
+    await shop.sign_in(buyer)
+    if when == "before the setup":
+        await shop.switch_access(buyer, True)
+    org_id = await _set_up(shop, buyer)
+    if when == "after it":
+        assert await _from_setup(shop, buyer) is True
+        await shop.switch_access(buyer, True)
+        # Once is enough.
+        await shop.switch_access(buyer, True)
+        assert await _recorded(buyer) == ["org_access.grant", "org_access.confirm"]
+    assert await _from_setup(shop, buyer) is False
+
+    await _is_kept(shop, buyer, org_id, "turned_on_by_admin")
+
+    # The plain switch takes it anyway, as it always did.
+    assert (await shop.switch_access(buyer, False))["grant"] is None
+
+
+async def test_it_says_everything_that_needs_it(shop: Shop) -> None:
+    buyer, org_id = await _customer(shop)
+    await _another_setup(shop, buyer)
+    await shop.switch_access(buyer, True)
+    second, _ = await shop.accounts.team_org(await shop.accounts.personal())
+    await prisma.orgmember.update_many(
+        where={"orgId": second, "isOwner": True}, data={"userId": buyer}
+    )
+
+    taken = await _take_back(shop, buyer, org_id)
+
+    assert taken["kept_because"] == [
+        "other_organization",
+        "setup_waiting",
+        "turned_on_by_admin",
+    ]
+
+
+async def test_an_organization_being_started_meanwhile_keeps_it(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whoever comes first, the other sees what it did."""
+    buyer, org_id = await _customer(shop)
+    write, written, go_on = orgs_db.write_team_org, asyncio.Event(), asyncio.Event()
+
+    async def writes_slowly(*args: Any, **more: Any) -> Any:
+        org = await write(*args, **more)
+        written.set()
+        await asyncio.wait_for(go_on.wait(), 30)
+        return org
+
+    monkeypatch.setattr(orgs_db, "write_team_org", writes_slowly)
+    starting = asyncio.create_task(shop.create_org(buyer, "Second"))
+    await asyncio.wait_for(written.wait(), 30)
+    taking = asyncio.create_task(_take_back(shop, buyer, org_id))
+    done, _ = await asyncio.wait({taking}, timeout=1)
+    go_on.set()
+    started = await starting
+
+    assert not done
+    assert started.status_code == 200, started.text
+    taken = await taking
+    assert (taken["outcome"], taken["kept_because"]) == ("kept", ["other_organization"])
+
+
+async def test_only_staff_take_it_back(shop: Shop) -> None:
+    buyer, org_id = await _customer(shop)
+
+    refused = await _asks(shop, buyer, buyer, org_id)
+    unknown = await _asks(shop, shop.staff, "nobody", org_id)
+
+    assert (refused.status_code, unknown.status_code) == (403, 404)
+    assert await _from_setup(shop, buyer) is True
+
+
+# --------------------------------------------------------------------- helpers
+
+
+async def _customer(shop: Shop) -> tuple[str, str]:
+    """Somebody a setup gave their only organization and the access, and its id."""
+    buyer = shop.buyer()
+    await shop.sign_in(buyer)
+    return buyer, await _set_up(shop, buyer)
+
+
+async def _set_up(shop: Shop, buyer: str) -> str:
+    await shop.saved(buyer, organization_name=f"Acme {buyer}")
+    [org] = await shop.orgs(buyer)
+    return org["org_id"]
+
+
+async def _another_setup(shop: Shop, buyer: str) -> str:
+    """One more that waits for their address; its id."""
+    waits = await shop.saved_not_applied(
+        buyer,
+        organization_name=f"Next {buyer}",
+        credit_reference=f"INV-{uuid.uuid4().hex[:8]}",
+    )
+    return waits["id"]
+
+
+async def _is_kept(shop: Shop, buyer: str, org_id: str, why: str) -> None:
+    """Nothing changes, not even for the organization itself."""
+    before, recorded = await _status(shop, buyer), await _recorded(buyer)
+
+    taken = await _take_back(shop, buyer, org_id)
+
+    assert (taken["outcome"], taken["kept_because"]) == ("kept", [why])
+    assert taken["status"] == before == await _status(shop, buyer)
+    assert before["grant"] is not None
+    assert all(org["enabled"] for org in before["owned_organizations"])
+    assert await _recorded(buyer) == recorded
+
+
+async def _take_back(shop: Shop, buyer: str, org_id: str) -> dict[str, Any]:
+    answer = await _asks(shop, shop.staff, buyer, org_id)
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+async def _asks(shop: Shop, who: str, buyer: str, org_id: str) -> httpx.Response:
+    return await shop.send(
+        who,
+        "POST",
+        f"/api/admin/org-access/users/{buyer}/take-back",
+        json={"org_id": org_id},
+    )
+
+
+async def _status(shop: Shop, buyer: str) -> dict[str, Any]:
+    answer = await shop.send(shop.staff, "GET", f"/api/admin/org-access/users/{buyer}")
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+async def _from_setup(shop: Shop, buyer: str) -> bool:
+    return (await _status(shop, buyer))["grant"]["from_setup"]
+
+
+async def _recorded(buyer: str) -> list[str]:
+    rows = await prisma.auditlog.find_many(
+        where={"entityType": "OrgAccessGrant", "entityId": buyer},
+        order={"createdAt": "asc"},
+    )
+    return [row.action for row in rows]

@@ -29,7 +29,9 @@ Shared memory and shared chats stay off even then (see
    on: its members need the flag too.
 
 Every grant and revoke writes an `AuditLog` row (`entityType` `OrgAccessGrant`,
-actor = the admin), and so does every organization an admin's switch turns on
+actor = the admin). So does an admin turning on an account that a customer's setup
+had given organizations (`org_access.confirm`), which makes the grant the admin's
+(`OrgAccessGrant.fromSetup`). And so does every organization an admin's switch turns on
 or off (`entityType` `OrganizationAccess`, with the organization's id). An
 organization switched on as it is created records the grant's admin and the
 account on its own row instead. Each account's answer is cached in Redis for up
@@ -375,6 +377,15 @@ and converting a personal organization, drop the cached copy at once.
   everyone whose only access came through them. Organizations it only belongs
   to, or has handed to someone else, stay on. Turning it back on switches the
   ones it owns then back on.
+- Taking back a setup that reached the wrong account
+  (`POST /api/admin/org-access/users/{user_id}/take-back` with the organization's
+  id) turns the owner off in the same way, but only when nothing else needs it: they
+  own no other team organization, no setup waits for them, and no admin turned them
+  on by hand. Otherwise nothing changes and the answer says why (`kept_because`:
+  `other_organization`, `setup_waiting`, `turned_on_by_admin`). It is decided under
+  the account's lock, so an organization or a setup saved at the same moment counts.
+  Whether an admin turned on by hand an account a setup had given it is recorded from
+  2026-12-31 on; before that it counts as the setup's.
 - To turn one organization off whoever owns it, for example after its buyer
   handed it to a colleague, use the switch on its **Team plans** row
   (`DELETE /api/admin/org-access/orgs/{org_id}`; `PUT` turns it back on and

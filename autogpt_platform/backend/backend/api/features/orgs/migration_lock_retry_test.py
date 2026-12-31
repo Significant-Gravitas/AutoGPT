@@ -26,6 +26,7 @@ import psycopg2.errors
 import pytest
 from psycopg2.extensions import connection as Connection
 
+from backend.data.org_customer_setup import ACCESS_NOTE
 from backend.util.testing import MIGRATIONS, migration_sql, sql_statements
 
 # Each file, and a table whose lock it needs: the one it changes, or Team,
@@ -53,6 +54,7 @@ RETRY_FILES = {
     "20261227070100_team_routine_connections": "ExpertRoutine",
     "20261227223000_team_expert_approval_threshold": "Expert",
     "20261227120000_customer_setup_about": "OrgCustomerSetup",
+    "20261231070000_org_access_from_setup": "OrgAccessGrant",
 }
 # Each adds what the migrated test database already has, so once it has
 # its lock it fails here on the check that is there; only the case that
@@ -74,6 +76,7 @@ RUN_IN_AN_EARLIER_SCHEMA = {
     "20261227070100_team_routine_connections",
     "20261227223000_team_expert_approval_threshold",
     "20261227120000_customer_setup_about",
+    "20261231070000_org_access_from_setup",
 }
 _EARLIER_SCHEMA = """
     CREATE TYPE "OwnerType" AS ENUM ('USER', 'TEAM', 'ORG');
@@ -83,6 +86,7 @@ _EARLIER_SCHEMA = """
     CREATE TABLE "AgentGraphExecution" ("id" TEXT PRIMARY KEY);
     CREATE TABLE "ExpertRoutine" ("id" TEXT PRIMARY KEY);
     CREATE TABLE "OrgCustomerSetup" ("id" TEXT PRIMARY KEY);
+    CREATE TABLE "OrgAccessGrant" ("userId" TEXT PRIMARY KEY, "note" TEXT);
     CREATE TABLE "Expert" (
         "id" TEXT PRIMARY KEY,
         "isTemplate" BOOLEAN NOT NULL,
@@ -125,7 +129,13 @@ def test_each_file_that_closes_a_table_to_writes_is_one_retry() -> None:
     a lock and raises the last try's error, and nothing in it commits."""
     closes = {
         path.parent.name
-        for files in ("20261222*", "2026122313*", "20261225*", "20261227*")
+        for files in (
+            "20261222*",
+            "2026122313*",
+            "20261225*",
+            "20261227*",
+            "20261231*",
+        )
         for path in MIGRATIONS.glob(f"{files}/migration.sql")
         if any(
             word in "\n".join(sql_statements(path.read_text(encoding="utf-8")))
@@ -232,6 +242,34 @@ def test_a_file_whose_table_stays_busy_stops_with_nothing_changed(
     finally:
         holder.close()
         deploy.close()
+
+
+@pytest.mark.parametrize("name", ["20261231070000_org_access_from_setup"])
+def test_the_access_setups_gave_until_now_is_marked_as_theirs(
+    name: str, schema: str
+) -> None:
+    connection = _connect(schema, autocommit=True)
+    try:
+        with connection.cursor() as cursor:
+            for user, note in (("a", ACCESS_NOTE), ("b", "Trial"), ("c", None)):
+                cursor.execute(
+                    'INSERT INTO "OrgAccessGrant" VALUES (%s, %s)', (user, note)
+                )
+            cursor.execute(migration_sql(name))
+            # As a server from before it writes one.
+            cursor.execute(
+                'INSERT INTO "OrgAccessGrant" ("userId", "note") VALUES (%s, %s)',
+                ("d", ACCESS_NOTE),
+            )
+            cursor.execute('SELECT "userId", "fromSetup" FROM "OrgAccessGrant"')
+            assert dict(cursor.fetchall()) == {
+                "a": True,
+                "b": False,
+                "c": False,
+                "d": False,
+            }
+    finally:
+        connection.close()
 
 
 def _hold(holder: Connection, name: str) -> None:

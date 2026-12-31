@@ -56,6 +56,11 @@ class OrgAccessGrantInfo(BaseModel):
     granted_by_user_id: str
     granted_by_email: str | None
     note: str | None
+    from_setup: bool = Field(
+        default=False,
+        description="A customer's setup gave it, and no admin has turned it on by "
+        "hand since.",
+    )
 
 
 class OwnedOrganizationPlan(BaseModel):
@@ -106,6 +111,25 @@ class OrgAccessStatus(BaseModel):
     @property
     def has_access(self) -> bool:
         return self.grant is not None or bool(self.inherited_from)
+
+
+KeptBecause = Literal[
+    # They own another team organization, archived ones included.
+    "other_organization",
+    # A customer's setup waits for them, whatever became of its address, or for the
+    # address they sign in with.
+    "setup_waiting",
+    # An admin turned it on by hand, also when a setup had given it before.
+    "turned_on_by_admin",
+]
+
+
+class OrgAccessTakenBack(BaseModel):
+    outcome: Literal["turned_off", "kept", "was_off"]
+    kept_because: list[KeptBecause] = Field(
+        description="Everything that still needs it. Empty unless it was kept."
+    )
+    status: OrgAccessStatus
 
 
 class OrgAccessGrantPage(BaseModel):
@@ -275,6 +299,11 @@ async def grant_org_access(
         )
         if existing is None:
             await add_grant(tx, user_id, admin_user_id, clean_note)
+        elif existing.fromSetup:
+            await OrgAccessGrant.prisma(tx).update(
+                where={"userId": user_id}, data={"fromSetup": False}
+            )
+            await _audit(tx, admin_user_id, user_id, "confirm", clean_note)
         # An admin's grant is the account's own: canceling a customer setup must
         # not take it back.
         await OrgCustomerSetup.prisma(tx).update_many(
@@ -302,11 +331,68 @@ async def revoke_org_access(user_id: str, admin_user_id: str) -> OrgAccessStatus
         raise NotFoundError(f"User #{user_id} not found")
     async with transaction() as tx:
         await organization_access.lock_account_orgs(tx, user_id)
-        await remove_grant(tx, user_id, admin_user_id)
-        await execute_raw_with_schema(_STOP_CUSTOMER_SETUP, user_id, client=tx)
-        switched = await organization_access.set_owned_orgs(
-            tx, user_id, admin_user_id, False, None
+        switched = await _switch_off(tx, user_id, admin_user_id)
+    return await _status_once_off(user_id, admin_user_id, switched)
+
+
+async def take_back_org_access(
+    user_id: str, org_id: str, admin_user_id: str
+) -> OrgAccessTakenBack:
+    """:func:`revoke_org_access` for an account that had organizations for the sake of
+    *org_id* alone. With anything else that needs them, nothing changes, *org_id*
+    included. Decided under the account's lock, which starting an organization, saving
+    a setup for the account and turning it on take too."""
+    if await User.prisma().find_unique(where={"id": user_id}) is None:
+        raise NotFoundError(f"User #{user_id} not found")
+    async with transaction() as tx:
+        await organization_access.lock_account_orgs(tx, user_id)
+        grant = await OrgAccessGrant.prisma(tx).find_unique(where={"userId": user_id})
+        needed = await _still_needed(tx, grant, org_id) if grant else []
+        switched = (
+            await _switch_off(tx, user_id, admin_user_id)
+            if grant and not needed
+            else None
         )
+    if switched is None:
+        return OrgAccessTakenBack(
+            outcome="kept" if needed else "was_off",
+            kept_because=needed,
+            status=await get_org_access_status(user_id),
+        )
+    return OrgAccessTakenBack(
+        outcome="turned_off",
+        kept_because=[],
+        status=await _status_once_off(user_id, admin_user_id, switched),
+    )
+
+
+async def _still_needed(
+    tx: Prisma, grant: OrgAccessGrant, org_id: str
+) -> list[KeptBecause]:
+    """What *grant* is for besides *org_id*."""
+    needed: list[KeptBecause] = []
+    if await organization_access.owns_another_org(tx, grant.userId, org_id):
+        needed.append("other_organization")
+    if await query_raw_with_schema(_WAITING_SETUP, grant.userId, client=tx):
+        needed.append("setup_waiting")
+    if not grant.fromSetup:
+        needed.append("turned_on_by_admin")
+    return needed
+
+
+async def _switch_off(tx: Prisma, user_id: str, admin_user_id: str) -> list[str]:
+    """Take the grant back, stop the setups that wait for the account and switch off
+    the organizations it owns; the ids of those that were on. Under its lock."""
+    await remove_grant(tx, user_id, admin_user_id)
+    await execute_raw_with_schema(_STOP_CUSTOMER_SETUP, user_id, client=tx)
+    return await organization_access.set_owned_orgs(
+        tx, user_id, admin_user_id, False, None
+    )
+
+
+async def _status_once_off(
+    user_id: str, admin_user_id: str, switched: list[str]
+) -> OrgAccessStatus:
     await forget_org_access_best_effort(user_id)
     await organization_access.forget_members_best_effort(switched)
     logger.info(f"Admin {admin_user_id} disabled organizations for user {user_id}")
@@ -321,14 +407,24 @@ async def holds_grant(tx: Prisma, user_id: str) -> bool:
 
 
 async def add_grant(
-    tx: Prisma, user_id: str, admin_user_id: str, note: str | None
+    tx: Prisma,
+    user_id: str,
+    admin_user_id: str,
+    note: str | None,
+    *,
+    from_setup: bool = False,
 ) -> bool:
     """Give *user_id* a grant of its own, leaving the organizations it owns as
-    they are; False when it had one, which keeps its note."""
+    they are; False when it had one, which keeps its note and where it came from."""
     if await OrgAccessGrant.prisma(tx).find_unique(where={"userId": user_id}):
         return False
     await OrgAccessGrant.prisma(tx).create(
-        data={"userId": user_id, "grantedByUserId": admin_user_id, "note": note}
+        data={
+            "userId": user_id,
+            "grantedByUserId": admin_user_id,
+            "note": note,
+            "fromSetup": from_setup,
+        }
     )
     await _audit(tx, admin_user_id, user_id, "grant", note)
     return True
@@ -380,6 +476,7 @@ async def _grant_infos(
             granted_by_user_id=grant.grantedByUserId,
             granted_by_email=admin_emails.get(grant.grantedByUserId),
             note=grant.note,
+            from_setup=grant.fromSetup,
         )
         for grant, user in pairs
     ]
@@ -494,6 +591,11 @@ _SETUP_FOR_UNPROVED_ADDRESS = (
     'SELECT 1 FROM {schema_prefix}"OrgCustomerSetup" WHERE '
     + IS_SETUP_FOR_UNPROVED_ADDRESS
 )
+_WAITING_SETUP = f"""
+    SELECT 1 FROM {{schema_prefix}}"OrgCustomerSetup"
+    WHERE {IS_SETUP_OF_ACCOUNT} OR {IS_SETUP_FOR_UNPROVED_ADDRESS}
+    LIMIT 1
+"""
 _STOP_CUSTOMER_SETUP = f"""
     UPDATE {{schema_prefix}}"OrgCustomerSetup"
     SET "accessRevoked" = true, "gaveAccess" = false, "updatedAt" = NOW()

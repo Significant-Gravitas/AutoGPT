@@ -3245,6 +3245,54 @@
         }
       }
     },
+    "/api/admin/org-access/users/{user_id}/take-back": {
+      "post": {
+        "tags": ["admin"],
+        "summary": "Disable organization access if nothing else needs it",
+        "description": "Take away the organizations a customer's setup gave an account, as disabling\nthem does, unless something else needs them; then nothing changes and the answer\nsays what does. Admin-only.",
+        "operationId": "postAdminDisable organization access if nothing else needs it",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "User Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakeBackOrgAccessRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OrgAccessTakenBack" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/org-customer-setups": {
       "get": {
         "tags": ["admin", "admin"],
@@ -39320,6 +39368,12 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Note"
           },
+          "from_setup": {
+            "type": "boolean",
+            "title": "From Setup",
+            "description": "A customer's setup gave it, and no admin has turned it on by hand since.",
+            "default": false
+          },
           "owned_organizations": {
             "items": { "$ref": "#/components/schemas/OwnedOrganizationPlan" },
             "type": "array",
@@ -41806,6 +41860,12 @@
           "note": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Note"
+          },
+          "from_setup": {
+            "type": "boolean",
+            "title": "From Setup",
+            "description": "A customer's setup gave it, and no admin has turned it on by hand since.",
+            "default": false
           }
         },
         "type": "object",
@@ -41877,6 +41937,32 @@
           "has_access"
         ],
         "title": "OrgAccessStatus"
+      },
+      "OrgAccessTakenBack": {
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": ["turned_off", "kept", "was_off"],
+            "title": "Outcome"
+          },
+          "kept_because": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "other_organization",
+                "setup_waiting",
+                "turned_on_by_admin"
+              ]
+            },
+            "type": "array",
+            "title": "Kept Because",
+            "description": "Everything that still needs it. Empty unless it was kept."
+          },
+          "status": { "$ref": "#/components/schemas/OrgAccessStatus" }
+        },
+        "type": "object",
+        "required": ["outcome", "kept_because", "status"],
+        "title": "OrgAccessTakenBack"
       },
       "OrgAliasResponse": {
         "properties": {
@@ -48992,6 +49078,18 @@
         "required": ["type", "columns", "rows"],
         "title": "TableBlock",
         "description": "Rows of exact values, when nothing more visual fits."
+      },
+      "TakeBackOrgAccessRequest": {
+        "properties": {
+          "org_id": {
+            "type": "string",
+            "title": "Org Id",
+            "description": "The organization whose setup is taken back: the one that doesn't keep the access on."
+          }
+        },
+        "type": "object",
+        "required": ["org_id"],
+        "title": "TakeBackOrgAccessRequest"
       },
       "TaskDecompositionResponse": {
         "properties": {

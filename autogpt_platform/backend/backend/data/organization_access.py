@@ -153,6 +153,14 @@ async def owned_organizations(user_id: str) -> list[dict[str, Any]]:
     return await query_raw_with_schema(_OWNED_STATUS, user_id)
 
 
+async def owns_another_org(tx: Prisma, user_id: str, org_id: str) -> bool:
+    """Whether *user_id*'s account switch reaches an organization besides *org_id*."""
+    rows = await query_raw_with_schema(
+        _OWNED_ORGS + 'AND o."id" <> $2 LIMIT 1', user_id, org_id, client=tx
+    )
+    return bool(rows)
+
+
 async def lock_account_orgs(tx: Prisma, *user_ids: str) -> None:
     """The transaction's first call: holds the organizations of *user_ids*
     still until it ends, locking the accounts in id order. Creating or joining
