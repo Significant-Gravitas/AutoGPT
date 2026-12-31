@@ -12,9 +12,6 @@ import { HOME_PATH } from "@/services/org-team/useOrganizationNavigation";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";
 
-// Two sentences to read, and the only place that says them.
-const MESSAGE_MS = 10_000;
-
 /**
  * Says which organization somebody is no longer in, and why. Whoever had it
  * open goes to their own Home: the page they were on was the organization's.
@@ -22,10 +19,19 @@ const MESSAGE_MS = 10_000;
 export function useLostOrganizationMessage() {
   const router = useRouter();
   const lostOrg = useOrgTeamStore((state) => state.lostOrg);
+  const signedInID = useAuthStore((state) => state.user?.id ?? null);
 
   const stopInsisting = useRef(() => {});
+  const takeDown = useRef(() => {});
 
-  useEffect(() => () => stopInsisting.current(), []);
+  // It names an organization: whoever uses the browser next isn't told.
+  useEffect(
+    () => () => {
+      stopInsisting.current();
+      takeDown.current();
+    },
+    [signedInID],
+  );
 
   useEffect(() => {
     if (!lostOrg) return;
@@ -40,12 +46,15 @@ export function useLostOrganizationMessage() {
         goHome: () => router.replace(HOME_PATH),
       });
     }
-    toast({
+    const message = toast({
       title: `You're no longer in ${lostOrg.name ?? "your organization"}`,
       description: describeLoss(lostOrg),
       replaceKey: "place",
-      duration: MESSAGE_MS,
+      // It is said once, and nothing else on the page says why the work of
+      // the others is gone, so it waits to be closed.
+      duration: Infinity,
     });
+    takeDown.current = message.dismiss;
   }, [lostOrg, router]);
 }
 
