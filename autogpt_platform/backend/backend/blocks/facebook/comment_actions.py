@@ -95,7 +95,7 @@ class FacebookReplyToCommentBlock(Block):
     async def reply(credentials: FacebookCredentials, data: Input) -> str:
         path = f"{graph_id(data.comment_id, 'comment_id')}/comments"
         body = {"message": outgoing_text(data.text)}
-        page = await open_page(credentials.access_token, data.page)
+        page = await open_page(credentials, data.page)
         return (await page.post(_Created, path, body)).id
 
     async def run(
@@ -151,7 +151,7 @@ class FacebookHideCommentBlock(Block):
     @staticmethod
     async def set_hidden(credentials: FacebookCredentials, data: Input) -> None:
         path = graph_id(data.comment_id, "comment_id")
-        page = await open_page(credentials.access_token, data.page)
+        page = await open_page(credentials, data.page)
         try:
             answer = await page.post(_Done, path, {"is_hidden": data.hide})
         except FacebookError as error:
