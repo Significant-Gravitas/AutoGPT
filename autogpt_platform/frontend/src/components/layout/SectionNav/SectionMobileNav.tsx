@@ -2,11 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import {
-  ArrowDown01Icon,
-  ArrowLeft02Icon,
-  ArrowUpRight01Icon,
-} from "@hugeicons/core-free-icons";
+import { ArrowDown01Icon, ArrowLeft02Icon } from "@hugeicons/core-free-icons";
 import { Icon as UIIcon } from "@/components/atoms/Icon/Icon";
 import {
   Popover,
@@ -112,53 +108,34 @@ export function SectionMobileNav({
                 className="flex flex-col gap-1"
               >
                 <SectionNavOwner owner={group.owner} />
-                {group.items.map(
-                  ({
-                    label,
-                    href,
-                    Icon,
-                    answer,
-                    count,
-                    isOutside,
-                    isActive,
-                  }) => (
-                    <Link
-                      key={href}
-                      href={href}
-                      aria-current={isActive ? "page" : undefined}
-                      onClick={() => setOpen(false)}
-                      className={cn(
-                        "flex h-[38px] items-center gap-2 rounded-lg px-3",
-                        isActive
-                          ? "bg-surface-hover"
-                          : "hover:bg-surface-muted",
-                      )}
+                {group.items.map(({ label, href, Icon, answer, isActive }) => (
+                  <Link
+                    key={href}
+                    href={href}
+                    aria-current={isActive ? "page" : undefined}
+                    onClick={() => setOpen(false)}
+                    className={cn(
+                      "flex h-[38px] items-center gap-2 rounded-lg px-3",
+                      isActive ? "bg-surface-hover" : "hover:bg-surface-muted",
+                    )}
+                  >
+                    <UIIcon icon={Icon} size={16} tone="base" />
+                    <Text
+                      variant="body"
+                      as="span"
+                      tone={isActive ? "base" : "body"}
+                      weight={isActive ? "medium" : "normal"}
+                      className="flex-1"
                     >
-                      <UIIcon icon={Icon} size={16} tone="base" />
-                      <Text
-                        variant="body"
-                        as="span"
-                        tone={isActive ? "base" : "body"}
-                        weight={isActive ? "medium" : "normal"}
-                        className="flex-1"
-                      >
-                        {label}
+                      {label}
+                    </Text>
+                    {answer ? (
+                      <Text variant="small" as="span" tone="muted">
+                        {answer}
                       </Text>
-                      {answer || count !== undefined ? (
-                        <Text variant="small" as="span" tone="muted">
-                          {answer ?? count}
-                        </Text>
-                      ) : null}
-                      {isOutside ? (
-                        <UIIcon
-                          icon={ArrowUpRight01Icon}
-                          size={14}
-                          tone="muted"
-                        />
-                      ) : null}
-                    </Link>
-                  ),
-                )}
+                    ) : null}
+                  </Link>
+                ))}
               </div>
             ))}
           </nav>
