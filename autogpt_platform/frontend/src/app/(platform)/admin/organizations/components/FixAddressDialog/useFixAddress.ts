@@ -22,6 +22,7 @@ import {
 } from "../SetupFixes/destination";
 import {
   describeGone,
+  describeUnknownPlan,
   hasEnded,
   LAST_DAY_PASSED,
   needsAName,
@@ -104,8 +105,11 @@ export function useFixAddress({ setup: opened, setups, onMoved }: Args) {
     given: Partial<ChangedCustomerSetup>,
   ) {
     const terms = toUnchangedTerms(setup);
-    if (!terms) return;
     toast({ title: `Moved the setup to ${email}.`, variant: "success" });
+    if (!terms) {
+      setStop(describeUnknownPlan(email));
+      return;
+    }
     onMoved(email, result, { ...terms, organization_id: null, ...given });
   }
 
