@@ -2,11 +2,13 @@ import { useListTeamExpertRoutines } from "@/app/api/__generated__/endpoints/exp
 import type { HomeTeamExpertAction } from "@/app/api/__generated__/models/homeTeamExpertAction";
 import { okData } from "@/app/api/helpers";
 import { Button } from "@/components/atoms/Button/Button";
+import { DateTimeInput } from "@/components/atoms/DateTimeInput/DateTimeInput";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { humanizeCronExpression } from "@/lib/cron-expression-utils";
 import { useState } from "react";
+import type { TakeOver } from "../useTeamExpertAction";
 
 interface Props {
   action: HomeTeamExpertAction;
@@ -14,7 +16,7 @@ interface Props {
   isPending: boolean;
   onOpenChange: (open: boolean) => void;
   /** Takes over the routine as it is shown, and says whether that worked. */
-  onTakeOver: (version: string) => Promise<boolean>;
+  onTakeOver: (takeOver: TakeOver) => Promise<boolean>;
 }
 
 /** Shows what the routine does before someone takes responsibility for it: it
@@ -43,14 +45,24 @@ export function TakeOverDialog({
   const routine = query.data;
   const [refused, setRefused] = useState<string | null>(null);
   const hasChanged = !!refused && !!routine && routine.version !== refused;
+  const [picked, setPicked] = useState("");
+  // Also one whose time has passed since Home was read.
+  const needsNewTime =
+    !!routine?.run_at &&
+    (action.needs_a_new_time || hasPassed(new Date(routine.run_at)));
+  const newTime = needsNewTime && picked ? new Date(picked) : undefined;
+  const isTooLate = !!newTime && hasPassed(newTime);
 
   function handleOpenChange(open: boolean) {
-    if (!open) setRefused(null);
+    if (!open) {
+      setRefused(null);
+      setPicked("");
+    }
     onOpenChange(open);
   }
 
   async function handleTakeOver(version: string) {
-    if (await onTakeOver(version)) return;
+    if (await onTakeOver({ version, newTime })) return;
     setRefused(version);
     await query.refetch();
   }
@@ -104,6 +116,19 @@ export function TakeOverDialog({
               What it does could not be loaded. Close this and try again.
             </Text>
           )}
+          {needsNewTime ? (
+            <DateTimeInput
+              id={`new-time-${action.routine_id}`}
+              label="New time"
+              value={picked}
+              onChange={(value) => setPicked(value ?? "")}
+              error={
+                isTooLate
+                  ? "That time has already passed. Give a future one."
+                  : undefined
+              }
+            />
+          ) : null}
         </div>
         <Dialog.Footer>
           <Button
@@ -116,7 +141,7 @@ export function TakeOverDialog({
           <Button
             variant="primary"
             size="small"
-            disabled={!routine}
+            disabled={!routine || (needsNewTime && (!newTime || isTooLate))}
             loading={isPending}
             onClick={() => routine && void handleTakeOver(routine.version)}
           >
@@ -126,4 +151,8 @@ export function TakeOverDialog({
       </Dialog.Content>
     </Dialog>
   );
+}
+
+function hasPassed(time: Date) {
+  return time.getTime() <= Date.now();
 }
