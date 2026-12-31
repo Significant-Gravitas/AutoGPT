@@ -25,6 +25,9 @@ export function describeBuyer(
     return `${address} · their account, made ${formatDay(serverAccount.created_at)}`;
   }
   if (!account) return `${address} · no account yet, so it waits`;
+  if (account.user.banned) {
+    return `${address} · their account, banned, so nothing is given while it is`;
+  }
   return account.user.emailVerified
     ? `${address} · their account, made ${formatDay(account.user.createdAt)}`
     : `${address} · their account, not verified yet, so it waits`;
