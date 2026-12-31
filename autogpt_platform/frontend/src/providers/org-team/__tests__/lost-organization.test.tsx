@@ -310,7 +310,9 @@ function openTheApp({ withAccountMenu = false, also }: OpenOptions = {}) {
 // Signing back in opens it afresh, on whatever answer it has cached.
 function AccountMenuWhileSignedIn() {
   const user = useAuthStore((state) => state.user);
-  return user ? <SwitchToList person={{}} onSwitch={() => {}} /> : null;
+  return user ? (
+    <SwitchToList person={{}} onSwitch={() => {}} onStart={() => {}} />
+  ) : null;
 }
 
 async function passTime(ms: number) {

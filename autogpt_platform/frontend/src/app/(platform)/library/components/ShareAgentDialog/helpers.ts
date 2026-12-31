@@ -6,6 +6,7 @@ import type { GrantListResponse } from "@/app/api/__generated__/models/grantList
 import type { TeamToJoin } from "@/app/api/__generated__/models/teamToJoin";
 import { OwnerType } from "@/app/api/__generated__/models/ownerType";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { GrantCapability } from "@/services/org-team/grants";
 import type { Team } from "@/services/org-team/store";
 
 import { currentVersion } from "./keptVersion";
@@ -13,13 +14,6 @@ import { currentVersion } from "./keptVersion";
 // The grant's principal is always a team in this UI (org-home / user grants
 // aren't offered here).
 export const PRINCIPAL_TYPE_TEAM = "TEAM";
-
-// What a shared team can do with the agent. EXECUTE implies VIEW on the
-// backend, so the two are offered as a single either/or choice.
-export const GrantCapability = {
-  View: "VIEW",
-  Execute: "EXECUTE",
-} as const;
 
 export function capabilityLabel(capability: string): string {
   return capability === GrantCapability.Execute ? "Can run" : "Can view";

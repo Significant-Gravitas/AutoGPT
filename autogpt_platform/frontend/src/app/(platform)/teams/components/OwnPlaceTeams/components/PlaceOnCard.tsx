@@ -5,7 +5,7 @@ import { Text } from "@/components/atoms/Text/Text";
 interface Props {
   picture: ReactNode;
   name: string;
-  line: string;
+  line?: string;
   children: ReactNode;
 }
 
@@ -18,9 +18,11 @@ export function PlaceOnCard({ picture, name, line, children }: Props) {
         <Text variant="body" weight="medium" className="break-words">
           {name}
         </Text>
-        <Text variant="small" tone="secondary">
-          {line}
-        </Text>
+        {line ? (
+          <Text variant="small" tone="secondary">
+            {line}
+          </Text>
+        ) : null}
       </div>
       {children}
     </li>

@@ -46,7 +46,7 @@ export function OrganizationButtons({ facts, name }: Props) {
       {canInvite && !isInviteOff ? (
         <Button
           as="NextLink"
-          href="/settings/organization?tab=invitations"
+          href="/settings/organization?tab=members&invite=1"
           variant="secondary"
           size="small"
           leadingIcon={UserAdd01Icon}

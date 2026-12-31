@@ -27,10 +27,7 @@ import {
   getPostV2LeaveWorkspaceMockHandler,
   getPostV2SelfJoinOpenWorkspaceMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
-import {
-  getGetV2ListPendingInvitationsForCurrentUserMockHandler,
-  getGetV2ListPendingInvitationsMockHandler,
-} from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
+import { getGetV2ListPendingInvitationsMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -97,6 +94,7 @@ const OWNER_MEMBER: OrgMemberResponse = {
   is_owner: true,
   is_admin: true,
   is_billing_manager: false,
+  is_you: true,
   joined_at: new Date("2026-01-01T00:00:00Z"),
 };
 
@@ -108,6 +106,7 @@ const BOB_MEMBER: OrgMemberResponse = {
   name: "Bob",
   is_owner: false,
   is_admin: false,
+  is_you: false,
 };
 
 const CARL_MEMBER: OrgMemberResponse = {
@@ -198,7 +197,6 @@ function mockOrg({
     getGetV2ListWorkspacesMockHandler(teams),
     getGetV2ListOrganizationAliasesMockHandler([]),
     getGetV2ListPendingInvitationsMockHandler([]),
-    getGetV2ListPendingInvitationsForCurrentUserMockHandler([]),
   );
 }
 

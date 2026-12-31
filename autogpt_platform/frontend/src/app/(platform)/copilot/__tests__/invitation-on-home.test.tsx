@@ -133,6 +133,7 @@ function person(id: string, name: string, isOwner = false): OrgMemberResponse {
     is_owner: isOwner,
     is_admin: isOwner,
     is_billing_manager: false,
+    is_you: false,
     joined_at: new Date("2026-01-01T00:00:00Z"),
   };
 }
@@ -234,6 +235,10 @@ beforeEach(() => {
   server.use(
     getGetV2ListPendingInvitationsForCurrentUserMockHandler(() => waiting),
     getGetV2ListUserOrganizationsMockHandler([]),
+    // No team plan waits for them either.
+    http.get("/api/proxy/api/orgs/default", () =>
+      HttpResponse.json({ id: "org-mei", team_plan_ready: false }),
+    ),
   );
 });
 
@@ -454,7 +459,9 @@ describe("the invitation's sheet", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(answered).toEqual([]);
-    expect(screen.getByText(/You're invited to join Acme/)).toBeDefined();
+    expect(
+      await screen.findByText(/You're invited to join Acme/),
+    ).toBeDefined();
   });
 
   it("asks before it declines, then says so on Home", async () => {
@@ -483,6 +490,31 @@ describe("the invitation's sheet", () => {
     );
     expect(await screen.findByText("Turn on notifications")).toBeDefined();
   });
+
+  it.each(["accept", "decline"] as const)(
+    "takes an invitation away on %s though the list can't be read again",
+    async (answer) => {
+      mockAnswer(answer);
+      const dialog = await openAcme();
+      mockCompany([GENERAL], [NICHOLAS, MEI]);
+      server.use(
+        http.get("/api/proxy/api/invitations/pending", () =>
+          HttpResponse.json({ detail: "Down" }, { status: 500 }),
+        ),
+      );
+      if (answer === "accept") {
+        await press(dialog, "Join Acme");
+        await within(dialog).findByRole("heading", { name: "You're in Acme" });
+        await press(dialog, "Close");
+      } else {
+        await press(dialog, "Decline instead");
+        await press(dialog, "Decline");
+      }
+
+      expect(await screen.findByText("Turn on notifications")).toBeDefined();
+      expect(screen.queryByText(/You're invited to join/)).toBeNull();
+    },
+  );
 
   it("gives the server's reason when joining is refused, and can be tried again", async () => {
     const reason = "Invitation is no longer available";

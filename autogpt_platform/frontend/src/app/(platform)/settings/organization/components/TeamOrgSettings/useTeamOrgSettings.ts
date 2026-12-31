@@ -1,44 +1,28 @@
 "use client";
 
-import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect } from "react";
 
 import { useBillingStatus } from "@/hooks/useIsBillingEnabled";
 
-import { resolveTab } from "./helpers";
+import { useAddressParam } from "../../useAddressParam";
+import { resolveTab, SPEND_TAB } from "./helpers";
 
-// The open tab is the one the address names, so a link to another tab works
-// while the page is open. A clicked tab opens at once and goes into the
-// address, or a link to the tab the address still named would do nothing.
 export function useTeamOrgSettings() {
-  const searchParams = useSearchParams();
-  const address = searchParams.get("tab");
-  const [requested, setRequested] = useState({ address, tab: address });
-  if (requested.address !== address) setRequested({ address, tab: address });
+  const [tab, setTab] = useAddressParam("tab");
   const { isBillingEnabled, isResolved } = useBillingStatus();
-  // An installation without Billing keeps Spend here, for every member: the
-  // server shows each their own share.
-  const hasSpendTab = isResolved && !isBillingEnabled;
 
+  // Spend is part of Billing, or a page of its own on an installation without
+  // Billing.
   const router = useRouter();
-  const spendMoved = isBillingEnabled && address === "billing";
+  const isSpendAsked = isResolved && tab === SPEND_TAB;
+  const spendPage = isBillingEnabled ? "/settings/billing" : "/settings/spend";
   useEffect(
-    function openBillingInstead() {
-      if (spendMoved) router.replace("/settings/billing");
+    function openSpendWhereItIs() {
+      if (isSpendAsked) router.replace(spendPage);
     },
-    [spendMoved, router],
+    [isSpendAsked, spendPage, router],
   );
 
-  function handleTabChange(tab: string) {
-    setRequested({ address, tab });
-    const next = new URLSearchParams(searchParams);
-    next.set("tab", tab);
-    window.history.replaceState(null, "", `?${next}`);
-  }
-
-  return {
-    activeTab: resolveTab(requested.tab, hasSpendTab),
-    hasSpendTab,
-    handleTabChange,
-  };
+  return { activeTab: resolveTab(tab), setTab };
 }

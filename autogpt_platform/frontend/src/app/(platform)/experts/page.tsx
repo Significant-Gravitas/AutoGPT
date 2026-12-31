@@ -13,6 +13,7 @@ import { ExpertTeamCard } from "./components/ExpertTeamCard/ExpertTeamCard";
 import { OwnExpertRow } from "./components/OwnExpertRow";
 import { SetupNeeded } from "./components/SetupNeeded/SetupNeeded";
 import { SoulDrawer } from "./components/SoulDrawer/SoulDrawer";
+import { TeamSoulDrawer } from "./components/SoulDrawer/TeamSoulDrawer";
 import { getFilterLabel } from "./components/TeamRoster/TeamFilterMenu";
 import { TeamHeaderActions } from "./components/TeamHeaderActions";
 import { TeamPageHeader } from "./components/TeamPageHeader/TeamPageHeader";
@@ -40,6 +41,8 @@ export default function TeamPage() {
     pickerExpertId,
     closeWorkflowPicker,
     soulExpert,
+    teamSoulExpert,
+    canEditTeamSoul,
     soulDrawerKey,
     openSoul,
     closeSoul,
@@ -182,6 +185,7 @@ export default function TeamPage() {
               visibleExperts={visibleTeamExperts}
               isNarrowed={roster.isNarrowed}
               ownOnlyFilter={ownOnlyFilter}
+              onEditSoul={(expert) => openSoul(expert.id)}
               isReadOnly={isReadOnly}
               isRows={isRows}
             />
@@ -199,6 +203,12 @@ export default function TeamPage() {
       </main>
 
       <SoulDrawer key={soulDrawerKey} expert={soulExpert} onClose={closeSoul} />
+      <TeamSoulDrawer
+        key={`team-${soulDrawerKey}`}
+        expert={teamSoulExpert}
+        canEdit={canEditTeamSoul}
+        onClose={closeSoul}
+      />
       <ExpertChatDrawer
         target={chatTarget}
         threadKey={chatDrawerKey}

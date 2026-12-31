@@ -10,13 +10,14 @@ import { daysToLastDay, roughSpan } from "../../../../org-dates";
 
 type BadgeVariant = "success" | "warning" | "error" | "info";
 
-interface PlanView {
+export interface PlanView {
   title: string;
   badge: { label: string; variant: BadgeVariant } | null;
   message: string;
 }
 
 const OWN_CONNECTION = "Chats on your own AI connection don't.";
+export const NEEDS_A_NEW_PLAN = `Running workflows and chatting on AutoGPT's models need a new one. ${OWN_CONNECTION}`;
 
 // A team organization's plan in words. It says only what the server refuses
 // (backend/data/entitlement.py): with payments off, nothing; without a plan,
@@ -67,7 +68,7 @@ export function describePlan(
       return {
         title,
         badge: { label: "Canceled", variant: "error" },
-        message: `${orgName}'s plan was canceled. Running workflows and chatting on AutoGPT's models need a new one. ${OWN_CONNECTION}`,
+        message: `${orgName}'s plan was canceled. ${NEEDS_A_NEW_PLAN}`,
       };
     case "none":
       return {

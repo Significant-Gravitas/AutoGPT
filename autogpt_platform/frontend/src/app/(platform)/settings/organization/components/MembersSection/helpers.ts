@@ -10,6 +10,8 @@ export function personName(member: OrgMemberResponse) {
   return member.name?.trim() || member.email;
 }
 
+export const MEMBERS_SECTION_ID = "org-members";
+
 export function memberRowId(member: OrgMemberResponse) {
   return `org-member-${member.user_id}`;
 }
@@ -22,8 +24,7 @@ const LONGEST_NAME_SAID = 24;
 
 // How a button, and what stands under a title with the full name, speaks of
 // somebody: by their first name, or as "they" where that is a long address.
-export function wordsFor(member: OrgMemberResponse) {
-  const name = firstName(member);
+export function wordsFor(member: OrgMemberResponse, name = firstName(member)) {
   if (name.length > LONGEST_NAME_SAID)
     return {
       They: "They",
@@ -47,6 +48,22 @@ export function wordsFor(member: OrgMemberResponse) {
 
 export function memberRoleLabel(member: OrgMemberResponse) {
   return member.is_owner ? "Owner" : roleLabel(flagsToRole(member));
+}
+
+// The line of a removal's list about the invitations somebody sent. Only for
+// those who have some, and for everybody while that isn't known: whoever sent
+// them can have another role by now.
+export function sentInvitationsLine(
+  sender: OrgMemberResponse,
+  they: string,
+  waiting: InvitationResponse[] | null,
+) {
+  if (!waiting) return `Any invitations ${they} sent that nobody has accepted`;
+  return waiting.some(
+    (invitation) => invitation.invited_by_user_id === sender.user_id,
+  )
+    ? `Invitations ${they} sent that nobody has accepted`
+    : null;
 }
 
 const ROLE_ORDER: OrgRole[] = [
@@ -76,6 +93,12 @@ const NAMES = new Intl.ListFormat("en-GB", { type: "conjunction" });
 
 export function joinNames(names: string[]) {
   return NAMES.format(names);
+}
+
+const EITHER = new Intl.ListFormat("en-GB", { type: "disjunction" });
+
+export function anyOfNames(names: string[]) {
+  return EITHER.format(names);
 }
 
 // "Mar 3, 2026"
@@ -137,29 +160,28 @@ export function splitInvitations(invitations: InvitationResponse[]) {
 }
 
 // The teams an invitation leads to: General, which everyone joins, then those
-// it names. One deleted since is left out, as joining skips it. Empty while
-// the organization's teams aren't known.
+// it names. None while General isn't known, as half a list would mislead.
 export function invitedTeamNames(
   invitation: InvitationResponse,
   teams: TeamResponse[],
 ) {
   const general = teams.find((team) => team.is_default);
-  const named = invitation.team_ids
-    .map((id) => teams.find((team) => team.id === id))
-    .filter((team) => team !== undefined && !team.is_default);
-  return [general, ...named].flatMap((team) => (team ? [team.name] : []));
+  if (!general) return [];
+  const named = (invitation.teams ?? []).filter(({ id }) => id !== general.id);
+  return [general, ...named].map((team) => team.name);
 }
 
 export function invitedLine(
   invitation: InvitationResponse,
-  teams: TeamResponse[],
+  teamNames: string[],
 ) {
   const isToday = daysUntil(invitation.created_at) === 0;
   const invited = isToday
     ? "Invited today"
     : `Invited ${formatDay(invitation.created_at)}`;
-  const names = invitedTeamNames(invitation, teams);
-  return names.length > 0 ? `${invited}, to join ${joinNames(names)}` : invited;
+  return teamNames.length > 0
+    ? `${invited}, to join ${joinNames(teamNames)}`
+    : invited;
 }
 
 export function matchesSearch(

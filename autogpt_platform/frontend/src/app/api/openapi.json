@@ -3245,6 +3245,54 @@
         }
       }
     },
+    "/api/admin/org-access/users/{user_id}/take-back": {
+      "post": {
+        "tags": ["admin"],
+        "summary": "Disable organization access if nothing else needs it",
+        "description": "Take away the organizations a customer's setup gave an account, as disabling\nthem does, unless something else needs them; then nothing changes and the answer\nsays what does. Admin-only.",
+        "operationId": "postAdminDisable organization access if nothing else needs it",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "User Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakeBackOrgAccessRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OrgAccessTakenBack" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/org-customer-setups": {
       "get": {
         "tags": ["admin", "admin"],
@@ -3325,8 +3373,24 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3365,6 +3429,14 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -3396,6 +3468,22 @@
           "204": { "description": "Successful Response" },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3438,8 +3526,32 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3484,8 +3596,32 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3673,6 +3809,14 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -18573,6 +18717,14 @@
               }
             }
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamRefusal" }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
@@ -18698,6 +18850,14 @@
                 "schema": { "$ref": "#/components/schemas/TeamResponse" }
               }
             }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamRefusal" }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
@@ -20426,6 +20586,14 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamNotLeft" }
+              }
+            },
+            "description": "Conflict"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -20566,6 +20734,14 @@
           "204": { "description": "Successful Response" },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamNotLeft" }
+              }
+            },
+            "description": "Conflict"
           },
           "422": {
             "description": "Validation Error",
@@ -28475,6 +28651,13 @@
             },
             "type": "object",
             "title": "Credential Inputs"
+          },
+          "step_credential_fields": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Step Credential Fields"
           }
         },
         "type": "object",
@@ -29460,6 +29643,11 @@
           "name": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Name"
+          },
+          "image": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Image",
+            "description": "The picture of the account they signed up with."
           },
           "created_at": {
             "type": "string",
@@ -37617,6 +37805,11 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Routine Id"
           },
+          "needs_a_new_time": {
+            "type": "boolean",
+            "title": "Needs A New Time",
+            "default": false
+          },
           "paused_by_a_person": {
             "type": "boolean",
             "title": "Paused By A Person",
@@ -39325,6 +39518,12 @@
           "note": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Note"
+          },
+          "from_setup": {
+            "type": "boolean",
+            "title": "From Setup",
+            "description": "A customer's setup gave it, and no admin has turned it on by hand since.",
+            "default": false
           },
           "owned_organizations": {
             "items": { "$ref": "#/components/schemas/OwnedOrganizationPlan" },
@@ -41812,6 +42011,12 @@
           "note": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Note"
+          },
+          "from_setup": {
+            "type": "boolean",
+            "title": "From Setup",
+            "description": "A customer's setup gave it, and no admin has turned it on by hand since.",
+            "default": false
           }
         },
         "type": "object",
@@ -41884,6 +42089,33 @@
         ],
         "title": "OrgAccessStatus"
       },
+      "OrgAccessTakenBack": {
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": ["turned_off", "kept", "was_off"],
+            "title": "Outcome",
+            "description": "`was_off`: the account had no access of its own, and nothing changed. An organization of theirs that was turned on by itself is still on, as `status` says, and has its own switch."
+          },
+          "kept_because": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "other_organization",
+                "setup_waiting",
+                "turned_on_by_admin"
+              ]
+            },
+            "type": "array",
+            "title": "Kept Because",
+            "description": "Everything that still needs it. Empty unless it was kept."
+          },
+          "status": { "$ref": "#/components/schemas/OrgAccessStatus" }
+        },
+        "type": "object",
+        "required": ["outcome", "kept_because", "status"],
+        "title": "OrgAccessTakenBack"
+      },
       "OrgAliasResponse": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -41925,6 +42157,11 @@
             "type": "boolean",
             "title": "Is Billing Manager"
           },
+          "is_you": {
+            "type": "boolean",
+            "title": "Is You",
+            "description": "Whether this is the person asking, or the one staff act as."
+          },
           "joined_at": {
             "type": "string",
             "format": "date-time",
@@ -41940,6 +42177,7 @@
           "is_owner",
           "is_admin",
           "is_billing_manager",
+          "is_you",
           "joined_at"
         ],
         "title": "OrgMemberResponse"
@@ -42170,7 +42408,13 @@
           },
           "seats_in_use": { "type": "integer", "title": "Seats In Use" },
           "balance": { "type": "integer", "title": "Balance" },
-          "access_enabled": { "type": "boolean", "title": "Access Enabled" }
+          "access_enabled": { "type": "boolean", "title": "Access Enabled" },
+          "from_setup": {
+            "type": "boolean",
+            "title": "From Setup",
+            "description": "A customer's setup was put on it, whatever was changed since.",
+            "default": false
+          }
         },
         "type": "object",
         "required": [
@@ -46587,6 +46831,52 @@
         "title": "SetupInfo",
         "description": "Complete setup information."
       },
+      "SetupRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "invoice_used",
+                  "invoice_on_a_setup",
+                  "account_changed",
+                  "several_accounts",
+                  "account_being_erased",
+                  "account_cannot_sign_in",
+                  "setup_already_waiting",
+                  "setup_has_that_address",
+                  "setup_changed",
+                  "setup_gone",
+                  "last_day_passed",
+                  "plan_not_known",
+                  "owns_that_name",
+                  "owns_one_with_a_plan",
+                  "owns_one_somebody_else_created",
+                  "organization_unavailable"
+                ]
+              },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Absent or null for a request that is wrong in itself."
+          },
+          "message": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Message",
+            "description": "What failed: the call."
+          },
+          "hint": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Hint"
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "SetupRefusal",
+        "description": "The common error answer, with the code."
+      },
       "SetupRequirementsResponse": {
         "properties": {
           "type": {
@@ -48960,6 +49250,14 @@
             ],
             "title": "Version",
             "description": "The routine's version that was agreed to. It is refused with 409 if the routine has changed since."
+          },
+          "run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Run At",
+            "description": "A new time for one that runs once, which it needs once its own has passed. Refused for one that repeats."
           }
         },
         "type": "object",
@@ -48998,6 +49296,19 @@
         "required": ["type", "columns", "rows"],
         "title": "TableBlock",
         "description": "Rows of exact values, when nothing more visual fits."
+      },
+      "TakeBackOrgAccessRequest": {
+        "properties": {
+          "org_id": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Org Id",
+            "description": "The organization whose setup is taken back: the one that doesn't keep the access on."
+          }
+        },
+        "type": "object",
+        "required": ["org_id"],
+        "title": "TakeBackOrgAccessRequest"
       },
       "TaskDecompositionResponse": {
         "properties": {
@@ -49432,6 +49743,14 @@
             "title": "Run At",
             "description": "When it runs, if only once."
           },
+          "ran_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ran At",
+            "description": "When the run for `run_at` started. Null while it hasn't, also when that time has passed without one, and for a routine that repeats."
+          },
           "asks": {
             "items": { "type": "string" },
             "type": "array",
@@ -49672,6 +49991,40 @@
           "joined_at"
         ],
         "title": "TeamMemberResponse"
+      },
+      "TeamNotLeft": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              { "type": "string", "const": "only_one_in_team" },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Absent when something changed meanwhile, and trying again may work."
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamNotLeft",
+        "description": "The body when somebody can't leave a team, or be removed from it, as nobody could\ntake over what others use of theirs there."
+      },
+      "TeamRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              { "type": "string", "const": "team_name_taken" },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Set when another team has the name; absent for any other reason."
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamRefusal",
+        "description": "Why a team can't be made or changed as asked."
       },
       "TeamResponse": {
         "properties": {
@@ -51974,9 +52327,9 @@
       "UsedOfALimit": {
         "properties": {
           "used": {
-            "type": "integer",
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
             "title": "Used",
-            "description": "In credits. A part of one counts as a whole, and a reset or a resume begins at zero again."
+            "description": "In credits. A part of one counts as a whole, and a reset or a resume begins at zero again. Null when it can't be read now."
           },
           "from_zero_at": {
             "type": "string",

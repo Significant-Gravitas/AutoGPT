@@ -5,6 +5,7 @@ import {
   getGetV2GetPersonalOrganizationContextResponseMock,
   getGetV2ListOrganizationMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
@@ -91,6 +92,7 @@ function iAm(role: Partial<OrgMemberResponse>) {
         is_owner: false,
         is_admin: false,
         is_billing_manager: false,
+        is_you: true,
         joined_at: new Date("2026-03-03T10:00:00Z"),
         ...role,
       },
@@ -154,9 +156,11 @@ beforeEach(() => {
   });
   server.use(
     getGetPlatformConfigMockHandler({ payment_enabled: true }),
+    getGetV2ListPendingInvitationsForCurrentUserMockHandler([]),
     getGetV2GetPersonalOrganizationContextMockHandler(
       getGetV2GetPersonalOrganizationContextResponseMock({
         can_create_organization: true,
+        team_plan_ready: false,
       }),
     ),
     http.get("*/api/store/profile", () =>
@@ -242,7 +246,7 @@ test("the chip goes as Home scrolls down, and comes back at its top", () => {
 });
 
 const SETTINGS = ["Acme settings", "/settings/organization?tab=members"];
-const INVITE = ["Invite people", "/settings/organization?tab=invitations"];
+const INVITE = ["Invite people", "/settings/organization?tab=members&invite=1"];
 const BILLING = ["Billing", "/settings/billing"];
 
 test.each([
@@ -331,6 +335,40 @@ test("a personal organization goes by its own name until it is known whose it is
   expect(within(sheet).queryByText("Just you")).toBeNull();
   expect(within(sheet).queryByRole("link")).toBeNull();
   expect(useOrgTeamStore.getState().missesPersonalOrg).toBe(true);
+});
+
+test("a waiting invitation puts a dot on the chip and comes first in its sheet", async () => {
+  server.use(
+    getGetV2ListPendingInvitationsForCurrentUserMockHandler([
+      {
+        id: "inv-brightbooks",
+        org_id: "org-brightbooks",
+        org_name: "Brightbooks",
+        org_slug: "brightbooks",
+        is_admin: false,
+        is_billing_manager: true,
+        expires_at: new Date("2026-12-28T12:00:00Z"),
+        created_at: new Date("2026-12-21T12:00:00Z"),
+      },
+    ]),
+  );
+  openPage("/library");
+  expect(
+    await screen.findByRole("button", {
+      name: "Acme. An invitation is waiting.",
+    }),
+  ).toBeDefined();
+  const sheet = await openSheet();
+
+  const [first] = within(
+    within(sheet).getByRole("group", { name: "Switch to" }),
+  ).getAllByRole("link");
+  expect(first.textContent).toContain("Brightbooks invited you");
+  expect(first.textContent).toContain("As a billing manager");
+  await userEvent.click(first);
+  expect(screen.getByTestId("place-chip").getAttribute("aria-expanded")).toBe(
+    "false",
+  );
 });
 
 test("somebody in two personal organizations isn't taken to be on their own, and the server is asked which is theirs", () => {

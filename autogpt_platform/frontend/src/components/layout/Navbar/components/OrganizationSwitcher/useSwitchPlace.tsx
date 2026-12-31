@@ -26,8 +26,8 @@ function startSwitch() {
   return () => number === latestSwitch;
 }
 
-/** Switches to a place from a list of them: its Home opens, and a message says
- *  where the person is and offers the page they left. */
+/** Switches to a place: its Home opens, or a page of that place's, and a message
+ *  says where the person is and offers the page they left. */
 export function useSwitchPlace() {
   const router = useRouter();
   const { openOrganization } = useOrganizationNavigation();
@@ -62,16 +62,17 @@ export function useSwitchPlace() {
     });
   }
 
-  async function switchToOrganization(org: Org) {
+  async function switchToOrganization(org: Org, path?: string) {
     const { id, name } = org;
     const { pathname } = window.location;
     const isLatest = startSwitch();
-    if (!(await openOrganization(id)) || !isLatest()) return;
+    if (!(await openOrganization(id, path)) || !isLatest()) return;
     const isStillThere = watchPlace(id);
     const [role] = await Promise.all([readRole(id), whenTeamsLoad(id)]);
     // They have switched again, or lost it: a newer message says so.
     if (!isLatest() || !isStillThere()) return;
-    const destination = readDestination(org);
+    // On a page of its own, new work may belong there: one team's, say.
+    const destination = path ? null : readDestination(org);
     say(
       pathname,
       getPageName(pathname, expertsLabels.name, false),
@@ -120,8 +121,8 @@ function readDestination({ id, name, isPersonal }: Org) {
   return teams.find((team) => team.id === teamID)?.name ?? name;
 }
 
-// From the cache the account menu and the members page read too. A newer
-// switch empties it, which ends a read still under way.
+// From the cache the account menu and the members page read too. A newer switch
+// resets what is in it, which cancels a read still under way.
 async function readRole(orgID: string) {
   const userID = useAuthStore.getState().user?.id;
   try {

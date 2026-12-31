@@ -12,7 +12,16 @@ export function invitedRole({ is_admin, is_billing_manager }: InvitedRole) {
 }
 
 /** The server's INVITATION_TTL_DAYS (orgs/invitation_routes.py). */
-export const INVITATIONS_STAY_OPEN = "Invitations stay open for 7 days.";
+export const INVITATION_DAYS = 7;
+
+export const INVITATIONS_STAY_OPEN = `Invitations stay open for ${INVITATION_DAYS} days.`;
+
+/** How many an organization can send in an hour (orgs/invitation_limits.py). */
+export const INVITATIONS_PER_HOUR = 60;
+
+export function hourlyLimitReached(orgName: string) {
+  return `${orgName} has sent ${INVITATIONS_PER_HOUR} invitations this hour. Try again later.`;
+}
 
 const DAY = { weekday: "short", month: "short", day: "numeric" } as const;
 

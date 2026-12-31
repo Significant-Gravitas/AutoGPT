@@ -13,7 +13,7 @@ from prisma import Prisma
 from pydantic import BaseModel, Field
 
 from backend.data.db import query_raw_with_schema
-from backend.util.exceptions import ConflictError
+from backend.data.setup_refusals import SetupConflictError
 
 
 class ExistingAccount(BaseModel):
@@ -42,9 +42,10 @@ async def account_signing_in_with(email: str) -> ExistingAccount | None:
         ConflictError: more than one account does, in different capitals."""
     accounts = await query_raw_with_schema(_ACCOUNTS, email, model=ExistingAccount)
     if len(accounts) > 1:
-        raise ConflictError(
+        raise SetupConflictError(
             "More than one account signs in with this address, in different "
-            "capitals, so nothing says which one is the customer's."
+            "capitals, so nothing says which one is the customer's.",
+            "several_accounts",
         )
     return accounts[0] if accounts else None
 
@@ -70,9 +71,10 @@ async def refuse_another_account(
     if not await query_raw_with_schema(
         _STILL_SIGNS_IN_WITH, account.id, email, client=tx
     ):
-        raise ConflictError(
+        raise SetupConflictError(
             "The account that signs in with this address changed meanwhile, so "
-            "nothing was saved. Save it again to check the account it is now."
+            "nothing was saved. Save it again to check the account it is now.",
+            "account_changed",
         )
 
 

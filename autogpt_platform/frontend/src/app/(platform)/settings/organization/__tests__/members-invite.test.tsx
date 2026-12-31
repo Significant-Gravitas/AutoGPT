@@ -4,7 +4,10 @@ import {
   getPostV2CreateInvitationMockHandler,
   getPostV2ResendInvitationMockHandler,
 } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
-import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import {
+  getGetV2GetOrganizationPlanMockHandler,
+  getGetV2ListWorkspacesMockHandler,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { InvitationCreateResponse } from "@/app/api/__generated__/models/invitationCreateResponse";
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import { server } from "@/mocks/mock-server";
@@ -23,12 +26,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import OrganizationSettingsPage from "../page";
 import {
+  OWNER_MEMBER,
   ADMIN_MEMBER,
+  BILLING_MEMBER,
   DEFAULT_TEAM,
   ENGINEERING_TEAM,
   MARKETING_TEAM,
+  PLAIN_MEMBER,
   TEAM_ORG,
   TEAM_PLAN,
+  invitedTo,
   membersViewedAs,
   mockOrg,
   seedActiveOrg,
@@ -36,9 +43,10 @@ import {
 
 const toastSpy = vi.hoisted(() => vi.fn());
 
+const address = vi.hoisted(() => ({ params: "tab=members" }));
 vi.mock("next/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/navigation")>()),
-  useSearchParams: () => new URLSearchParams({ tab: "members" }),
+  useSearchParams: () => new URLSearchParams(address.params),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
   usePathname: () => "/settings/organization",
   useParams: () => ({}),
@@ -88,7 +96,7 @@ const MEI = invitation(
   "mei@acme.test",
   "2026-12-21T16:00:00Z",
   "2026-12-28T16:00:00Z",
-  { team_ids: [MARKETING_TEAM.id] },
+  invitedTo(MARKETING_TEAM),
 );
 const LAPSED = invitation(
   "books@acme.test",
@@ -404,13 +412,15 @@ describe("Role and teams", () => {
     const requests = serveInvitations();
     const dialog = await openInvite();
     await userEvent.type(field(dialog), "hana@acme.test ");
-    await userEvent.click(dialog.getByRole("button", { name: /Choose teams/ }));
+    await userEvent.click(
+      dialog.getByRole("button", { name: /^Choose teams/ }),
+    );
 
     await screen.findByRole("dialog", { name: "Choose teams" });
     await userEvent.click(dialog.getByRole("checkbox", { name: /^Team 3/ }));
     await userEvent.click(dialog.getByRole("button", { name: "Done" }));
     expect(
-      dialog.getByRole("button", { name: /Choose teams\s*Team 3/ }),
+      dialog.getByRole("button", { name: /^Choose teams\s*Team 3$/ }),
     ).toBeDefined();
     expect(answers(dialog)).toHaveLength(1);
 
@@ -484,38 +494,57 @@ describe("Sending", () => {
       dialog.getByRole("button", { name: "Send 2 invitations" }),
     );
 
-    expect(await dialog.findByText("Sending 1 of 2")).toBeDefined();
-    expect(dialog.queryByRole("button", { name: "Close" })).toBeNull();
-    await userEvent.keyboard("{Escape}");
-    expect(dialog.getByText("Sending 1 of 2")).toBeDefined();
-    release();
+    try {
+      expect(await dialog.findByText("Sending 1 of 2")).toBeDefined();
+      expect(dialog.queryByRole("button", { name: "Close" })).toBeNull();
+      await userEvent.keyboard("{Escape}");
+      expect(dialog.getByText("Sending 1 of 2")).toBeDefined();
+    } finally {
+      release();
+    }
     await screen.findByRole("dialog", { name: "2 invitations sent" });
   });
 
   it("says what became of each, and tries one again on its own", async () => {
     let isDown = true;
     mockOrg({ plan: { ...TEAM_PLAN, seats: 5, seats_in_use: 2 } });
+    let seatsInUse = 2;
+    server.use(
+      getGetV2GetOrganizationPlanMockHandler(() => ({
+        ...TEAM_PLAN,
+        seats: 5,
+        seats_in_use: seatsInUse,
+      })),
+    );
     const requests = serveInvitations((email) => {
       if (email === "lin@acme.test" && isDown)
         return refuse(409, "Invitation target changed; retry");
+      seatsInUse += 1;
       return made(email, { email_sent: email !== "ravi@acme.test" });
     });
     const dialog = await openInvite();
     await userEvent.type(
       field(dialog),
-      "hana@acme.test ravi@acme.test lin@acme.test omar@acme.test bob@acme.test ",
+      "hana@acme.test ravi@acme.test lin@acme.test omar@acme.test zoe@acme.test bob@acme.test ",
     );
     await userEvent.click(
       dialog.getByRole("button", { name: "Send 3 invitations" }),
     );
-    await screen.findByRole("dialog", { name: "2 sent, 2 not sent" });
+    await screen.findByRole("dialog", { name: "2 sent, 3 not sent" });
+    await dialog.findByText("Not sent. A seat is free again.");
     expect(results(dialog)).toEqual([
       "hana@acme.testEmailed. They have until Tue, Dec 29.Copy link",
       "ravi@acme.testNot emailed. Send them the link yourself.Copy link",
       "lin@acme.testNot sent. Invitation target changed; retryTry again",
-      "omar@acme.testNot sent. No seat is free.Ask for more seats",
+      "omar@acme.testNot sent. A seat is free again.Try again",
+      "zoe@acme.testNot sent. No seat is free.Ask for more seats",
       "bob@acme.testNot needed. Bob is already a member.",
     ]);
+    expect(
+      dialog
+        .getByRole("link", { name: "Ask for more seats" })
+        .getAttribute("href"),
+    ).toBe("/settings/billing?email=seats&count=1");
     expect(
       dialog.getByText(
         "A link is shown only here. Later, sending an invitation again makes a new link and the old one stops working.",
@@ -523,13 +552,183 @@ describe("Sending", () => {
     ).toBeDefined();
 
     isDown = false;
-    await userEvent.click(dialog.getByRole("button", { name: "Try again" }));
-    await screen.findByRole("dialog", { name: "3 sent, 1 not sent" });
+    await userEvent.click(
+      dialog.getAllByRole("button", { name: "Try again" })[0],
+    );
+    await screen.findByRole("dialog", { name: "3 sent, 2 not sent" });
     expect(
       requests.filter(
         (r) => typeof r !== "string" && r.email === "hana@acme.test",
       ),
     ).toHaveLength(1);
+  });
+
+  it("shows the results while the page is still read again", async () => {
+    let arrive = () => {};
+    const held = new Promise<void>((resolve) => (arrive = resolve));
+    let isHeld = false;
+    mockOrg({ plan: { ...TEAM_PLAN, seats: 3, seats_in_use: 2 } });
+    server.use(
+      getGetV2ListWorkspacesMockHandler(async () => {
+        if (isHeld) await held;
+        return [];
+      }),
+    );
+    serveInvitations(() => refuse(409, "Try later."));
+    const dialog = await openInvite();
+    await userEvent.type(field(dialog), "hana@acme.test ravi@acme.test ");
+    isHeld = true;
+    try {
+      await userEvent.click(
+        dialog.getByRole("button", { name: "Send 1 invitation" }),
+      );
+      await screen.findByRole("dialog", { name: "None were sent" });
+      expect(results(dialog)[1]).toBe(
+        "ravi@acme.testNot sent. No seat is free.Ask for more seats",
+      );
+    } finally {
+      arrive();
+    }
+    await waitFor(() =>
+      expect(results(dialog)[1]).toBe(
+        "ravi@acme.testNot sent. A seat is free again.Try again",
+      ),
+    );
+  });
+
+  it("offers a free seat once when more are invited meanwhile", async () => {
+    let arrive = () => {};
+    const held = new Promise<void>((resolve) => (arrive = resolve));
+    let isHeld = false;
+    mockOrg({ plan: { ...TEAM_PLAN, seats: 3, seats_in_use: 2 } });
+    server.use(
+      getGetV2ListWorkspacesMockHandler(async () => {
+        if (isHeld) await held;
+        return [];
+      }),
+    );
+    serveInvitations(() => refuse(409, "Try later."));
+    const dialog = await openInvite();
+    isHeld = true;
+    try {
+      await userEvent.type(field(dialog), "hana@acme.test ravi@acme.test ");
+      await userEvent.click(
+        dialog.getByRole("button", { name: "Send 1 invitation" }),
+      );
+      await screen.findByRole("dialog", { name: "None were sent" });
+      await userEvent.click(
+        dialog.getByRole("button", { name: "Invite more people" }),
+      );
+      await userEvent.type(
+        field(dialog),
+        "lin@acme.test omar@acme.test zoe@acme.test ",
+      );
+      await userEvent.click(
+        dialog.getByRole("button", { name: "Send 1 invitation" }),
+      );
+      await screen.findByRole("dialog", { name: "None were sent" });
+    } finally {
+      arrive();
+    }
+    await dialog.findByText("Not sent. A seat is free again.");
+    expect(results(dialog)).toEqual([
+      "lin@acme.testNot sent. Try later.Try again",
+      "omar@acme.testNot sent. A seat is free again.Try again",
+      "zoe@acme.testNot sent. No seat is free.Ask for more seats",
+    ]);
+  });
+
+  it("keeps the links when the page can't be read again", async () => {
+    let hasSent = false;
+    const readAgain = vi.fn();
+    mockOrg({ members: [OWNER_MEMBER] });
+    server.use(
+      http.get("*/api/orgs/:orgId/members", () => {
+        if (!hasSent) return HttpResponse.json([OWNER_MEMBER]);
+        readAgain();
+        return HttpResponse.json({ detail: "Down" }, { status: 500 });
+      }),
+    );
+    serveInvitations((email) => {
+      hasSent = true;
+      return made(email);
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const dialog = await openInvite({ queryClient });
+    await userEvent.type(field(dialog), "hana@acme.test ");
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Send invitation" }),
+    );
+    await screen.findByRole("dialog", { name: "Invitation sent" });
+    await waitFor(() => expect(readAgain).toHaveBeenCalled());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const sentTo = within(
+      screen.getByRole("dialog", { name: "Invitation sent" }),
+    );
+    expect(sentTo.getByRole("button", { name: /^Copy link/ })).toBeDefined();
+  });
+
+  it("offers no seat when the plan can't be read again", async () => {
+    mockOrg({ plan: { ...TEAM_PLAN, seats: 3, seats_in_use: 2 } });
+    let hasSent = false;
+    const readAgain = vi.fn();
+    server.use(
+      getGetV2GetOrganizationPlanMockHandler(() => {
+        if (hasSent) {
+          readAgain();
+          throw HttpResponse.json({ detail: "Down" }, { status: 500 });
+        }
+        return { ...TEAM_PLAN, seats: 3, seats_in_use: 2 };
+      }),
+    );
+    serveInvitations(() => {
+      hasSent = true;
+      return refuse(409, "Try later.");
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const dialog = await openInvite({ queryClient });
+    await userEvent.type(field(dialog), "hana@acme.test ravi@acme.test ");
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Send 1 invitation" }),
+    );
+    await screen.findByRole("dialog", { name: "None were sent" });
+    await waitFor(() => expect(readAgain).toHaveBeenCalled());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(results(dialog)[1]).toBe(
+      "ravi@acme.testNot sent. No seat is free.Ask for more seats",
+    );
+  });
+
+  it("asks for as many seats as were missing", async () => {
+    mockOrg({ plan: { ...TEAM_PLAN, seats: 3, seats_in_use: 2 } });
+    serveInvitations();
+    const dialog = await openInvite();
+    await userEvent.type(
+      field(dialog),
+      "hana@acme.test ravi@acme.test lin@acme.test ",
+    );
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Send 1 invitation" }),
+    );
+    await screen.findByRole("dialog", { name: "1 sent, 2 not sent" });
+    expect(
+      dialog
+        .getAllByRole("link", { name: "Ask for more seats" })
+        .map((link) => link.getAttribute("href")),
+    ).toEqual(Array(2).fill("/settings/billing?email=seats&count=2"));
+  });
+
+  it("keeps the address in the field while Send is pressed", async () => {
+    mockOrg();
+    const dialog = await openInvite();
+    await userEvent.type(field(dialog), "hana@acme.test");
+    const send = dialog.getByRole("button", { name: /^Send/ });
+    // The browser then moves no focus, so nothing leaves the field.
+    expect(fireEvent.mouseDown(send)).toBe(false);
   });
 
   it("tries one again at a time, and can't be left meanwhile", async () => {
@@ -549,7 +748,7 @@ describe("Sending", () => {
     const dialog = await openInvite();
     await userEvent.type(
       field(dialog),
-      "hana@acme.test ravi@acme.test lin@acme.test ",
+      "hana@acme.test ravi@acme.test lin@acme.test omar@acme.test zoe@acme.test ",
     );
     await userEvent.click(
       dialog.getByRole("button", { name: "Send 2 invitations" }),
@@ -557,9 +756,9 @@ describe("Sending", () => {
     const askForSeats = () =>
       dialog.queryByRole("link", { name: "Ask for more seats" });
     try {
-      const [first] = await dialog.findAllByRole("button", {
-        name: "Try again",
-      });
+      // One seat short once the two that failed gave theirs back.
+      await dialog.findByRole("link", { name: "Ask for more seats" });
+      const [first] = dialog.getAllByRole("button", { name: "Try again" });
       await userEvent.click(first);
       await waitFor(() =>
         dialog
@@ -571,7 +770,7 @@ describe("Sending", () => {
     } finally {
       answer();
     }
-    await screen.findByRole("dialog", { name: "1 sent, 2 not sent" });
+    await screen.findByRole("dialog", { name: "1 sent, 4 not sent" });
     expect(askForSeats()).not.toBeNull();
     expect(tries).toBe(3);
   });
@@ -592,6 +791,26 @@ describe("Sending", () => {
     ]);
   });
 
+  it("tries nobody else once the hourly limit is reached, and takes nothing back", async () => {
+    mockOrg({ orgInvitations: [LAPSED] });
+    const requests = serveInvitations(() =>
+      refuse(429, "Rate limit exceeded (60 requests per 3600s)."),
+    );
+    const dialog = await openInvite();
+    await userEvent.type(field(dialog), `hana@acme.test ${LAPSED.email} `);
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Send 2 invitations" }),
+    );
+    await screen.findByRole("dialog", { name: "None were sent" });
+    expect(results(dialog)).toEqual(
+      ["hana@acme.test", LAPSED.email].map(
+        (email) =>
+          `${email}Not sent. Acme Inc has sent 60 invitations this hour. Try again later.`,
+      ),
+    );
+    expect(requests).toEqual([{ email: "hana@acme.test", ...AS_MEMBER }]);
+  });
+
   it("starts over for more people", async () => {
     mockOrg();
     serveInvitations();
@@ -605,6 +824,55 @@ describe("Sending", () => {
     );
     expect(field(dialog).value).toBe("");
     expect(dialog.queryByRole("list", { name: "Email addresses" })).toBeNull();
+  });
+});
+
+describe("The address of the invite dialog", () => {
+  beforeEach(() => {
+    address.params = "invite=1";
+    window.history.replaceState(null, "", "/settings/organization?invite=1");
+  });
+  afterEach(() => {
+    address.params = "tab=members";
+    window.history.replaceState(null, "", "/");
+  });
+
+  it.each([
+    ["invite=1", "", ""],
+    ["tab=members&invite=1", "tab=members", "?tab=members"],
+  ])(
+    "opens it once from ?%s, and leaves the rest",
+    async (asked, left, search) => {
+      address.params = asked;
+      window.history.replaceState(null, "", `/settings/organization?${asked}`);
+      mockOrg();
+      const { rerender } = render(<OrganizationSettingsPage />);
+      const dialog = within(
+        await screen.findByRole("dialog", { name: /^Invite people/ }),
+      );
+      expect(window.location.search).toBe(search);
+      expect(field(dialog)).toBeDefined();
+
+      await userEvent.click(dialog.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      address.params = left;
+      rerender(<OrganizationSettingsPage />);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
+  it.each([
+    ["somebody who may not invite", { members: membersViewedAs(PLAIN_MEMBER) }],
+    [
+      "an owner without a free seat",
+      { plan: { ...TEAM_PLAN, seats: 2, seats_in_use: 2 } },
+    ],
+  ])("shows %s the list", async (_, org) => {
+    mockOrg(org);
+    render(<OrganizationSettingsPage />);
+    expect(await screen.findByTestId("org-members-section")).toBeDefined();
+    await waitFor(() => expect(window.location.search).toBe(""));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 
@@ -774,6 +1042,9 @@ describe("An invitation's link", () => {
   });
 });
 
+const HOLDS_ONE = "Holds 1 of your 15 seats until then";
+const HOLDS_NONE = "Holds no seat now";
+
 describe("An invitation, opened", () => {
   it("shows where a waiting one stands, and sends it again", async () => {
     const asked: string[] = [];
@@ -868,6 +1139,34 @@ describe("An invitation, opened", () => {
     await waitFor(() => expect(screen.queryByText("mei@acme.test")).toBeNull());
   });
 
+  it("closes only its own panel once it is taken back", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    mockOrg({ orgInvitations: [MEI, LAPSED] });
+    server.use(
+      getDeleteV2RevokeInvitationMockHandler(async () => {
+        await held;
+      }),
+    );
+    const panel = await openInvitation(MEI.email);
+    let other;
+    try {
+      await userEvent.click(
+        panel.getByRole("button", { name: "Take back the invitation" }),
+      );
+      await userEvent.click(panel.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await userEvent.click(
+        screen.getByRole("button", { name: new RegExp(`^${LAPSED.email}`) }),
+      );
+      other = await screen.findByRole("dialog", { name: LAPSED.email });
+    } finally {
+      answer();
+    }
+    await waitFor(() => expect(toastSpy).toHaveBeenCalled());
+    expect(other.getAttribute("data-state")).toBe("open");
+  });
+
   it("sends an expired one again for a free seat, or takes it off the list", async () => {
     mockOrg({
       orgInvitations: [LAPSED_BILLING],
@@ -926,6 +1225,58 @@ describe("An invitation, opened", () => {
       ),
     ).toBeDefined();
   });
+
+  it.each([
+    [
+      "a waiting one",
+      MEI,
+      [ADMIN_MEMBER],
+      "Olivia and the admins can send it again or take it back.",
+      HOLDS_ONE,
+    ],
+    [
+      "a waiting one, where only the owner invites",
+      MEI,
+      [],
+      "Olivia can send it again or take it back.",
+      HOLDS_ONE,
+    ],
+    [
+      "an expired one",
+      LAPSED,
+      [ADMIN_MEMBER],
+      "Olivia and the admins can send it again.",
+      HOLDS_NONE,
+    ],
+    [
+      "a waiting one that gives a role",
+      { ...MEI, is_admin: true },
+      [ADMIN_MEMBER],
+      "Only Olivia can send this again or take it back, because it gives a role.",
+      HOLDS_ONE,
+    ],
+    [
+      "an expired one that gives a role",
+      LAPSED_BILLING,
+      [ADMIN_MEMBER],
+      "Only Olivia can send this again, because it gives a role.",
+      HOLDS_NONE,
+    ],
+  ])(
+    "lets a billing manager only read %s",
+    async (_, opened, admins, line, seat) => {
+      mockOrg({
+        members: membersViewedAs(BILLING_MEMBER, admins),
+        orgInvitations: [opened],
+      });
+      const panel = await openInvitation(opened.email);
+      expect(panel.getByText(line)).toBeDefined();
+      expect(await panel.findByText(seat)).toBeDefined();
+      expect(
+        panel.getAllByRole("button").map((button) => button.textContent),
+      ).toEqual(["Close"]);
+    },
+  );
 
   it("names the day it was sent again", async () => {
     mockOrg({

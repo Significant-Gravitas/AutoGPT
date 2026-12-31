@@ -6,11 +6,10 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Link } from "@/components/atoms/Link/Link";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
-import { DisableAccessDialog } from "../../../organizations/components/DisableAccessDialog/DisableAccessDialog";
-import {
-  formatGrantDate,
-  getTeamCustomersHref,
-} from "../../../organizations/helpers";
+import { TurnAccountOffDialog } from "../../../organizations/components/TurnAccountOffDialog/TurnAccountOffDialog";
+import { TurnOnDialog } from "../../../organizations/components/TurnOnDialog/TurnOnDialog";
+import { getTeamCustomersHref } from "../../../organizations/helpers";
+import { formatDate } from "../../helpers";
 import { useOrgAccessControl } from "./useOrgAccessControl";
 
 interface Props {
@@ -18,7 +17,7 @@ interface Props {
 }
 
 export function OrgAccessControl({ userId }: Props) {
-  const { status, isLoading, retry, enable, disable, isSaving } =
+  const { status, isLoading, retry, question, ask, close, setUp } =
     useOrgAccessControl(userId);
 
   if (isLoading) return <Skeleton className="h-10 w-full rounded-lg" />;
@@ -53,30 +52,34 @@ export function OrgAccessControl({ userId }: Props) {
           {describeAccess(status)}
         </Text>
         <Link
-          href={getTeamCustomersHref(status.email)}
+          href={getTeamCustomersHref(userId)}
           variant="secondary"
           className="w-fit"
         >
           Open in Team customers
         </Link>
       </div>
-      {status.grant ? (
-        <DisableAccessDialog
-          userId={userId}
-          email={status.email}
-          isDisabling={isSaving}
-          onConfirm={disable}
+      <Button
+        variant="secondary"
+        size="small"
+        onClick={() => ask(status.grant ? "turn-off" : "turn-on")}
+      >
+        {status.grant ? "Turn off" : "Turn on"}
+      </Button>
+      {question === "turn-on" ? (
+        <TurnOnDialog
+          initialEmail={status.email}
+          onSetUp={setUp}
+          onClose={close}
         />
-      ) : (
-        <Button
-          variant="secondary"
-          size="small"
-          loading={isSaving}
-          onClick={() => void enable()}
-        >
-          Turn on
-        </Button>
-      )}
+      ) : null}
+      {question === "turn-off" ? (
+        <TurnAccountOffDialog
+          userID={userId}
+          email={status.email}
+          onClose={close}
+        />
+      ) : null}
     </div>
   );
 }
@@ -86,7 +89,7 @@ function describeAccess(status: OrgAccessStatus) {
     const by = status.grant.granted_by_email
       ? ` by ${status.grant.granted_by_email}`
       : "";
-    return `Turned on ${formatGrantDate(status.grant.granted_at)}${by}.`;
+    return `Turned on ${formatDate(status.grant.granted_at)}${by}.`;
   }
   const [inherited] = status.inherited_from;
   if (inherited) {

@@ -8,9 +8,11 @@ import {
   UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
 
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 
-import { wordsFor } from "../../helpers";
+import { sentInvitationsLine, wordsFor } from "../../helpers";
+import type { seatCount } from "../../plan";
 import type { Outcome } from "../Outcomes";
 
 // What the server deletes and keeps when it removes someone (the backend's
@@ -18,15 +20,22 @@ import type { Outcome } from "../Outcomes";
 export function removalOutcomes(
   member: OrgMemberResponse,
   ownerForReader: string,
+  waiting: InvitationResponse[] | null,
 ): Outcome[] {
   const { they, Their } = wordsFor(member);
-  const deleted = { badge: "Deleted", isLost: true };
-  const invitations: Outcome = {
-    icon: Mail01Icon,
-    title: `Any invitations ${they} sent that nobody has accepted`,
-    detail: "Taken back. Invite those people again if they should still join.",
-    ...deleted,
-  };
+  const deleted = { fate: "deleted", badge: "Deleted" } as const;
+  const sentLine = sentInvitationsLine(member, they, waiting);
+  const invitations: Outcome[] = sentLine
+    ? [
+        {
+          icon: Mail01Icon,
+          title: sentLine,
+          detail:
+            "Taken back. Invite those people again if they should still join.",
+          ...deleted,
+        },
+      ]
+    : [];
   return [
     { icon: BubbleChatIcon, title: `${Their} chats and files`, ...deleted },
     {
@@ -41,7 +50,7 @@ export function removalOutcomes(
       detail: "Anything built on the keys stops working.",
       ...deleted,
     },
-    ...(member.is_admin ? [invitations] : []),
+    ...invitations,
     {
       icon: UserLock01Icon,
       title: `Workflows only ${they} can open`,
@@ -52,16 +61,28 @@ export function removalOutcomes(
       icon: FlowConnectionIcon,
       title: "Workflows other people here use",
       detail: `Handed to ${ownerForReader} or a teammate`,
+      fate: "kept",
       badge: "Kept",
     },
   ];
 }
 
-// The invitations they sent are taken back too, and each gives a seat back. An
-// invitation doesn't say who sent it, so no number of seats is known here.
-export function seatsFreed(member: OrgMemberResponse) {
-  const seat = `This frees ${wordsFor(member).their} seat`;
-  return member.is_admin
-    ? `${seat}, and one more for each invitation taken back.`
-    : `${seat}.`;
+// A removal also takes back the open invitations they sent, and one to their
+// own address (`finalize_org_member_removal` in the backend's orgs/db.py). Each
+// held a seat.
+export function seatsFreed(
+  member: OrgMemberResponse,
+  seats: NonNullable<ReturnType<typeof seatCount>>,
+  waiting: InvitationResponse[] | null,
+) {
+  if (!waiting)
+    return `This frees ${wordsFor(member).their} seat, and one more for each invitation taken back.`;
+  const takenBack = waiting.filter(
+    (invitation) =>
+      invitation.invited_by_user_id === member.user_id ||
+      invitation.email.toLowerCase() === member.email.toLowerCase(),
+  );
+  const freed = 1 + takenBack.length;
+  const left = Math.max(0, seats.taken - freed);
+  return `This frees ${freed === 1 ? "a seat" : `${freed} seats`}: ${left} of ${seats.total} will be taken.`;
 }

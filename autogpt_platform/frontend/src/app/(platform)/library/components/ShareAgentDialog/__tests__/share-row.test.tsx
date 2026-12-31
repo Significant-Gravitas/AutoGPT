@@ -406,6 +406,33 @@ describe("when it doesn't work", () => {
     ).toBeTruthy();
   });
 
+  it("keeps the Undo of a second try that starts before the first is cleared up", async () => {
+    const queryClient = noRetries();
+    openBox(WORKFLOW, queryClient);
+    const trigger = await openTerms("Sales");
+    let answerList = () => {};
+    acme.holdListing = new Promise((resolve) => (answerList = resolve));
+    acme.share = { failsWith: 500 };
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: /^Send them/ }),
+    );
+    await salesSays("We couldn't change it. Try again.");
+
+    acme.share = null;
+    acme.hold = new Promise((resolve) => (letGo = resolve));
+    await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
+    await choose(/^Send them the changes/);
+    await waitFor(() => expect(acme.shares).toHaveLength(2));
+    answerList();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    letGo();
+    expect(
+      await screen.findByText("Sales now has it as it is today."),
+    ).toBeDefined();
+    expect(await screen.findByRole("button", { name: "Undo" })).toBeDefined();
+  });
+
   it("offers no Undo for changes it couldn't send, once somebody else does", async () => {
     const queryClient = noRetries();
     acme.share = { failsWith: 500 };

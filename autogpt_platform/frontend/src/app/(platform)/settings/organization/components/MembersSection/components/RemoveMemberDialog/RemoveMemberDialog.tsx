@@ -1,5 +1,7 @@
 "use client";
 
+import { getTeamHref, teamInSentence } from "@/app/(platform)/teams/helpers";
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -13,8 +15,16 @@ import {
 } from "@/components/molecules/Alert/Alert";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
-import { joinNames, memberRowId, personName, wordsFor } from "../../helpers";
+import {
+  joinNames,
+  MEMBERS_SECTION_ID,
+  memberRowId,
+  personName,
+  wordsFor,
+} from "../../helpers";
+import { TEAMS_TAB_URL } from "../../../TeamOrgSettings/helpers";
 import { seatCount } from "../../plan";
+import { DialogFoot } from "../DialogFoot";
 import { Outcomes } from "../Outcomes";
 import { ReturnFocusTo } from "../ReturnFocusTo";
 import { removalOutcomes, seatsFreed } from "./helpers";
@@ -24,6 +34,8 @@ interface Props {
   org: OrgResponse;
   member: OrgMemberResponse;
   plan: OrgPlanResponse | undefined;
+  // Those nobody has accepted yet. Null while they aren't known.
+  waiting: InvitationResponse[] | null;
   // "you" for the owner, whose first name an admin reads.
   ownerForReader: string;
   isOpen: boolean;
@@ -34,19 +46,24 @@ export function RemoveMemberDialog({
   org,
   member,
   plan,
+  waiting,
   ownerForReader,
   isOpen,
   onClose,
 }: Props) {
-  const { isRemoving, refusal, teamsToHandOver, handleRemove } =
+  const { isRemoving, isRemoved, refusal, teamsToHandOver, handleRemove } =
     useRemoveMemberDialog({ org, member, onRemoved: onClose });
-  const { They, them, verb } = wordsFor(member);
-  const countsSeats = seatCount(plan) !== null;
+  const isBlocked = teamsToHandOver.length > 0;
+  const { They, them, verb } = wordsFor(
+    member,
+    isBlocked ? personName(member) : undefined,
+  );
+  const seats = seatCount(plan);
 
   return (
     <Dialog
       title={
-        <span className="flex flex-col gap-2 pr-10 [overflow-wrap:anywhere]">
+        <span className="flex flex-col gap-2 pr-10 leading-snug [overflow-wrap:anywhere]">
           <span>Remove {personName(member)}?</span>
           {member.name ? (
             <Text variant="small" as="span" tone="muted" className="break-all">
@@ -64,65 +81,100 @@ export function RemoveMemberDialog({
       }}
     >
       <Dialog.Content>
-        <ReturnFocusTo elementId={memberRowId(member)} />
-        {teamsToHandOver.length > 0 ? (
-          <OnlyTeamAdmin member={member} teams={teamsToHandOver} />
+        <ReturnFocusTo
+          elementId={isRemoved ? MEMBERS_SECTION_ID : memberRowId(member)}
+        />
+        {isBlocked ? (
+          <div className="lg:pb-3">
+            <OnlyTeamAdmin
+              name={personName(member)}
+              them={them}
+              teams={teamsToHandOver}
+            />
+          </div>
         ) : (
           <div className="flex flex-col gap-3">
             <Text variant="body" tone="secondary">
               {They} {verb("loses", "lose")} access to {org.name} right away.
               This can&apos;t be undone.
             </Text>
-            <Outcomes outcomes={removalOutcomes(member, ownerForReader)} />
+            <Outcomes
+              outcomes={removalOutcomes(member, ownerForReader, waiting)}
+            />
+          </div>
+        )}
+        <DialogFoot>
+          {!isBlocked ? (
             <Text variant="small" tone="muted">
-              {countsSeats ? `${seatsFreed(member)} ` : null}
+              {seats ? `${seatsFreed(member, seats, waiting)} ` : null}
               {They} {verb("keeps", "keep")} their own AutoGPT account and{" "}
               {verb("isn't", "aren't")} told by email.
             </Text>
-            {refusal ? (
-              <Alert variant="error">
-                <AlertDescription>{refusal}</AlertDescription>
-              </Alert>
-            ) : null}
+          ) : null}
+          {refusal && !isBlocked ? (
+            <Alert variant="error">
+              <AlertDescription>{refusal}</AlertDescription>
+            </Alert>
+          ) : null}
+          <div className="flex flex-col-reverse gap-2 lg:flex-row lg:justify-end">
+            <Button variant="secondary" disabled={isRemoving} onClick={onClose}>
+              Keep {them}
+            </Button>
+            {isBlocked ? (
+              <GoToTeams teams={teamsToHandOver} />
+            ) : (
+              <Button
+                variant="destructive"
+                loading={isRemoving}
+                onClick={handleRemove}
+              >
+                Remove {them}
+              </Button>
+            )}
           </div>
-        )}
-        <div className="flex flex-col-reverse gap-2 pt-6 lg:flex-row lg:justify-end">
-          <Button variant="secondary" disabled={isRemoving} onClick={onClose}>
-            Keep {them}
-          </Button>
-          {teamsToHandOver.length > 0 ? (
-            // Where a team's admins are changed.
-            <Button as="NextLink" href="/settings/organization?tab=teams">
-              Go to Teams
-            </Button>
-          ) : (
-            <Button
-              variant="destructive"
-              loading={isRemoving}
-              onClick={handleRemove}
-            >
-              Remove {them}
-            </Button>
-          )}
-        </div>
+        </DialogFoot>
       </Dialog.Content>
     </Dialog>
   );
 }
 
+// Where a team's admins are changed: on the team's own page by whoever is in
+// it, and in these settings by an owner or admin who isn't.
+function GoToTeams({ teams }: { teams: TeamResponse[] }) {
+  const [team, ...others] = teams;
+  if (!teams.every(({ is_member }) => is_member))
+    return (
+      <Button as="NextLink" href={TEAMS_TAB_URL}>
+        Go to Teams
+      </Button>
+    );
+  return others.length > 0 ? (
+    <Button as="NextLink" href="/teams">
+      Go to All teams
+    </Button>
+  ) : (
+    <Button as="NextLink" href={`${getTeamHref(team.id)}?tab=members`}>
+      Go to {teamInSentence(team.name, "the team")}
+    </Button>
+  );
+}
+
 function OnlyTeamAdmin({
-  member,
+  name,
+  them,
   teams,
 }: {
-  member: OrgMemberResponse;
+  name: string;
+  them: string;
   teams: TeamResponse[];
 }) {
-  const { They, them, verb } = wordsFor(member);
   const teamNames = joinNames(teams.map((team) => team.name));
   return (
     <Alert variant="warning">
       <AlertTitle>
-        {They} {verb("is", "are")} the only team admin of {teamNames}
+        <span className="block leading-snug [overflow-wrap:anywhere]">
+          {name} is the only team admin of {teamNames}
+        </span>
       </AlertTitle>
       <AlertDescription>
         Give {teams.length === 1 ? teamNames : "them"} another team admin, then

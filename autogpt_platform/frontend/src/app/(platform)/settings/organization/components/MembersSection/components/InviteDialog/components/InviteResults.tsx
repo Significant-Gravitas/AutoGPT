@@ -28,6 +28,9 @@ export function InviteResults({
   onDone,
 }: Props) {
   const notEmailed = onlyNotEmailed(results);
+  const missingSeats = results.filter(
+    ({ outcome }) => outcome.kind === "no-seat",
+  ).length;
   const hasLinks = results.some(({ outcome }) => outcome.kind === "sent");
 
   if (notEmailed)
@@ -55,6 +58,7 @@ export function InviteResults({
             key={result.email}
             result={result}
             orgName={orgName}
+            missingSeats={missingSeats}
             isRetrying={retrying === result.email}
             canRetry={retrying === null}
             onRetry={() => onRetry(result.email)}

@@ -121,8 +121,9 @@ describe("describeOutcome", () => {
     targets: HireTargets,
     status: HireOutcome["status"],
     failures: string[] = [],
+    limit = status === "full" ? 35 : null,
   ): HireOutcome {
-    return { targets, status, failures };
+    return { targets, status, failures, limit };
   }
 
   it("says who couldn't take the expert, and tries only them again", () => {
@@ -167,9 +168,16 @@ describe("describeOutcome", () => {
       "Remy joined Design. The team can't add another expert yet",
     );
     expect(detail).toBe(
-      "A team can have 20 experts at work. Fire one of the team's on the Experts page first.",
+      "A team can have 35 experts at work. Fire one of the team's on the Experts page first.",
     );
     expect(retry).toBeNull();
+  });
+
+  it("leaves out how many a team can have when the server doesn't say", () => {
+    expect(
+      describeOutcome("Remy", [outcome(who(false, PLATFORM), "full", [], null)])
+        .detail,
+    ).toBe("Fire one of Platform's on the Experts page first.");
   });
 
   it("says that the person has as many as they can, and doesn't try that again", () => {
@@ -194,7 +202,7 @@ describe("describeOutcome", () => {
     ]);
     expect(both.title).toBe("Hiring for you, Design and Platform didn't work.");
     expect(both.detail).toBe(
-      `${LIMIT} A team can have 20 experts at work. Fire one of Platform's on the Experts page first.`,
+      `${LIMIT} A team can have 35 experts at work. Fire one of Platform's on the Experts page first.`,
     );
     expect(both.retry).toEqual(who(false, DESIGN));
   });
@@ -213,7 +221,7 @@ describe("describeOutcome", () => {
 
   it.each([
     ["failed" as const, who(false, DESIGN, PLATFORM), /^Some workflows/],
-    ["full" as const, who(false, DESIGN), /^A team can have 20 .* Some/],
+    ["full" as const, who(false, DESIGN), /^A team can have 35 .* Some/],
   ])(
     "also finishes a setup beside a team that %s",
     (status, again, sentences) => {

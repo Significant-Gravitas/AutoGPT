@@ -2,6 +2,8 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
+import { getGetV2ListChatConnectionsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import {
   getGetV2GetOrganizationPlanMockHandler,
   getGetV2ListOrganizationMembersMockHandler,
@@ -16,6 +18,7 @@ import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -24,6 +27,7 @@ import {
 } from "@/tests/integrations/test-utils";
 
 import {
+  asReadBy,
   LAST_DAY_DEC_20,
   NICHOLAS,
   PEOPLE,
@@ -34,7 +38,8 @@ import {
 } from "../../../settings/billing/__tests__/org-billing-fixtures";
 import type { PlanLinePlace } from "../plan-line-words";
 import { PlanLine } from "../PlanLine";
-import { serveChatConnections } from "./serve-plan";
+import { useChatWork } from "../useChatWork";
+import { OWN, PLATFORM, serveChatConnections } from "./serve-plan";
 
 const { initialize } = useAuthStore.getState();
 const ENDED = {
@@ -55,7 +60,18 @@ afterEach(() => {
   vi.useRealTimers();
   useAuthStore.setState({ user: null, isUserLoading: false, initialize });
   useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
+  useCopilotUIStore.setState({ copilotLlmAuth: null });
 });
+
+function Chats() {
+  const { offReason } = useChatWork(ACME.id);
+  return <p>{offReason ?? "On"}</p>;
+}
+
+function PlanKnown({ organizationID }: { organizationID: string }) {
+  const { isLoading } = useOrgPlan(organizationID);
+  return <p>{isLoading ? "Waiting" : "Known"}</p>;
+}
 
 interface OpenArgs {
   viewer?: OrgMemberResponse;
@@ -75,14 +91,23 @@ function Off() {
   return <p>{isLoading ? "Asking" : (offReason ?? "On")}</p>;
 }
 
-function open({
+function open({ place, ...args }: OpenArgs) {
+  prepare(args);
+  render(
+    <>
+      <PlanLine organizationID={ACME.id} place={place} />
+      <Off />
+    </>,
+  );
+}
+
+function prepare({
   viewer = SAM,
   plan,
   people = PEOPLE,
-  place,
   active = ACME,
   hasOwnConnection = false,
-}: OpenArgs) {
+}: Omit<OpenArgs, "place">) {
   serveChatConnections(hasOwnConnection);
   useAuthStore.setState({
     user: { id: viewer.user_id, email: viewer.email } as User,
@@ -96,14 +121,8 @@ function open({
   });
   server.use(
     getGetV2GetOrganizationPlanMockHandler(plan),
-    getGetV2ListOrganizationMembersMockHandler(people),
+    getGetV2ListOrganizationMembersMockHandler(asReadBy(viewer, people)),
     http.get("*/api/credits", () => HttpResponse.json({ credits: 217_440 })),
-  );
-  render(
-    <>
-      <PlanLine organizationID={ACME.id} place={place} />
-      <Off />
-    </>,
   );
 }
 
@@ -235,8 +254,7 @@ describe("The line of a plan that has stopped", () => {
   );
 
   it("says nothing, and nothing is off, when the plan can't be read", async () => {
-    open({ plan: planForMember(ENDED) });
-    cleanup();
+    prepare({ plan: planForMember(ENDED) });
     server.use(
       http.get("*/api/orgs/:orgId/plan", () => {
         return HttpResponse.json({ detail: "down" }, { status: 503 });
@@ -343,6 +361,63 @@ describe("The line of a plan that has stopped", () => {
     expect(
       await screen.findByText(/Chats and workflows start when it has one\./),
     ).toBeDefined();
+  });
+
+  it("goes by the AI connection the reader picked, not by the default one", async () => {
+    open({ plan: planForMember(NONE) });
+    server.use(
+      getGetV2ListChatConnectionsMockHandler200({ offers: [PLATFORM, OWN] }),
+    );
+    await screen.findByText(/Chats and workflows start when it has one\./);
+
+    act(() =>
+      useCopilotUIStore.setState({
+        copilotLlmAuth: {
+          authProvider: "codex",
+          credentialId: "cred-1",
+        },
+      }),
+    );
+    expect(
+      await screen.findByText(/^Acme has no plan yet\. Workflows start/),
+    ).toBeDefined();
+  });
+
+  it("keeps chats off once the plan has ended, whatever they run on", async () => {
+    prepare({ plan: planForMember(ENDED), hasOwnConnection: true });
+    render(<Chats />);
+    expect(
+      await screen.findByText("Read-only until Acme's plan is renewed"),
+    ).toBeDefined();
+  });
+
+  it("asks for no plan of a personal organization", async () => {
+    const asked = vi.fn();
+    prepare({ plan: planForMember(ENDED), active: PERSONAL });
+    server.use(
+      http.get("*/api/orgs/:orgId/plan", () => {
+        asked();
+        return HttpResponse.json(planForMember(ENDED));
+      }),
+    );
+    render(
+      <>
+        <PlanLine />
+        <PlanKnown organizationID={PERSONAL.id} />
+      </>,
+    );
+    expect(await screen.findByText("Known")).toBeDefined();
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("waits for the list of organizations before it calls the plan known", async () => {
+    prepare({ plan: planForMember({ state: "active" }) });
+    useOrgTeamStore.setState({ orgs: [], isLoaded: false });
+    render(<PlanKnown organizationID={ACME.id} />);
+    expect(screen.getByText("Waiting")).toBeDefined();
+
+    act(() => useOrgTeamStore.setState({ orgs: [ACME], isLoaded: true }));
+    expect(await screen.findByText("Known")).toBeDefined();
   });
 
   it("speaks of workflows alone when it can't be read what the reader's chats run on", async () => {

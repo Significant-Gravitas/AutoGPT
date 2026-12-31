@@ -9,12 +9,11 @@ import {
   TabsLineTrigger,
 } from "@/components/molecules/TabsLine/TabsLine";
 
-import { DangerZoneSection } from "../DangerZoneSection/DangerZoneSection";
 import { MembersComputersSection } from "../MembersComputersSection/MembersComputersSection";
 import { MembersSection } from "../MembersSection/MembersSection";
-import { OrgProfileSection } from "../OrgProfileSection/OrgProfileSection";
-import { TeamSpendSection } from "../TeamSpendSection/TeamSpendSection";
+import { OrgHeader } from "../OrgHeader/OrgHeader";
 import { TeamsSection } from "../TeamsSection/TeamsSection";
+import { TEAMS_TAB } from "./helpers";
 import { useTeamOrgSettings } from "./useTeamOrgSettings";
 
 interface Props {
@@ -24,7 +23,6 @@ interface Props {
   isOwner: boolean;
   isAdmin: boolean;
   onOrgChanged: () => void;
-  onMembersChanged: () => unknown;
 }
 
 export function TeamOrgSettings({
@@ -34,70 +32,51 @@ export function TeamOrgSettings({
   isOwner,
   isAdmin,
   onOrgChanged,
-  onMembersChanged,
 }: Props) {
-  const { activeTab, hasSpendTab, handleTabChange } = useTeamOrgSettings();
+  const { activeTab, setTab } = useTeamOrgSettings();
 
   return (
-    <TabsLine value={activeTab} onValueChange={handleTabChange}>
-      <div className="overflow-x-auto">
-        <TabsLineList className="w-max min-w-full">
-          <TabsLineTrigger value="profile">General</TabsLineTrigger>
-          <TabsLineTrigger value="members">Members</TabsLineTrigger>
-          <TabsLineTrigger value="teams">Teams</TabsLineTrigger>
-          {hasSpendTab ? (
-            <TabsLineTrigger value="billing">Spend</TabsLineTrigger>
-          ) : null}
-        </TabsLineList>
-      </div>
-
-      <TabsLineContent value="profile">
-        <div className="flex flex-col gap-8">
-          <OrgProfileSection
-            org={org}
-            isAdmin={isAdmin}
-            onSaved={onOrgChanged}
-          />
-          <MembersComputersSection
-            org={org}
-            isAdmin={isAdmin}
-            onSaved={onOrgChanged}
-          />
-          <DangerZoneSection
-            org={org}
-            members={members}
-            currentMember={currentMember}
-            onTransferred={() => {
-              onMembersChanged();
-              onOrgChanged();
-            }}
-          />
+    <div className="flex flex-col gap-6">
+      <OrgHeader
+        org={org}
+        members={members}
+        currentMember={currentMember}
+        isAdmin={isAdmin}
+        onSaved={onOrgChanged}
+      />
+      <TabsLine value={activeTab} onValueChange={setTab}>
+        <div className="overflow-x-auto">
+          <TabsLineList className="w-max min-w-full">
+            <TabsLineTrigger value="members">Members</TabsLineTrigger>
+            <TabsLineTrigger value={TEAMS_TAB}>Teams</TabsLineTrigger>
+          </TabsLineList>
         </div>
-      </TabsLineContent>
 
-      <TabsLineContent value="members">
-        <MembersSection
-          org={org}
-          members={members}
-          currentMember={currentMember}
-          isAdmin={isAdmin}
-          isOwner={isOwner}
-        />
-      </TabsLineContent>
-
-      <TabsLineContent value="teams">
-        <TeamsSection
-          orgId={org.id}
-          orgMembers={members}
-          currentMember={currentMember}
-        />
-      </TabsLineContent>
-
-      {hasSpendTab ? (
-        <TabsLineContent value="billing">
-          <TeamSpendSection orgId={org.id} />
+        <TabsLineContent value="members">
+          <div className="flex flex-col gap-10">
+            <MembersSection
+              org={org}
+              members={members}
+              currentMember={currentMember}
+              isAdmin={isAdmin}
+              isOwner={isOwner}
+            />
+            <MembersComputersSection
+              org={org}
+              isAdmin={isAdmin}
+              onSaved={onOrgChanged}
+            />
+          </div>
         </TabsLineContent>
-      ) : null}
-    </TabsLine>
+
+        <TabsLineContent value={TEAMS_TAB}>
+          <TeamsSection
+            orgId={org.id}
+            orgMembers={members}
+            currentMember={currentMember}
+          />
+        </TabsLineContent>
+      </TabsLine>
+    </div>
   );
 }

@@ -4,7 +4,7 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 import { useNowMinute } from "@/hooks/useNowMinute";
 
-import { useOrgSpend } from "./useOrgSpend";
+import { useOrgSpend } from "@/services/org-team/useOrgSpend";
 
 interface Args {
   plan: OrgPlanResponse | undefined;
@@ -17,7 +17,14 @@ interface Args {
 export function useSpendPart({ plan, isPlanLoading }: Args) {
   const month = useOrgSpend({ from: startOfMonth(useNowMinute()) });
   const hasNoPlan = plan?.state === "none";
-  const ever = useOrgSpend({ enabled: hasNoPlan && !hasRows(month.data) });
+  const seesTeams = month.data?.view === "teams";
+  const ever = useOrgSpend({
+    enabled: seesTeams || (hasNoPlan && !hasRows(month.data)),
+  });
+
+  // The two are read apart, so the month can hold a team's first use before the
+  // spend of all days does.
+  const everOrMonth = hasRows(ever.data) ? ever.data : month.data;
 
   function state() {
     if (hasRows(month.data) || hasRows(ever.data)) return "shown";
@@ -30,6 +37,14 @@ export function useSpendPart({ plan, isPlanLoading }: Args) {
   return {
     // As much of the month's spend as the server gives this reader.
     month: month.data,
+    isMonthError: month.isError,
+    retryMonth: () => void month.refetch(),
+    seesTeams,
+    // Every team that ever used something, which the month alone can't say.
+    ever: ever.data && everOrMonth,
+    isScopeKnown:
+      month.isFetched &&
+      (!seesTeams || ever.isFetched || ever.failureCount > 0),
     state: state(),
     retry: () => void ever.refetch(),
   } as const;

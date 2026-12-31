@@ -12,6 +12,7 @@ interface Props {
   team: TeamResponse;
   onOpenTab: (tab: TeamTab) => void;
   onAddPeople: () => void;
+  onLeave: () => void;
 }
 
 /** What is yours in the team, and what everyone in it shares. */
@@ -21,10 +22,16 @@ export function TeamChatsTab({
   team,
   onOpenTab,
   onAddPeople,
+  onLeave,
 }: Props) {
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,26rem)] lg:gap-6">
-      <OnlyYouBox orgID={orgID} team={team} />
+      <OnlyYouBox
+        orgID={orgID}
+        orgName={orgName}
+        team={team}
+        onLeave={onLeave}
+      />
       <TeamBox
         orgID={orgID}
         orgName={orgName}

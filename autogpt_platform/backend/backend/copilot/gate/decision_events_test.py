@@ -304,6 +304,7 @@ async def test_an_answered_card_is_recorded_with_the_judge_that_asked(
         "reason_code": "table",
         "mode": "auto",
         "effect": "shell",
+        "plain_words": None,
         "wait_s": 90,
     }
 

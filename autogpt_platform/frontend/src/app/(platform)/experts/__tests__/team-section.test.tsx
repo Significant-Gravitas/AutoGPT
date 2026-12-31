@@ -1,3 +1,4 @@
+import { getGetTeamExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
 import {
   getListExpertSetupItemsMockHandler,
   getListExpertsMockHandler,
@@ -181,8 +182,11 @@ describe("One team's experts on the Experts page", () => {
       within(card).getByText("Chat with a team's expert is not ready yet."),
     ).toBeDefined();
     expect(within(card).queryByRole("button", { name: "Chat" })).toBeNull();
-    // It has no page yet.
-    expect(within(card).queryByRole("link")).toBeNull();
+    expect(
+      within(card)
+        .getByRole("link", { name: "View Maria" })
+        .getAttribute("href"),
+    ).toBe("/teams/design/experts/expert-maria");
   });
 
   it.each([
@@ -253,7 +257,9 @@ describe("One team's experts on the Experts page", () => {
       ),
     ).toBeDefined();
     expect(
-      within(section).queryByRole("button", { name: /actions/ }),
+      within(section).queryByRole("button", {
+        name: /^(.* actions|Edit Soul)$/,
+      }),
     ).toBeNull();
   });
 
@@ -387,6 +393,105 @@ describe("One team's experts on the Experts page", () => {
       expect(saved).toEqual([["expert-maria", { weekly_budget: 2500 }]]),
     );
   });
+
+  it("edits the Soul from the card's pencil, and says nothing of a memory", async () => {
+    const saved: unknown[] = [];
+    experts.design = [teamExpert("Maria", { identity: "You find pages." })];
+    server.use(
+      http.patch(`${EXPERTS_URL}/:expertID/profile`, async ({ request }) => {
+        saved.push(await request.json());
+        return HttpResponse.json({ expert: experts.design[0], permissions });
+      }),
+    );
+    renderPage();
+    const section = await findSection("Design");
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Edit Soul" }),
+    );
+
+    const voice = await screen.findByLabelText("Voice");
+    expect(screen.queryByText(/learned/i)).toBeNull();
+    await userEvent.type(voice, "Crisp.");
+    await userEvent.click(screen.getByRole("button", { name: "Save Soul" }));
+    await waitFor(() =>
+      expect(saved).toEqual([
+        {
+          name: "Maria",
+          identity: "You find pages.",
+          voice_preferences: "Crisp.",
+          boundaries: "",
+        },
+      ]),
+    );
+    expect(await screen.findByText("Soul saved")).toBeDefined();
+  });
+
+  it.each([
+    ["pausing it", "Pause", null],
+    ["changing its limits", "Edit budget", "Save budget"],
+    ["firing it", "Fire Maria", "Fire Maria"],
+  ])(
+    "has the expert's own page read it anew after %s",
+    async (_, item, confirm) => {
+      experts.design = [
+        teamExpert("Maria", {
+          budgets: {
+            weekly: 1000,
+            daily: null,
+            five_hour: null,
+            approval_threshold: null,
+          },
+        }),
+      ];
+      const answer = () =>
+        HttpResponse.json({ expert: experts.design[0], permissions });
+      server.use(
+        http.post(`${EXPERTS_URL}/:expertID/pause`, answer),
+        http.patch(`${EXPERTS_URL}/:expertID/budget`, answer),
+        http.delete(
+          `${EXPERTS_URL}/:expertID`,
+          () => new HttpResponse(null, { status: 204 }),
+        ),
+        http.get(`${EXPERTS_URL}/:expertID/routines`, () =>
+          HttpResponse.json({ routines: [], permissions }),
+        ),
+      );
+      // As left behind by a visit to its page. No failed request is sent again.
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const own = getGetTeamExpertQueryKey(
+        "org-acme",
+        "design",
+        "expert-maria",
+      );
+      queryClient.setQueryData(own, { status: 200, data: {} });
+      render(<ExpertsPage />, { queryClient });
+
+      const section = await findSection("Design");
+      await userEvent.click(
+        within(section).getByRole("button", { name: "Maria actions" }),
+      );
+      await userEvent.click(
+        await screen.findByRole("menuitem", { name: item }),
+      );
+      if (confirm) {
+        const dialog = await screen.findByRole("dialog");
+        if (item === "Edit budget") {
+          await userEvent.type(
+            within(dialog).getByLabelText("Weekly budget"),
+            "0",
+          );
+        }
+        await userEvent.click(
+          within(dialog).getByRole("button", { name: confirm }),
+        );
+      }
+      await waitFor(() =>
+        expect(queryClient.getQueryState(own)?.isInvalidated).toBe(true),
+      );
+    },
+  );
 
   it("lets someone who may only stop a paused expert do no more than fire it", async () => {
     permissions = { ...MEMBER, can_stop: true };

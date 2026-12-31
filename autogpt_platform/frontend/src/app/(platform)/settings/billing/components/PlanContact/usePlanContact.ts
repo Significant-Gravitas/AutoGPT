@@ -1,7 +1,7 @@
 import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 
 import { useEmailAddress } from "./useEmailAddress";
-import { usePlanWriter } from "./usePlanWriter";
+import { usePlanWriter } from "@/components/contextual/PlanContact/usePlanWriter";
 
 export function usePlanContact() {
   const { plan, orgName } = useOrgPlan();
@@ -16,7 +16,11 @@ export function usePlanContact() {
     orgName,
     isEmailReady: isReady,
     writer,
-    need: need === "credits" && !writer.canSeeBalance ? null : need,
+    need:
+      (need === "credits" && !writer.canSeeBalance) ||
+      (need === "delete" && !writer.sender?.is_owner)
+        ? null
+        : need,
     seatCount,
     openEmail,
     closeEmail,

@@ -1,5 +1,4 @@
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
-import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { cn } from "@/lib/utils";
 
 import { flagsToRole, roleLabel } from "../../../roleAccess";
@@ -9,11 +8,11 @@ import { ListRow } from "./ListRow";
 
 interface Props {
   invitation: InvitationResponse;
-  teams: TeamResponse[];
+  teamNames: string[];
   onOpen: () => void;
 }
 
-export function InvitationRow({ invitation, teams, onOpen }: Props) {
+export function InvitationRow({ invitation, teamNames, onOpen }: Props) {
   const isOver = isExpired(invitation);
   return (
     <li data-testid="org-invitation-row">
@@ -22,7 +21,7 @@ export function InvitationRow({ invitation, teams, onOpen }: Props) {
         picture={<EnvelopeCircle />}
         title={invitation.email}
         titleTone={isOver ? "muted" : "secondary"}
-        detail={invitedLine(invitation, teams)}
+        detail={invitedLine(invitation, teamNames)}
         phoneShows="when"
         role={
           <span className="text-foreground-tertiary">

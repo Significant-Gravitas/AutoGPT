@@ -9,10 +9,13 @@ import {
 } from "@/components/molecules/TabsLine/TabsLine";
 
 import { AddPeopleDialog } from "../../../components/AddPeopleDialog/AddPeopleDialog";
+import { LeaveTeamDialog } from "../../../components/LeaveTeamDialog/LeaveTeamDialog";
 import { TeamSettingsDialog } from "../../../components/TeamSettingsDialog/TeamSettingsDialog";
 import { isTeamTab } from "../../helpers";
 import { NotInTeam } from "../NotInTeam/NotInTeam";
+import { TeamElsewhere } from "../TeamElsewhere/TeamElsewhere";
 import { TeamChatsTab } from "../TeamChatsTab/TeamChatsTab";
+import { TeamExpertsTab } from "../TeamExpertsTab/TeamExpertsTab";
 import { TeamMembersTab } from "../TeamMembersTab/TeamMembersTab";
 import { TeamPlaceHeader } from "../TeamPlaceHeader/TeamPlaceHeader";
 import { TeamPlaceSkeleton } from "../TeamPlaceSkeleton";
@@ -35,6 +38,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
     isMember,
     tab,
     setTab,
+    hasExpertsTab,
     isLoading,
     isUnavailable,
     isError,
@@ -42,13 +46,21 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
     canChange,
     dialog,
     setDialog,
+    handleLeft,
+    within,
   } = useTeamPlaceView({ orgID, teamID });
 
   if (isUnavailable) {
     return (
-      <main className={MAIN_CLASS}>
-        <TeamUnavailable />
-      </main>
+      <TeamElsewhere
+        teamID={teamID}
+        within={within}
+        otherwise={
+          <main className={MAIN_CLASS}>
+            <TeamUnavailable />
+          </main>
+        }
+      />
     );
   }
   if (isError) {
@@ -87,6 +99,9 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
         >
           <TabsLineList>
             <TabsLineTrigger value="chats">Chats</TabsLineTrigger>
+            {hasExpertsTab ? (
+              <TabsLineTrigger value="experts">Experts</TabsLineTrigger>
+            ) : null}
             <TabsLineTrigger value="workflows">Workflows</TabsLineTrigger>
             <TabsLineTrigger value="members">Members</TabsLineTrigger>
           </TabsLineList>
@@ -97,7 +112,11 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
               team={team}
               onOpenTab={(next) => void setTab(next)}
               onAddPeople={() => setDialog("add-people")}
+              onLeave={() => setDialog("leave")}
             />
+          </TabsLineContent>
+          <TabsLineContent value="experts" className="mt-5">
+            <TeamExpertsTab orgID={orgID} orgName={orgName} team={team} />
           </TabsLineContent>
           <TabsLineContent value="workflows" className="mt-5">
             <TeamWorkflowsTab
@@ -124,6 +143,15 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
           orgName={orgName}
           team={team}
           onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog === "leave" ? (
+        <LeaveTeamDialog
+          orgID={orgID}
+          orgName={orgName}
+          team={team}
+          onClose={() => setDialog(null)}
+          onLeft={handleLeft}
         />
       ) : null}
       {dialog === "add-people" ? (

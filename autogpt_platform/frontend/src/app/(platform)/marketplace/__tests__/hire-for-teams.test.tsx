@@ -41,7 +41,16 @@ import MarketplaceLayout from "../layout";
 
 const EXPERTS_URL = "*/api/orgs/org-acme/workspaces/:teamID/experts";
 
-const { push } = vi.hoisted(() => ({ push: vi.fn() }));
+const { push, trackFunnel } = vi.hoisted(() => ({
+  push: vi.fn(),
+  trackFunnel: vi.fn(),
+}));
+vi.mock("@/services/experts/experts-analytics", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/services/experts/experts-analytics")
+  >()),
+  trackFunnel,
+}));
 vi.mock("next/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/navigation")>()),
   useRouter: () => ({ push, prefetch: vi.fn(), replace: vi.fn() }),
@@ -148,6 +157,10 @@ function openList(name = "Remy") {
   );
 }
 
+function getStartedHires() {
+  return trackFunnel.mock.calls.filter(([event]) => event === "hire_started");
+}
+
 function getRows() {
   return screen.getAllByRole("option").map((row) => row.textContent);
 }
@@ -168,6 +181,7 @@ function setScreenWidth(width: number) {
 beforeEach(() => {
   window.localStorage.clear();
   push.mockClear();
+  trackFunnel.mockClear();
   openCompany();
   serveTeams("Design", "Finance", "Platform");
   setLastUsedTeam("org-acme", "Platform");
@@ -244,6 +258,17 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
       screen.getAllByRole("button", { name: "Hire for Platform" }),
     ).toHaveLength(1);
     expect(asked).toEqual(["Platform"]);
+    expect(getStartedHires()).toEqual([
+      [
+        "hire_started",
+        {
+          template_id: "template-remy",
+          surface: "expert_page",
+          team_count: 1,
+          for_self: false,
+        },
+      ],
+    ]);
     // A team's hire doesn't lead into a chat, which isn't ready.
     expect(push).not.toHaveBeenCalled();
   });
@@ -308,7 +333,9 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
   });
 
   it("says that a team is full", async () => {
-    refuse = { Platform: { detail: { code: "active_expert_limit" } } };
+    refuse = {
+      Platform: { detail: { code: "active_expert_limit", limit: 35 } },
+    };
     renderList();
     const [button] = await screen.findAllByRole("button", {
       name: "Hire for Platform",
@@ -316,6 +343,11 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     await userEvent.click(button);
     expect(
       await screen.findByText("Platform can't add another expert yet"),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "A team can have 35 experts at work. Fire one of Platform's on the Experts page first.",
+      ),
     ).toBeDefined();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
@@ -339,9 +371,18 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     expect(
       await screen.findByText("You and Platform each have your own Remy now."),
     ).toBeDefined();
-    // Named no surface, the server starts the person's own expert: they stay
-    // here, and don't open its chat.
-    expect(own.mock.calls).toEqual([[{ template_id: "template-remy" }]]);
+    // The server starts the person's own expert: they stay here, and don't open
+    // its chat.
+    expect(own.mock.calls).toEqual([
+      [{ template_id: "template-remy", surface: "expert_page", kickoff: true }],
+    ]);
+    // One press, however many it is for.
+    expect(getStartedHires()).toEqual([
+      [
+        "hire_started",
+        expect.objectContaining({ team_count: 1, for_self: true }),
+      ],
+    ]);
     expect(push).not.toHaveBeenCalled();
     expect(asked).toEqual(["Platform"]);
   });
@@ -597,6 +638,79 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     );
     await openList();
     expect(getRows().join()).not.toContain("Platform");
+  });
+
+  it("starts anew once the person may hire for none of the chosen teams", async () => {
+    mayHire = { Design: true, Platform: true };
+    useHireTargetStore
+      .getState()
+      .choose({ orgID: "org-acme", ids: ["Finance"] });
+    renderList();
+    const buttons = await screen.findAllByRole("button", {
+      name: "Hire for Platform",
+    });
+    await waitFor(() =>
+      expect(buttons.map((button) => button.hasAttribute("disabled"))).toEqual([
+        false,
+        false,
+      ]),
+    );
+  });
+
+  it("hires for the person alone once the team chosen with them is out of reach", async () => {
+    mayHire = { Design: true, Platform: true };
+    const own = vi.fn();
+    server.use(
+      getHireExpertMockHandler(() => {
+        own();
+        return { expert: { ...REMY, id: "hired-remy" } } as never;
+      }),
+    );
+    useHireTargetStore
+      .getState()
+      .choose({ orgID: "org-acme", ids: [JUST_YOU, "Finance"] });
+    renderList();
+    // Another button stands there until the teams have answered.
+    const button = await waitFor(() => {
+      const [first] = screen.getAllByRole("button", { name: "Hire" });
+      expect(first.hasAttribute("disabled")).toBe(false);
+      return first;
+    });
+    await userEvent.click(button);
+    // The hire is over once it has led to the expert's chat.
+    await waitFor(() => expect(push).toHaveBeenCalledOnce());
+    expect(own).toHaveBeenCalledOnce();
+    expect(asked).toEqual([]);
+    expect(getStartedHires()).toEqual([
+      [
+        "hire_started",
+        { template_id: "template-remy", surface: "expert_page" },
+      ],
+    ]);
+  });
+
+  it("goes on with the chosen teams they may still hire for", async () => {
+    mayHire = { Design: true, Platform: true };
+    useHireTargetStore
+      .getState()
+      .choose({ orgID: "org-acme", ids: ["Finance", "Design"] });
+    renderList();
+    expect(
+      await screen.findAllByRole("button", { name: "Hire for Design" }),
+    ).toHaveLength(2);
+  });
+
+  it("hires for nobody once everybody is taken off", async () => {
+    renderList();
+    await screen.findAllByRole("button", { name: "Hire for Platform" });
+    await openList();
+    await tick("Platform");
+    await userEvent.keyboard("{Escape}");
+    expect(
+      screen
+        .getAllByRole("button", { name: "Hire" })
+        .map((button) => button.hasAttribute("disabled")),
+    ).toEqual([true, true]);
   });
 
   it("keeps the ticks for the other experts", async () => {

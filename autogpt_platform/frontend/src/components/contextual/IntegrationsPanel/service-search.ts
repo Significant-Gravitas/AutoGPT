@@ -8,6 +8,7 @@ const SERVICE_SEARCH_ALIASES: Readonly<Record<string, readonly string[]>> = {
   highlevel: ["gohighlevel", "ghl", "leadconnector"],
   microsoft: ["outlook", "microsoft 365", "office 365", "m365"],
   quickbooks: ["qbo", "intuit", "quickbooks online"],
+  xai: ["grok"],
 };
 
 export function normalizeSearchText(text: string): string {

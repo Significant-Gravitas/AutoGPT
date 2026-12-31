@@ -4,10 +4,6 @@ import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemb
 import { formatDay } from "../../../helpers";
 import { firstName } from "../../../people";
 
-/** The most chats, and the most files, one request here returns. */
-export const TEAM_CHAT_LIMIT = 100;
-export const TEAM_FILE_LIMIT = 100;
-
 /** The chats the box shows before "All {n} of your chats here". */
 export const CHATS_SHOWN = 4;
 export const WORKFLOWS_SHOWN = 3;
@@ -15,12 +11,6 @@ export const WORKFLOWS_SHOWN = 3;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-
-/** A person's own chats in a team. The ones they share with others have no
- *  place on this page yet. */
-export function ownChats(sessions: SessionSummaryResponse[]) {
-  return sessions.filter((session) => !session.is_multiplayer);
-}
 
 export function chatTitle(session: SessionSummaryResponse) {
   return session.title?.trim() || "Untitled chat";

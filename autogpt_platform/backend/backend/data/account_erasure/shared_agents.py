@@ -18,7 +18,9 @@ owner must be an active member of its org and team: to the org's owner at the
 org's home; in a team, to someone in that team so it stays there (the org's
 owner if they are in it, else its longest-standing admin, else its
 longest-standing member). In a team nobody else is left in, the org's owner
-takes it and joins the team, so nobody new can open it; an archived team's
+takes it and joins the team, so nobody new can open it; when they are the one who
+leaves it, the removal is refused before it stops anything
+(`assert_somebody_takes_over`). An archived team's
 agent goes to the org's home instead. The account's own library entries for
 it go to the same person, so it stays in the org's library. Every other
 shared agent goes to the "deleted user" account (`deleted_user.py`).
@@ -74,6 +76,7 @@ from backend.data.graph import (
 )
 from backend.data.org_migration import personal_org_tenancy
 from backend.data.profile import ensure_user_profile
+from backend.util.exceptions import ConflictError
 
 logger = logging.getLogger(__name__)
 
@@ -380,6 +383,12 @@ _COUNT_RELABEL = """
      WHERE p."userId" = $1 AND la."userId" <> $1
 """
 _TRANSACTION_TIMEOUT = timedelta(minutes=2)
+# The second is for whoever takes over once the one chosen first can't any more.
+HAND_OVER_TRIES = 2
+PEOPLE_CHANGED = (
+    "Somebody else's place here changed at the same moment, so this didn't finish. Try "
+    "again in a moment."
+)
 
 
 class TransferPlan(BaseModel):
@@ -443,6 +452,12 @@ def clear_store_caches_quietly() -> None:
 async def _transfer(subject: Subject) -> None:
     uid = subject.user_id
     placeholder_profile, placeholder_org_id, placeholder_team_id = await _placeholder()
+    await _give_heirs_profiles(
+        uid,
+        subject.shared_graph_ids,
+        subject.kept_listing_ids,
+        leaving=subject.sole_org_ids,
+    )
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
         # Only while the orgs it takes agents out of still go with it.
         await hold_sole_orgs(tx, subject)
@@ -485,12 +500,61 @@ async def _transfer(subject: Subject) -> None:
             )
 
 
+class NobodyTakesOverError(RuntimeError):
+    """Nobody is left who could own *workflows* that others still use."""
+
+    def __init__(self, organization_id: str, workflows: int) -> None:
+        super().__init__(
+            f"Organization {organization_id} has no other owner to take its agents"
+        )
+        self.workflows = workflows
+
+
+async def assert_somebody_takes_over(
+    user_id: str, organization_id: str, team_id: str
+) -> None:
+    """Asked before anything of *user_id*'s in the team is stopped, as
+    `hand_over_in_org` can only fail then. Somebody else who owns the organization
+    always can.
+
+    Raises:
+        NobodyTakesOverError: others use workflows of theirs there, and nobody can.
+    """
+    if await _other_owner(None, user_id, organization_id) is not None:
+        return
+    plan = await plan_transfer(user_id, organization_id, team_id)
+    if plan.graph_ids:
+        await _heir(None, user_id, organization_id, team_id, len(plan.graph_ids))
+
+
+class _TakerWithoutProfileError(Exception):
+    """A listing would go to somebody who has no profile yet, so to somebody else than
+    was chosen a moment before."""
+
+
 async def hand_over_in_org(
     user_id: str, organization_id: str, team_id: str | None = None
 ) -> TransferPlan:
     """Give the agents others in the org use to someone there, as a member
     is removed from it, or from *team_id* there (see the module docstring).
-    Returns what went over."""
+    Returns what went over.
+
+    Raises:
+        NobodyTakesOverError: nobody is left who could take it, although somebody was
+            when `assert_somebody_takes_over` asked. Nothing went over.
+        ConflictError: whoever takes it changed twice meanwhile. Nothing went over.
+    """
+    for _ in range(HAND_OVER_TRIES):
+        try:
+            return await _hand_over_in_org(user_id, organization_id, team_id)
+        except _TakerWithoutProfileError:
+            logger.info(f"Whoever takes over from user {user_id} changed meanwhile")
+    raise ConflictError(PEOPLE_CHANGED)
+
+
+async def _hand_over_in_org(
+    user_id: str, organization_id: str, team_id: str | None
+) -> TransferPlan:
     plan = await plan_transfer(user_id, organization_id, team_id)
     # Leaving the organization, their listings there of workflows a team or
     # the organization itself owns stay with those workflows, the org's
@@ -512,15 +576,28 @@ async def hand_over_in_org(
         # A listing names its creator's profile: the owner gets their default
         # one first, if account setup never made it.
         await ensure_user_profile(owner_now.userId)
+    await _give_heirs_profiles(user_id, plan.graph_ids, plan.listing_ids)
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
         if plan.graph_ids:
             heirs = await _hand_over_in_orgs(tx, user_id, plan.graph_ids)
             await _transfer_listings(
-                tx, user_id, plan.listing_ids, heirs, others_to=None
+                tx,
+                user_id,
+                plan.listing_ids,
+                heirs,
+                others_to=None,
+                takers_may_change=True,
             )
         if kept:
-            owner = await _heir(tx, user_id, organization_id, None)
-            await _transfer_listings(tx, user_id, kept, {}, others_to=owner.user_id)
+            owner = await _heir(tx, user_id, organization_id, None, len(kept))
+            await _transfer_listings(
+                tx,
+                user_id,
+                kept,
+                {},
+                others_to=owner.user_id,
+                takers_may_change=True,
+            )
     clear_store_caches_quietly()
     return plan
 
@@ -597,16 +674,30 @@ async def _transfer_listings(
     others_to: str | None,
     rehome: dict[str, str] | None = None,
     withdraw_pending: bool = True,
+    takers_may_change: bool = False,
 ) -> None:
     """Each listing to whoever took its agent, else to *others_to* (or kept,
     when None), under a slug free both among their listings and in the org it
     ends up in; one in an org *rehome* names moves, with its versions, to the
     org it maps that one to. A submission still waiting for review is
-    withdrawn, unless *withdraw_pending* is False."""
+    withdrawn, unless *withdraw_pending* is False. With *takers_may_change*, raises
+    `_TakerWithoutProfileError` for the caller to choose again."""
     await query_raw_with_schema(_LOCK_KEPT_LISTINGS, listing_ids, user_id, client=tx)
     listings = await StoreListing.prisma(tx).find_many(
         where={"id": {"in": listing_ids}, "owningUserId": user_id}
     )
+    takers = {
+        taker
+        for listing in listings
+        if (taker := heirs.get(listing.agentGraphId, others_to))
+    }
+    if (
+        takers_may_change
+        and takers
+        and len(takers)
+        > await Profile.prisma(tx).count(where={"userId": {"in": list(takers)}})
+    ):
+        raise _TakerWithoutProfileError()
     moved: dict[str, list[str]] = {}
     for listing in listings:
         owner = heirs.get(listing.agentGraphId, others_to)
@@ -635,6 +726,41 @@ class _Heir(BaseModel):
     leaves_team: bool = False
 
 
+async def _give_heirs_profiles(
+    user_id: str,
+    graph_ids: list[str],
+    listing_ids: list[str],
+    *,
+    leaving: list[str] | None = None,
+) -> None:
+    """A listing names its creator's profile, so whoever takes a listed agent over in
+    an org gets their default one first, if account setup never made it. Before the
+    transfer's transaction, which a taken username would end; it decides again who
+    takes them, and stops if they have none (`_TakerWithoutProfileError`)."""
+    if not listing_ids:
+        return
+    listings = await StoreListing.prisma().find_many(where={"id": {"in": listing_ids}})
+    listed = {listing.agentGraphId for listing in listings}
+    places = await _by_place(None, user_id, graph_ids, leaving or [])
+    for (organization_id, team_id), there in places.items():
+        if listed.isdisjoint(there):
+            continue
+        heir = await _heir(None, user_id, organization_id, team_id, len(there))
+        await ensure_user_profile(heir.user_id)
+
+
+async def _by_place(
+    client: Prisma | None, user_id: str, graph_ids: list[str], leaving: list[str]
+) -> dict[tuple[str, str | None], list[str]]:
+    """Those of *graph_ids* that stay in an org, by the org and team they are in."""
+    places: dict[tuple[str, str | None], list[str]] = {}
+    for row in await query_raw_with_schema(
+        _GRAPHS_IN_ORGS, user_id, graph_ids, leaving, client=client
+    ):
+        places.setdefault((row["organizationId"], row["teamId"]), []).append(row["id"])
+    return places
+
+
 async def _hand_over_in_orgs(
     tx: Prisma, uid: str, graph_ids: list[str], *, leaving: list[str] | None = None
 ) -> dict[str, str]:
@@ -642,15 +768,10 @@ async def _hand_over_in_orgs(
     module docstring), with the account's library entries for them; those in
     the orgs *leaving* names, which go with the account, stay with it. Returns
     who took each agent."""
-    rows = await query_raw_with_schema(
-        _GRAPHS_IN_ORGS, uid, graph_ids, leaving or [], client=tx
-    )
-    scopes: dict[tuple[str, str | None], list[str]] = {}
-    for row in rows:
-        scopes.setdefault((row["organizationId"], row["teamId"]), []).append(row["id"])
+    places = await _by_place(tx, uid, graph_ids, leaving or [])
     heirs: dict[str, str] = {}
-    for (organization_id, team_id), graph_ids in scopes.items():
-        heir = await _heir(tx, uid, organization_id, team_id)
+    for (organization_id, team_id), graph_ids in places.items():
+        heir = await _heir(tx, uid, organization_id, team_id, len(graph_ids))
         if heir.joins_team and team_id is not None:
             await TeamMember.prisma(tx).upsert(
                 where={"teamId_userId": {"teamId": team_id, "userId": heir.user_id}},
@@ -683,26 +804,36 @@ async def _hand_over_in_orgs(
 
 
 async def _heir(
-    tx: Prisma, user_id: str, organization_id: str, team_id: str | None
+    client: Prisma | None,
+    user_id: str,
+    organization_id: str,
+    team_id: str | None,
+    workflows: int,
 ) -> _Heir:
-    owner = await _other_owner(tx, user_id, organization_id)
+    """Who takes over *workflows* of *user_id*'s there. Raises `NobodyTakesOverError`
+    when they are the org's owner and nobody else is left in the team."""
+    owner = await _other_owner(client, user_id, organization_id)
+    team = (
+        await Team.prisma(client).find_unique(where={"id": team_id})
+        if team_id is not None
+        else None
+    )
+    if team is not None and team.archivedAt is None:
+        # Somebody in it first: the org's owner may be the one who leaves it.
+        candidates = await _team_members_who_can_own(
+            client, user_id, organization_id, team.id
+        )
+        if owner is not None and owner.userId in candidates:
+            return _Heir(user_id=owner.userId)
+        admins = [member for member, is_admin in candidates.items() if is_admin]
+        if candidates:
+            return _Heir(user_id=(admins or list(candidates))[0])
     if owner is None:
         # Preflight refuses to erase the only owner of an org others are in.
-        raise RuntimeError(
-            f"Organization {organization_id} has no other owner to take its agents"
-        )
-    if team_id is None:
-        return _Heir(user_id=owner.userId)
-    team = await Team.prisma(tx).find_unique(where={"id": team_id})
-    if team is None or team.archivedAt is not None:
-        return _Heir(user_id=owner.userId, leaves_team=True)
-    candidates = await _team_members_who_can_own(tx, user_id, organization_id, team_id)
-    if owner.userId in candidates:
-        return _Heir(user_id=owner.userId)
-    admins = [member for member, is_admin in candidates.items() if is_admin]
-    if admins or candidates:
-        return _Heir(user_id=(admins or list(candidates))[0])
-    return _Heir(user_id=owner.userId, joins_team=True)
+        raise NobodyTakesOverError(organization_id, workflows)
+    if team is not None and team.archivedAt is None:
+        return _Heir(user_id=owner.userId, joins_team=True)
+    return _Heir(user_id=owner.userId, leaves_team=team_id is not None)
 
 
 async def _other_owner(
@@ -721,7 +852,7 @@ async def _other_owner(
 
 
 async def _team_members_who_can_own(
-    tx: Prisma, user_id: str, organization_id: str, team_id: str
+    tx: Prisma | None, user_id: str, organization_id: str, team_id: str
 ) -> dict[str, bool]:
     """The team's other active members, active in the organization too,
     longest-standing first, each with whether they are its admin."""

@@ -1,7 +1,7 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   useDeleteV2RevokeInvitation,
@@ -12,6 +12,10 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import {
+  hourlyLimitReached,
+  INVITATIONS_PER_HOUR,
+} from "@/services/org-team/invitation-words";
 
 import { refreshPeople } from "../../../../refreshPeople";
 import { isExpired } from "../../helpers";
@@ -34,6 +38,13 @@ export function useInvitationPanel({
   const queryClient = useQueryClient();
   const [sent, setSent] = useState<SentInvitation | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const isShown = useRef(false);
+  useEffect(() => {
+    isShown.current = true;
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
   // The answer holds the link, so nothing keeps it after the panel.
   const { mutateAsync: resend, isPending: isSending } =
     usePostV2ResendInvitation({ mutation: { gcTime: 0 } });
@@ -71,7 +82,8 @@ export function useInvitationPanel({
         !isOver && seatCount(plan) ? "A seat is free again." : undefined,
       variant: "success",
     });
-    onTakenBack();
+    // Another invitation's panel may be open by now.
+    if (isShown.current) onTakenBack();
     void refreshPeople(queryClient, org.id);
   }
 
@@ -94,7 +106,7 @@ function errorText(error: unknown) {
 function resendRefusal(error: unknown, orgName: string) {
   if (!(error instanceof ApiError) || error.status !== 429)
     return errorText(error);
-  return error.message.includes("(60 requests")
-    ? `${orgName} has sent 60 invitations this hour. Try again later.`
+  return error.message.includes(`(${INVITATIONS_PER_HOUR} requests`)
+    ? hourlyLimitReached(orgName)
     : "Sent 3 times in the last hour. Try again later.";
 }

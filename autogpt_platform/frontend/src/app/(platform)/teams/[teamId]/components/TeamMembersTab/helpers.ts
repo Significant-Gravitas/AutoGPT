@@ -10,7 +10,8 @@ export const SEARCH_FROM = 11;
 export const ROWS_SHOWN = 20;
 export const GENERAL_ROWS_SHOWN = 5;
 
-const DAY = 86_400_000;
+const MINUTE = 60_000;
+const DAY_MINUTES = 24 * 60;
 
 /** You first, then the team admins, then by name. */
 export function sortMembers(
@@ -32,7 +33,26 @@ interface MemberLine {
   teamName: string;
   // The organization's name, on its owner's line.
   ownerOf: string | null;
+  // The team was made in the last minutes.
+  isNewTeam: boolean;
+  // They were in it first, so they made it.
+  isMaker: boolean;
   now: number;
+}
+
+/** Who made the team: whoever has been in it longest. */
+export function findMaker(members: TeamMemberResponse[]) {
+  const [first] = [...members].sort(
+    (a, b) => new Date(a.joined_at).getTime() - new Date(b.joined_at).getTime(),
+  );
+  return first?.user_id ?? null;
+}
+
+/** Whether a team was made just now. `now` is up to a minute behind; further
+ *  behind than that, the computer's clock is wrong and can't tell. */
+export function isJustMade(createdAt: Date, now: number) {
+  const age = now - new Date(createdAt).getTime();
+  return age > -MINUTE && age < 2 * MINUTE;
 }
 
 /** The grey line under a member's name. */
@@ -41,23 +61,36 @@ export function describeMember({
   isYou,
   teamName,
   ownerOf,
+  isNewTeam,
+  isMaker,
   now,
 }: MemberLine) {
+  const owner = ownerOf && !isYou ? `owner of ${ownerOf}` : null;
+  if (isNewTeam) {
+    const line = isMaker ? "made it just now" : "added just now";
+    return [
+      member.is_admin
+        ? `Team admin · ${line}`
+        : line[0].toUpperCase() + line.slice(1),
+      owner,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
   const day = formatDay(member.joined_at, now);
   if (isYou) {
     return `${member.is_admin ? "Team admin" : "Member"} · in ${teamName} since ${day}`;
   }
-  return [
-    member.is_admin ? `Team admin · since ${day}` : `Since ${day}`,
-    ownerOf ? `owner of ${ownerOf}` : null,
-  ]
+  return [member.is_admin ? `Team admin · since ${day}` : `Since ${day}`, owner]
     .filter(Boolean)
     .join(" · ");
 }
 
-/** Whom a member asks for a change: up to two of the team's admins. */
-export function whomToAsk(members: TeamMemberResponse[]) {
+/** Whom a member asks for a change: up to two of the team's admins, or the
+ *  organization's when the team has none. */
+export function whomToAsk(members: TeamMemberResponse[], orgName: string) {
   const admins = members.filter((member) => member.is_admin).map(firstName);
+  if (!admins.length) return `${orgName}'s owner or an admin`;
   return admins.length === 1 || admins.length === 2
     ? joinNames(admins, "or")
     : "a team admin";
@@ -68,9 +101,11 @@ export function describeInvitation(
   teamName: string,
   now: number,
 ) {
-  const left = Math.ceil(
-    (new Date(invitation.expires_at).getTime() - now) / DAY,
+  // Whole minutes, as `now` is up to one behind: a new one has 7 days, not 8.
+  const minutes = Math.floor(
+    (new Date(invitation.expires_at).getTime() - now) / MINUTE,
   );
+  const left = Math.max(1, Math.ceil(minutes / DAY_MINUTES));
   const days = `${left} ${left === 1 ? "day" : "days"}`;
   return `${invitation.email} is invited, with ${days} left. They join ${teamName} when they accept.`;
 }

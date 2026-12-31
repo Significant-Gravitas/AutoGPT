@@ -1,13 +1,13 @@
 import {
   getGetExpertQueryKey,
   getListExpertsQueryKey,
-  getListTeamExpertsQueryKey,
   useUpdateTeamExpertBudget,
 } from "@/app/api/__generated__/endpoints/experts/experts";
 import { useUpdateExpertBudget } from "@/services/experts/scoped-mutations";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { ExpertBudgetUpdate } from "@/app/api/__generated__/models/expertBudgetUpdate";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { invalidateTeamExpert } from "@/services/experts/invalidate-team-experts";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { CREDITS_PER_USD, parseUsdToCredits } from "@/lib/credits";
 import { useQueryClient } from "@tanstack/react-query";
@@ -111,8 +111,10 @@ export function useEditBudgetDialog({ expert, team, open, onClose }: Args) {
     mutation: {
       onSuccess: () => {
         if (team) {
-          queryClient.invalidateQueries({
-            queryKey: getListTeamExpertsQueryKey(team.orgID, team.teamID),
+          void invalidateTeamExpert(queryClient, {
+            id: expert.id,
+            organization_id: team.orgID,
+            team_id: team.teamID,
           });
         }
         queryClient.invalidateQueries({

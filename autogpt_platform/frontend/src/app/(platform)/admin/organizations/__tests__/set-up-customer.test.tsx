@@ -189,7 +189,7 @@ describe("Setting a customer up", () => {
     ]);
     expect(
       receipt.getByText(
-        "Saved today at 2:14 PM by Dana. Its row stays in the list until they have their plan.",
+        "Saved today at 2:14 PM by Dana. Its row stays in the list and turns to Active when they have their plan.",
       ),
     ).toBeDefined();
     expect(
@@ -407,6 +407,25 @@ describe("Setting a customer up", () => {
     press(panel, "Show that setup");
 
     expect(await findDialog("Acme")).toBeDefined();
+  });
+
+  it("gives the server's own reason when an address can't be checked", async () => {
+    const detail =
+      "More than one account signs in with this address, in different capitals, so nothing says which one is the customer's.";
+    server.use(
+      http.post(
+        `${SETUPS}/check-address`,
+        answers({ status: 409, body: { detail, code: "several_accounts" } })
+          .handler,
+      ),
+    );
+    waiting(() => []);
+    const panel = await openPanel();
+    check(panel);
+
+    expect(await panel.findByText(detail)).toBeDefined();
+    expect(panel.queryByRole("button", { name: "Continue" })).toBeNull();
+    expect(panel.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
   it("says when the address couldn't be checked, and what is wrong with a banned account", async () => {
@@ -879,7 +898,7 @@ Dana, AutoGPT`,
     lookAtThePageAgain();
     expect(
       await receipt.findByText(
-        "Saved Dec 23 at 2:14 PM by Dana. Its row stays in the list until they have their plan.",
+        "Saved Dec 23 at 2:14 PM by Dana. Its row stays in the list and turns to Active when they have their plan.",
       ),
     ).toBeDefined();
     expect(receipt.getByRole("button", { name: "Change it" })).toBeDefined();

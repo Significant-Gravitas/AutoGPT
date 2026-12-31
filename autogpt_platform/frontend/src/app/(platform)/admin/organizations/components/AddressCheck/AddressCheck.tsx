@@ -48,7 +48,12 @@ export function AddressCheck({
       />
       <div aria-live="polite" className="flex flex-col gap-3">
         {check.isFailed ? (
-          <CheckFailed onRetry={check.check} disabled={disabled} />
+          <CheckFailed
+            onRetry={check.isRefused ? undefined : check.check}
+            disabled={disabled}
+          >
+            {check.failure}
+          </CheckFailed>
         ) : null}
         {check.isKnown && !check.account ? (
           <NoAccount address={check.checked ?? ""} />

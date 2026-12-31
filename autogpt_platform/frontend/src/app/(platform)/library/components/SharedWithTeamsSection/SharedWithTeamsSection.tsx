@@ -1,12 +1,12 @@
 "use client";
 
-import { Button } from "@/components/atoms/Button/Button";
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
+import { ReceivedWorkflows } from "@/components/contextual/ReceivedWorkflows/ReceivedWorkflows";
+import { ReceiverLine } from "@/components/contextual/ReceivedWorkflows/ShareLines";
+import { sharerNameIn } from "@/services/org-team/grants";
 
 import { organizationPossessive } from "../ShareAgentDialog/helpers";
-import { describeForReceiver, sharerNameIn } from "./helpers";
-import { SharedWorkflowRow } from "./components/SharedWorkflowRow";
 import { useSharedWithTeamsSection } from "./useSharedWithTeamsSection";
 
 export function SharedWithTeamsSection() {
@@ -14,10 +14,7 @@ export function SharedWithTeamsSection() {
     orgId,
     organizationName,
     grants,
-    shownGrants,
     teamOf,
-    hasMore,
-    showAll,
     couldNotLoad,
     isRetrying,
     retry,
@@ -50,63 +47,39 @@ export function SharedWithTeamsSection() {
           {organizationPossessive(organizationName)}.
         </Text>
       </div>
-      {couldNotLoad ? (
-        <div className="flex flex-wrap items-center gap-3">
-          <Text variant="body" tone="secondary" role="alert">
-            We couldn&apos;t load what was shared with your teams.
-          </Text>
-          <Button
-            variant="secondary"
-            size="small"
-            loading={isRetrying}
-            onClick={retry}
-          >
-            Try again
-          </Button>
-        </div>
-      ) : (
-        <div className="overflow-hidden rounded-2xl border border-border-base bg-surface">
-          <ul className="divide-y divide-separator">
-            {shownGrants.map((grant) => {
-              const team = teamOf(grant);
-              const teamName = team?.name ?? "A team";
-              return (
-                <SharedWorkflowRow
-                  key={grant.id}
-                  grant={grant}
-                  organizationId={orgId}
-                  mark={
-                    <TeamTile
-                      teamId={grant.principal_id}
-                      name={teamName}
-                      isDefault={team?.isDefault ?? false}
-                      size="row"
-                    />
-                  }
-                  line={describeForReceiver({
-                    grant,
-                    teamName,
-                    sharer: sharerNameIn(grants, grant),
-                    now,
-                  })}
-                />
-              );
-            })}
-          </ul>
-          {hasMore ? (
-            <div className="flex justify-center border-t border-separator p-2">
-              <Button
-                variant="ghost"
-                size="small"
-                tone="secondary"
-                onClick={showAll}
-              >
-                Show all {grants.length}
-              </Button>
-            </div>
-          ) : null}
-        </div>
-      )}
+      <ReceivedWorkflows
+        organizationId={orgId}
+        grants={grants}
+        describe={(grant) => {
+          const team = teamOf(grant);
+          const teamName = team?.name ?? "A team";
+          return {
+            mark: (
+              <TeamTile
+                teamId={grant.principal_id}
+                name={teamName}
+                isDefault={team?.isDefault ?? false}
+                size="row"
+              />
+            ),
+            line: (
+              <ReceiverLine
+                grant={grant}
+                teamName={teamName}
+                sharer={sharerNameIn(grants, grant)}
+                now={now}
+              />
+            ),
+          };
+        }}
+        failure={
+          couldNotLoad
+            ? "We couldn't load what was shared with your teams."
+            : null
+        }
+        isRetrying={isRetrying}
+        onRetry={retry}
+      />
     </section>
   );
 }

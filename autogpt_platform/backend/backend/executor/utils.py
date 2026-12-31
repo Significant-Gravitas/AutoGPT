@@ -772,7 +772,11 @@ async def _validate_node_input_credentials(
                     field_value = node_input_mask[field_name]
                 elif field_name in node.input_default:
                     # For optional credentials, don't use input_default - treat as missing
-                    # This prevents stale credential IDs from failing validation
+                    # This prevents stale credential IDs from failing validation.
+                    # A run that leaves a required field to the steps passes an
+                    # optional step's saved key as a mask, but only while the key
+                    # still exists (`_usable_optional_step_masks`), so a stale one
+                    # still skips the step.
                     if field_is_optional:
                         field_value = None
                     else:
@@ -1083,6 +1087,33 @@ def _is_optional_picker(input_schema: type[BlockSchema], field_name: str) -> boo
     return field is not None and type(None) in get_args(field.annotation)
 
 
+async def _usable_optional_step_masks(
+    masks: Mapping[str, Mapping[str, Any]],
+    user_credentials: CredentialsSnapshot,
+) -> dict[str, dict[str, Any]]:
+    """*masks* from `GraphModel.optional_step_credentials_masks`, keeping only
+    the keys the run's starter still has. An optional step whose saved key was
+    deleted, or isn't theirs, is left without one and skipped, as before the
+    masks; a required step's stale key still fails the run from its saved
+    inputs."""
+    usable: dict[str, dict[str, Any]] = {}
+    for node_id, fields in masks.items():
+        for field_name, saved in fields.items():
+            try:
+                missing = await user_credentials.get(saved["id"]) is None
+            except Exception:
+                # Pass it on: validation reports the failed lookup itself.
+                missing = False
+            if missing:
+                logger.warning(
+                    f"Node #{node_id}: saved credentials #{saved['id']} for "
+                    f"optional field '{field_name}' no longer exist, skipping"
+                )
+                continue
+            usable.setdefault(node_id, {})[field_name] = saved
+    return usable
+
+
 def _linked_inputs(graph: GraphModel) -> set[tuple[str, str]]:
     """The (node id, input name) pairs a link supplies as a whole input, built
     once per validation so each lookup is constant time. A link into one
@@ -1182,11 +1213,13 @@ async def _construct_starting_node_execution_input(
     dry_run: bool = False,
     trigger_setup: bool = False,
     organization_id: Optional[str] = None,
+    user_credentials: RunCredentials | None = None,
 ) -> tuple[list[tuple[str, BlockInput]], set[str]]:
     """
     Validates and prepares the input data for executing a graph.
     *organization_id* is the run's: the team's and organization's connections
-    the user may use there validate as theirs do.
+    the user may use there validate as theirs do. *user_credentials* is the
+    run starter's snapshot when the caller already read from it.
     This function checks the graph for starting nodes, validates the input data
     against the schema, and resolves dynamic input pins into a single list,
     dictionary, or object.
@@ -1208,7 +1241,8 @@ async def _construct_starting_node_execution_input(
         ]
     """
     # Use new validation function that includes credentials
-    user_credentials = _run_credentials(user_id, organization_id)
+    if user_credentials is None:
+        user_credentials = _run_credentials(user_id, organization_id)
     validation_errors, nodes_to_skip = await validate_graph_with_credentials(
         graph,
         user_id,
@@ -1363,11 +1397,25 @@ async def validate_and_construct_node_execution_input(
         team_id_restriction=team_id_restriction,
     )
 
+    # Fields the run leaves out keep each step's own key, optional steps' too,
+    # while the key still exists for the run's starter.
+    optional_step_masks = graph.optional_step_credentials_masks(
+        graph_credentials_inputs or {}
+    )
+    user_credentials: RunCredentials | None = None
+    if optional_step_masks:
+        user_credentials = _run_credentials(user_id, organization_id)
+        optional_step_masks = await _usable_optional_step_masks(
+            optional_step_masks, user_credentials
+        )
     nodes_input_masks = _merge_nodes_input_masks(
-        (
-            make_node_credentials_input_map(graph, graph_credentials_inputs)
-            if graph_credentials_inputs
-            else {}
+        _merge_nodes_input_masks(
+            optional_step_masks,
+            (
+                make_node_credentials_input_map(graph, graph_credentials_inputs)
+                if graph_credentials_inputs
+                else {}
+            ),
         ),
         nodes_input_masks or {},
     )
@@ -1386,6 +1434,7 @@ async def validate_and_construct_node_execution_input(
         dry_run=dry_run,
         trigger_setup=trigger_setup,
         organization_id=organization_id,
+        user_credentials=user_credentials,
     )
     validate_starting_node_input_depth(starting_nodes_input)
     # Also enforced by create_graph_execution; here a schedule or a request is

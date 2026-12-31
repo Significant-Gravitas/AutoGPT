@@ -8,14 +8,18 @@ import type { TeamMark } from "./org-places";
 // The organization's teams the viewer may know of.
 export function useOrgTeams() {
   const organizationID = useOrgTeamStore((state) => state.activeOrgID);
-  const { data } = useGetV2ListWorkspaces(organizationID ?? "", undefined, {
-    request: getTenantRequestInit(organizationID, null),
-    query: {
-      enabled: Boolean(organizationID),
-      select: (response) =>
-        response.status === 200 ? response.data : undefined,
+  const { data, isFetched, failureCount } = useGetV2ListWorkspaces(
+    organizationID ?? "",
+    undefined,
+    {
+      request: getTenantRequestInit(organizationID, null),
+      query: {
+        enabled: Boolean(organizationID),
+        select: (response) =>
+          response.status === 200 ? response.data : undefined,
+      },
     },
-  });
+  );
   const teams = data ?? [];
 
   // The spend row says itself that a team is private to a reader who isn't in
@@ -29,5 +33,11 @@ export function useOrgTeams() {
     };
   }
 
-  return { teams, describeTeam };
+  return {
+    teams,
+    // True after the first answer, a failed try included, and through later
+    // reads: a card that mounts asks for a failed list again.
+    isAnswered: isFetched || failureCount > 0,
+    describeTeam,
+  };
 }

@@ -3,16 +3,28 @@ and how it is gone for all once one has seen to it. Through the real app."""
 
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
-from backend.api.features.experts import spend_approval
+from backend.api.features.experts import (
+    spend_approval,
+    team_expert_routines,
+    team_experts,
+)
 from backend.api.features.experts.scheduling import WEEKLY_PAUSE_REASON_PREFIX
+from backend.api.features.experts.team_expert_models import (
+    ChangeTeamExpertRoutineRequest,
+    TeamExpertRoutine,
+)
 from backend.api.features.experts.team_routine_runs import (
     ROUTINE_GOES_ON,
     ROUTINE_STOPPED,
+    _wait_for_a_chat,
     claim_due_team_routines,
+    start_team_routine_once,
+    team_routine_not_started,
     team_routine_to_run,
 )
 from backend.api.request_path.conftest import Account
@@ -66,6 +78,7 @@ async def test_a_routine_nobody_is_responsible_for_is_taken_over(
         "team_id": scene.squad,
         "expert_id": expert_id,
         "routine_id": routine.id,
+        "needs_a_new_time": False,
         "paused_by_a_person": False,
     }
     # Not for whoever doesn't manage them: the one before, a member, the owner.
@@ -177,11 +190,13 @@ async def test_so_is_one_whose_persons_account_is_gone(
     )
     [item] = await _needs(api, scene, scene.lead)
     assert "has no account any more" in item["description"]
-    # One whose only time has passed can't be switched on, so nobody is asked to.
+    # One whose only time has passed as well, which takes a new time.
     now = datetime.now(UTC)
-    for at, listed in ((now + timedelta(hours=1), 1), (now - timedelta(hours=1), 0)):
+    for at, passed in ((now + timedelta(hours=1), False), (now - timedelta(1), True)):
         await db.expertroutine.update(where={"id": routine.id}, data={"runAt": at})
-        assert len(await _needs(api, scene, scene.lead)) == listed
+        [item] = await _needs(api, scene, scene.lead)
+        assert item["team_expert"]["needs_a_new_time"] is passed
+        assert ("with a new time" in item["why_it_matters"]) is passed
     await db.expertroutine.update(where={"id": routine.id}, data={"runAt": None})
     # Off, or done with its only time, it needs nobody.
     for data in ({"enabledAt": None}, {"firedAt": routine.createdAt}):
@@ -190,6 +205,182 @@ async def test_so_is_one_whose_persons_account_is_gone(
             data={"enabledAt": routine.enabledAt, "firedAt": None, **data},
         )
         assert await _needs(api, scene, scene.lead) == []
+
+
+async def test_one_whose_time_has_passed_is_taken_over_with_a_new_one(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    routine = await _on(api, scene)
+    second = await _second_manager(scene)
+    path = scene.experts(f"/{routine.expertId}/routines/{routine.id}/enable")
+    # The database keeps milliseconds.
+    now = datetime.now(UTC).replace(microsecond=0)
+    later = (now + timedelta(days=1)).isoformat()
+
+    async def takes_over(**asked: Any) -> httpx.Response:
+        return await api.post(path, json=asked, headers=scene.headers(second))
+
+    async def row() -> Any:
+        return await db.expertroutine.find_unique_or_raise(where={"id": routine.id})
+
+    # One that repeats has no single time to give.
+    as_it_was = await row()
+    repeats = await takes_over(run_at=later)
+    assert (repeats.status_code, await row()) == (400, as_it_was)
+    assert "repeats" in repeats.json()["detail"]
+
+    passed = {"crons": [], "timezone": None, "runAt": now - timedelta(minutes=9)}
+    await db.expertroutine.update(where={"id": routine.id}, data=passed)
+    await _manages(scene, scene.lead, False)
+    listed = await api.get(
+        scene.experts(f"/{routine.expertId}/routines"), headers=scene.headers(second)
+    )
+    [seen] = listed.json()["routines"]
+    assert seen["stopped_by"] == "not_a_manager"
+    before = await row()
+    for asked in ({}, {"run_at": (now - timedelta(minutes=1)).isoformat()}):
+        refused = await takes_over(**asked)
+        assert refused.status_code == 400
+        assert "already passed" in refused.json()["detail"]
+    # Only of what was agreed to.
+    outdated = await takes_over(run_at=later, version="0" * 64)
+    assert outdated.status_code == 409
+    assert await row() == before
+
+    taken = await takes_over(run_at=later, version=seen["version"])
+    assert taken.status_code == 200, taken.text
+    answer = taken.json()
+    assert "It runs on your usage in" in answer["notice"]
+    assert (answer["routine"]["enabled"], answer["routine"]["stopped_by"]) == (
+        True,
+        None,
+    )
+    after = await row()
+    assert after.runAt == after.nextRunAt == datetime.fromisoformat(later)
+    assert after.responsibleUserId == second.user_id
+    assert await _needs(api, scene, second) == []
+
+
+async def test_a_new_time_is_given_alone() -> None:
+    """Not dropped, nor the changes that come with it."""
+    with pytest.raises(ValueError, match="not both"):
+        await team_expert_routines.switch_team_routine_on(
+            "lead",
+            "company",
+            "design",
+            "maria",
+            "digest",
+            ChangeTeamExpertRoutineRequest(title="Rankings"),
+            run_at=datetime.now(UTC) + timedelta(days=1),
+        )
+
+
+async def test_a_new_time_is_not_lost_to_a_run_of_the_old_one(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    routine = await _on(api, scene)
+    path = scene.experts(f"/{routine.expertId}/routines/{routine.id}/enable")
+    now = datetime.now(UTC).replace(microsecond=0)
+    later = now + timedelta(days=1)
+    passed = now - timedelta(minutes=9)
+    once = await db.expertroutine.update(
+        where={"id": routine.id},
+        data={"crons": [], "timezone": None, "runAt": passed, "nextRunAt": passed},
+    )
+    assert once is not None
+    seen = TeamExpertRoutine.of(once).version
+
+    async def takes_over(version: str) -> httpx.Response:
+        asked = {"run_at": later.isoformat(), "version": version}
+        return await api.post(path, json=asked, headers=scene.headers(scene.lead))
+
+    async def row() -> Any:
+        return await db.expertroutine.find_unique_or_raise(where={"id": routine.id})
+
+    # It ran while somebody looked at it: they see that first.
+    assert routine.id in await claim_due_team_routines(1_000)
+    run = (await team_routine_to_run(routine.id)).run
+    assert run is not None and run.run_at == passed
+    claimed = await row()
+    assert await start_team_routine_once(routine.id, passed)
+    assert (await takes_over(seen)).status_code == 409
+    done = await row()
+    assert (done.firedAt is None, done.runAt) == (False, passed)
+    # Knowing that, they may have it run again.
+    assert (await takes_over(TeamExpertRoutine.of(done).version)).status_code == 200
+
+    # A run of the old time, on its way as the new one is set, doesn't use it up, nor
+    # when the new one is due by then.
+    waits = await row()
+    assert (waits.firedAt, waits.runAt, waits.nextRunAt) == (None, later, later)
+    due = now - timedelta(minutes=1)
+    for time in (later, due):
+        await db.expertroutine.update(
+            where={"id": routine.id}, data={"runAt": time, "nextRunAt": time}
+        )
+        waits = await row()
+        assert (await team_routine_to_run(routine.id)).not_now == "has_a_new_time"
+        assert not await start_team_routine_once(routine.id, passed)
+        await team_routine_not_started(routine.id, passed)
+        await _wait_for_a_chat(claimed)
+        assert await row() == waits
+
+    # Nor is it moved when it is the very moment the old one was to be tried again.
+    again = claimed.nextRunAt
+    await db.expertroutine.update(
+        where={"id": routine.id}, data={"runAt": again, "nextRunAt": again}
+    )
+    await _wait_for_a_chat(claimed)
+    assert (await row()).nextRunAt == again
+    await db.expertroutine.update(
+        where={"id": routine.id}, data={"runAt": due, "nextRunAt": due}
+    )
+
+    # Nor does one of a time it repeated at.
+    assert not await start_team_routine_once(routine.id, None)
+    await team_routine_not_started(routine.id, None)
+    assert await row() == waits
+
+    # Its own run does.
+    assert routine.id in await claim_due_team_routines(1_000)
+    run = (await team_routine_to_run(routine.id)).run
+    assert run is not None and run.run_at == due
+    assert await start_team_routine_once(routine.id, due)
+    await team_routine_not_started(routine.id, due)
+    again = await row()
+    assert again.firedAt is None and again.nextRunAt > datetime.now(UTC)
+
+    # Repeating now, it has nothing left of its single time to run.
+    await db.expertroutine.update(
+        where={"id": routine.id}, data={"runAt": None, "crons": ["0 9 * * 1"]}
+    )
+    assert not await start_team_routine_once(routine.id, due)
+
+
+async def test_one_that_is_off_and_never_had_a_time_is_given_its_first(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    routine = await _on(api, scene)
+    path = scene.experts(f"/{routine.expertId}/routines/{routine.id}/enable")
+    await db.expertroutine.update(
+        where={"id": routine.id},
+        data={"crons": [], "timezone": None, "enabledAt": None, "nextRunAt": None},
+    )
+    later = datetime.now(UTC).replace(microsecond=0) + timedelta(days=1)
+
+    async def switches_on(**asked: Any) -> httpx.Response:
+        return await api.post(path, json=asked, headers=scene.headers(scene.lead))
+
+    untimed = await switches_on()
+    assert (untimed.status_code, untimed.json()["detail"]) == (
+        400,
+        "Say when it runs first.",
+    )
+    timed = await switches_on(run_at=later.isoformat())
+    assert timed.status_code == 200, timed.text
+    row = await db.expertroutine.find_unique_or_raise(where={"id": routine.id})
+    assert row.enabledAt is not None
+    assert row.runAt == row.nextRunAt == later
 
 
 async def test_the_teams_experts_say_which_waits_for_someone_as_home_does(
@@ -231,9 +422,9 @@ async def test_the_teams_experts_say_which_waits_for_someone_as_home_does(
     )
     assert await waits()
     now = datetime.now(UTC)
-    for at, waiting in ((now + timedelta(hours=1), True), (now - timedelta(1), False)):
+    for at in (now + timedelta(hours=1), now - timedelta(1)):
         await db.expertroutine.update(where={"id": routine.id}, data={"runAt": at})
-        assert await waits() is waiting
+        assert await waits()
     await db.expertroutine.update(where={"id": routine.id}, data={"runAt": None})
     for data in ({"enabledAt": None}, {"firedAt": routine.createdAt}):
         await db.expertroutine.update(
@@ -359,6 +550,26 @@ async def test_a_pause_is_told_with_its_reason_until_it_ends(
     }
     await _post(api, scene, expert_id, "/resume")
     assert await _needs(api, scene, second) == []
+
+
+async def test_a_pause_is_read_only_for_who_is_told(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expert_id = str((await _on(api, scene)).expertId)
+    paused = await api.post(
+        scene.experts(f"/{expert_id}/pause"), headers=scene.headers(scene.lead)
+    )
+    assert paused.status_code == 200, paused.text
+    read = AsyncMock(side_effect=team_experts.pause_of)
+    monkeypatch.setattr(team_experts, "pause_of", read)
+
+    told = await _pauses(api, scene, expert_id)
+
+    assert told["outsider"] is None and told["owner"] is not None
+    # The page and the list, for the three others. The list reads the team's other
+    # experts too.
+    rows = [call.args[0].id for call in read.await_args_list]
+    assert rows.count(expert_id) == 6
 
 
 async def _pauses(

@@ -17,6 +17,7 @@ from prisma.types import (
 )
 from pydantic import BaseModel
 
+from backend.api.features.library.shared_entries import is_usable_entry
 from backend.data.model import CreditHistoryRelatedExecution, CreditTransactionItem
 from backend.data.run_visibility import run_access_filters
 from backend.data.tenancy import get_user_team_ids, visibility_filter
@@ -186,14 +187,14 @@ async def _load_agent_refs(
         (
             library
             for library in placed
-            if library.AgentGraph and library.userId in (None, user_id)
+            if library.AgentGraph and is_usable_entry(library, user_id)
         ),
         key=lambda library: (library.agentGraphVersion, library.userId == user_id),
     )
     lent = {
         library.agentGraphId: library.AgentGraph.name
         for library in placed
-        if library.AgentGraph and library.userId not in (None, user_id)
+        if library.AgentGraph and not is_usable_entry(library, user_id)
     }
     graphs = await _load_accessible_graphs(executions, libraries, scope)
     current = {library.agentGraphId: library for library in libraries}

@@ -63,6 +63,9 @@ export function InviteForm({ invite, teams, isOwner, ownerName }: Props) {
           className="w-full shrink-0 lg:w-auto"
           loading={isSending}
           disabled={!toSend.some((address) => address.isSent)}
+          // Safari gives a pressed button no focus: the field would put its
+          // address into the list, and move this button from under the pointer.
+          onMouseDown={(event) => event.preventDefault()}
           onClick={invite.handleSend}
         >
           {sending

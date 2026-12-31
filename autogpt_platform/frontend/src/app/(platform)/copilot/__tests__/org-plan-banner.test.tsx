@@ -15,6 +15,8 @@ import { CopilotPage } from "../CopilotPage";
 
 const chat = vi.hoisted(() => ({
   organizationId: "",
+  newChatOrganizationId: "",
+  isNewChatOrganizationPending: false,
   sessionId: "chat-1" as string | null,
 }));
 
@@ -47,6 +49,8 @@ vi.mock("../useCopilotPage", () => ({
   useCopilotPage: () => ({
     sessionId: chat.sessionId,
     sessionOrganizationId: chat.organizationId,
+    chatOrganizationId: chat.newChatOrganizationId,
+    isUsageOrganizationPending: chat.isNewChatOrganizationPending,
     sessionTeamId: null,
     messages: [],
     status: "ready",
@@ -84,14 +88,17 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importActual) => ({
 }));
 
 afterEach(() => {
+  chat.isNewChatOrganizationPending = false;
   vi.useRealTimers();
 });
 
 function openChatIn(
   organizationId: string,
   sessionId: string | null = "chat-1",
+  newChatOrganizationId = organizationId,
 ) {
   chat.organizationId = organizationId;
+  chat.newChatOrganizationId = newChatOrganizationId;
   chat.sessionId = sessionId;
   render(
     <>
@@ -138,6 +145,27 @@ describe("the plan banner on Home", () => {
       expect(screen.queryByTestId("org-plan-banner")).toBeNull();
     },
   );
+
+  test("is there for a new chat with an expert from another organization", async () => {
+    workInAcme(planStatus({ state: "ended" }), { active: PERSONAL });
+    openChatIn(ACME.id, null, PERSONAL.id);
+
+    expect(
+      await screen.findByText(`${READ_ONLY_REASON} Ask Dana to renew.`),
+    ).toBeDefined();
+  });
+
+  test("waits until it is known where an expert's chat runs", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    chat.isNewChatOrganizationPending = true;
+    openChatIn(ACME.id, null, PERSONAL.id);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
+    );
+    expect(await screen.findByTestId("chat-container")).toBeDefined();
+    expect(screen.queryByTestId("org-plan-banner")).toBeNull();
+  });
 
   test("is there during the grace days", async () => {
     workInAcme(planStatus({ state: "grace", can_renew: true }));

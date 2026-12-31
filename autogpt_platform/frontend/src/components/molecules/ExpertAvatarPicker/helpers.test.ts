@@ -4,7 +4,8 @@ import { ExpertAvatarRequestInlay } from "@/app/api/__generated__/models/expertA
 import { ExpertAvatarRequestShape } from "@/app/api/__generated__/models/expertAvatarRequestShape";
 import { ExpertAvatarRequestTilt } from "@/app/api/__generated__/models/expertAvatarRequestTilt";
 import { expect, test } from "vitest";
-import { randomAvatarRequest } from "./helpers";
+import { DEFAULT_EXPERT_AVATAR_URL } from "../ExpertAvatar/helpers";
+import { listBuiltInPictures, randomAvatarRequest } from "./helpers";
 
 test("every rolled trait is one the backend accepts, and the category is not rolled", () => {
   const requests = Array.from({ length: 50 }, () =>
@@ -25,3 +26,12 @@ test("every rolled trait is one the backend accepts, and the category is not rol
     new Set(requests.map((request) => request.shape)).size,
   ).toBeGreaterThan(1);
 });
+
+test.each([[null], ["/avatars/notion/old.svg"], [DEFAULT_EXPERT_AVATAR_URL]])(
+  "our own pictures leave out the one that shows for %s",
+  (current) => {
+    const pictures = listBuiltInPictures(["marketing"], current);
+    expect(pictures.length).toBeGreaterThan(1);
+    expect(pictures).not.toContain(DEFAULT_EXPERT_AVATAR_URL);
+  },
+);

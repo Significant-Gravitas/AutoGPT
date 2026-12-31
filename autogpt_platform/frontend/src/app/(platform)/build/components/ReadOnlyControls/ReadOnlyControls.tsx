@@ -1,9 +1,6 @@
-import {
-  GrantCapability,
-  organizationInSentence,
-} from "@/app/(platform)/library/components/ShareAgentDialog/helpers";
-import { sharerFirstName } from "@/app/(platform)/library/components/SharedWithTeamsSection/helpers";
+import { organizationInSentence } from "@/app/(platform)/library/components/ShareAgentDialog/helpers";
 import { Button } from "@/components/atoms/Button/Button";
+import { GrantCapability, sharerFirstName } from "@/services/org-team/grants";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
 import { useDropRunLink } from "../../hooks/useDropRunLink";
@@ -66,7 +63,7 @@ export function ReadOnlyControls({ startsFromTrigger }: Props) {
         title="This workflow is shared with your team to view."
         hint={
           sharer
-            ? `To run it, ask ${sharer}.`
+            ? `To run it, ask ${sharer} for run access.`
             : "To run it, ask whoever shared it for run access."
         }
       />

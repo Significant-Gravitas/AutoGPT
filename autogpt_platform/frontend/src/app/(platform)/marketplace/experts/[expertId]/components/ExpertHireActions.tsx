@@ -4,12 +4,11 @@ import { Badge } from "@/components/atoms/Badge/Badge";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
-import { trackFunnel } from "@/services/experts/experts-analytics";
 import { CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
 import { describeOwners } from "../../../hiring/helpers";
 import { HireCardChoice } from "../../../hiring/HireCardChoice";
 import { HireButton } from "../../../hiring/HirePanel";
-import { useHiring } from "../../../hiring/useHiring";
+import type { Hiring } from "../../../hiring/useHiring";
 
 // Sized and shaped like the small button beside it so the pair reads as one row.
 // oxlint-disable-next-line design-system/no-restyle -- the status badge is sized like the button beside it; Badge has no button-sized variant
@@ -19,7 +18,9 @@ interface Props {
   expert: Expert;
   hiredExpert: Expert | null;
   isLoggedIn: boolean;
+  hiring: Hiring;
   isHiring: boolean;
+  /** Hires for the person alone. */
   onHire: () => void;
 }
 
@@ -29,15 +30,11 @@ export function ExpertHireActions({
   expert,
   hiredExpert,
   isLoggedIn,
+  hiring,
   isHiring,
   onHire,
 }: Props) {
   const labels = useExpertsLabels();
-  const hiring = useHiring({
-    expert,
-    isYours: hiredExpert !== null,
-    hireForYou: handleHire,
-  });
   const { hireFor } = hiring;
   const { company } = hireFor;
   const isBusy = isHiring || hiring.isHiring;
@@ -93,19 +90,11 @@ export function ExpertHireActions({
     );
   }
 
-  function handleHire() {
-    trackFunnel("hire_started", {
-      template_id: expert.id,
-      surface: "expert_page",
-    });
-    onHire();
-  }
-
   return (
     <Button
       variant="primary"
       size="small"
-      onClick={handleHire}
+      onClick={onHire}
       loading={isHiring}
       className="w-full"
     >

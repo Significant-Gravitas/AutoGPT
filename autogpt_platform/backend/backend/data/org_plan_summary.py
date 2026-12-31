@@ -4,9 +4,10 @@ switched on for its members."""
 
 from datetime import datetime, timezone
 
-from prisma.models import Organization, OrgBalance, OrgInvitation, OrgMember
-from pydantic import BaseModel
+from prisma.models import AuditLog, Organization, OrgBalance, OrgInvitation, OrgMember
+from pydantic import BaseModel, Field
 
+from backend.data.customer_setup_owner import SETUP_APPLIED
 from backend.data.db import query_raw_with_schema
 from backend.data.org_plan import OrgPlan, plan_from_row
 from backend.util.exceptions import NotFoundError
@@ -33,6 +34,10 @@ class OrgPlanSummary(BaseModel):
     # Its members and invitees may use organizations (OrganizationAccess). A
     # separate switch from the plan, which decides paid features only.
     access_enabled: bool
+    from_setup: bool = Field(
+        default=False,
+        description="A customer's setup was put on it, whatever was changed since.",
+    )
 
 
 class _Owner(BaseModel):
@@ -71,6 +76,9 @@ async def org_plan_summary(org_id: str) -> OrgPlanSummary:
         }
     )
     wallet = await OrgBalance.prisma().find_unique(where={"orgId": org_id})
+    applied = await AuditLog.prisma().find_first(
+        where={"organizationId": org_id, "action": SETUP_APPLIED}
+    )
     plan = plan_from_row(org.Subscription)
     return OrgPlanSummary(
         org_id=org.id,
@@ -86,4 +94,5 @@ async def org_plan_summary(org_id: str) -> OrgPlanSummary:
         seats_in_use=members + pending,
         balance=wallet.balance if wallet else 0,
         access_enabled=org.Access is not None,
+        from_setup=applied is not None,
     )

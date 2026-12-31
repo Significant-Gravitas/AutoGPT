@@ -2,8 +2,8 @@
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import { formatCents } from "../../../helpers";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { formatCents } from "@/lib/money";
 import { formatUpgradeAmount } from "./MaxUpgradeSummary";
 import { MaxUpgradeReview } from "./MaxUpgradeReview";
 import type { useTierUpgradePreview } from "./useTierUpgradePreview";

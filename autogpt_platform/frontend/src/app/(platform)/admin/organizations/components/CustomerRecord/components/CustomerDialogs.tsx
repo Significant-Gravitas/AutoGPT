@@ -1,7 +1,6 @@
 "use client";
 
 import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
-import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { useState } from "react";
 import { AddCreditsDialog } from "../../AddCreditsDialog/AddCreditsDialog";
 import { CancelPlanDialog } from "../../PlanDialogs/CancelPlanDialog";
@@ -22,20 +21,12 @@ export type CustomerJob =
 interface Props {
   org: OrgPlanSummary;
   job: CustomerJob;
-  setups: PendingCustomerSetup[] | undefined;
   invoice?: string;
   onJob: (job: CustomerJob) => void;
   onClose: () => void;
 }
 
-export function CustomerDialogs({
-  org,
-  job,
-  setups,
-  invoice,
-  onJob,
-  onClose,
-}: Props) {
+export function CustomerDialogs({ org, job, invoice, onJob, onClose }: Props) {
   const { plan } = org;
   // As it was when the dialog opened: a renewal whose answer was lost may have
   // moved the last day since, and the dialog still has to say so.
@@ -47,14 +38,7 @@ export function CustomerDialogs({
     return <CancelPlanDialog {...props} plan={plan} />;
   }
   if (job === "take-back" && plan) {
-    return (
-      <TakeBackDialog
-        {...props}
-        plan={plan}
-        setups={setups}
-        invoice={invoice}
-      />
-    );
+    return <TakeBackDialog {...props} plan={plan} invoice={invoice} />;
   }
   if (job === "renew" && plan && endsAt) {
     return (
@@ -66,7 +50,10 @@ export function CustomerDialogs({
       />
     );
   }
-  return (
-    <ChangePlanDialog {...props} onCancelPlan={() => onJob("cancel-plan")} />
-  );
+  if (job === "change-plan") {
+    return (
+      <ChangePlanDialog {...props} onCancelPlan={() => onJob("cancel-plan")} />
+    );
+  }
+  return null;
 }

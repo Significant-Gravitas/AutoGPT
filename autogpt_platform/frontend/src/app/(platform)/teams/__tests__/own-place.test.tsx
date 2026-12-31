@@ -1,7 +1,9 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getGetV2ListPendingInvitationsForCurrentUserQueryKey } from "@/app/api/__generated__/endpoints/invitations/invitations";
 import {
   getGetV2ListPendingInvitationsForCurrentUserMockHandler,
   getPostV2DeclineInvitationByIdMockHandler,
@@ -10,13 +12,17 @@ import {
   getGetV2GetPersonalOrganizationContextMockHandler,
   getGetV2GetPersonalOrganizationContextResponseMock,
   getGetV2ListOrganizationMembersMockHandler,
-  getPostV2CreateOrganizationMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
-import { type Org, useOrgTeamStore } from "@/services/org-team/store";
+import {
+  type Org,
+  type Team,
+  useOrgTeamStore,
+} from "@/services/org-team/store";
 import {
   act,
   render,
@@ -24,15 +30,16 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
-import { expectTypingKept } from "@/tests/integrations/typing";
 import { toast as sonner } from "sonner";
 
+import TeamExpertPage from "../[teamId]/experts/[expertId]/page";
 import TeamPlacePage from "../[teamId]/page";
 import AllTeamsPage from "../page";
-import { DESIGN } from "./fixtures";
+import { DESIGN, GENERAL } from "./fixtures";
 
 const route = vi.hoisted(() => ({
   teamId: "team-design",
+  search: "",
   replace: vi.fn(),
   push: vi.fn(),
 }));
@@ -41,16 +48,31 @@ vi.mock("next/navigation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("next/navigation")>();
   return {
     ...actual,
-    useParams: () => ({ teamId: route.teamId }),
+    useParams: () => ({ teamId: route.teamId, expertId: "maria" }),
     useRouter: () => ({
       push: route.push,
       replace: route.replace,
       prefetch: vi.fn(),
     }),
     usePathname: () => "/teams",
-    useSearchParams: () => new URLSearchParams(),
+    useSearchParams: () => new URLSearchParams(route.search),
     notFound: () => {
       throw new Error("NEXT_NOT_FOUND");
+    },
+  };
+});
+
+// Its two retries take their time; a test about their end says it itself.
+const payment = vi.hoisted(() => ({
+  current: null as null | Record<string, boolean>,
+}));
+vi.mock("@/hooks/usePlatformPayment", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/usePlatformPayment")>();
+  return {
+    usePlatformPayment: () => {
+      const answer = actual.usePlatformPayment();
+      return payment.current ?? answer;
     },
   };
 });
@@ -95,12 +117,16 @@ interface World {
   organizations?: Org[];
   invitations?: UserInvitationResponse[];
   canCreate?: boolean;
+  isPlanReady?: boolean;
+  hasPayments?: boolean;
 }
 
 function inOwnPlace({
   organizations = [],
   invitations = [],
   canCreate = false,
+  isPlanReady = false,
+  hasPayments = true,
 }: World = {}) {
   useOrgTeamStore.setState({
     activeOrgID: OWN.id,
@@ -110,33 +136,54 @@ function inOwnPlace({
     isLoaded: true,
   });
   server.use(
+    getGetPlatformConfigMockHandler({ payment_enabled: hasPayments }),
     getGetV2ListPendingInvitationsForCurrentUserMockHandler(() => invitations),
     getGetV2ListOrganizationMembersMockHandler([]),
     getGetV2GetPersonalOrganizationContextMockHandler(
       getGetV2GetPersonalOrganizationContextResponseMock({
         can_create_organization: canCreate,
+        team_plan_ready: isPlanReady,
+        team_plan_organization_name: null,
+        team_plan_about: null,
+        team_plan_terms: null,
       }),
     ),
   );
 }
 
-// Each organization's answer about the team in the address.
+// The teams each organization lists for the person: the one in the address is
+// among those of `organizationID`.
 function teamIsIn(organizationID: string | null, name = DESIGN.name) {
   const asked: string[] = [];
   server.use(
-    http.get("*/api/orgs/:orgId/workspaces/:teamId", ({ params }) => {
+    http.get("*/api/orgs/:orgId/workspaces", ({ params }) => {
       asked.push(String(params.orgId));
-      return params.orgId === organizationID
-        ? HttpResponse.json({ ...DESIGN, name, org_id: organizationID })
-        : HttpResponse.json({ detail: "Not found" }, { status: 404 });
+      const teams = [{ ...GENERAL, org_id: params.orgId }];
+      return HttpResponse.json(
+        params.orgId === organizationID
+          ? [...teams, { ...DESIGN, name, org_id: organizationID }]
+          : teams,
+      );
+    }),
+    http.get("*/api/orgs/:orgId/workspaces/:teamId", ({ params }) => {
+      asked.push(`${params.teamId} by its id`);
+      return HttpResponse.json({ detail: "Not found" }, { status: 404 });
     }),
   );
   return asked;
 }
 
+function asksAgainAtOnce() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false, retryDelay: 0 } },
+  });
+}
+
 // What the provider does once the page that was asked for is there.
-function arrive() {
-  act(() => useOrgTeamStore.setState({ isLoaded: true, leavingPath: null }));
+function arrive(teams: Team[] = []) {
+  act(() =>
+    useOrgTeamStore.setState({ teams, isLoaded: true, leavingPath: null }),
+  );
 }
 
 beforeEach(() => {
@@ -145,7 +192,9 @@ beforeEach(() => {
     now: new Date("2026-12-22T17:00:00Z"),
   });
   process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+  route.search = "";
   route.teamId = DESIGN.id;
+  payment.current = null;
   window.history.replaceState(null, "", "/teams");
   useAuthStore.setState({
     user: { id: "user-sam", email: "sam@acme.com" } as never,
@@ -176,9 +225,7 @@ describe("All teams in your own place", () => {
     expect(await screen.findByText(IN_YOUR_ACCOUNT)).toBeDefined();
     const row = await screen.findByRole("listitem");
     expect(within(row).getByText("12 members")).toBeDefined();
-    expect(
-      screen.queryByRole("button", { name: "Create organization" }),
-    ).toBeNull();
+    expect(screen.queryByText("Ask for a team plan")).toBeNull();
     const button = within(row).getByRole("button", { name: "Switch to Acme" });
     expect(button.textContent).toBe("Switch to Acme");
     await userEvent.click(button);
@@ -223,9 +270,10 @@ describe("All teams in your own place", () => {
     expect(join.getAttribute("href")).toBe("/home?invitation=inv-acme");
     const [first, second] = screen.getAllByRole("listitem");
     expect(within(first).getByText("Acme invited you")).toBeDefined();
+    // The day stays on one line with its "until".
     expect(
-      within(first).getByText("As a member · until Mon, Dec 28"),
-    ).toBeDefined();
+      within(first).getByText("As a member · until Mon, Dec 28").textContent,
+    ).toBe("As a member · until\u00a0Mon,\u00a0Dec\u00a028");
     expect(within(second).getByText("Northwind")).toBeDefined();
   });
 
@@ -261,11 +309,7 @@ describe("All teams in your own place", () => {
       await screen.findByText("Invitation to Acme declined"),
     ).toBeDefined();
     expect(declined).toEqual(["inv-acme"]);
-    expect(
-      await screen.findByText(
-        "When an organization invites you, it shows on Home.",
-      ),
-    ).toBeDefined();
+    expect(await screen.findByText("Ask for a team plan")).toBeDefined();
   });
 
   it("takes a declined invitation away though the list can't be read again", async () => {
@@ -309,8 +353,8 @@ describe("All teams in your own place", () => {
     expect(screen.getByRole("link", { name: "Join Acme" })).toBeDefined();
   });
 
-  it("points somebody who has nothing waiting to Home", async () => {
-    inOwnPlace();
+  it("without payments, points somebody who may not create one to Home", async () => {
+    inOwnPlace({ hasPayments: false });
     render(<AllTeamsPage />);
 
     const home = await screen.findByRole("link", { name: "Go to Home" });
@@ -319,49 +363,106 @@ describe("All teams in your own place", () => {
     expect(screen.queryByRole("list")).toBeNull();
   });
 
-  it.each([
-    ["leaves the text to the server when it stays empty", "", null],
-    ["leaves it to the server when only spaces are typed", "  ", null],
-    ["sends what the company does", "We bake bread.", "We bake bread."],
-  ])("creating an organization %s", async (_, typed, sent) => {
-    inOwnPlace({ canCreate: true });
-    const created: unknown[] = [];
-    server.use(
-      getPostV2CreateOrganizationMockHandler(async ({ request }) => {
-        created.push(await request.json());
-        return {
-          id: ACME.id,
-          name: "Acme Inc",
-          slug: "acme",
-          avatar_url: null,
-          description: null,
-          is_personal: false,
-          member_count: 1,
-          created_at: new Date("2026-12-29T10:00:00Z"),
-        };
-      }),
-    );
+  it("lets anybody in no organization ask for a team plan", async () => {
+    inOwnPlace();
     render(<AllTeamsPage />);
+
+    const ask = await screen.findByRole("button", {
+      name: /^Ask for a team plan/,
+    });
+    expect(ask.textContent).toContain(
+      "To work with other people. We set it up with you.",
+    );
+    await userEvent.click(ask);
+
+    expect(
+      await screen.findByRole("dialog", {
+        name: "No team plan is set up for you yet",
+      }),
+    ).toBeDefined();
+  });
+
+  it("offers to create an organization on a server without payments", async () => {
+    inOwnPlace({ canCreate: true, hasPayments: false });
+    render(<AllTeamsPage />);
+
     await userEvent.click(
       await screen.findByRole("button", { name: "Create organization" }),
     );
-    const dialog = within(await screen.findByRole("dialog"));
-    expect(dialog.getByLabelText("About the company (optional)")).toBeDefined();
-    await userEvent.type(dialog.getByLabelText("Name"), "Acme Inc");
-    const box = dialog.getByRole<HTMLTextAreaElement>("textbox", {
-      name: "About Acme Inc (optional)",
-      description: "Otto and your experts read this in every chat there.",
-    });
-    if (typed) await expectTypingKept(box, typed);
+
+    expect(
+      await screen.findByRole("dialog", { name: "Create organization" }),
+    ).toBeDefined();
+  });
+
+  it("lets them ask too when it can't be read whether payments are on", async () => {
+    payment.current = {
+      isPaymentEnabled: false,
+      isResolved: true,
+      isPending: false,
+      isError: true,
+    };
+    inOwnPlace();
+    render(<AllTeamsPage />);
     await userEvent.click(
-      dialog.getByRole("button", { name: "Create organization" }),
+      await screen.findByRole("button", { name: /^Ask for a team plan/ }),
     );
 
-    await waitFor(() =>
-      expect(created).toEqual([
-        expect.objectContaining({ name: "Acme Inc", description: sent }),
-      ]),
+    expect(
+      await screen.findByRole("dialog", {
+        name: "No team plan is set up for you yet",
+      }),
+    ).toBeDefined();
+    expect(screen.queryByRole("link", { name: "Go to Home" })).toBeNull();
+  });
+
+  it("keeps the dialog open while the row that opened it goes", async () => {
+    inOwnPlace({ canCreate: true });
+    const queryClient = asksAgainAtOnce();
+    render(<AllTeamsPage />, { queryClient });
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Ask for a team plan/ }),
     );
+    const company =
+      await screen.findByLabelText<HTMLInputElement>("Company name");
+    await userEvent.type(company, "Acme Labs");
+
+    server.use(
+      getGetV2ListPendingInvitationsForCurrentUserMockHandler([INVITATION]),
+    );
+    await queryClient.invalidateQueries({
+      queryKey: getGetV2ListPendingInvitationsForCurrentUserQueryKey(),
+    });
+
+    expect(await screen.findByText("Acme invited you")).toBeDefined();
+    expect(screen.queryByText("Ask for a team plan")).toBeNull();
+    expect(screen.getByLabelText<HTMLInputElement>("Company name").value).toBe(
+      "Acme Labs",
+    );
+  });
+
+  it("has a team plan that waits after the invitations and before the organizations", async () => {
+    inOwnPlace({
+      organizations: [NORTHWIND],
+      invitations: [INVITATION],
+      isPlanReady: true,
+    });
+    render(<AllTeamsPage />);
+
+    await screen.findByText("Your team plan is ready.");
+    const rows = screen.getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    expect(within(rows[0]).getByText("Acme invited you")).toBeDefined();
+    expect(within(rows[2]).getByText("Northwind")).toBeDefined();
+    await userEvent.click(
+      within(rows[1]).getByRole("button", { name: "Create organization" }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", {
+        name: "One invitation is waiting for you",
+      }),
+    ).toBeDefined();
   });
 
   it("offers to try again when the organizations couldn't be read", async () => {
@@ -406,7 +507,13 @@ describe("A team's address in your own place", () => {
   it("finds the team's organization, and switches there to open it", async () => {
     inOwnPlace({ organizations: [NORTHWIND, ACME] });
     const asked = teamIsIn(ACME.id);
-    render(<TeamPlacePage />);
+    window.history.replaceState(null, "", `/teams/${DESIGN.id}`);
+    render(
+      <>
+        <TeamPlacePage />
+        <Toaster />
+      </>,
+    );
 
     expect(
       await screen.findByRole("heading", { name: "Design is a team in Acme" }),
@@ -422,6 +529,45 @@ describe("A team's address in your own place", () => {
     expect(route.replace).toHaveBeenCalledWith(`/teams/${DESIGN.id}`);
     expect(route.replace).not.toHaveBeenCalledWith("/home");
     expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.id);
+    // With a team there, a switch to Home would say where new work goes.
+    arrive([
+      {
+        id: DESIGN.id,
+        name: DESIGN.name,
+        slug: DESIGN.slug,
+        isDefault: false,
+        joinPolicy: DESIGN.join_policy,
+        orgId: ACME.id,
+      },
+    ]);
+    expect(await screen.findByText("You're in Acme now")).toBeDefined();
+    expect(screen.queryByText(/New work belongs/)).toBeNull();
+  });
+
+  it("keeps the tab the address names", async () => {
+    route.search = "tab=members";
+    inOwnPlace({ organizations: [ACME] });
+    teamIsIn(ACME.id);
+    window.history.replaceState(null, "", `/teams/${DESIGN.id}?tab=members`);
+    render(
+      <>
+        <TeamPlacePage />
+        <Toaster />
+      </>,
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Switch to Acme and open Design",
+      }),
+    );
+    expect(route.replace).toHaveBeenCalledWith(
+      `/teams/${DESIGN.id}?tab=members`,
+    );
+    // The page stays, so nothing waits for another one to open.
+    expect(useOrgTeamStore.getState().leavingPath).toBeNull();
+    arrive();
+    expect(await screen.findByText("You're in Acme now")).toBeDefined();
   });
 
   it("keeps long names off the button", async () => {
@@ -434,27 +580,36 @@ describe("A team's address in your own place", () => {
     ).toBeDefined();
   });
 
+  it("leads on to the expert whose address it was, on the same tab", async () => {
+    route.search = "tab=workflows";
+    inOwnPlace({ organizations: [ACME] });
+    teamIsIn(ACME.id);
+    render(<TeamExpertPage />);
+
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Switch to Acme and open Design",
+      }),
+    );
+    expect(route.replace).toHaveBeenCalledWith(
+      `/teams/${DESIGN.id}/experts/maria?tab=workflows`,
+    );
+  });
+
   it("offers to try again when an organization that may have it can't answer", async () => {
     inOwnPlace({ organizations: [NORTHWIND, ACME] });
     let isDown = true;
     server.use(
-      http.get("*/api/orgs/:orgId/workspaces/:teamId", ({ params }) => {
-        if (params.orgId !== ACME.id) {
-          return HttpResponse.json({ detail: "Not found" }, { status: 404 });
-        }
+      http.get("*/api/orgs/:orgId/workspaces", ({ params }) => {
+        if (params.orgId !== ACME.id) return HttpResponse.json([]);
         return isDown
           ? HttpResponse.json({ detail: "error" }, { status: 503 })
-          : HttpResponse.json({ ...DESIGN, org_id: ACME.id });
+          : HttpResponse.json([{ ...DESIGN, org_id: ACME.id }]);
       }),
     );
-    render(<TeamPlacePage />);
+    render(<TeamPlacePage />, { queryClient: asksAgainAtOnce() });
 
-    const again = await screen.findByRole(
-      "button",
-      { name: "Try Again" },
-      // It is asked twice, a second apart.
-      { timeout: 4_000 },
-    );
+    const again = await screen.findByRole("button", { name: "Try Again" });
     expect(screen.queryByText(IN_YOUR_ACCOUNT)).toBeNull();
     isDown = false;
     await userEvent.click(again);
@@ -467,7 +622,7 @@ describe("A team's address in your own place", () => {
   it("isn't in an organization the person has left", async () => {
     inOwnPlace({ organizations: [ACME] });
     server.use(
-      http.get("*/api/orgs/:orgId/workspaces/:teamId", () =>
+      http.get("*/api/orgs/:orgId/workspaces", () =>
         HttpResponse.json({ detail: "Not a member" }, { status: 403 }),
       ),
     );

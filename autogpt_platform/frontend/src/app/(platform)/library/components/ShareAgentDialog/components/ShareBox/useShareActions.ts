@@ -13,6 +13,12 @@ interface Args {
   refreshTeams: () => void;
 }
 
+/** One send's own record of what the team had: a token, compared by identity
+ *  and not by its version, which two sends can share. */
+interface BeforeSend {
+  version: number;
+}
+
 export interface Failure {
   teamId: string;
   action: "share" | "change" | "stop";
@@ -33,9 +39,7 @@ export function useShareActions({
   /** The version each team had before it was sent the changes. Kept from the
    *  moment of asking, as the answer can get lost: `sentFrom` compares it with
    *  what the list says the team has. */
-  const [versionsBefore, setVersionsBefore] = useState<Record<string, number>>(
-    {},
-  );
+  const [beforeSend, setBeforeSend] = useState<Record<string, BeforeSend>>({});
   const [stopped, setStopped] = useState<GrantResponse[]>([]);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busyTeamId, setBusyTeamId] = useState<string | null>(null);
@@ -66,7 +70,7 @@ export function useShareActions({
   }
 
   function forgetChangesSent(teamId: string) {
-    setVersionsBefore(({ [teamId]: _, ...others }) => others);
+    setBeforeSend(({ [teamId]: _, ...others }) => others);
   }
 
   function forgetNotes(teamId: string) {
@@ -76,9 +80,9 @@ export function useShareActions({
 
   /** The version Undo gives back, once the team has another one. */
   function sentFrom(grant: GrantResponse): number | null {
-    const before = versionsBefore[grant.principal_id];
-    if (before === undefined || grant.follow_latest) return null;
-    return before === grant.agent_graph_version ? null : before;
+    const before = beforeSend[grant.principal_id];
+    if (!before || grant.follow_latest) return null;
+    return before.version === grant.agent_graph_version ? null : before.version;
   }
 
   async function share(teamId: string, terms: Omit<Terms, "version">) {
@@ -107,19 +111,24 @@ export function useShareActions({
   }
 
   async function sendChanges(grant: GrantResponse) {
-    setVersionsBefore((all) => ({
-      ...all,
-      [grant.principal_id]: grant.agent_graph_version,
-    }));
+    const teamId = grant.principal_id;
+    const before = { version: grant.agent_graph_version };
+    setBeforeSend((all) => ({ ...all, [teamId]: before }));
     const hasWorked = await change(grant, () =>
       put(grant.principal_id, { ...termsOf(grant), version: null }),
     );
-    // They weren't sent, so they aren't theirs to undo if somebody else does.
     if (
-      !hasWorked &&
-      listed(grant)?.agent_graph_version === grant.agent_graph_version
+      hasWorked ||
+      listed(grant)?.agent_graph_version !== grant.agent_graph_version
     )
-      forgetChangesSent(grant.principal_id);
+      return;
+    // They weren't sent, so they aren't theirs to undo if somebody else does.
+    // Only this send's own: another may have started since.
+    setBeforeSend((all) => {
+      if (all[teamId] !== before) return all;
+      const { [teamId]: _, ...others } = all;
+      return others;
+    });
   }
 
   async function takeChangesBack(grant: GrantResponse, version: number) {

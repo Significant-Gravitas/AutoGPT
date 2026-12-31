@@ -13,11 +13,16 @@ import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
 import { teamInSentence } from "../../../helpers";
 import { countMembers } from "../../helpers";
 import { GeneralMembers } from "./components/GeneralMembers";
-import { LeaveTeamDialog } from "./components/LeaveTeamDialog";
 import { MemberRow } from "./components/MemberRow";
+import { NotAddedStrip } from "./components/NotAddedStrip/NotAddedStrip";
 import { PersonPanel } from "./components/PersonPanel/PersonPanel";
 import { RemovePersonDialog } from "./components/RemovePersonDialog/RemovePersonDialog";
-import { describeInvitation, describeMember, whomToAsk } from "./helpers";
+import {
+  describeInvitation,
+  describeMember,
+  isJustMade,
+  whomToAsk,
+} from "./helpers";
 import { useTeamMembersTab } from "./useTeamMembersTab";
 
 interface Props {
@@ -32,6 +37,7 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
     now,
     userID,
     ownerID,
+    makerID,
     mayChange,
     members,
     shown,
@@ -49,11 +55,6 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
     isLoading,
     isError,
     refetch,
-    canLeave,
-    isLeaveOpen,
-    setIsLeaveOpen,
-    isLeaving,
-    handleLeaveConfirmed,
   } = useTeamMembersTab({ orgID, team });
   const teamName = teamInSentence(team.name);
 
@@ -82,6 +83,7 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
 
   return (
     <div className="flex max-w-[46rem] flex-col gap-3">
+      <NotAddedStrip orgID={orgID} team={team} members={members} />
       <div className="flex items-center justify-between gap-3">
         {hasSearch ? (
           <SearchInput
@@ -122,6 +124,8 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
                   isYou,
                   teamName,
                   ownerOf: member.user_id === ownerID ? orgName : null,
+                  isNewTeam: isJustMade(team.created_at, now),
+                  isMaker: member.user_id === makerID,
                   now,
                 })}
                 onOpen={
@@ -163,27 +167,9 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
       ))}
       {mayChange ? null : (
         <Text variant="small" tone="muted" className="mx-1">
-          To add someone or change the team, ask {whomToAsk(members)}.
+          To add someone or change the team, ask {whomToAsk(members, orgName)}.
         </Text>
       )}
-      {canLeave ? (
-        <div>
-          <Button
-            variant="secondary"
-            size="small"
-            onClick={() => setIsLeaveOpen(true)}
-          >
-            Leave team
-          </Button>
-        </div>
-      ) : null}
-      <LeaveTeamDialog
-        teamName={team.name}
-        isOpen={isLeaveOpen}
-        isLeaving={isLeaving}
-        onOpenChange={setIsLeaveOpen}
-        onConfirm={handleLeaveConfirmed}
-      />
       {opened ? (
         <PersonPanel
           key={opened.user_id}

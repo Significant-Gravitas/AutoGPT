@@ -1,19 +1,26 @@
 import {
-  getListTeamExpertsQueryKey,
   useArchiveTeamExpert,
   useHireTeamExpert,
   usePauseTeamExpert,
   useResumeTeamExpert,
 } from "@/app/api/__generated__/endpoints/experts/experts";
-import { getGetHomeDashboardQueryKey } from "@/app/api/__generated__/endpoints/home/home";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { invalidateTeamExpert } from "./invalidate-team-experts";
 
-/** What a person may do to one of a team's experts from the list. */
-export function useTeamExpertActions(expert: TeamExpert) {
+interface Options {
+  /** Its own page has nothing left to show then. */
+  onFired?: () => void;
+}
+
+/** What a person may do to one of a team's experts. */
+export function useTeamExpertActions(
+  expert: TeamExpert,
+  { onFired }: Options = {},
+) {
   const queryClient = useQueryClient();
   const [isFireOpen, setIsFireOpen] = useState(false);
   const [isBudgetOpen, setIsBudgetOpen] = useState(false);
@@ -21,7 +28,7 @@ export function useTeamExpertActions(expert: TeamExpert) {
   const target = { ...place, expertId: expert.id };
   const request = getTenantRequestInit(expert.organization_id, null);
 
-  function change(whatFailed: string) {
+  function change(whatFailed: string, refetchType?: "none") {
     return {
       request,
       mutation: {
@@ -34,27 +41,48 @@ export function useTeamExpertActions(expert: TeamExpert) {
           });
         },
         // Also after a failure: somebody else may have done it already.
-        onSettled: () =>
-          Promise.all([
-            queryClient.invalidateQueries({
-              queryKey: getListTeamExpertsQueryKey(place.orgId, place.wsId),
-            }),
-            queryClient.invalidateQueries({
-              queryKey: getGetHomeDashboardQueryKey(),
-            }),
-          ]),
+        onSettled: () => invalidateTeamExpert(queryClient, expert, refetchType),
       },
     };
   }
 
+  function finishFiring() {
+    setIsFireOpen(false);
+    toast({ title: `${expert.name} was fired` });
+    onFired?.();
+  }
+
   const pause = usePauseTeamExpert(change("pause"));
   const resume = useResumeTeamExpert(change("resume"));
-  const archive = useArchiveTeamExpert(change("fire"));
+  const fire = change("fire", "none");
+  const archive = useArchiveTeamExpert({
+    request,
+    mutation: {
+      ...fire.mutation,
+      // Here, not where it is called: these run even when the page was replaced
+      // meanwhile. Its own page is left at once; a list first reads itself anew.
+      onSuccess: () => {
+        if (onFired) finishFiring();
+      },
+      onSettled: async (_, error) => {
+        await fire.mutation.onSettled();
+        if (!error && !onFired) finishFiring();
+      },
+    },
+  });
   // Hiring the same expert again retries what didn't install.
   const setup = useHireTeamExpert(change("set up"));
 
   return {
-    pause: () => pause.mutate(target),
+    pause: () =>
+      pause.mutate(target, {
+        onSuccess: () => {
+          toast({
+            title: `${expert.name} is paused`,
+            description: "Work already running goes on.",
+          });
+        },
+      }),
     resume: () => resume.mutate(target),
     isChanging: pause.isPending || resume.isPending,
     retrySetup: () => {
@@ -72,13 +100,7 @@ export function useTeamExpertActions(expert: TeamExpert) {
     openFire: () => setIsFireOpen(true),
     closeFire: () => setIsFireOpen(false),
     isFiring: archive.isPending,
-    fire: () =>
-      archive.mutate(target, {
-        onSuccess: () => {
-          setIsFireOpen(false);
-          toast({ title: `${expert.name} was fired` });
-        },
-      }),
+    fire: () => archive.mutate(target),
   };
 }
 

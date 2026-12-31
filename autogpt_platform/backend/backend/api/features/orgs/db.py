@@ -953,13 +953,15 @@ async def _active_member_ids(client: Prisma, org_id: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-async def list_org_members(org_id: str) -> list[OrgMemberResponse]:
-    """List all active members of an organization."""
+async def list_org_members(
+    org_id: str, viewer_id: str | None
+) -> list[OrgMemberResponse]:
+    """List all active members of an organization, as *viewer_id* reads them."""
     members = await prisma.orgmember.find_many(
         where={"orgId": org_id, "status": "ACTIVE"},
         include={"User": True},
     )
-    return [OrgMemberResponse.from_db(m) for m in members]
+    return [OrgMemberResponse.from_db(m, viewer_id) for m in members]
 
 
 async def lock_org_membership(client: Prisma, org_id: str, user_id: str) -> None:
@@ -1056,7 +1058,7 @@ async def add_org_member(
                 }
             )
 
-    return OrgMemberResponse.from_db(member)
+    return OrgMemberResponse.from_db(member, invited_by)
 
 
 class TooManyOrganizationsError(ValueError):
@@ -1135,7 +1137,7 @@ async def update_org_member(
             # Every live default team holds the new role too.
             await general_team.mirror_org_roles(tx, org_id, [user_id])
 
-    members = await list_org_members(org_id)
+    members = await list_org_members(org_id, requesting_user_id)
     match = next((m for m in members if m.user_id == user_id), None)
     if match is None:
         raise NotFoundError(f"Member {user_id} not found in org {org_id} after update")

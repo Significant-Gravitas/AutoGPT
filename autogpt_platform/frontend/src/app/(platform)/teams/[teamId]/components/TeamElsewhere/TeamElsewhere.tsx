@@ -1,5 +1,5 @@
 import { ArrowRight02Icon, Building03Icon } from "@hugeicons/core-free-icons";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -8,10 +8,11 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Link } from "@/components/atoms/Link/Link";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
+import { useOrganizationPlaces } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOrganizationPlaces";
+import { useSwitchPlace } from "@/components/layout/Navbar/components/OrganizationSwitcher/useSwitchPlace";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import type { Org } from "@/services/org-team/store";
-import { useOrganizationNavigation } from "@/services/org-team/useOrganizationNavigation";
 
 import { OwnPlaceTeams } from "../../../components/OwnPlaceTeams/OwnPlaceTeams";
 import { switchAndOpenLabel } from "../../helpers";
@@ -19,10 +20,19 @@ import { useFindTeam } from "./useFindTeam";
 
 interface Props {
   teamID: string;
+  /** What was opened in the team, after its own address. */
+  within?: string;
+  /** What shows when none of their other organizations has the team. */
+  otherwise?: ReactNode;
 }
 
-/** A team's address opened from the person's own place. */
-export function TeamElsewhere({ teamID }: Props) {
+/** A team's address opened where the team isn't: in the person's own place, or
+ *  in another organization. */
+export function TeamElsewhere({
+  teamID,
+  within = "",
+  otherwise = <OwnPlaceTeams />,
+}: Props) {
   const { found, isLooking, hasFailed, retry } = useFindTeam(teamID);
   if (isLooking) return <Looking />;
   if (hasFailed) {
@@ -37,8 +47,8 @@ export function TeamElsewhere({ teamID }: Props) {
       </main>
     );
   }
-  if (!found) return <OwnPlaceTeams />;
-  return <FoundTeam team={found.team} org={found.org} />;
+  if (!found) return otherwise;
+  return <FoundTeam team={found.team} org={found.org} within={within} />;
 }
 
 const MAIN_CLASS =
@@ -47,16 +57,20 @@ const MAIN_CLASS =
 interface FoundTeamProps {
   team: TeamResponse;
   org: Org;
+  within: string;
 }
 
-function FoundTeam({ team, org }: FoundTeamProps) {
+function FoundTeam({ team, org, within }: FoundTeamProps) {
   const { user } = useAuth();
-  const { openOrganization } = useOrganizationNavigation();
+  const { active, isInOrganization } = useOrganizationPlaces();
+  const { switchToOrganization } = useSwitchPlace();
   const [isOpening, setIsOpening] = useState(false);
+  const place =
+    isInOrganization && active ? active.name : "your personal account";
 
   async function handleSwitch() {
     setIsOpening(true);
-    await openOrganization(org.id, `/teams/${team.id}`);
+    await switchToOrganization(org, `/teams/${team.id}${within}`);
     setIsOpening(false);
   }
 
@@ -71,7 +85,7 @@ function FoundTeam({ team, org }: FoundTeamProps) {
           {team.name} is a team in {org.name}
         </Text>
         <Text variant="body" tone="secondary" className="text-pretty">
-          You&apos;re in your personal account, so it can&apos;t open here.
+          You&apos;re in {place}, so it can&apos;t open here.
         </Text>
       </div>
       <Button
@@ -87,8 +101,8 @@ function FoundTeam({ team, org }: FoundTeamProps) {
       <div className="flex w-full flex-wrap items-baseline justify-center gap-x-2 gap-y-1 border-t border-separator pt-4">
         <Text variant="small" tone="secondary" className="min-w-0 break-words">
           {user?.email
-            ? `Signed in as ${user.email}, in your personal account.`
-            : "You're in your personal account."}
+            ? `Signed in as ${user.email}, in ${place}.`
+            : `You're in ${place}.`}
         </Text>
         <Link href="/home" variant="secondary">
           Go to Home

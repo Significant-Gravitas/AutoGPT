@@ -909,14 +909,4 @@ describe("A member's Billing", () => {
     expect(screen.queryByText("Seats")).toBeNull();
     expect(screen.queryByText("Credits left")).toBeNull();
   });
-
-  it("says when the plan has ended", async () => {
-    openOrgBilling({ viewer: SAM, plan: planForMember(ENDED) });
-
-    expect(
-      (await planCard()).getByText(/^Acme's plan ended on Dec 20\./),
-    ).toBeDefined();
-    expect(screen.queryByRole("button", { name: /^Email/ })).toBeNull();
-    expect(screen.queryByRole("region", { name: "Your allowance" })).toBeNull();
-  });
 });

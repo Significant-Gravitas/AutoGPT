@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Literal, Self
 
 import prisma.models
@@ -121,9 +121,9 @@ class TeamExpertBudgets(BaseModel):
 
 
 class UsedOfALimit(BaseModel):
-    used: int = Field(
+    used: int | None = Field(
         description="In credits. A part of one counts as a whole, and a reset or a "
-        "resume begins at zero again."
+        "resume begins at zero again. Null when it can't be read now."
     )
     from_zero_at: datetime = Field(description="When it next begins at zero by itself.")
 
@@ -242,7 +242,7 @@ class TeamExpert(BaseModel):
         if row.organizationId is None or row.teamId is None:
             raise ValueError(f"Expert #{row.id} is not a team's")
         expert = to_model(row)
-        only_looks = standing.access is ExpertAccess.VIEW and not standing.may_stop
+        only_looks = standing.only_looks
         return TeamExpert(
             id=row.id,
             organization_id=row.organizationId,
@@ -347,6 +347,10 @@ class GiveTeamExpertConnectionRequest(BaseModel):
     credential_id: str = Field(min_length=1, max_length=128)
 
 
+# A run missed while nothing asked still happens, once, unless it is older.
+LATEST = timedelta(hours=6)
+
+
 class TeamExpertRoutine(BaseModel):
     """Work a team's expert does on its own, each run in a new chat."""
 
@@ -365,6 +369,11 @@ class TeamExpertRoutine(BaseModel):
         "for one that runs once, and for one from the roster until it is switched on."
     )
     run_at: datetime | None = Field(description="When it runs, if only once.")
+    ran_at: datetime | None = Field(
+        default=None,
+        description="When the run for `run_at` started. Null while it hasn't, also when "
+        "that time has passed without one, and for a routine that repeats.",
+    )
     asks: list[str] = Field(
         description="What it needs to know before it can be switched on. New "
         "instructions or a new time answer it."
@@ -414,6 +423,7 @@ class TeamExpertRoutine(BaseModel):
             crons=row.crons,
             timezone=row.timezone,
             run_at=row.runAt,
+            ran_at=_ran_at(row),
             asks=row.asks,
             from_roster=row.source == ExpertRoutineSource.TEMPLATE,
             enabled=enabled,
@@ -421,6 +431,15 @@ class TeamExpertRoutine(BaseModel):
             connection_ids=row.connectionIds,
             version=_version(row),
         )
+
+
+def _ran_at(row: prisma.models.ExpertRoutine) -> datetime | None:
+    """A new time that isn't switched on yet leaves the run of the old one on the row.
+    One that was given up, for being past `LATEST`, used to get the mark of a run."""
+    if row.runAt is None or row.firedAt is None:
+        return None
+    started_in_time = row.runAt <= row.firedAt <= row.runAt + LATEST
+    return row.firedAt if started_in_time else None
 
 
 def _version(row: prisma.models.ExpertRoutine) -> str:
@@ -433,6 +452,9 @@ def _version(row: prisma.models.ExpertRoutine) -> str:
         sorted(row.connectionIds),
         row.responsibleUserId,
     ]
+    if row.firedAt is not None:
+        # It has run its single time, so a new one would have it run again.
+        shown.append("done")
     return hashlib.sha256(json.dumps(shown).encode()).hexdigest()
 
 
@@ -471,6 +493,11 @@ class SwitchTeamExpertRoutineOnRequest(BaseModel):
         max_length=64,
         description="The routine's version that was agreed to. It is refused with 409 "
         "if the routine has changed since.",
+    )
+    run_at: AwareDatetime | None = Field(
+        default=None,
+        description="A new time for one that runs once, which it needs once its own "
+        "has passed. Refused for one that repeats.",
     )
 
 

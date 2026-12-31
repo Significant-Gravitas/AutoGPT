@@ -31,11 +31,23 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
 beforeEach(() => {
   process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
   replace.mockClear();
+  window.history.replaceState(null, "", "/settings/organization");
 });
 
 afterEach(() => {
   delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
+  window.history.replaceState(null, "", "/");
 });
+
+// The organization gives way to the person's own place on the page now open.
+function openOwnPlace() {
+  act(() => {
+    const { setActiveOrg, setLoaded, setOrgs } = useOrgTeamStore.getState();
+    setOrgs([storeOrg(PERSONAL_ORG)]);
+    setActiveOrg(PERSONAL_ORG.id);
+    setLoaded(true);
+  });
+}
 
 it("opens Home, with the invitation that waits, in your own place", async () => {
   seedActiveOrg(PERSONAL_ORG);
@@ -45,7 +57,7 @@ it("opens Home, with the invitation that waits, in your own place", async () => 
   await waitFor(() =>
     expect(replace).toHaveBeenCalledWith("/home?invitation=waiting"),
   );
-  expect(screen.queryByRole("heading", { name: "Organization" })).toBeNull();
+  expect(screen.queryByRole("tab", { name: "Members" })).toBeNull();
 });
 
 it.each([
@@ -57,19 +69,34 @@ it.each([
     seedActiveOrg(TEAM_ORG);
     mockOrg();
     const { unmount } = render(<OrganizationSettingsPage />);
-    await screen.findByRole("heading", { name: "Organization" });
+    await screen.findByRole("heading", { name: TEAM_ORG.name });
     expect(replace).not.toHaveBeenCalled();
 
     if (isMountedAnew) unmount();
-    act(() => {
-      const { setActiveOrg, setLoaded, setOrgs } = useOrgTeamStore.getState();
-      setOrgs([storeOrg(PERSONAL_ORG)]);
-      setActiveOrg(PERSONAL_ORG.id);
-      setLoaded(true);
-    });
+    openOwnPlace();
     if (isMountedAnew) render(<OrganizationSettingsPage />);
 
     await waitFor(() => expect(replace.mock.calls).toEqual([["/home"]]));
+  },
+);
+
+it.each([
+  ["switched on another page", "/library"],
+  ["left an organization here", "/settings/organization"],
+])(
+  "opens Home with the invitation for whoever %s before",
+  async (_, leftOn) => {
+    seedActiveOrg(TEAM_ORG);
+    window.history.replaceState(null, "", leftOn);
+    openOwnPlace();
+    // Home has opened since, and now they follow an old link.
+    act(() => useOrgTeamStore.getState().arriveAt("/home"));
+    window.history.replaceState(null, "", "/settings/organization");
+    render(<OrganizationSettingsPage />);
+
+    await waitFor(() =>
+      expect(replace.mock.calls).toEqual([["/home?invitation=waiting"]]),
+    );
   },
 );
 

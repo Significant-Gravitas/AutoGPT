@@ -18,6 +18,7 @@ from backend.api.features.experts.routine_responsibility import (
     STILL_ON,
     Managers,
     WhyNobody,
+    time_has_passed,
     why_nobody,
 )
 from backend.api.features.experts.spend_approval import approval_needed_by_team
@@ -46,6 +47,7 @@ class TeamExpertNeed(BaseModel):
     routine_id: str | None = None
     routine_title: str | None = None
     why: WhyNobody | None = None
+    needs_a_new_time: bool = False
 
 
 async def list_team_expert_needs(
@@ -121,6 +123,7 @@ async def _nobodys_routines(
             routine_id=routine.id,
             routine_title=routine.title,
             why=why,
+            needs_a_new_time=time_has_passed(routine),
         )
         for routine in row.Routines or []
         if (why := await why_nobody(routine, str(row.teamId), managers))

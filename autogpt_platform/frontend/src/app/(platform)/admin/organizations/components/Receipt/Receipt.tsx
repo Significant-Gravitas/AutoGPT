@@ -1,6 +1,5 @@
 "use client";
 
-import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -40,9 +39,12 @@ interface Props {
   isGone: boolean;
   onChange: (setup: PendingCustomerSetup) => void;
   onCancel: (setup: PendingCustomerSetup) => void;
-  /** Opens the record of an organization that has its plan, with a dialog if
-   * one is named. */
-  onOpen: (org: OrgPlanSummary, job?: CustomerJob, invoice?: string) => void;
+  /** Opens the record of an organization that has its plan, with a dialog. */
+  onOpen: (
+    organization: { id: string; name: string },
+    job: CustomerJob,
+    invoice?: string,
+  ) => void;
   onClose: () => void;
 }
 
@@ -63,6 +65,7 @@ export function Receipt({
 
   if (organization) {
     const terms = getGivenTerms(organization, saved);
+    const opened = { id: organization.org_id, name: organization.name };
     return (
       <ReceiptPanel
         title={`${organization.name} is ready for ${saved.email}`}
@@ -87,7 +90,7 @@ export function Receipt({
               variant="ghost"
               size="small"
               tone="quiet"
-              onClick={() => onOpen(organization, "change-plan")}
+              onClick={() => onOpen(opened, "change-plan")}
             >
               Change plan
             </Button>
@@ -96,21 +99,12 @@ export function Receipt({
               size="small"
               tone="quiet"
               onClick={() =>
-                onOpen(organization, "take-back", terms.invoice ?? undefined)
+                onOpen(opened, "take-back", terms.invoice ?? undefined)
               }
             >
               Take it back
             </Button>
           </>
-        }
-        link={
-          <Button
-            variant="link"
-            size="inline"
-            onClick={() => onOpen(organization)}
-          >
-            {`Open ${organization.name}`}
-          </Button>
         }
       />
     );
@@ -163,7 +157,6 @@ interface ReceiptPanelProps {
   lastDay: string;
   credits: string;
   somethingWrong?: ReactNode;
-  link?: ReactNode;
   onClose: () => void;
 }
 
@@ -176,7 +169,6 @@ function ReceiptPanel({
   lastDay,
   credits,
   somethingWrong,
-  link,
   onClose,
 }: ReceiptPanelProps) {
   const copyMessage = useCopyMessage();
@@ -232,7 +224,6 @@ function ReceiptPanel({
           {somethingWrong}
         </div>
       ) : null}
-      {link ? <div>{link}</div> : null}
     </CustomerPanel>
   );
 }

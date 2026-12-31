@@ -21,6 +21,7 @@ a run into a question, never the reverse. ``deciding`` picks which judge that is
 The tuned one can also send the call back to the assistant with no question.
 """
 
+import asyncio
 import logging
 import time
 import uuid
@@ -31,7 +32,11 @@ from prisma.enums import ReviewStatus
 from pydantic import BaseModel, ConfigDict
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
-from backend.copilot.context import get_current_envelope
+from backend.copilot.context import (
+    get_current_envelope,
+    get_current_sandbox,
+    is_local_pc_executor,
+)
 from backend.copilot.model import ChatSession, chat_of_origin
 from backend.copilot.stopped_call import Stopped
 from backend.copilot.tree import raise_ceiling, spent_past_ceiling
@@ -42,6 +47,7 @@ from backend.util.feature_flag import Flag, get_flag_variant, read_as_boolean
 from . import (
     action_shadow,
     chat_rules,
+    code_summary,
     deciding,
     decision_events,
     declined,
@@ -104,6 +110,10 @@ _TOO_MANY_SCRIPTS = (
     "This command could run too many files for the automatic check to read. "
     "Approve it yourself, or ask for it in smaller pieces."
 )
+# The longest a card waits for what it says in plain words: for both models, and for the
+# files that the call runs where no judge has had them read.
+_PLAIN_WORDS_S = 12.0
+_FILES_UNREAD = "What the code runs could not be read."
 # Any other linked platform has no buttons to answer a card with, so it runs
 # ungated: a held call would strand the chat.
 CARDLESS_PLATFORMS = (
@@ -420,8 +430,11 @@ async def check_action(
         cost_context=await capture_cost_context(user_id),
         generation=held.card_generation(),
     )
-    decision = await _park(call, user_id, session, subject, ruling)
-    record("card" if decision.review_id else "error")
+    summary = await _in_plain_words(
+        tool_name, args, subject, files_of, user_id, session
+    )
+    decision = await _park(call, user_id, session, subject, ruling, summary)
+    record("card" if decision.review_id else "error", summary=summary)
     return decision
 
 
@@ -780,12 +793,54 @@ def _ruled(ruling: Ruling) -> action_shadow.ModeVerdict:
     )
 
 
+async def _in_plain_words(
+    tool_name: str,
+    args: dict[str, Any],
+    subject: Subject | None,
+    files_of: Callable[[], Awaitable[RunFiles | None]] | None,
+    user_id: str,
+    session: ChatSession,
+) -> code_summary.Summary | None:
+    """What the code that the call runs does, for its card. No fault here keeps the card
+    from opening, and nothing holds it up for long."""
+    if subject is None and not _is_a_cloud_command(tool_name):
+        return None
+    try:
+        async with asyncio.timeout(_PLAIN_WORDS_S):
+            files = await _files_or_that_they_are_unread(files_of)
+            return await code_summary.summarized(args, subject, files, user_id, session)
+    except TimeoutError:
+        waited = round(_PLAIN_WORDS_S * 1000)
+        return code_summary.Summary(missing="timeout", ms=waited)
+    except Exception:
+        logger.warning(f"No plain words for a card of {tool_name}", exc_info=True)
+        return code_summary.Summary(missing="failed")
+
+
+def _is_a_cloud_command(tool_name: str) -> bool:
+    """Not one on the person's own computer (Local PC): the models are told that the files
+    are copies, and there they are the person's own."""
+    return is_shell(tool_name) and not is_local_pc_executor(get_current_sandbox())
+
+
+async def _files_or_that_they_are_unread(
+    files_of: Callable[[], Awaitable[RunFiles | None]] | None,
+) -> RunFiles | None:
+    if files_of is None:
+        return None
+    try:
+        return await files_of()
+    except Exception:
+        return RunFiles(unclear=[_FILES_UNREAD])
+
+
 async def _park(
     call: held.HeldCall,
     user_id: str,
     session: ChatSession,
     subject: Subject | None,
     ruling: Ruling,
+    summary: code_summary.Summary | None = None,
 ) -> Decision:
     """Cards queue per chat: the call is kept so its answer can finish it,
     under the generation stamped on the card it opens. If an identical call's
@@ -806,6 +861,7 @@ async def _park(
         judgement=ruling.judgement,
         generation=call.generation,
         repeat=(ruling.repeat.model_dump(mode="json") if ruling.repeat else None),
+        summary=summary,
     )
     if headline is None:
         await held.forget(session.session_id, call)

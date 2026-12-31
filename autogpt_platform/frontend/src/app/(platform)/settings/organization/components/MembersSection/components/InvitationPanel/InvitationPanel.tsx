@@ -5,7 +5,6 @@ import { MailRemove01Icon, MailSend01Icon } from "@hugeicons/core-free-icons";
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
-import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
@@ -24,16 +23,19 @@ import {
   isPlanGone,
   sendAgainLine,
   sentLine,
+  whoManagesLine,
 } from "./helpers";
 import { useInvitationPanel } from "./useInvitationPanel";
 
 interface Props {
   org: OrgResponse;
   invitation: InvitationResponse;
-  teams: TeamResponse[];
+  teamNames: string[];
   plan: OrgPlanResponse | undefined;
   isOwner: boolean;
+  isAdmin: boolean;
   ownerName: string;
+  whoInvites: string;
   isOpen: boolean;
   onClose: () => void;
 }
@@ -41,10 +43,12 @@ interface Props {
 export function InvitationPanel({
   org,
   invitation,
-  teams,
+  teamNames,
   plan,
   isOwner,
+  isAdmin,
   ownerName,
+  whoInvites,
   isOpen,
   onClose,
 }: Props) {
@@ -57,7 +61,8 @@ export function InvitationPanel({
   const { sent } = panel;
   const isOver = isExpired(invitation);
   // An invitation that gives a role is the owner's to manage.
-  const canManage = isOwner || flagsToRole(invitation) === "member";
+  const canManage =
+    isOwner || (isAdmin && flagsToRole(invitation) === "member");
   const line = sendAgainLine(invitation, plan);
   const isPressing = (isOver || endsSoon(invitation)) && !isPlanGone(plan);
   const isBusy = panel.isSending || panel.isTakingBack;
@@ -107,7 +112,7 @@ export function InvitationPanel({
         <Facts
           facts={invitationFacts({
             invitation,
-            teams,
+            teamNames,
             plan,
             orgName: org.name,
           })}
@@ -151,8 +156,7 @@ export function InvitationPanel({
         </>
       ) : (
         <Text variant="small" tone="secondary">
-          Only {ownerName} can send this again
-          {isOver ? "" : " or take it back"}, because it gives a role.
+          {whoManagesLine({ invitation, ownerName, whoInvites })}
         </Text>
       )}
     </SidePanel>

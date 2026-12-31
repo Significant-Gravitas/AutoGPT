@@ -2,13 +2,12 @@
 
 import { notFound, useSearchParams } from "next/navigation";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
-import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { MembersSkeleton } from "./components/MembersSection/components/MembersSkeleton";
-import { MyInvitationsSection } from "./components/MyInvitationsSection/MyInvitationsSection";
 import { TeamOrgSettings } from "./components/TeamOrgSettings/TeamOrgSettings";
+import { resolveTab, SPEND_TAB } from "./components/TeamOrgSettings/helpers";
 import { useLeaveInOwnPlace } from "./useLeaveInOwnPlace";
 import { useOrganizationSettingsPage } from "./useOrganizationSettingsPage";
 
@@ -38,9 +37,18 @@ function OrganizationSettingsGate() {
 }
 
 function OrganizationSettingsSkeleton() {
-  if (useSearchParams().get("tab") === "members")
+  const address = useSearchParams().get("tab");
+  // An old link to Spend goes on to its own page, past Members.
+  const isMembers = address !== SPEND_TAB && resolveTab(address) === "members";
+  const { activeOrgID, orgs } = useOrgTeamStore();
+  const org = orgs.find((org) => org.id === activeOrgID);
+  if (org && !org.isPersonal && isMembers)
     return (
-      <div className="py-6">
+      <div className="flex flex-col gap-8 py-6">
+        <div className="flex flex-col gap-3">
+          <Skeleton className="h-10 w-48" />
+          <Skeleton className="h-4 w-40" />
+        </div>
         <MembersSkeleton />
       </div>
     );
@@ -81,16 +89,7 @@ function OrganizationSettingsPageContent() {
       </div>
     );
   return (
-    <div className="flex flex-col gap-8 py-6">
-      <div>
-        <Text variant="h3" as="h1">
-          Organization
-        </Text>
-        <Text variant="body" tone="muted">
-          Manage {org.name}
-        </Text>
-      </div>
-      <MyInvitationsSection />
+    <div className="py-6">
       <TeamOrgSettings
         org={org}
         members={members}
@@ -98,7 +97,6 @@ function OrganizationSettingsPageContent() {
         isOwner={isOwner}
         isAdmin={isAdmin}
         onOrgChanged={refetchOrg}
-        onMembersChanged={refetchMembers}
       />
     </div>
   );

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from prisma import Json
 
 from backend.api.request_path.conftest import Account
 from backend.api.request_path.team_routine_reading_test import _finds, _runs
@@ -60,16 +61,19 @@ async def test_it_counts_the_runs_of_the_list_since_then(
     monkeypatch.setattr(team_routines, "post_notice", AsyncMock())
     await _due(routine.id, minutes=1)
     await team_routines.start_due_team_routines()
-    # An entry the list leaves out, as it can't be read.
-    await db.activityevent.create(
-        data={
-            "User": {"connect": {"id": scene.lead.user_id}},
-            "expertId": expert_id,
-            "category": "RUN",
-            "eventType": "routine.run.started",
-            "title": "Broken",
-        }
-    )
+    # Entries the list leaves out: those of a run that can't be read, and of others.
+    whole = {"category": "RUN", "objectId": routine.id, "data": Json({"turn_id": "t"})}
+    for differs in ({"objectId": None}, {"data": Json({})}, {"category": "SCHEDULE"}):
+        entry: Any = {**whole, **differs}
+        await db.activityevent.create(
+            data={
+                "User": {"connect": {"id": scene.lead.user_id}},
+                "expertId": expert_id,
+                "eventType": "routine.run.started",
+                "title": "Broken",
+                **entry,
+            }
+        )
 
     assert len(await _runs(api, scene, expert_id, scene.member)) == 5
     assert await _count(api, scene, expert_id) == (4, 1)

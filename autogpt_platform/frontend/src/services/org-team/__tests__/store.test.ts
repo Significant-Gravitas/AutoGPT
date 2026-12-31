@@ -1,6 +1,6 @@
 import type { Org } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { useOrgTeamStore } from "../store";
 
@@ -12,6 +12,7 @@ function seedStore() {
     orgs: [],
     teams: [],
     isLoaded: false,
+    orgLeftOn: null,
     switchCount: 0,
     personalOrgID: null,
     awaitingPersonalOrg: false,
@@ -192,6 +193,21 @@ describe("useOrgTeamStore", () => {
 
       expect(useOrgTeamStore.getState().switchCount).toBe(0);
     });
+  });
+
+  it("remembers the page an organization was left on, until another page opens", () => {
+    window.history.replaceState(null, "", "/settings/organization");
+    onTestFinished(() => window.history.replaceState(null, "", "/"));
+    const { arriveAt, setActiveOrg } = useOrgTeamStore.getState();
+    setActiveOrg("org-1");
+    expect(useOrgTeamStore.getState().orgLeftOn).toBeNull();
+
+    setActiveOrg("org-2");
+    arriveAt("/settings/organization");
+    expect(useOrgTeamStore.getState().orgLeftOn).toBe("/settings/organization");
+
+    arriveAt("/home");
+    expect(useOrgTeamStore.getState().orgLeftOn).toBeNull();
   });
 
   describe("loseOrg", () => {

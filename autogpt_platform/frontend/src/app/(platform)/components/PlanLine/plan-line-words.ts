@@ -1,5 +1,7 @@
-import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
-import { formatPlanDay } from "@/services/org-team/plan-status";
+import {
+  formatPlanDay,
+  type StoppedPlan,
+} from "@/services/org-team/plan-status";
 
 // Where the line stands, which decides what it says of an ended plan.
 export type PlanLinePlace =
@@ -19,7 +21,7 @@ export function dependsOnConnection(place: PlanLinePlace) {
 }
 
 interface Args {
-  plan: OrgPlanResponse;
+  plan: StoppedPlan;
   orgName: string;
   place: PlanLinePlace;
   // Known to be off: not on the reader's own AI connection, which needs no
@@ -52,13 +54,13 @@ export function planLineSentence({ plan, orgName, place, areChatsOff }: Args) {
   }
 }
 
-const WHEN_BACK: Partial<Record<OrgPlanResponse["state"], string>> = {
+const WHEN_BACK: Record<StoppedPlan["state"], string> = {
   ended: "it's renewed",
   none: "it has one",
   canceled: "it has a new one",
 };
 
-function whatStopped(plan: OrgPlanResponse, orgName: string) {
+function whatStopped(plan: StoppedPlan, orgName: string) {
   if (plan.state === "none") return `${orgName} has no plan yet`;
   if (plan.state === "canceled") return `${orgName}'s plan was canceled`;
   const day = plan.ends_at ? ` on ${formatPlanDay(plan.ends_at)}` : "";

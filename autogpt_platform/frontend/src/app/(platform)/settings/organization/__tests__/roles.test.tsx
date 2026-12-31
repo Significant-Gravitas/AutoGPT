@@ -35,7 +35,7 @@ vi.mock("next/navigation", async (importOriginal) => {
   };
 });
 
-// An installation without payments has no Billing page and keeps its Spend here.
+// An installation without payments has no Billing page, so Spend is its own.
 const billing = vi.hoisted(() => ({ isBillingEnabled: false }));
 vi.mock("@/hooks/useIsBillingEnabled", () => ({
   useIsBillingEnabled: () => billing.isBillingEnabled,
@@ -64,7 +64,7 @@ vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
 });
 
 async function tabNames() {
-  await screen.findByTestId("org-profile-section");
+  await screen.findByTestId("org-members-section");
   return screen.getAllByRole("tab").map((tab) => tab.textContent);
 }
 
@@ -87,30 +87,35 @@ describe("Organization settings by role", () => {
     ["a plain member", PLAIN_MEMBER],
     ["an admin", ADMIN_MEMBER],
     ["a billing manager", BILLING_MEMBER],
-  ])("gives %s General, Members, Teams and Spend", async (_, viewer) => {
+  ])("gives %s Members and Teams", async (_, viewer) => {
     mockOrg({ members: membersViewedAs(viewer) });
     render(<OrganizationSettingsPage />);
 
-    expect(await tabNames()).toEqual(["General", "Members", "Teams", "Spend"]);
+    expect(await tabNames()).toEqual(["Members", "Teams"]);
   });
 
-  it("opens Spend from a ?tab=billing link for a plain member", async () => {
-    mockOrg({ members: membersViewedAs(PLAIN_MEMBER) });
+  it.each([
+    ["a plain member", PLAIN_MEMBER],
+    ["an admin", ADMIN_MEMBER],
+    ["a billing manager", BILLING_MEMBER],
+    ["the owner", OWNER_MEMBER],
+  ])("leads %s from Spend's old address to its page", async (_, viewer) => {
+    mockOrg({ members: membersViewedAs(viewer) });
     mockSearchParams.current = new URLSearchParams({ tab: "billing" });
     render(<OrganizationSettingsPage />);
 
-    const spendTab = await screen.findByRole("tab", { name: "Spend" });
-    expect(spendTab.getAttribute("data-state")).toBe("active");
-    expect(await screen.findByTestId("org-team-spend-section")).toBeDefined();
+    await waitFor(() =>
+      expect(routerReplace).toHaveBeenCalledWith("/settings/spend"),
+    );
   });
 
-  it("has no Spend where Billing holds it, and opens Billing from its old address", async () => {
+  it("opens Billing from Spend's old address where Billing holds it", async () => {
     billing.isBillingEnabled = true;
     mockOrg({ members: membersViewedAs(OWNER_MEMBER) });
     mockSearchParams.current = new URLSearchParams({ tab: "billing" });
     render(<OrganizationSettingsPage />);
 
-    expect(await tabNames()).toEqual(["General", "Members", "Teams"]);
+    expect(await tabNames()).toEqual(["Members", "Teams"]);
     await waitFor(() =>
       expect(routerReplace).toHaveBeenCalledWith("/settings/billing"),
     );

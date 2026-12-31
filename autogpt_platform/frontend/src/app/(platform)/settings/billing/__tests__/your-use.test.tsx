@@ -148,13 +148,39 @@ describe("Your own use on an organization's Billing", () => {
     },
   );
 
-  it("is left out without a plan", async () => {
+  const NO_PLAN = planOf({
+    ...ENDED,
+    state: "none",
+    tier: null,
+    ends_at: null,
+  });
+
+  it("is left out without a plan where nothing was ever spent", async () => {
+    openOrgBilling({ viewer: NICHOLAS, plan: NO_PLAN });
+    await screen.findByRole("heading", { name: "No plan yet" });
+    // Shows once it is known that there is no earlier spend.
+    await screen.findByText(
+      "A plan of your own lives in your personal account.",
+    );
+    expect(screen.queryByRole("button", { name: /^Your use/ })).toBeNull();
+  });
+
+  it("stays without a plan where something was spent, with the month alone", async () => {
+    openOrgBilling({ viewer: NICHOLAS, plan: NO_PLAN, spend: SPEND });
+    expect((await yourUse()).textContent).toBe("Your useThis month$65.70");
+  });
+
+  it("doesn't call it $0.00 when this month's spend can't be read", async () => {
     openOrgBilling({
       viewer: NICHOLAS,
-      plan: planOf({ ...ENDED, state: "none", tier: null, ends_at: null }),
+      plan: planOf(),
+      handlers: [
+        http.get("*/api/orgs/:orgId/spend", () =>
+          HttpResponse.json({ detail: "down" }, { status: 503 }),
+        ),
+      ],
     });
-    await screen.findByRole("heading", { name: "No plan yet" });
-    expect(screen.queryByRole("button", { name: /^Your use/ })).toBeNull();
+    expect((await yourUse()).textContent).toMatch(/This monthCouldn't load$/);
   });
 
   it.each([
@@ -166,24 +192,17 @@ describe("Your own use on an organization's Billing", () => {
       "Couldn't load your allowance",
       HttpResponse.json({ detail: "down" }, { status: 503 }),
     ],
-  ])(
-    "says %s in the bars' place",
-    async (words, answer) => {
-      openOrgBilling({
-        viewer: NICHOLAS,
-        plan: planOf(),
-        spend: SPEND,
-        handlers: [http.get("*/api/chat/usage", () => answer.clone())],
-      });
-      const card = await screen.findByRole(
-        "button",
-        { name: /^Your use/ },
-        { timeout: 15_000 },
-      );
-      expect(card.textContent).toBe(`Your use${words}This month$65.70`);
-    },
-    20_000,
-  );
+  ])("says %s in the bars' place", async (words, answer) => {
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      spend: SPEND,
+      handlers: [http.get("*/api/chat/usage", () => answer.clone())],
+    });
+    expect((await yourUse()).textContent).toBe(
+      `Your use${words}This month$65.70`,
+    );
+  });
 
   it("says $0.00 to someone who used nothing", async () => {
     openOrgBilling({ viewer: NICHOLAS, plan: planOf() });
