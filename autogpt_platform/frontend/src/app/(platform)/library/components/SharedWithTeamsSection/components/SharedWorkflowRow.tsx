@@ -43,7 +43,12 @@ export function SharedWorkflowRow({ grant, team, organizationId }: Props) {
             <bdi>{name}</bdi>
           </Text>
           {grant.graph_description ? (
-            <Text variant="small" tone="muted" className="truncate">
+            <Text
+              variant="small"
+              tone="muted"
+              title={grant.graph_description}
+              className="truncate"
+            >
               {grant.graph_description}
             </Text>
           ) : null}
