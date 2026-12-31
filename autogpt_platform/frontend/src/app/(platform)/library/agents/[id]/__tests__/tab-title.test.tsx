@@ -112,7 +112,7 @@ test("the tab is named after the workflow once it has loaded", async () => {
   expect(tabTitle()).toBe(LIBRARY_TITLE);
   await waitFor(() => expect(tabTitle()).toBe(WORKFLOW_TITLE));
   // What the analytics and ads tags read.
-  expect(document.title).toBe(LIBRARY_TITLE);
+  expect(document.title).toBe("Workflow – AutoGPT Platform");
 });
 
 test("the tab keeps the Library's title when the workflow can't be loaded", async () => {

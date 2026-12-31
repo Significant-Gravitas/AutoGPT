@@ -19,7 +19,11 @@ function answerWithPlainTitle() {
     get: () =>
       document.querySelector("title")?.getAttribute(PLAIN_TITLE_ATTRIBUTE) ??
       native.get?.call(document),
-    set: (text: string) => native.set?.call(document, text),
+    set: (text: string) => {
+      const title = document.querySelector(`title[${PLAIN_TITLE_ATTRIBUTE}]`);
+      title?.setAttribute(PLAIN_TITLE_ATTRIBUTE, text);
+      native.set?.call(document, text);
+    },
   });
 }
 

@@ -7,6 +7,8 @@ import { useParams } from "next/navigation";
 import { retryUnlessClientError } from "../NewAgentLibraryView/helpers";
 
 const LIBRARY_TITLE = "Library – AutoGPT Platform";
+// Not the Library's: a screen reader hears of the way from there to here.
+const PLAIN_TITLE = "Workflow – AutoGPT Platform";
 
 // The route's only <title>: page.tsx gives Next none, so Next's streamed
 // metadata can't overwrite this one after a full load (#17588).
@@ -17,7 +19,7 @@ export function AgentTabTitle() {
   });
 
   if (!agent) return <title>{LIBRARY_TITLE}</title>;
-  const plainTitle = { [PLAIN_TITLE_ATTRIBUTE]: LIBRARY_TITLE };
+  const plainTitle = { [PLAIN_TITLE_ATTRIBUTE]: PLAIN_TITLE };
   return (
     <title {...plainTitle}>
       {`${agent.name} - Library - AutoGPT Platform`}

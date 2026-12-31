@@ -60,6 +60,14 @@ test("a page that names no organization has one title for both, however it is se
   expect(document.title).toBe("Memory – AutoGPT Platform");
 });
 
+test("a title written over one with a name is what a script then gets", async () => {
+  await openPage("Workflows");
+  document.title = "Memory – AutoGPT Platform";
+
+  expect(tabTitle()).toBe("Memory – AutoGPT Platform");
+  expect(document.title).toBe("Memory – AutoGPT Platform");
+});
+
 // The real posthog-js, which puts the tab's title on a page view by itself.
 test("PostHog's page views have the page's title without the name", async () => {
   await openPage("Workflows");
