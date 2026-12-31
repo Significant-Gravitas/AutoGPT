@@ -11,6 +11,7 @@ from pydantic import SecretStr
 from backend.data import integrations
 from backend.data.model import APIKeyCredentials, OAuth2Credentials
 from backend.integrations.providers import ProviderName
+from backend.integrations.webhooks.cleanup import WebhookCleanup
 from backend.integrations.webhooks.stripe import (
     STRIPE_TIMESTAMP_TOLERANCE,
     StripeWebhooksManager,
@@ -328,10 +329,11 @@ async def test_deregister_webhook_deletes_endpoint() -> None:
         "backend.integrations.webhooks.stripe.Requests.delete",
         new=AsyncMock(return_value=response),
     ) as mock_delete:
-        await StripeWebhooksManager()._deregister_webhook(
+        cleanup = await StripeWebhooksManager()._deregister_webhook(
             make_webhook(), api_key_credentials()
         )
 
+    assert cleanup is None
     assert mock_delete.call_args.args[0].endswith("/webhook_endpoints/we_123")
 
 
@@ -346,11 +348,13 @@ async def test_deregister_webhook_warns_on_delete_failure(caplog) -> None:
         "backend.integrations.webhooks.stripe.Requests.delete",
         new=AsyncMock(return_value=response),
     ):
-        await StripeWebhooksManager()._deregister_webhook(
+        cleanup = await StripeWebhooksManager()._deregister_webhook(
             make_webhook(), api_key_credentials()
         )
 
     assert "Something went wrong" in caplog.text
+    # Reported, so a disconnect warns about the endpoint left at Stripe.
+    assert cleanup is WebhookCleanup.UNCONFIRMED
 
 
 @pytest.mark.asyncio
@@ -360,11 +364,12 @@ async def test_deregister_webhook_skips_non_api_key_credentials() -> None:
         "backend.integrations.webhooks.stripe.Requests.delete",
         new=AsyncMock(),
     ) as mock_delete:
-        await StripeWebhooksManager()._deregister_webhook(
+        cleanup = await StripeWebhooksManager()._deregister_webhook(
             make_webhook(), oauth_credentials
         )
 
     mock_delete.assert_not_called()
+    assert cleanup is WebhookCleanup.UNCONFIRMED
 
 
 @pytest.mark.asyncio

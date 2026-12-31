@@ -3,6 +3,7 @@ import { ACCOUNT_CLOSED_PATH } from "@/lib/auth/closed-account";
 import type { EmailVerificationNotice } from "@/lib/auth/email-verification";
 import { ACCOUNT_NOT_LINKED_CODE } from "@/lib/auth/microsoft-login";
 import { SIGN_IN_CODE_START_ERRORS } from "@/lib/auth/sign-in-code";
+import { isInvitePath } from "@/services/org-team/invitation-link";
 
 export const ACCOUNT_BANNED_NOTICE_COPY =
   "This account has been banned. If you think this is a mistake, please contact support.";
@@ -61,4 +62,10 @@ export function getPostLoginPath({
 }: PostLoginPathArgs) {
   if (resultNext === ACCOUNT_CLOSED_PATH) return ACCOUNT_CLOSED_PATH;
   return nextUrl || withAuthTracking(resultNext || "/", rawNext);
+}
+
+// An invitation's own page makes the account, so it is where "Sign up" leads.
+export function signupHrefFor(rawNext: string | null, safeNext: string | null) {
+  if (safeNext && isInvitePath(safeNext)) return safeNext;
+  return rawNext ? `/signup?next=${encodeURIComponent(rawNext)}` : "/signup";
 }

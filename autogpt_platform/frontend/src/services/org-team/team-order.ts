@@ -35,6 +35,19 @@ export function listOpenedTeam(listed: string[], team: Team): string[] {
   return [team.id, ...listed].slice(0, LISTED_TEAM_COUNT);
 }
 
+/** Every team as a list of them shows it: General, the ones the sidebar lists in
+ *  its order, then the rest by name. */
+export function sortTeams(teams: Team[], listedTeamIDs: string[]) {
+  function rank(team: Team) {
+    if (team.isDefault) return -1;
+    const index = listedTeamIDs.indexOf(team.id);
+    return index === -1 ? listedTeamIDs.length : index;
+  }
+  return [...teams].sort(
+    (a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name),
+  );
+}
+
 // Newest first. A team with no time goes last, then by name.
 function byLastUsed(a: Team, b: Team) {
   return usedTime(b) - usedTime(a) || a.name.localeCompare(b.name);
