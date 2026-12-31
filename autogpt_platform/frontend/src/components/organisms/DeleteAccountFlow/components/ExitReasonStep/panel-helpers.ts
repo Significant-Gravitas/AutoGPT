@@ -1,7 +1,5 @@
-import {
-  formatCents,
-  formatShortDate,
-} from "@/app/(platform)/settings/billing/helpers";
+import { formatShortDate } from "@/app/(platform)/settings/billing/helpers";
+import { formatCents } from "@/lib/money";
 import type {
   AppsState,
   DeletionSource,
