@@ -1331,9 +1331,8 @@ async def test_a_command_waits_its_turn(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_the_wait_takes_nothing_off_the_time_a_command_may_run(tmp_path: Path) -> None:
-    """It used to come out of the command's own timeout, so one that waited 20
-    of its 30 seconds was killed 10 seconds in. The second here waits longer
-    than it may run, and has its whole second all the same."""
+    """The command here waits longer than it may run, and has its whole second
+    all the same."""
     config = make_config(tmp_path)
     config.max_concurrent_commands = 1
     handler = CommandHandler(config)
@@ -1360,19 +1359,21 @@ async def test_the_wait_starts_when_the_daemon_received_the_command(tmp_path: Pa
     config = make_config(tmp_path)
     config.command_wait_seconds = 30
     handler = CommandHandler(config)
-    asked: list[float | None] = []
+    loop = asyncio.get_running_loop()
+    asked: list[tuple[float, float]] = []
     until: list[float] = []
     real_acquire = handler._concurrency.acquire
 
-    async def acquire(max_wait=None):
-        asked.append(max_wait)
+    async def acquire(max_wait):
+        asked.append((max_wait, loop.time()))
         return await real_acquire(max_wait)
 
     async def in_slot(start, wait_until):
         until.append(wait_until)
         return await start(lambda: None)
 
-    received_at = asyncio.get_running_loop().time() - 20
+    before = loop.time()
+    received_at = before - 20
     with (
         patch.object(handler._concurrency, "acquire", side_effect=acquire),
         patch.object(handler, "_execute", return_value=_ok_result("x")),
@@ -1380,8 +1381,10 @@ async def test_the_wait_starts_when_the_daemon_received_the_command(tmp_path: Pa
         await handler.handle(_cmd_msg(argv=["make"]), received_at=received_at, in_slot=in_slot)
 
     # 30 s in all, of which 20 have gone, for its place and its slot together.
-    assert asked == [pytest.approx(10.0, abs=0.5)]
-    assert until == [received_at + 30]
+    ends = received_at + 30
+    [(max_wait, asked_at)] = asked
+    assert ends - asked_at <= max_wait <= ends - before
+    assert until == [ends]
 
 
 @pytest.mark.asyncio
@@ -1426,8 +1429,8 @@ async def test_a_command_lets_go_of_its_slot_once_it_runs(tmp_path: Path) -> Non
 async def test_no_more_commands_run_at_once_than_the_computer_takes_requests(
     tmp_path: Path, commands: int, requests: int, at_once: int
 ) -> None:
-    """An owner who set `max_concurrent` to 1 had one command at a time, and
-    still has, now that commands have a line of their own."""
+    """An owner who set `max_concurrent` to 1 gets one command at a time,
+    though commands have a line of their own."""
     config = make_config(tmp_path)
     config.max_concurrent_commands, config.max_concurrent = commands, requests
     handler = CommandHandler(config)

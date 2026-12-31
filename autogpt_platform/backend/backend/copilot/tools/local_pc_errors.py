@@ -237,8 +237,8 @@ def _shim_overloaded(
     if reason == "command_commands_limit":
         return (
             "This computer already runs as many commands at once as it takes, "
-            "from all of its chats, and this one's turn didn't come in time. It "
-            "did not run. Retry in a moment, or send fewer commands at once."
+            "from all of its chats, and this one got no turn. It did not run. "
+            "Retry in a moment, or send fewer commands at once."
         )
     if reason == "command_wait_limit":
         return (

@@ -1,9 +1,5 @@
 """Commands wait for their turn, in a line that every chat on a computer shares.
 
-They used to run in their chat's request slots and the machine's, four of
-each. Four long commands held all of them, so the next one was told "busy"
-after ten seconds, and so was a chat that only wanted to read a file.
-
 Here: how long a command may wait, which the platform has to know, as it waits
 for the answer; what a command that waits or runs holds, and what it leaves to
 the other requests; and calling one off that has not started.
@@ -464,7 +460,6 @@ async def test_a_chat_that_sends_no_end_of_commands_fills_no_memory_with_them(
 
 @pytest.mark.parametrize("setting", ["max_concurrent_commands", "command_wait_seconds"])
 def test_the_readme_gives_the_settings_defaults(setting: str) -> None:
-    """It said ten commands run at once where four did."""
     readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
     [row] = [line for line in readme.splitlines() if line.startswith(f"| `{setting}` |")]
     default = ShimConfig.model_fields[setting].default

@@ -3150,6 +3150,10 @@ class ShimDaemon:
         if chat_work is not None:
             chat_work.work_started()
 
+        # Nothing may wait between the start of this and the `try` below. A
+        # command called off in the moment it came is cancelled as soon as its
+        # task has begun, and only from inside that `try` does it answer
+        # (_call_off_a_command).
         is_command = isinstance(msg, ExecuteCommandMessage)
 
         def counted() -> bool:
