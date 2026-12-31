@@ -17,6 +17,7 @@ import {
   workInAcme as openAcme,
 } from "@/tests/integrations/org-plan-status";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -203,6 +204,28 @@ function answerMembers(ownerName: string | null) {
       ]),
     ),
   );
+}
+
+/** The members, or an error while *isUp* says no. */
+function answerMembersWhen(isUp: () => boolean) {
+  const asked = vi.fn();
+  server.use(
+    http.get(`*/api/orgs/${ACME.id}/members`, () => {
+      asked();
+      return isUp()
+        ? HttpResponse.json([
+            person("dana", "Dana", true),
+            person("sam", "Sam"),
+          ])
+        : HttpResponse.json({ detail: "down" }, { status: 503 });
+    }),
+  );
+  return { asked };
+}
+
+/** Time enough for a few more rounds of asking, if there were any. */
+async function settle() {
+  await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
 }
 
 /** The answer to `GET /api/orgs/{id}/plan`. */
@@ -449,8 +472,90 @@ describe("a plan that has ended", () => {
     openHome();
 
     await screen.findByRole("region", { name: "Acme's plan ended on Jan 15" });
-    expect(said.at(-1)).toBe(true);
+    await waitFor(() => expect(said.at(-1)).toBe(true));
     expect(said).not.toContain(false);
+  });
+
+  it.each([
+    { can_renew: true, name: "Email AutoGPT to renew" },
+    { can_renew: false, name: "Ask Dana to renew" },
+  ])("keeps the place of $name while it loads", async ({ can_renew, name }) => {
+    workInAcme(planStatus({ state: "ended", can_renew }));
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    onTestFinished(() => answer());
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/:what`, async ({ params }) => {
+        if (params.what !== "plan-status") await held;
+      }),
+    );
+    openHome();
+
+    const card = await screen.findByRole("region", { name: /plan ended/ });
+    expect(within(card).getByTestId("plan-button-loading")).toBeDefined();
+    expect(within(card).queryByRole("button", { name })).toBeNull();
+    answer();
+    expect(await within(card).findByRole("button", { name })).toBeDefined();
+    expect(within(card).queryByTestId("plan-button-loading")).toBeNull();
+  });
+
+  it("asks once for members that can't be read, and keeps its button", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    const { asked } = answerMembersWhen(() => false);
+    openHome();
+    const card = await screen.findByRole("region", { name: /plan ended/ });
+    const button = await within(card).findByRole("button", {
+      name: "Ask Dana to renew",
+    });
+
+    await settle();
+
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(button.isConnected).toBe(true);
+    expect(within(card).queryByTestId("plan-button-loading")).toBeNull();
+  });
+
+  it("stops asking for a plan that can't be read", async () => {
+    workInAcme(planStatus({ state: "ended", can_renew: true }));
+    const asked = vi.fn();
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan`, () => {
+        asked();
+        return HttpResponse.json({ detail: "down" }, { status: 503 });
+      }),
+    );
+    openHome();
+    const card = await screen.findByRole("region", { name: /plan ended/ });
+    await waitFor(() =>
+      expect(within(card).queryByTestId("plan-button-loading")).toBeNull(),
+    );
+
+    await settle();
+    const { length } = asked.mock.calls;
+    await settle();
+
+    expect(asked).toHaveBeenCalledTimes(length);
+    expect(within(card).queryByTestId("plan-button-loading")).toBeNull();
+  });
+
+  it("opens the message once the members can be read again", async () => {
+    let isUp = false;
+    workInAcme(planStatus({ state: "ended" }));
+    answerMembersWhen(() => isUp);
+    openHome();
+    const button = await screen.findByRole("button", {
+      name: "Ask Dana to renew",
+    });
+
+    isUp = true;
+    fireEvent.click(button);
+
+    expect(
+      await screen.findByRole("dialog", { name: "Ask Dana to renew" }),
+    ).toBeDefined();
+    expect(button.isConnected).toBe(true);
   });
 
   it("tells a member whom to ask", async () => {
@@ -741,7 +846,7 @@ describe("an organization without a plan", () => {
     ).toBeDefined();
 
     answerPlan("active");
-    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
     expect(await screen.findByText("Acme has a plan")).toBeDefined();
   });
 

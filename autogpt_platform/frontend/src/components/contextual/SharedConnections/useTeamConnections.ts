@@ -58,6 +58,11 @@ export function useTeamConnections({ orgID, teamID, experts }: Args) {
       .map((expert) => expert.name),
     isLoading,
     isError: isError && !data,
-    refetch,
+    refetch: () => {
+      void refetch();
+      for (const query of used) if (query.isError) void query.refetch();
+    },
+    areUsersLoading: used.some((query) => query.isLoading),
+    areUsersUnknown: used.some((query) => query.isError && !query.data),
   };
 }
