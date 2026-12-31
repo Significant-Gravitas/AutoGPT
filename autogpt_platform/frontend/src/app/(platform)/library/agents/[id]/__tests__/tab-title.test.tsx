@@ -15,7 +15,7 @@ import { server } from "@/mocks/mock-server";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, expect, test, vi } from "vitest";
-import { SpokenTitle } from "../components/AgentTabTitle/SpokenTitle";
+import { SpokenTitle } from "@/app/(platform)/components/SpokenTitle/SpokenTitle";
 import AgentLibraryLoading from "../loading";
 import AgentLibraryPage, { metadata } from "../page";
 
