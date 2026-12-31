@@ -77,7 +77,8 @@ It works before or after the buyer signs up, and they never hold an organization
   organization all ask the same function (`customer_setup_destination.place_of`).
 - **Any other organization they own is never touched:** one with a plan, ended
   or canceled ones included, or one that someone else created and handed over.
-  The form refuses and points to **Team plans**, unless it names a new one.
+  The form refuses and points to that organization's record, unless it names a new
+  one.
 
 What isn't applied yet waits in `OrgCustomerSetup`, one row per address, listed
 on the page with what it waits for. An admin can change or cancel it; canceling
