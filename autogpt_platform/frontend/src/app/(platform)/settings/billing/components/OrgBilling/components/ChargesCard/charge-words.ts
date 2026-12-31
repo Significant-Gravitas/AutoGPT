@@ -1,5 +1,6 @@
 import type { TransactionHistoryView } from "@/app/api/__generated__/models/transactionHistoryView";
 import { formatCents } from "@/lib/money";
+import { environment } from "@/services/environment";
 import { differenceInCalendarDays } from "date-fns";
 
 import {
@@ -77,7 +78,7 @@ export function chargedTo(
   charge: Transaction,
   shows: { person: boolean; team: boolean },
 ) {
-  if (charge.transaction_type === "GRANT") return "AutoGPT";
+  if (charge.transaction_type === "GRANT") return giver(charge);
   // A step run by hand had a person behind it, so it never says that nobody
   // started it.
   const nobody = charge.activity_type === "block_usage" ? null : NOBODY;
@@ -94,6 +95,14 @@ export function chargedTo(
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+// On somebody's own server its administrator gives credits, not AutoGPT. Often
+// they aren't in the organization, and then nobody is named.
+function giver(charge: Transaction) {
+  if (environment.isCloud()) return "AutoGPT";
+  if (!charge.initiated_by_name) return "";
+  return withYou(charge.initiated_by_name, Boolean(charge.initiated_by_you));
 }
 
 export function chargeAmount(amount: number) {

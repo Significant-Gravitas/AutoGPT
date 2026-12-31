@@ -132,7 +132,7 @@ describe("the plan banner above a chat", () => {
 });
 
 describe("the plan banner on Home", () => {
-  test.each(["ending", "ended"] as const)(
+  test.each(["ending", "grace", "ended"] as const)(
     "is not there for a plan that is %s, which Home tells of itself",
     async (state) => {
       workInAcme(planStatus({ state, can_renew: true }));
@@ -165,12 +165,5 @@ describe("the plan banner on Home", () => {
     );
     expect(await screen.findByTestId("chat-container")).toBeDefined();
     expect(screen.queryByTestId("org-plan-banner")).toBeNull();
-  });
-
-  test("is there during the grace days", async () => {
-    workInAcme(planStatus({ state: "grace", can_renew: true }));
-    openChatIn(ACME.id, null);
-
-    expect(await screen.findByTestId("org-plan-banner")).toBeDefined();
   });
 });

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
 import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
@@ -16,6 +18,7 @@ import {
 } from "../../organization/components/MembersSection/plan";
 import {
   addressChanged,
+  asReadBy,
   closeOrgBilling,
   JONAS,
   LAST_DAY_DEC_20,
@@ -283,6 +286,24 @@ describe("Emailing AutoGPT about an organization's plan", () => {
       ).toBe(seesBalance);
     },
   );
+
+  it("is signed by the person staff act for, not by who is signed in", async () => {
+    openOrgBilling({
+      viewer: PRIYA,
+      plan: planOf(),
+      search: "?email=other",
+      beforeRender: () =>
+        useAuthStore.setState({
+          user: { id: NADIA.user_id, email: NADIA.email } as User,
+        }),
+    });
+    await screen.findByRole("dialog");
+
+    expect(sentEmail().body?.split("\n\n")[0]).toBe(
+      "Hi, I'm Priya, a billing manager at Acme on AutoGPT.",
+    );
+    expect(screen.getByRole("radio", { name: "More credits" })).toBeDefined();
+  });
 
   const PLANS: [string, OrgPlanResponse, string, string][] = [
     [
@@ -570,6 +591,64 @@ describe("Asking the owner about the plan", () => {
     expect(sentEmail().to).toBe("nicholas@acme.com");
   });
 
+  it("is asked for by role where only their address is known", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember({ ...ENDED, owner_name: NICHOLAS.email }),
+      people: [
+        { ...NICHOLAS, name: null },
+        { ...PRIYA, name: PRIYA.email },
+        { ...NADIA, name: null },
+        SAM,
+      ],
+    });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Ask the owner to renew" }),
+    );
+
+    await screen.findByRole("dialog", { name: "Ask the owner to renew" });
+    expect(sentEmail().to).toBe("nicholas@acme.com");
+    expect(
+      screen.getByRole("radio", { name: "nicholas@acme.com, owner" }),
+    ).toBeDefined();
+
+    expect(sentEmail().body).toMatch(/^Hi,\n/);
+
+    await user.click(
+      screen.getByRole("radio", { name: "priya@acme.com, billing manager" }),
+    );
+    expect(sentEmail().body).toMatch(/^Hi,\n/);
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Ask the billing manager to renew",
+      }),
+    ).toBeDefined();
+
+    await user.click(
+      screen.getByRole("radio", { name: "nadia@acme.com, admin" }),
+    );
+    expect(sentEmail().to).toBe("nadia@acme.com");
+    expect(
+      await screen.findByRole("dialog", { name: "Ask the admin to renew" }),
+    ).toBeDefined();
+  });
+
+  it("is asked for by role when only the plan names their address", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember({ owner_name: NICHOLAS.email }),
+      handlers: [
+        http.get("*/api/orgs/:orgId/members", () =>
+          HttpResponse.json({ detail: "down" }, { status: 503 }),
+        ),
+      ],
+    });
+    expect(
+      await screen.findByRole("button", { name: "Ask the owner" }),
+    ).toBeDefined();
+  });
+
   it("doesn't call anything read-only in the grace days", async () => {
     openOrgBilling({
       viewer: SAM,
@@ -645,7 +724,7 @@ describe("Asking the owner about the plan", () => {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    server.use(getGetV2ListOrganizationMembersMockHandler(PEOPLE));
+    server.use(getGetV2ListOrganizationMembersMockHandler(asReadBy(SAM)));
     await user.click(ask);
     await screen.findByRole("dialog");
     expect(sentEmail().to).toBe("nicholas@acme.com");
