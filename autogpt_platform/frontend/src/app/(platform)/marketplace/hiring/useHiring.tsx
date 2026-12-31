@@ -156,7 +156,7 @@ function endHire({ expertName, outcomes, seeExperts, onRetry }: EndHireArgs) {
     title,
     description: detail,
     variant: isGood ? "success" : "destructive",
-    duration: TIME_TO_PRESS_MS,
+    duration: retry || isGood ? TIME_TO_PRESS_MS : undefined,
     action: retry ? (
       <Button variant="secondary" size="small" onClick={() => onRetry(retry)}>
         Try again

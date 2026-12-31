@@ -349,6 +349,7 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     expect(
       await within(panel).findByRole("button", { name: "Hire for Design" }),
     ).toBeDefined();
+    expect(getRows()).toContain("PPlatformRemy is already Platform's.");
 
     refuse = {};
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
