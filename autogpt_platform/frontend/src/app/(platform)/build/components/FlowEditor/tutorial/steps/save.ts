@@ -45,7 +45,7 @@ export const createSaveSteps = (): StepOptions[] => [
     text: `
       <div class="text-body text-foreground-emphasis">
         <p class="text-body font-normal text-foreground-emphasis m-0">Give your workflow a <strong>name</strong> and optional description.</p>
-        ${banner(ICONS.ClickIcon, 'Enter a name and click "Save Workflow"', "action")}
+        ${banner(ICONS.ClickIcon, "Enter a name and save your workflow", "action")}
         <p class="text-caption font-normal text-foreground-tertiary m-0" style="margin-top: 0.5rem;">Example: "My Calculator Workflow"</p>
       </div>
     `,

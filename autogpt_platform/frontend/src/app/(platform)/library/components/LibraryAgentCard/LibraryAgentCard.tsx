@@ -47,12 +47,15 @@ interface Props {
   agent: LibraryAgent;
   statusInfo: AgentStatusInfo;
   draggable?: boolean;
+  /** On a team's own page, that team: a copy starts there. */
+  pageTeamId?: string;
 }
 
 export function LibraryAgentCard({
   agent,
   statusInfo,
   draggable = true,
+  pageTeamId,
 }: Props) {
   const { id, name, image_url } = agent;
   const agentHref = getLibraryAgentHref(
@@ -125,7 +128,7 @@ export function LibraryAgentCard({
           onClick={handleToggleFavorite}
           className="absolute top-0 right-10"
         />
-        <AgentCardMenu agent={agent} />
+        <AgentCardMenu agent={agent} pageTeamId={pageTeamId} />
 
         <div className="flex w-full flex-1 flex-col px-4 pb-2">
           <NextLink

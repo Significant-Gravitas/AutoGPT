@@ -1,6 +1,6 @@
 "use client";
 
-import { notFound, useParams } from "next/navigation";
+import { notFound, useParams, useSearchParams } from "next/navigation";
 
 import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { TeamPagesError } from "../components/TeamPagesError";
@@ -14,6 +14,7 @@ import {
 
 export default function TeamPlacePage() {
   const { teamId } = useParams<{ teamId: string }>();
+  const search = useSearchParams().toString();
   const gate = useTeamPagesGate();
   switch (gate.status) {
     case "hidden":
@@ -28,7 +29,12 @@ export default function TeamPlacePage() {
     case "failed":
       return <TeamPagesError />;
     case "own":
-      return <TeamElsewhere teamID={teamId} />;
+      return (
+        <TeamElsewhere
+          teamID={teamId}
+          within={search ? `?${search}` : undefined}
+        />
+      );
     case "shown":
       return (
         <TeamPlaceView

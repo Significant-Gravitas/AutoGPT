@@ -1,10 +1,11 @@
 import { CreditCardIcon, Logout03Icon } from "@hugeicons/core-free-icons";
 
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { Text } from "@/components/atoms/Text/Text";
 
 import { flagsToRole } from "../../../../../roleAccess";
-import { ASK_TO_DELETE_URL } from "../../../plan";
+import { ASK_TO_DELETE_URL, hasBilling } from "../../../plan";
 import { ActionRow } from "../../ActionRow";
 import { InlineLink } from "../../InlineLink";
 import { ownRole } from "../helpers";
@@ -13,7 +14,7 @@ interface Props {
   orgName: string;
   member: OrgMemberResponse;
   ownerName: string;
-  hasBilling: boolean;
+  plan: OrgPlanResponse | undefined;
   isAlone: boolean;
   onLeave: () => void;
 }
@@ -22,7 +23,7 @@ export function OwnRow({
   orgName,
   member,
   ownerName,
-  hasBilling,
+  plan,
   isAlone,
   onLeave,
 }: Props) {
@@ -39,14 +40,19 @@ export function OwnRow({
             ? `To hand it over, open the person who should take over.${isAlone ? " Invite someone first." : ""}`
             : `${own.detail} Only ${ownerName} can change your role.`}
         </Text>
-        {member.is_owner && hasBilling ? (
+        {member.is_owner && plan ? (
           <Text variant="small" tone="muted">
             To delete {orgName},{" "}
-            <InlineLink href={ASK_TO_DELETE_URL}>email AutoGPT</InlineLink>.
+            {hasBilling(plan) ? (
+              <InlineLink href={ASK_TO_DELETE_URL}>email AutoGPT</InlineLink>
+            ) : (
+              "ask whoever runs this AutoGPT server"
+            )}
+            .
           </Text>
         ) : null}
       </div>
-      {member.is_billing_manager && !member.is_owner && hasBilling ? (
+      {member.is_billing_manager && !member.is_owner && hasBilling(plan) ? (
         <ActionRow
           icon={CreditCardIcon}
           title="Open billing"

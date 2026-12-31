@@ -2,14 +2,13 @@ import { PlayIcon } from "@hugeicons/core-free-icons";
 import NextLink from "next/link";
 import type { ReactNode } from "react";
 
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { GrantCapability } from "@/services/org-team/grants";
 import { getBuilderHref } from "@/services/org-team/builder";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
-
-import { ReadOnlyReasonTooltip } from "../../../agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
-import { GrantCapability } from "../../ShareAgentDialog/helpers";
 
 interface Props {
   grant: ReceivedGrantResponse;

@@ -4,9 +4,11 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -28,18 +30,22 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import TeamExpertNotFound from "../not-found";
 import TeamExpertPage from "../page";
 
 const EXPERT_URL = "*/api/orgs/org-acme/workspaces/design/experts/maria";
 const TEAM_URL = "*/api/orgs/org-acme/workspaces/design";
 
-const { search } = vi.hoisted(() => ({ search: { value: "" } }));
+const { push, search } = vi.hoisted(() => ({
+  push: vi.fn(),
+  search: { value: "" },
+}));
 vi.mock("next/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/navigation")>()),
   notFound: () => {
     throw new Error("NEXT_NOT_FOUND");
   },
-  useRouter: () => ({ push: vi.fn(), prefetch: vi.fn(), replace: vi.fn() }),
+  useRouter: () => ({ push, prefetch: vi.fn(), replace: vi.fn() }),
   usePathname: () => "/teams/design/experts/maria",
   useParams: () => ({ teamId: "design", expertId: "maria" }),
   useSearchParams: () => new URLSearchParams(search.value),
@@ -140,6 +146,7 @@ function renderPage(onUrlUpdate?: OnUrlUpdateFunction) {
       <Boundary>
         <TeamExpertPage />
       </Boundary>
+      <Toaster />
     </NuqsTestingAdapter>,
   );
 }
@@ -147,6 +154,7 @@ function renderPage(onUrlUpdate?: OnUrlUpdateFunction) {
 beforeEach(() => {
   openCompany();
   search.value = "";
+  push.mockClear();
   expert = MARIA;
   permissions = MANAGER;
   status = 200;
@@ -346,6 +354,41 @@ describe("A team's expert's page", () => {
     },
   );
 
+  it("says of each limit that there is none", async () => {
+    expert = {
+      ...MARIA,
+      budgets: {
+        weekly: null,
+        daily: null,
+        five_hour: null,
+        approval_threshold: null,
+      },
+    };
+    search.value = "?tab=limits";
+    renderPage();
+    const limits = await screen.findByRole("region", { name: "Limits" });
+    expect(
+      within(limits)
+        .getAllByRole("definition")
+        .map((value) => value.textContent),
+    ).toEqual(["No limit", "No limit", "No limit", "Never"]);
+    expect(
+      within(screen.getByRole("region", { name: "Maria budget" })).getByText(
+        "No limit",
+      ),
+    ).toBeDefined();
+  });
+
+  it("doesn't take limits it wasn't sent for none", async () => {
+    expert = { ...MARIA, budgets: null };
+    search.value = "?tab=limits";
+    renderPage();
+    const limits = await screen.findByRole("region", { name: "Limits" });
+    expect(
+      within(limits).getByText("Couldn't load Maria's limits."),
+    ).toBeDefined();
+  });
+
   it("opens the Overview for a tab that isn't there", async () => {
     search.value = "?tab=runs";
     renderPage();
@@ -353,18 +396,286 @@ describe("A team's expert's page", () => {
     expect(tab.getAttribute("aria-selected")).toBe("true");
   });
 
-  it("leads back to the team it was opened from", async () => {
-    search.value = "?from=team";
-    renderPage();
-    const back = await screen.findByRole("link", { name: "Back to Design" });
-    expect(back.getAttribute("href")).toBe("/teams/design");
-  });
-
   it("marks a paused expert", async () => {
     expert = { ...MARIA, paused_at: new Date("2026-12-28T00:00:00Z") };
     renderPage();
     expect(await screen.findByText("Paused")).toBeDefined();
   });
+
+  it("pauses, then offers to resume", async () => {
+    server.use(
+      http.post(`${EXPERT_URL}/pause`, () => {
+        expert = { ...MARIA, paused_at: new Date("2026-12-29T00:00:00Z") };
+        return HttpResponse.json({ expert, permissions });
+      }),
+    );
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Pause" }));
+    expect(await screen.findByText("Maria is paused")).toBeDefined();
+    expect(screen.getByText("Work already running goes on.")).toBeDefined();
+    expect(await screen.findByRole("button", { name: "Resume" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+  });
+
+  it.each([
+    ["Experts", "team_admin" as const, "/experts"],
+    ["the team, from outside it", "view" as const, "/teams/design"],
+  ])("goes back to %s after firing", async (_, access, href) => {
+    permissions = { ...MANAGER, access, can_manage: access !== "view" };
+    let reads = 0;
+    server.use(
+      http.get(EXPERT_URL, () => {
+        reads += 1;
+        return status === 200
+          ? HttpResponse.json({ expert, permissions })
+          : HttpResponse.json({ detail: "Expert not found" }, { status });
+      }),
+      http.delete(EXPERT_URL, () => {
+        status = 404;
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.get(`${EXPERT_URL}/routines`, () =>
+        HttpResponse.json({ routines: [], permissions }),
+      ),
+    );
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Fire Maria" }),
+    );
+    const confirm = await screen.findByTestId("fire-expert-confirm");
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(confirm);
+    await waitFor(() => expect(push).toHaveBeenCalledWith(href));
+    // It isn't read again, and doesn't turn into "not found" on the way.
+    expect(reads).toBe(1);
+    expect(screen.queryByText("Not found")).toBeNull();
+  });
+
+  it("fires nobody while a pause is on its way", async () => {
+    let answer = () => {};
+    server.use(
+      http.post(`${EXPERT_URL}/pause`, async () => {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        expert = { ...MARIA, paused_at: new Date("2026-12-29T00:00:00Z") };
+        return HttpResponse.json({ expert, permissions });
+      }),
+    );
+    onTestFinished(() => answer());
+    renderPage();
+    const fire = await screen.findByRole("button", { name: "Fire Maria" });
+    await userEvent.click(screen.getByRole("button", { name: "Pause" }));
+    await waitFor(() => expect(fire.hasAttribute("disabled")).toBe(true));
+
+    answer();
+    expect(await screen.findByRole("button", { name: "Resume" })).toBeDefined();
+    await waitFor(() => expect(fire.hasAttribute("disabled")).toBe(false));
+  });
+
+  it("saves the Soul, and closes it", async () => {
+    expert = { ...MARIA, identity: "You find pages that should rank." };
+    const saved: unknown[] = [];
+    server.use(
+      http.patch(`${EXPERT_URL}/profile`, async ({ request }) => {
+        saved.push(await request.json());
+        return HttpResponse.json({ expert, permissions });
+      }),
+    );
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Edit Soul" }),
+    );
+    await userEvent.type(await screen.findByLabelText("Voice"), "Crisp.");
+    await userEvent.click(screen.getByRole("button", { name: "Save Soul" }));
+
+    expect(await screen.findByText("Soul saved")).toBeDefined();
+    expect(saved).toEqual([
+      {
+        name: "Maria",
+        identity: "You find pages that should rank.",
+        voice_preferences: "Crisp.",
+        boundaries: "",
+      },
+    ]);
+    await waitFor(() => expect(screen.queryByLabelText("Voice")).toBeNull());
+  });
+
+  it("opens the Soul anew while the last one still slides away", async () => {
+    expert = { ...MARIA, identity: "You find pages that should rank." };
+    renderPage();
+    const edit = await screen.findByRole("button", { name: "Edit Soul" });
+    await userEvent.click(edit);
+    await userEvent.type(await screen.findByLabelText("Voice"), "Crisp.");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(edit);
+    // Not the form that was closed: its save would close this one.
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Voice").value).toBe("");
+  });
+
+  it("keeps the edits of a Soul that couldn't be saved", async () => {
+    expert = { ...MARIA, identity: "You find pages that should rank." };
+    server.use(
+      http.patch(`${EXPERT_URL}/profile`, () =>
+        HttpResponse.json({ detail: "Down" }, { status: 500 }),
+      ),
+    );
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Edit Soul" }),
+    );
+    await userEvent.type(await screen.findByLabelText("Voice"), "Crisp.");
+    await userEvent.click(screen.getByRole("button", { name: "Save Soul" }));
+
+    expect(await screen.findByText("Couldn't save Soul")).toBeDefined();
+    expect(
+      screen.getByText("Your edits are still here. Please try again."),
+    ).toBeDefined();
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Voice").value).toBe(
+      "Crisp.",
+    );
+  });
+
+  it("resumes a paused expert", async () => {
+    expert = { ...MARIA, paused_at: new Date("2026-12-29T00:00:00Z") };
+    server.use(
+      http.post(`${EXPERT_URL}/resume`, () => {
+        expert = MARIA;
+        return HttpResponse.json({ expert, permissions });
+      }),
+    );
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Resume" }),
+    );
+    expect(await screen.findByRole("button", { name: "Pause" })).toBeDefined();
+    expect(screen.queryByText("Paused")).toBeNull();
+  });
+
+  it("keeps the choice of a picture open when it couldn't be saved", async () => {
+    server.use(
+      http.patch(`${EXPERT_URL}/avatar`, () =>
+        HttpResponse.json({ detail: "Down" }, { status: 500 }),
+      ),
+    );
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Change Maria's appearance" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Another picture" }),
+    );
+    const use = within(dialog).getByRole("button", { name: "Use this avatar" });
+    await userEvent.click(use);
+    expect(await screen.findByText("Could not update avatar")).toBeDefined();
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    // The picked picture can be tried again.
+    await waitFor(() => expect(use.hasAttribute("disabled")).toBe(false));
+  });
+
+  it("gives the expert another of our own pictures", async () => {
+    const saved: unknown[] = [];
+    server.use(
+      http.patch(`${EXPERT_URL}/avatar`, async ({ request }) => {
+        saved.push(await request.json());
+        return HttpResponse.json({ expert, permissions });
+      }),
+    );
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Change Maria's appearance" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(
+        "A team's expert uses one of our pictures, so everyone in Design sees the same face.",
+      ),
+    ).toBeDefined();
+    expect(within(dialog).queryByText(/upload/i)).toBeNull();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Another picture" }),
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Use this avatar" }),
+    );
+    await waitFor(() =>
+      expect(saved).toEqual([
+        { avatar_url: expect.stringMatching(/^\/autogpt-characters\//) },
+      ]),
+    );
+  });
+
+  it("lets a member read the Soul, and press nothing else", async () => {
+    expert = { ...MARIA, identity: "You find pages that should rank." };
+    permissions = {
+      ...MANAGER,
+      access: "team_member",
+      can_manage: false,
+      can_stop: false,
+    };
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Read Maria's Soul" }),
+    );
+    expect(
+      await screen.findByText("You find pages that should rank."),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Save Soul" })).toBeNull();
+    for (const name of [
+      "Edit Soul",
+      "Pause",
+      "Fire Maria",
+      "Change Maria's appearance",
+    ]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+  });
+
+  it.each([
+    [
+      "the owner",
+      true,
+      null,
+      "You're not in Design, so you can pause or fire its experts and nothing more.",
+      "A pause stops Maria for everyone in Design. Work already running goes on. Nadia Rahman can resume Maria.",
+    ],
+    [
+      "the owner, of a paused expert",
+      true,
+      new Date("2026-12-29T00:00:00Z"),
+      "You're not in Design, so you can pause or fire its experts and nothing more.",
+      "Maria is paused. Nadia Rahman can resume Maria.",
+    ],
+    [
+      "anybody else",
+      false,
+      null,
+      "Join Design to see what Maria does.",
+      "Open Design",
+    ],
+  ])(
+    "tells somebody outside the team what they may do: %s",
+    async (_, canStop, paused_at, title, detail) => {
+      expert = { ...MARIA, budgets: null, paused_at };
+      permissions = {
+        ...MANAGER,
+        access: "view",
+        can_manage: false,
+        can_stop: canStop,
+      };
+      renderPage();
+      expect(await screen.findByText(title)).toBeDefined();
+      expect(await screen.findByText(detail)).toBeDefined();
+      expect(
+        screen.queryAllByRole("button", { name: "Fire Maria" }),
+      ).toHaveLength(canStop ? 1 : 0);
+      expect(screen.queryAllByRole("button", { name: "Pause" })).toHaveLength(
+        canStop && !paused_at ? 1 : 0,
+      );
+      expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    },
+  );
 
   it("shows somebody outside the team the profile alone", async () => {
     expert = { ...MARIA, budgets: null, created_by_user_id: null };
@@ -397,6 +708,18 @@ describe("A team's expert's page", () => {
     },
   );
 
+  it("leads back from an expert that isn't found", () => {
+    render(<TeamExpertNotFound />);
+    expect(
+      screen.getByRole("heading", { name: "Expert not found" }),
+    ).toBeDefined();
+    expect(
+      screen
+        .getByRole("link", { name: "Back to Experts" })
+        .getAttribute("href"),
+    ).toBe("/experts");
+  });
+
   it("isn't found when the team is hidden, though the expert only failed", async () => {
     status = 500;
     server.use(
@@ -411,7 +734,7 @@ describe("A team's expert's page", () => {
   it("says that it couldn't load, and tries again", async () => {
     status = 500;
     renderPage();
-    const retry = await screen.findByRole("button", { name: /try again/i });
+    const retry = await screen.findByRole("button", { name: "Try Again" });
     status = 200;
     await userEvent.click(retry);
     expect(
