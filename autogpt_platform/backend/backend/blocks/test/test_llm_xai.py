@@ -56,23 +56,25 @@ def test_prompts_stop_well_below_xais_long_prompt_price(slug):
 
 
 @pytest.mark.parametrize("slug", DIRECT_MODELS)
-def test_blocks_show_a_call_on_the_users_own_key_as_free(slug):
-    amounts = {
-        cost.cost_amount
+def test_no_block_prices_or_calls_free_a_call_on_the_users_own_key(slug):
+    """No credits, but not free: xAI counts the tokens against the user."""
+    priced = [
+        cost
         for costs in BLOCK_COSTS.values()
         for cost in costs
         if cost.cost_filter.get("model") == llm.LLMModel(slug)
-    }
+    ]
 
-    assert amounts == {0}
+    assert priced == []
 
 
-def test_the_platform_has_no_xai_key_to_give_free_calls_on():
+def test_the_platform_has_no_xai_key_to_run_uncharged_calls_on():
     """Direct Grok models cost no credits, so they must never run on our key."""
     assert ProviderName.XAI not in {c.provider for c in DEFAULT_CREDENTIALS}
 
 
-async def test_the_call_goes_to_xai_with_the_users_key(mocker):
+@pytest.fixture
+def xai_client(mocker):
     response = MagicMock()
     response.choices = [MagicMock(finish_reason="stop")]
     response.choices[0].message.content = "hi"
@@ -82,19 +84,45 @@ async def test_the_call_goes_to_xai_with_the_users_key(mocker):
     response.usage.prompt_tokens_details = None
     client = MagicMock()
     client.chat.completions.create = AsyncMock(return_value=response)
-    openai_client = mocker.patch.object(
+    client.opened_with = mocker.patch.object(
         providers.openai, "AsyncOpenAI", return_value=client
     )
+    return client
 
-    result = await llm.llm_call(
+
+async def _ask(slug: str, max_tokens: int):
+    return await llm.llm_call(
         credentials=USER_CREDENTIALS,
-        llm_model=llm.LLMModel("grok-4.7"),
+        llm_model=llm.LLMModel(slug),
         prompt=[{"role": "user", "content": "hello"}],
-        max_tokens=100,
+        max_tokens=max_tokens,
         on_abandoned=None,
     )
 
+
+async def test_the_call_goes_to_xai_with_the_users_key(xai_client):
+    result = await _ask("grok-4.7", 100)
+
     assert result.response == "hi"
-    assert openai_client.call_args.kwargs["base_url"] == "https://api.grok.com/v1"
-    assert openai_client.call_args.kwargs["api_key"] == "xai-test-key"
-    assert client.chat.completions.create.call_args.kwargs["model"] == "grok-4.7"
+    opened = xai_client.opened_with.call_args.kwargs
+    assert opened["base_url"] == "https://api.grok.com/v1"
+    assert opened["api_key"] == "xai-test-key"
+    assert xai_client.chat.completions.create.call_args.kwargs["model"] == "grok-4.7"
+
+
+@pytest.mark.parametrize("slug, effort", [("grok-4.7", "low"), ("grok-4.3", "none")])
+async def test_a_short_call_reasons_as_little_as_the_model_allows(
+    xai_client, slug, effort
+):
+    await _ask(slug, 16)
+
+    sent = xai_client.chat.completions.create.call_args.kwargs
+    assert sent["extra_body"] == {"reasoning_effort": effort}
+    assert sent["max_tokens"] == 16
+
+
+@pytest.mark.parametrize("slug", DIRECT_MODELS)
+async def test_a_long_call_keeps_the_models_own_reasoning(xai_client, slug):
+    await _ask(slug, 4000)
+
+    assert "extra_body" not in xai_client.chat.completions.create.call_args.kwargs
