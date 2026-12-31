@@ -14,12 +14,17 @@ from backend.data.org_access import (
     list_org_access_grants,
     revoke_org_access,
 )
+from backend.data.org_access_take_back import (
+    OrgAccessTakenBack,
+    take_back_org_access,
+)
 from backend.data.organization_access import (
     OrganizationAccessStatus,
     get_organization_access_status,
     set_organization_access,
 )
 from backend.util.models import MAX_PAGE
+from backend.util.text_limits import MAX_ID_LENGTH
 
 router = APIRouter(
     prefix="/admin/org-access",
@@ -49,14 +54,32 @@ class EnableOrganizationAccessRequest(BaseModel):
     )
 
 
+class TakeBackOrgAccessRequest(BaseModel):
+    org_id: str = Field(
+        max_length=MAX_ID_LENGTH,
+        description="The organization whose setup is taken back: the one that doesn't "
+        "keep the access on.",
+    )
+
+
 @router.get("", summary="List organization access")
 async def list_org_access(
     search: str | None = Query(default=None, max_length=320),
     page: int = Query(default=1, ge=1, le=MAX_PAGE),
     page_size: int = Query(default=50, ge=1, le=200),
+    without_plan: bool = Query(
+        default=False,
+        description=(
+            "Only accounts that own no organization with a plan, and that no "
+            "customer's setup waits for."
+        ),
+    ),
 ) -> OrgAccessGrantPage:
-    """Accounts an admin has given organizations, newest first. Admin-only."""
-    return await list_org_access_grants(search, page, page_size)
+    """Accounts an admin has given organizations, newest first, with the team
+    organizations each owns and whether those have a plan. Admin-only."""
+    return await list_org_access_grants(
+        search, page, page_size, without_plan=without_plan
+    )
 
 
 @router.get("/users/{user_id}", summary="Get organization access")
@@ -99,6 +122,21 @@ async def disable_org_access(
     organizations it owns now. Those it only belongs to, or has handed to
     someone else, stay on. Memberships and data are kept. Admin-only."""
     return await revoke_org_access(user_id, admin.user_id)
+
+
+@router.post(
+    "/users/{user_id}/take-back",
+    summary="Disable organization access if nothing else needs it",
+)
+async def take_back_access(
+    user_id: str,
+    request: TakeBackOrgAccessRequest,
+    admin: User = Security(requires_admin_user),
+) -> OrgAccessTakenBack:
+    """Take away the organizations a customer's setup gave an account, as disabling
+    them does, unless something else needs them; then nothing changes and the answer
+    says what does. Admin-only."""
+    return await take_back_org_access(user_id, request.org_id, admin.user_id)
 
 
 @router.get("/orgs/{org_id}", summary="Get a team organization's access")

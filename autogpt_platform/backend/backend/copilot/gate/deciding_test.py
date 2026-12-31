@@ -153,7 +153,7 @@ async def test_a_refused_call_goes_back_to_the_assistant_with_no_card(
         f"Nothing ran, and the user has not been asked. {why}{_CARRY_ON}"
     )
     # The row in the chat names the call as a card would.
-    assert told["ask"] == "Run a command in the sandbox"
+    assert told["ask"] == "Run a command on a cloud computer"
     # What the judge wrote about a text that may be anyone's stays with us.
     assert "payroll-7f3a" not in json.dumps(told)
 
@@ -201,7 +201,7 @@ async def test_a_card_asks_the_person_in_words_of_its_own(
     assert card["details"] == [
         "The check's note: “Uploads the build to the team's bucket.”"
     ]
-    assert card["chat_rules_allowed"] == ["allow", "judge"]
+    assert card["chat_rules_allowed"] == ["allow"]
     assert to_the_assistant in told["message"]
     assert "bucket" not in json.dumps(told)
     assert told["review_id"]
@@ -318,8 +318,7 @@ async def test_the_judges_note_is_left_out_where_the_platform_declares_more(mock
     """It then speaks of a milder call than the one that asks."""
     chat = TunedChat()
     chat.says("contained", "own_idea", reason="Only changes a draft.")
-    least = mocker.patch(f"{_GATE}.arms.call.least_tier")
-    least.return_value = "own_recoverable"
+    mocker.patch(f"{_GATE}.arms.call._least", return_value="own_recoverable")
     with playing(chat):
         await chat.tell()
 

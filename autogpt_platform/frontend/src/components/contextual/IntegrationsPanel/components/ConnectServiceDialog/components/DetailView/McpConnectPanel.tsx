@@ -49,11 +49,6 @@ export function McpConnectPanel({
 
   return (
     <div className="flex flex-col gap-4">
-      {!lockServerURL && (
-        <Text variant="body" tone="secondary">
-          Enter the server URL from the service&apos;s setup instructions.
-        </Text>
-      )}
       <MCPServerURLField
         serverURL={state.serverURL}
         onChange={state.handleServerURLChange}

@@ -11,7 +11,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import OrganizationSettingsPage from "../page";
 import {
   ADMIN_MEMBER,
-  PERSONAL_ORG,
   PLAIN_MEMBER,
   TEAM_ORG,
   membersViewedAs,
@@ -57,7 +56,7 @@ async function openSettings(args: Parameters<typeof mockOrg>[0] = {}) {
       <Toaster />
     </>,
   );
-  await screen.findByTestId("org-profile-section");
+  await screen.findByTestId("org-members-section");
   return userEvent.setup();
 }
 
@@ -101,13 +100,13 @@ describe("Members' computers in the organization settings", () => {
     vi.unstubAllEnvs();
   });
 
-  it("sits between the profile and the danger zone, both switches on until turned off", async () => {
+  it("stands under the list of members, both switches on until turned off", async () => {
     await openSettings();
 
     const headings = screen
       .getAllByRole("heading", { level: 2 })
       .map((heading) => heading.textContent);
-    expect(headings).toEqual(["Profile", "Members' computers", "Danger zone"]);
+    expect(headings).toEqual(["2 members", "Members' computers"]);
     expect(switches()).toEqual({ computers: true, screens: true });
     expect(
       screen.getByText(
@@ -197,18 +196,13 @@ describe("Members' computers in the organization settings", () => {
     );
   });
 
-  it("shows them to a plain member as it shows the profile, to read only", async () => {
+  it("shows them to a plain member, to read only", async () => {
     stored = { computers: true, screens: false };
     const user = await openSettings({ members: membersViewedAs(PLAIN_MEMBER) });
 
     expect(switches()).toEqual({ computers: true, screens: false });
-    for (const control of [
-      screen.getByLabelText("Name"),
-      computersSwitch(),
-      screensSwitch(),
-    ]) {
-      expect(control).toHaveProperty("disabled", true);
-    }
+    expect(computersSwitch()).toHaveProperty("disabled", true);
+    expect(screensSwitch()).toHaveProperty("disabled", true);
     await user.click(computersSwitch());
     expect(saved).toEqual([]);
   });
@@ -220,14 +214,5 @@ describe("Members' computers in the organization settings", () => {
 
     expect(screen.queryByText("Members' computers")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
-  });
-
-  it("isn't there in a personal organization", async () => {
-    seedActiveOrg(PERSONAL_ORG);
-    mockOrg({ org: PERSONAL_ORG });
-    render(<OrganizationSettingsPage />);
-
-    expect(await screen.findByTestId("org-profile-section")).toBeDefined();
-    expect(screen.queryByText("Members' computers")).toBeNull();
   });
 });

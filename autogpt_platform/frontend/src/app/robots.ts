@@ -24,7 +24,12 @@ const PUBLIC_API_PREFIXES = [
 
 // Pictures of the experts that public pages show, under the Experts page's
 // private address.
-const PUBLIC_PICTURE_PREFIXES = ["/experts/covers/", "/experts/transparent/"];
+const PUBLIC_PICTURE_PREFIXES = [
+  "/experts/covers/",
+  "/experts/otto.svg",
+  "/experts/streak-fire.png",
+  "/experts/transparent/",
+];
 
 // Private routes nested under an allowed prefix need their own, longer
 // disallow to keep winning the match.

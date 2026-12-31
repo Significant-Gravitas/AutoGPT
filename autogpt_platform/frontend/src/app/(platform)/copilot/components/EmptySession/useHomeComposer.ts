@@ -1,5 +1,6 @@
 import { useLayoutEffect, useState } from "react";
 import { useHomePage } from "@/app/(platform)/home/useHomePage";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { getInputPlaceholder } from "./helpers";
 
 interface Args {
@@ -8,12 +9,11 @@ interface Args {
   greetingPath?: string | null;
 }
 
-const TEAM_PLACEHOLDER =
-  "What should the team work on? e.g. 'Follow up with yesterday's leads'";
 const AFTER_DUMP_PLACEHOLDER = "What should Otto take on first?";
 
 export function useHomeComposer({ enabled, greetingPath = null }: Args) {
   const { dashboard } = useHomePage({ enabled });
+  const { homeHint } = useExpertsLabels();
   const hasExistingWork = Boolean(
     enabled &&
       dashboard &&
@@ -50,6 +50,6 @@ export function useHomeComposer({ enabled, greetingPath = null }: Args) {
     return { inputPlaceholder: AFTER_DUMP_PLACEHOLDER };
   }
   return {
-    inputPlaceholder: hasExistingWork ? TEAM_PLACEHOLDER : discoveryPlaceholder,
+    inputPlaceholder: hasExistingWork ? homeHint : discoveryPlaceholder,
   };
 }

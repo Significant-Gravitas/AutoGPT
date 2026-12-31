@@ -2,14 +2,12 @@
 
 import type { ReactNode } from "react";
 import { Button } from "@/components/atoms/Button/Button";
-import { ApprovalFields } from "@/components/organisms/ApprovalFields/ApprovalFields";
 import { cn } from "@/lib/utils";
 import {
   type ApprovalItem,
   type ChatRule,
   type RuleScope,
   approveLabel,
-  hiddenFieldKeys,
   isBare,
   isHeldRead,
   reasonLine,
@@ -17,11 +15,11 @@ import {
 } from "../../helpers";
 import { ApprovalHeadline } from "../ApprovalHeadline";
 import { ApproveSplitButton } from "./ApproveSplitButton";
+import { CallDetails } from "./CallDetails";
 import { CardReason } from "./CardReason";
 import { ChangePreview } from "./ChangePreview";
 import { HeldPassage } from "./HeldPassage";
 import { MoneyBlock } from "./MoneyBlock";
-import { useApprovalFields } from "./useApprovalFields";
 
 export type CardStatus = "idle" | "approving" | "rejecting";
 
@@ -48,7 +46,6 @@ export function ApprovalCard({
   note = null,
   hideActions = false,
 }: Props) {
-  const fields = useApprovalFields(item);
   const reason = reasonLine(item) ?? note;
   const read = isHeldRead(item);
   const busy = status !== "idle";
@@ -96,15 +93,7 @@ export function ApprovalCard({
         {read ? (
           item.passage && <HeldPassage passage={item.passage} />
         ) : (
-          <ApprovalFields
-            fields={fields.labels}
-            values={fields.values}
-            clipped={item.clipped}
-            hiddenKeys={hiddenFieldKeys(item)}
-            idsWhenAlone={!item.headline.object}
-            references={item.blockId ? [] : item.references}
-            referenceTotals={item.referenceTotals}
-          />
+          <CallDetails item={item} />
         )}
         {actions}
       </div>

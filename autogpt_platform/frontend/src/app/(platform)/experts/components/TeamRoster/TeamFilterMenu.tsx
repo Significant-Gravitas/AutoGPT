@@ -16,6 +16,10 @@ const OPTIONS = [
   { value: "paused", label: "Paused", icon: PauseIcon },
 ] as const;
 
+export function getFilterLabel(filter: TeamFilter) {
+  return OPTIONS.find(({ value }) => value === filter)?.label ?? "";
+}
+
 interface Props {
   value: TeamFilter;
   onChange: (next: TeamFilter) => void;

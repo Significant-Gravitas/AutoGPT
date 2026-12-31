@@ -22,7 +22,7 @@ def emit_funnel_event(
     event: PostHogEvent,
     data: dict[str, Any],
     data_index: str | None = None,
-) -> None:
+) -> bool:
     """Record a funnel event without blocking or raising into the caller.
 
     The breadcrumb is added in the caller's own scope, which is the only place
@@ -34,6 +34,8 @@ def emit_funnel_event(
     ``data_index`` is an idempotency key for a redelivery or requeue that can
     emit the same event twice; it is carried both as ``$insert_id`` and as a
     deterministic event uuid.
+
+    Whether PostHog's client took it, which is not yet delivery.
     """
     event_name = event.value
     # Separate boundaries: a breadcrumb failure must not cost the capture.
@@ -44,4 +46,4 @@ def emit_funnel_event(
     except Exception:
         logger.exception(f"Failed to breadcrumb funnel event {event_name}")
 
-    posthog_client.capture(user_id, event, data, dedup_key=data_index)
+    return posthog_client.capture(user_id, event, data, dedup_key=data_index)

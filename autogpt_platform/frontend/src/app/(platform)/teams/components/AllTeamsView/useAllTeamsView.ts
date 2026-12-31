@@ -1,27 +1,30 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import {
-  getGetV2ListWorkspacesQueryKey,
   useGetV2ListWorkspaces,
   usePostV2SelfJoinOpenWorkspace,
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { syncMemberTeams } from "@/services/org-team/member-teams";
 
 import { getTotals, isAdminView, splitTeams } from "../../helpers";
+import { useArrivalMarker } from "../../useArrivalMarker";
+import { useRefreshTeams } from "../../useRefreshTeams";
+import { useTeamRights } from "../../useTeamRights";
 
 interface Args {
   orgID: string;
 }
 
 export function useAllTeamsView({ orgID }: Args) {
-  const queryClient = useQueryClient();
   const [joiningID, setJoiningID] = useState<string | null>(null);
+
+  const { isOrgAdmin } = useTeamRights(orgID);
+  const [isNewTeamOpen, setIsNewTeamOpen] = useArrivalMarker("new");
+  const refreshTeams = useRefreshTeams(orgID);
 
   const teamsQuery = useGetV2ListWorkspaces(
     orgID,
@@ -53,12 +56,7 @@ export function useAllTeamsView({ orgID }: Args) {
       return;
     }
     toast({ title: `You joined ${team.name}`, variant: "success" });
-    const result = await teamsQuery.refetch();
-    if (result.data) syncMemberTeams(orgID, result.data);
-    // Every other copy of the list, the settings page's among them.
-    void queryClient.invalidateQueries({
-      queryKey: getGetV2ListWorkspacesQueryKey(orgID),
-    });
+    await refreshTeams(team.id);
     setJoiningID(null);
   }
 
@@ -71,5 +69,8 @@ export function useAllTeamsView({ orgID }: Args) {
     refetch: teamsQuery.refetch,
     joiningID,
     handleJoin,
+    isOrgAdmin,
+    isNewTeamOpen: isOrgAdmin && isNewTeamOpen,
+    setIsNewTeamOpen,
   };
 }

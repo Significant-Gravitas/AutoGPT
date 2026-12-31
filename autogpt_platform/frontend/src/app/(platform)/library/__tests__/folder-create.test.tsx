@@ -139,7 +139,9 @@ test.each([
     await user.click(
       await within(dialog).findByRole("button", { name: "Pick 📁" }),
     );
-    const create = within(dialog).getByRole("button", { name: "Create" });
+    const create = within(dialog).getByRole("button", {
+      name: "Create folder",
+    });
     await waitFor(() =>
       expect((create as HTMLButtonElement).disabled).toBe(false),
     );

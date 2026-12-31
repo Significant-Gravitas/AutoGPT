@@ -166,9 +166,11 @@ function holdRequests() {
 }
 
 let scopes: { org: string | null; team: string | null }[] = [];
+let experts: unknown[] = [];
 
 beforeEach(() => {
   scopes = [];
+  experts = [];
   vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
   resetChatRuntimes();
   useCopilotStreamStore.getState().resetAll();
@@ -188,7 +190,9 @@ beforeEach(() => {
     ),
     http.get("*/api/experts/identities", () => HttpResponse.json([MARIA])),
     getGetV2ListChatTransportsMockHandler200(TRANSPORTS),
-    http.post("*/api/chat/sessions", ({ request }) => {
+    http.post("*/api/chat/sessions", async ({ request }) => {
+      const { expert_id } = (await request.json()) as { expert_id?: string };
+      experts.push(expert_id);
       scopes.push({
         org: request.headers.get("X-Org-Id"),
         team: request.headers.get("X-Team-Id"),
@@ -236,11 +240,11 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
   it("leaves no second chip when a phone is turned with the drawer open", async () => {
     setScreenWidth(390);
     renderHost({ newChat: true });
-    await screen.findByRole("button", startingIn("Acme"));
+    await screen.findByRole("button", startingIn("General"));
     const form = screen.getByLabelText("Chat message input").closest("form");
     if (!form) throw new Error("no composer");
     act(() => reportVisibility(0));
-    fireEvent.click(within(form).getByRole("button", startingIn("Acme")));
+    fireEvent.click(within(form).getByRole("button", startingIn("General")));
     await screen.findByRole("dialog", { name: "Start this chat in" });
 
     act(() => setScreenWidth(1100));
@@ -249,7 +253,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     act(() => setScreenWidth(390));
     expect(
       within(form).queryByRole("button", {
-        ...startingIn("Acme"),
+        ...startingIn("General"),
         hidden: true,
       }),
     ).toBeNull();
@@ -257,8 +261,8 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
 
   it("creates the chat in the team picked for it", async () => {
     renderHost({ newChat: true });
-    const list = await openMenu("Acme");
-    expect(rowNames(list)).toEqual(["General", "Research", "Finance", "Acme"]);
+    const list = await openMenu("General");
+    expect(rowNames(list)).toEqual(["General", "Research", "Finance"]);
     fireEvent.click(within(list).getByRole("radio", { name: /^Research/ }));
 
     expect(
@@ -276,39 +280,156 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     );
   });
 
-  it("starts a first visit in the organization and sends no team", async () => {
+  it("starts a first visit in General", async () => {
     renderHost({ newChat: true });
-    await screen.findByRole("button", startingIn("Acme"));
+    await screen.findByRole("button", startingIn("General"));
     await typeAndSend("plan the launch");
 
     await waitFor(() => expect(scopes).toHaveLength(1));
     expect(scopes[0].org).toBe("org-1");
-    expect(scopes[0].team || null).toBeNull();
+    expect(scopes[0].team).toBe("team-home");
   });
 
-  it("starts in the organization when the picked team no longer exists", async () => {
+  it("starts in General when the picked team no longer exists", async () => {
     setLastUsedTeam("org-1", "team-gone");
     renderHost({ newChat: true });
-    await screen.findByRole("button", startingIn("Acme"));
+    await screen.findByRole("button", startingIn("General"));
+    await typeAndSend("plan the launch");
+
+    await waitFor(() => expect(scopes).toHaveLength(1));
+    expect(scopes[0].org).toBe("org-1");
+    expect(scopes[0].team).toBe("team-home");
+  });
+
+  it("keeps the draft and sends nothing while the teams can't be loaded", async () => {
+    setLastUsedTeam("org-1", "team-b");
+    useOrgTeamStore.setState({ teams: [] });
+    renderHost({ newChat: true });
+
+    await screen.findByText("Couldn't load your teams.");
+    expect(screen.queryByRole("button", { name: /^Starting in/ })).toBeNull();
+    expect(screen.queryByRole("status", { name: "Loading teams" })).toBeNull();
+    expect(ownerLine()).toBe("Only you see this chat.");
+    const composer = screen.getByLabelText(
+      "Chat message input",
+    ) as HTMLTextAreaElement;
+    expect(composer.disabled).toBe(false);
+    fireEvent.change(composer, { target: { value: "plan the launch" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    expect(composer.value).toBe("plan the launch");
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(useOrgTeamStore.getState().teamRetries).toBe(1);
+    act(() => useOrgTeamStore.getState().setLoaded(false));
+    await screen.findByRole("status", { name: "Loading teams" });
+    act(() => {
+      useOrgTeamStore.getState().setTeams(TEAMS);
+      useOrgTeamStore.getState().setLoaded(true);
+    });
+    await screen.findByRole("button", startingIn("Research"));
+    expect(scopes).toEqual([]);
+    await waitFor(() => expect(composer.disabled).toBe(false));
+    expect(composer.value).toBe("plan the launch");
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await waitFor(() =>
+      expect(scopes).toEqual([{ org: "org-1", team: "team-b" }]),
+    );
+  });
+
+  it("keeps what was typed over a prompt from the address once the teams are back", async () => {
+    useOrgTeamStore.setState({ teams: [] });
+    window.history.replaceState({}, "", "/copilot#prompt=Original");
+    renderHost({ newChat: true });
+
+    await screen.findByText("Couldn't load your teams.");
+    const composer = screen.getByLabelText(
+      "Chat message input",
+    ) as HTMLTextAreaElement;
+    await waitFor(() => expect(composer.value).toBe("Original"));
+    fireEvent.change(composer, { target: { value: "Original, my way" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    act(() => {
+      useOrgTeamStore.getState().setTeams(TEAMS);
+      useOrgTeamStore.getState().setLoaded(true);
+    });
+    await screen.findByRole("button", { name: /^Starting in/ });
+    await waitFor(() => expect(composer.disabled).toBe(false));
+    expect(composer.value).toBe("Original, my way");
+    expect(scopes).toEqual([]);
+  });
+
+  it("starts a chat with an expert without the teams, as the expert has its own", async () => {
+    const user = userEvent.setup();
+    useOrgTeamStore.setState({ teams: [] });
+    renderHost({ newChat: true });
+    await screen.findByText("Couldn't load your teams.");
+
+    await user.click(screen.getByRole("button", { name: /^Sending to Otto/ }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Maria/ }));
+    await screen.findByRole("button", { name: /^Sending to Maria/ });
+    expect(screen.queryByText("Couldn't load your teams.")).toBeNull();
+    await typeAndSend("send the invoices");
+
+    await waitFor(() => expect(scopes).toHaveLength(1));
+    expect(scopes[0].org).toBe("org-1");
+    expect(experts).toEqual([MARIA.id]);
+  });
+
+  it("waits for the teams when the address names no expert after all", async () => {
+    useOrgTeamStore.setState({ teams: [] });
+    renderHost({ newChat: true, searchParams: "?expertId=" });
+    await screen.findByText("Couldn't load your teams.");
+    await typeAndSend("send the invoices");
+
+    expect(
+      (screen.getByLabelText("Chat message input") as HTMLTextAreaElement)
+        .value,
+    ).toBe("send the invoices");
+    expect(scopes).toEqual([]);
+  });
+
+  it("offers and sends no team in the person's own organization", async () => {
+    useOrgTeamStore.setState({
+      orgs: [organization("org-1", "Ada", true)],
+      teams: [TEAMS[0]],
+    });
+    setLastUsedTeam("org-1", "team-b");
+    renderHost({ newChat: true });
     await typeAndSend("plan the launch");
 
     await waitFor(() => expect(scopes).toHaveLength(1));
     expect(scopes[0].org).toBe("org-1");
     expect(scopes[0].team || null).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Starting in/ })).toBeNull();
   });
 
-  it("goes back to no team when the organization is picked", async () => {
+  it("sends nothing while the teams are loading, and then once", async () => {
     setLastUsedTeam("org-1", "team-b");
     renderHost({ newChat: true });
-    const list = await openMenu("Research");
-    fireEvent.click(
-      within(list).getByRole("radio", { name: /^Acme.*No team/ }),
+    await screen.findByRole("button", startingIn("Research"));
+    const composer = screen.getByLabelText(
+      "Chat message input",
+    ) as HTMLTextAreaElement;
+    await waitFor(() => expect(composer.disabled).toBe(false));
+    fireEvent.change(composer, { target: { value: "plan the launch" } });
+    act(() =>
+      useOrgTeamStore.setState({ teams: [], isLoaded: false, isOrgOpen: true }),
     );
-    await screen.findByRole("button", startingIn("Acme"));
-    await typeAndSend("plan the launch");
+    await screen.findByRole("status", { name: "Loading teams" });
+    expect(composer.disabled).toBe(true);
+    fireEvent.keyDown(composer, { key: "Enter" });
+    expect(composer.value).toBe("plan the launch");
+    expect(scopes).toEqual([]);
 
-    await waitFor(() => expect(scopes).toHaveLength(1));
-    expect(scopes[0].team || null).toBeNull();
+    act(() => useOrgTeamStore.setState({ teams: TEAMS, isLoaded: true }));
+    await screen.findByRole("button", startingIn("Research"));
+    await waitFor(() => expect(composer.disabled).toBe(false));
+    expect(composer.value).toBe("plan the launch");
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await waitFor(() =>
+      expect(scopes).toEqual([{ org: "org-1", team: "team-b" }]),
+    );
   });
 
   it("says under each team who is in it, with a lock on a private one", async () => {
@@ -320,7 +441,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
       ],
     });
     renderHost({ newChat: true });
-    const list = await openMenu("Acme");
+    const list = await openMenu("General");
     const [general, research, finance] = within(list).getAllByRole("radio");
 
     expect(
@@ -335,20 +456,30 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     ).toEqual([false, false, true]);
   });
 
+  it("offers General alone to someone in no other team", async () => {
+    useOrgTeamStore.setState({ teams: [TEAMS[0]] });
+    renderHost({ newChat: true });
+    const rows = within(await openMenu("General")).getAllByRole("radio");
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0].getAttribute("aria-checked")).toBe("true");
+    expect(rows[0].textContent).toMatch(/^GGeneral/);
+  });
+
   it("moves with the arrows, picks with Enter and closes with Escape", async () => {
     const user = userEvent.setup();
     renderHost({ newChat: true });
-    const chip = await screen.findByRole("button", startingIn("Acme"));
+    const chip = await screen.findByRole("button", startingIn("General"));
     chip.focus();
     await user.keyboard("{Enter}");
     const list = await screen.findByRole("radiogroup");
-    const [general, , finance, acme] = within(list).getAllByRole("radio");
-    await waitFor(() => expect(document.activeElement).toBe(acme));
-    expect(acme.getAttribute("aria-checked")).toBe("true");
+    const [general, research, finance] = within(list).getAllByRole("radio");
+    await waitFor(() => expect(document.activeElement).toBe(general));
+    expect(general.getAttribute("aria-checked")).toBe("true");
 
     await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(general);
-    expect(acme.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(research);
+    expect(general.getAttribute("aria-checked")).toBe("true");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("radiogroup")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(chip));
@@ -394,18 +525,14 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     [
       "General",
       "team-home",
-      "Only you see this chat. Workflows Maria makes belong to General, the team everyone at Acme is in.",
+      "Workflows go to General. Only you see this chat.",
     ],
     [
       "another team",
       "team-c",
-      "Only you see this chat. Workflows Maria makes belong to Finance.",
+      "Workflows go to Finance. Only you see this chat.",
     ],
-    [
-      "no team",
-      null,
-      "Only you see this chat. Workflows Maria makes belong to all of Acme: anyone here can run and change them.",
-    ],
+    ["no team", null, "Workflows go to Acme. Only you see this chat."],
   ])(
     "says where an expert saved in %s works, and offers no team",
     async (_, teamID, line) => {
@@ -454,12 +581,12 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     const list = await openMenu("Research");
     act(() => useOrgTeamStore.getState().setTeams([TEAMS[0], TEAMS[2]]));
 
-    expect(rowNames(list)).toEqual(["General", "Finance", "Acme"]);
+    expect(rowNames(list)).toEqual(["General", "Finance"]);
     fireEvent.keyDown(document.activeElement ?? list, { key: "Escape" });
-    await screen.findByRole("button", startingIn("Acme"));
+    await screen.findByRole("button", startingIn("General"));
     await typeAndSend("plan the launch");
     await waitFor(() => expect(scopes).toHaveLength(1));
-    expect(scopes[0].team || null).toBeNull();
+    expect(scopes[0].team).toBe("team-home");
   });
 
   it("closes the menu and shows the new organization's place on a switch", async () => {
@@ -478,7 +605,10 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
 
     act(() => {
       const store = useOrgTeamStore.getState();
-      store.setTeams([{ ...team("team-x", "Platform"), orgId: "org-2" }]);
+      store.setTeams([
+        { ...team("team-general-2", "General", true), orgId: "org-2" },
+        { ...team("team-x", "Platform"), orgId: "org-2" },
+      ]);
       store.setLoaded(true);
     });
     await screen.findByRole("button", startingIn("Platform"));
@@ -509,8 +639,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     );
   }
 
-  const RESEARCH_LINE =
-    "Only you see this chat. Workflows Otto makes belong to Research.";
+  const RESEARCH_LINE = "Workflows go to Research. Only you see this chat.";
 
   it("keeps the place a message was sent to while its chat is being created", async () => {
     await sendAndHoldCreate(() =>
@@ -525,10 +654,10 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     expect(screen.queryByRole("radiogroup")).toBeNull();
     const recipient = screen.getByRole("button", { name: /^Sending to Otto/ });
     expect(recipient.hasAttribute("disabled")).toBe(true);
-    // Taken out of the team meanwhile, the person's pick reads as the
-    // organization, which is not where the message went.
+    // Taken out of the team meanwhile, the person's pick reads as
+    // General, which is not where the message went.
     act(() => useOrgTeamStore.getState().setTeams([TEAMS[0], TEAMS[2]]));
-    expect(screen.queryByRole("button", startingIn("Acme"))).toBeNull();
+    expect(screen.queryByRole("button", startingIn("General"))).toBeNull();
     expect(ownerLine()).toBe("Only you see this chat.");
     act(() => useOrgTeamStore.getState().setTeams(TEAMS));
     expect(ownerLine()).toBe(RESEARCH_LINE);
@@ -584,7 +713,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     fireEvent.click(within(list).getByRole("radio", { name: /^Finance/ }));
     await screen.findByRole("button", startingIn("Finance"));
     expect(ownerLine()).toBe(
-      "Only you see this chat. Workflows Otto makes belong to Finance.",
+      "Workflows go to Finance. Only you see this chat.",
     );
     expect(composer.value).toBe("plan the launch");
   });
@@ -601,7 +730,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     setLastUsedTeam("org-1", "team-10");
     renderHost({ newChat: true });
     const list = await openMenu("Team K");
-    // The first five, the picked one and the organization.
+    // The first five and the picked one.
     expect(rowNames(list)).toEqual([
       "General",
       "Team D",
@@ -609,12 +738,11 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
       "Team A",
       "Team C",
       "Team K",
-      "Acme",
     ]);
 
     const search = screen.getByRole("searchbox", { name: "Search 12 teams" });
     await user.type(search, "team h");
-    expect(rowNames(list)).toEqual(["Team H", "Acme"]);
+    expect(rowNames(list)).toEqual(["Team H"]);
     fireEvent.keyDown(search, { key: "Escape", isComposing: true });
     expect(screen.getByRole("radiogroup")).toBe(list);
     await user.keyboard("{ArrowDown}");
@@ -622,12 +750,11 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     await user.clear(search);
     await user.type(search, "zzz");
     expect(screen.getByText("No team matches that search.")).toBeDefined();
-    expect(rowNames(list)).toEqual(["Acme"]);
-    expect(within(list).getByRole("radio", { name: /^Acme/ }).tabIndex).toBe(0);
+    expect(within(list).queryAllByRole("radio")).toEqual([]);
     await user.clear(search);
 
     await user.click(screen.getByRole("button", { name: "All 12 teams" }));
-    expect(rowNames(list)).toHaveLength(13);
+    expect(rowNames(list)).toHaveLength(12);
     expect(document.activeElement?.textContent).toContain("Team E");
     expect(screen.queryByRole("button", { name: "All 12 teams" })).toBeNull();
   });
@@ -635,13 +762,15 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
   it("keeps the chip in the composer while a phone's greeting is out of sight", async () => {
     setScreenWidth(390);
     renderHost({ newChat: true });
-    await screen.findByRole("button", startingIn("Acme"));
+    await screen.findByRole("button", startingIn("General"));
     const form = screen.getByLabelText("Chat message input").closest("form");
     if (!form) throw new Error("no composer");
-    expect(within(form).queryByRole("button", startingIn("Acme"))).toBeNull();
+    expect(
+      within(form).queryByRole("button", startingIn("General")),
+    ).toBeNull();
 
     act(() => reportVisibility(0));
-    fireEvent.click(within(form).getByRole("button", startingIn("Acme")));
+    fireEvent.click(within(form).getByRole("button", startingIn("General")));
     const drawer = await screen.findByRole("dialog", {
       name: "Start this chat in",
     });
@@ -686,11 +815,11 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
           </div>
         ),
       });
-      await screen.findByRole("button", startingIn("Acme"));
+      await screen.findByRole("button", startingIn("General"));
       act(() => reportVisibility(1));
       act(() => reportVisibility(0, screen.getByTestId("page")));
 
-      const chips = screen.getAllByRole("button", startingIn("Acme"));
+      const chips = screen.getAllByRole("button", startingIn("General"));
       expect(chips).toHaveLength(bandHeight ? 2 : 1);
     },
   );

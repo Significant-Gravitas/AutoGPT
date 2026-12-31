@@ -1,10 +1,13 @@
 import {
   getGetExpertQueryKey,
   getListExpertsQueryKey,
+  useUpdateTeamExpertBudget,
 } from "@/app/api/__generated__/endpoints/experts/experts";
 import { useUpdateExpertBudget } from "@/services/experts/scoped-mutations";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { ExpertBudgetUpdate } from "@/app/api/__generated__/models/expertBudgetUpdate";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { invalidateTeamExpert } from "@/services/experts/invalidate-team-experts";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { CREDITS_PER_USD, parseUsdToCredits } from "@/lib/credits";
 import { useQueryClient } from "@tanstack/react-query";
@@ -13,8 +16,26 @@ import { formatResetTime } from "../../../helpers";
 
 export const WEEKLY_BUDGET_MAX_CREDITS = 1_000_000;
 
+/** An expert's limits, a team's or the person's own. */
+export type BudgetedExpert = Pick<
+  Expert,
+  | "id"
+  | "name"
+  | "weekly_budget"
+  | "daily_budget"
+  | "five_hour_budget"
+  | "five_hour_resets_at"
+>;
+
+/** The team that owns the expert. */
+export interface BudgetTeam {
+  orgID: string;
+  teamID: string;
+}
+
 interface Args {
-  expert: Expert;
+  expert: BudgetedExpert;
+  team?: BudgetTeam;
   open: boolean;
   onClose: () => void;
 }
@@ -37,7 +58,7 @@ function parseField(value: string) {
 // Which boxes the owner typed in since the dialog opened.
 const NOTHING_EDITED = { weekly: false, daily: false, fiveHour: false };
 
-export function useEditBudgetDialog({ expert, open, onClose }: Args) {
+export function useEditBudgetDialog({ expert, team, open, onClose }: Args) {
   const queryClient = useQueryClient();
   const [value, setValueState] = useState(() =>
     toUsdInput(expert.weekly_budget),
@@ -86,9 +107,16 @@ export function useEditBudgetDialog({ expert, open, onClose }: Args) {
   const fiveHour = parseField(fiveHourValue);
   const isInvalid = weekly.isInvalid || daily.isInvalid || fiveHour.isInvalid;
 
-  const { mutate, isPending } = useUpdateExpertBudget({
+  const saving = {
     mutation: {
       onSuccess: () => {
+        if (team) {
+          void invalidateTeamExpert(queryClient, {
+            id: expert.id,
+            organization_id: team.orgID,
+            team_id: team.teamID,
+          });
+        }
         queryClient.invalidateQueries({
           queryKey: getGetExpertQueryKey(expert.id),
         });
@@ -100,11 +128,17 @@ export function useEditBudgetDialog({ expert, open, onClose }: Args) {
         toast({
           title: "Could not update the budget",
           description: "Please try again.",
-          variant: "destructive",
+          variant: "destructive" as const,
         });
       },
     },
+  };
+  const own = useUpdateExpertBudget(saving);
+  const teams = useUpdateTeamExpertBudget({
+    ...saving,
+    request: getTenantRequestInit(team?.orgID, null),
   });
+  const isPending = own.isPending || teams.isPending;
 
   function save(event: FormEvent) {
     event.preventDefault();
@@ -119,7 +153,16 @@ export function useEditBudgetDialog({ expert, open, onClose }: Args) {
       onClose();
       return;
     }
-    mutate({ expertId: expert.id, data });
+    if (team) {
+      teams.mutate({
+        orgId: team.orgID,
+        wsId: team.teamID,
+        expertId: expert.id,
+        data,
+      });
+      return;
+    }
+    own.mutate({ expertId: expert.id, data });
   }
 
   return {
