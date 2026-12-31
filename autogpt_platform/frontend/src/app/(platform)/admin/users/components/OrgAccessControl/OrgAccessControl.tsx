@@ -9,7 +9,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { DisableAccessDialog } from "../../../organizations/components/DisableAccessDialog/DisableAccessDialog";
 import {
   formatGrantDate,
-  getTeamPlansHref,
+  getTeamCustomersHref,
 } from "../../../organizations/helpers";
 import { useOrgAccessControl } from "./useOrgAccessControl";
 
@@ -53,7 +53,7 @@ export function OrgAccessControl({ userId }: Props) {
           {describeAccess(status)}
         </Text>
         <Link
-          href={getTeamPlansHref(status.email)}
+          href={getTeamCustomersHref(status.email)}
           variant="secondary"
           className="w-fit"
         >

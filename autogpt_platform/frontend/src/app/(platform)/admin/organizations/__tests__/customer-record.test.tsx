@@ -484,6 +484,26 @@ describe("Changing a plan", () => {
     expect(sent).toEqual([{ ...KEPT, ends_at: "2027-12-13T00:00:00.000Z" }]);
   });
 
+  it("still says that a renewal wasn't answered when the record shows that it was made", async () => {
+    let org = acme({ ends_at: "2027-01-01T00:00:00Z" });
+    serve(() => org);
+    savingPlan({ status: 0 });
+    renderPage(EMAIL);
+    const record = await findDialog("Acme");
+    fireEvent.click(await record.findByRole("button", { name: "Renew" }));
+    const dialog = await findDialog("Renew Acme for a year?");
+    org = acme({ ends_at: "2028-01-01T00:00:00Z" });
+    press(dialog, "Renew to Dec 31, 2027");
+
+    expect(
+      await dialog.findByText(/^No answer came, so it isn't known/),
+    ).toBeDefined();
+    await waitFor(() => expect(dialog.queryByText("Dec 31, 2026")).toBeNull());
+    expect(
+      screen.getByRole("dialog", { name: "Renew Acme for a year?" }),
+    ).toBeDefined();
+  });
+
   it("cancels a plan once its name is typed, and keeps the note", async () => {
     const sent = savingPlan({ body: acme() });
     const record = await openAcme();
@@ -592,6 +612,7 @@ describe("Adding credits", () => {
     for (const label of ["Credits ($)", "Invoice"]) {
       expect(dialog.getByLabelText(label)).toHaveProperty("disabled", true);
     }
+    expect(facts(dialog)).toEqual([["Acme has now", "$2,174.40"]]);
     press(dialog, "Try again");
     expect(await dialog.findByText(/were already added/)).toBeDefined();
     expect(sent[1]).toEqual(sent[0]);
@@ -820,6 +841,37 @@ describe("Taking a setup back", () => {
     expect(steps).toEqual(["plan", "organization"]);
   });
 
+  it("finishes what is left when it is tried again after a failed step", async () => {
+    const failing: { step?: string; status?: number } = {
+      step: "organization",
+      status: 500,
+    };
+    const { steps } = serveSteps(() => status(FROM_SETUP), failing);
+    const dialog = await openTakeBack();
+    await dialog.findByText(/^Turns organizations off for/);
+    await takeBack(dialog);
+    await dialog.findByText(/^The plan is canceled, but organizations/);
+    failing.step = undefined;
+    press(dialog, "Try again");
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    expect(steps.slice(2)).toEqual(["plan", "organization", "account"]);
+  });
+
+  it("turns off the organization alone when its owner has no switch of their own", async () => {
+    const { steps } = serveSteps(() => status(null, ["Acme"], false));
+    const dialog = await openTakeBack();
+    expect(
+      await dialog.findByText(
+        /^Turns organizations off for Acme, within a minute\./,
+      ),
+    ).toBeDefined();
+    await takeBack(dialog);
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    expect(steps).toEqual(["plan", "organization"]);
+  });
+
   it("leaves the account's switch alone when somebody saved another setup for the owner meanwhile", async () => {
     let setups: (typeof SETUP)[] = [];
     const { steps } = serveSteps(() => status(FROM_SETUP));
@@ -888,6 +940,11 @@ describe("Taking a setup back", () => {
       "account",
       409,
       `The plan is canceled and organizations are off for Acme, but they are still on for ${EMAIL}.`,
+    ],
+    [
+      "account",
+      0,
+      `The plan is canceled and organizations are off for Acme, but they may still be on for ${EMAIL}.`,
     ],
   ])(
     "says how far it came when the step %s fails with %i",

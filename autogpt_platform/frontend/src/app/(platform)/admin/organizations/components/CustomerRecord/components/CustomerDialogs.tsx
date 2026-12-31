@@ -2,6 +2,7 @@
 
 import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
+import { useState } from "react";
 import { AddCreditsDialog } from "../../AddCreditsDialog/AddCreditsDialog";
 import { CancelPlanDialog } from "../../PlanDialogs/CancelPlanDialog";
 import { ChangePlanDialog } from "../../PlanDialogs/ChangePlanDialog";
@@ -36,6 +37,9 @@ export function CustomerDialogs({
   onClose,
 }: Props) {
   const { plan } = org;
+  // As it was when the dialog opened: a renewal whose answer was lost may have
+  // moved the last day since, and the dialog still has to say so.
+  const [endsAt] = useState(() => getRenewedEnd(plan));
   const props = { org, onClose };
   if (job === "add-credits") return <AddCreditsDialog {...props} />;
   if (job === "turn-off") return <TurnOffDialog {...props} />;
@@ -52,7 +56,6 @@ export function CustomerDialogs({
       />
     );
   }
-  const endsAt = getRenewedEnd(plan);
   if (job === "renew" && plan && endsAt) {
     return (
       <RenewDialog
