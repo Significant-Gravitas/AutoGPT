@@ -35,6 +35,7 @@ import {
   PLAIN_MEMBER,
   TEAM_ORG,
   TEAM_PLAN,
+  invitedTo,
   membersViewedAs,
   mockOrg,
   seedActiveOrg,
@@ -95,7 +96,7 @@ const MEI = invitation(
   "mei@acme.test",
   "2026-12-21T16:00:00Z",
   "2026-12-28T16:00:00Z",
-  { team_ids: [MARKETING_TEAM.id] },
+  invitedTo(MARKETING_TEAM),
 );
 const LAPSED = invitation(
   "books@acme.test",
