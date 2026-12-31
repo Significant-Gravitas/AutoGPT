@@ -18,6 +18,9 @@ export default function TeamExpertPage() {
     expertId: string;
   }>();
   const search = useSearchParams().toString();
+  // What was opened in the team, for whoever has to switch to its organization.
+  const page = `/experts/${expertId}`;
+  const within = search ? `${page}?${search}` : page;
   const gate = useTeamPagesGate();
   if (gate.status === "hidden") notFound();
   if (gate.status === "loading") {
@@ -30,13 +33,7 @@ export default function TeamExpertPage() {
   }
   if (gate.status === "failed") return <TeamPagesError />;
   if (gate.status !== "shown") {
-    const page = `/experts/${expertId}`;
-    return (
-      <TeamElsewhere
-        teamID={teamId}
-        within={search ? `${page}?${search}` : page}
-      />
-    );
+    return <TeamElsewhere teamID={teamId} within={within} />;
   }
   return (
     <>
@@ -47,6 +44,7 @@ export default function TeamExpertPage() {
         orgName={gate.orgName}
         teamID={teamId}
         expertID={expertId}
+        within={within}
       />
     </>
   );
