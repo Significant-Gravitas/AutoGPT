@@ -112,8 +112,7 @@ async function openWorkflows(
 ) {
   render(<TeamPlacePage />, { queryClient });
   await userEvent.click(await screen.findByRole("tab", { name: "Workflows" }));
-  // Longer than the wait for what was shared.
-  return screen.findByRole("region", { name }, { timeout: 5000 });
+  return screen.findByRole("region", { name });
 }
 
 function sharedSection() {
@@ -256,6 +255,12 @@ describe("a team's Workflows tab", () => {
     });
 
     it("shows the team's own workflows once it knows what goes above them", async () => {
+      expect(
+        screen.getByRole("heading", { name: "Made in Design" }),
+      ).toBeDefined();
+      expect(
+        screen.getByRole("button", { name: "New workflow" }),
+      ).toBeDefined();
       expect(screen.queryByText("Launch page checker")).toBeNull();
 
       letGo();

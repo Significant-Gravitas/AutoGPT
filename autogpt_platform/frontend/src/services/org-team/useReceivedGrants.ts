@@ -30,7 +30,7 @@ export function useReceivedGrants({ orgId, isShown }: Args) {
   if (hasFailed && failedOrgId !== orgId) setFailedOrgId(orgId);
   if (failedOrgId !== null && (query.data || isRefused)) setFailedOrgId(null);
   const isAskedAgain =
-    query.isPending && failedOrgId !== null && failedOrgId === orgId;
+    query.isPending && orgId !== null && failedOrgId === orgId;
   const opening = (query.data ?? []).filter(opensSomething);
 
   return {
