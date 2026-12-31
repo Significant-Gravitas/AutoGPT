@@ -161,6 +161,7 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}",
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/disable",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/count",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{session_id}/messages",
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/workflows/{workflow_id}",
     "GET /api/platform-linking/links",

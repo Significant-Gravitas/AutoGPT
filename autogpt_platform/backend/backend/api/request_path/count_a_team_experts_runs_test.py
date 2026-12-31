@@ -104,6 +104,14 @@ async def test_where_the_week_began_is_the_readers_to_say(
     ):
         answered = await _asks(api, scene, expert_id, since=since)
         assert answered.json() == {"runs": runs, "did_not_run": 0}, since
+    # Also a moment only one of Python and the database can write down.
+    for since, runs in (
+        ("2026-12-28T00:00:00+16:00", 1),
+        ("0001-01-01T00:00:00+05:00", 1),
+        ("9999-12-31T23:59:59-05:00", 0),
+    ):
+        answered = await _asks(api, scene, expert_id, since=since)
+        assert answered.json() == {"runs": runs, "did_not_run": 0}, since
     for since in ("2026-12-28T00:00:00", "monday"):
         assert (await _asks(api, scene, expert_id, since=since)).status_code == 422
 

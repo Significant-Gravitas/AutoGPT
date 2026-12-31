@@ -102,7 +102,7 @@ async def count_team_runs(
     [counted] = await query_raw_with_schema(
         _COUNT_RUNS,
         expert_id,
-        since.isoformat(),
+        since.timestamp(),
         RUN_STARTED,
         RUN_FINISHED,
         model=TeamExpertRunCount,
@@ -116,7 +116,7 @@ _COUNT_RUNS = """
         (COUNT(*) FILTER (WHERE "eventType" = $4))::int AS did_not_run
     FROM {schema_prefix}"ActivityEvent"
     WHERE "expertId" = $1
-      AND "createdAt" >= ($2::timestamptz AT TIME ZONE 'UTC')
+      AND "createdAt" >= (to_timestamp($2::float8) AT TIME ZONE 'UTC')
       AND "category" = 'RUN'
       AND ("eventType" = $3 OR ("eventType" = $4 AND "sessionId" IS NULL))
       AND "objectId" IS NOT NULL
