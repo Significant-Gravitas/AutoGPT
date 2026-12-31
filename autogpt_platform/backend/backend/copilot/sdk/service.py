@@ -2327,6 +2327,26 @@ async def wait_for_final_save(session_id: str, timeout: float = 30.0) -> bool:
     return save is None or save.done()
 
 
+def notify_after_final_save(
+    session_id: str, notify: Callable[[], Awaitable[None]]
+) -> None:
+    """Run *notify* in the background once the chat's end-of-turn save ends,
+    however long it takes."""
+    save = _final_saves.get(session_id)
+
+    async def _after() -> None:
+        if save is not None:
+            await asyncio.wait({save})
+        try:
+            await notify()
+        except Exception:
+            logger.warning("Late refresh notice failed", exc_info=True)
+
+    task = asyncio.create_task(_after())
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
 _SDK_CWD_PREFIX = WORKSPACE_PREFIX
 
 _last_sweep_time: float = 0.0

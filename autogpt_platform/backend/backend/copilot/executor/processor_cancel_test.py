@@ -108,7 +108,7 @@ async def test_user_stop_suppresses_cancellation_without_hiding_failures(mocker,
     [
         ("awaited", ["completed", "saved", "notified"]),
         ("ends_after_give_up", ["completed", "saved", "notified"]),
-        ("outlives_the_wait", ["completed"]),
+        ("outlives_the_wait", ["completed", "saved", "notified"]),
     ],
 )
 async def test_a_stop_confirmed_before_the_save_tells_other_tabs_after_it(
@@ -119,7 +119,7 @@ async def test_a_stop_confirmed_before_the_save_tells_other_tabs_after_it(
     tabs read the chat on that completion, before the reply is in it, so they
     are told again once the save has run (#17373). When the engine's cleanup
     was given up, its shielded save can still be running: the notice waits
-    for it, and isn't sent if it doesn't end in time."""
+    for it, in the background when it outlasts the wait."""
     cancel = threading.Event()
     events: list[str] = []
     entry = CoPilotExecutionEntry(
@@ -133,6 +133,7 @@ async def test_a_stop_confirmed_before_the_save_tells_other_tabs_after_it(
     status = {"value": "running"}
     pending: list[asyncio.Future[ChatSession]] = []
     wait_for_final_save = processor.sdk_service.wait_for_final_save
+    release = asyncio.Event()
 
     async def mark_session_completed(session_id, **kwargs):
         if status["value"] != "running":
@@ -159,7 +160,7 @@ async def test_a_stop_confirmed_before_the_save_tells_other_tabs_after_it(
 
     async def late_save():
         if save == "outlives_the_wait":
-            await asyncio.Event().wait()
+            await release.wait()
         await asyncio.sleep(0.01)
         events.append("saved")
         return ChatSession.new("user-late-save", dry_run=False)
@@ -197,10 +198,19 @@ async def test_a_stop_confirmed_before_the_save_tells_other_tabs_after_it(
         lambda session_id: wait_for_final_save(session_id, timeout=0.1),
     )
 
-    await processor.CoPilotProcessor()._execute_async(
-        entry, cancel, MagicMock(), CoPilotLogMetadata(logging.getLogger(__name__))
-    )
-    for task in pending:
-        task.cancel()
+    try:
+        await processor.CoPilotProcessor()._execute_async(
+            entry, cancel, MagicMock(), CoPilotLogMetadata(logging.getLogger(__name__))
+        )
+        if save == "outlives_the_wait":
+            # Nothing is sent while the save runs past the wait; once it
+            # ends, the notice follows it.
+            assert events == ["completed"]
+            release.set()
+            await asyncio.gather(*processor.sdk_service._background_tasks)
+    finally:
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
     assert events == expected
