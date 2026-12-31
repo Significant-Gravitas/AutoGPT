@@ -20036,6 +20036,72 @@
         }
       }
     },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/count": {
+      "get": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Count the runs of a team expert's routines",
+        "description": "How often it worked on its own since then, or should have. For the team.",
+        "operationId": "count_team_expert_runs",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "With its time zone, e.g. where the reader's week began.",
+              "title": "Since"
+            },
+            "description": "With its time zone, e.g. where the reader's week began."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertRunCount" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{session_id}/messages": {
       "get": {
         "tags": ["v2", "orgs", "experts"],
@@ -49222,6 +49288,23 @@
         ],
         "title": "TeamExpertRun",
         "description": "One time a team's expert did a routine, or should have."
+      },
+      "TeamExpertRunCount": {
+        "properties": {
+          "runs": {
+            "type": "integer",
+            "title": "Runs",
+            "description": "As many as the list has since then."
+          },
+          "did_not_run": {
+            "type": "integer",
+            "title": "Did Not Run",
+            "description": "Those of them that never started, for a reason the list gives."
+          }
+        },
+        "type": "object",
+        "required": ["runs", "did_not_run"],
+        "title": "TeamExpertRunCount"
       },
       "TeamExpertRunList": {
         "properties": {
