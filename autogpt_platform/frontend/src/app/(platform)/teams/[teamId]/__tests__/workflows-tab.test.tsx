@@ -300,6 +300,12 @@ describe("a team's Workflows tab", () => {
       within(section).getByRole("button", { name: "Try again" }),
     );
     // Asking again takes nothing off the page.
+    await waitFor(() =>
+      expect(
+        within(section).getByRole("button", { name: "Try again" }),
+      ).toHaveProperty("disabled", true),
+    );
+    expect(within(section).getByRole("alert")).toBeDefined();
     expect(screen.getByText("Launch page checker")).toBeDefined();
     letGo();
     expect(
