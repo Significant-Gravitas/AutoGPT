@@ -93,13 +93,6 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
     request: tenantRequest,
   });
 
-  function openDuplicateDialog() {
-    if (pageTeamId && agent.organization_id) {
-      setLastUsedTeam(agent.organization_id, pageTeamId);
-    }
-    setShowDuplicateDialog(true);
-  }
-
   // `request` names the place the copy goes to.
   async function handleDuplicateAgent(request: RequestInit) {
     if (!agent.id) return;
@@ -115,6 +108,10 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
         });
 
         const place = asksForTeam ? getWorkPlace(result.data) : null;
+        // As the other forms on a team's page do, but once it is used.
+        if (place?.team && pageTeamId) {
+          setLastUsedTeam(place.team.orgId, place.team.id);
+        }
         toast({
           title: place
             ? getDoneMessage("Duplicated", place)
@@ -234,7 +231,7 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
           <DropdownMenuItem
             onClick={(e) => {
               e.stopPropagation();
-              if (asksForTeam) openDuplicateDialog();
+              if (asksForTeam) setShowDuplicateDialog(true);
               else handleDuplicateAgent(tenantRequest);
             }}
             disabled={isDuplicatingAgent}
@@ -335,6 +332,7 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
 
       <DuplicateWorkflowDialog
         workflowName={agent.name}
+        startTeamId={pageTeamId}
         isOpen={showDuplicateDialog}
         setIsOpen={setShowDuplicateDialog}
         isDuplicating={isDuplicatingAgent}

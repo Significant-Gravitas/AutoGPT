@@ -7,6 +7,8 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
 interface FormProps {
   workflowName: string;
+  /** The team whose page it is on: a copy starts there. */
+  startTeamId?: string;
   isDuplicating: boolean;
   /** `request` names the place the copy goes to. */
   onDuplicate: (request: RequestInit) => void;
@@ -36,10 +38,11 @@ export function DuplicateWorkflowDialog({ isOpen, setIsOpen, ...form }: Props) {
 // card, and a company-wide pick goes with it.
 function DuplicateForm({
   workflowName,
+  startTeamId,
   isDuplicating,
   onDuplicate,
 }: FormProps) {
-  const selection = useCreateTeamSelection();
+  const selection = useCreateTeamSelection(undefined, undefined, startTeamId);
   return (
     <div className="flex flex-col gap-6">
       <Text variant="body" tone="secondary" className="break-words">

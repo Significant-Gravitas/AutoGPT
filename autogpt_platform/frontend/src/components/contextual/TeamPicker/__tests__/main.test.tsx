@@ -14,7 +14,7 @@ import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getLastUsedTeam, setLastUsedTeam } from "../helpers";
-import { noteTeamLeft, noteTeamName } from "../leftTeam";
+import { getTeamNoteKey, noteTeamLeft, noteTeamName } from "../leftTeam";
 import { TeamActionButton } from "../TeamActionButton";
 import { useCreateTeamSelection } from "../useCreateTeamSelection";
 
@@ -43,6 +43,8 @@ const TEAM_B = {
   orgId: "org-1",
 };
 
+const MY_NOTE = getTeamNoteKey("me", "org-1") ?? "";
+
 function org(id: string, isPersonal = false) {
   return {
     id,
@@ -66,7 +68,13 @@ function seedTeams(teams: Team[], { isPersonal = false } = {}) {
 
 // Harness wiring the picker to the real state hook, mirroring how create
 // surfaces consume it.
-function Harness({ destinationOrgId }: { destinationOrgId?: string | null }) {
+function Harness({
+  destinationOrgId,
+  isIncomplete = false,
+}: {
+  destinationOrgId?: string | null;
+  isIncomplete?: boolean;
+}) {
   const selection = useCreateTeamSelection(destinationOrgId);
   const { teamId, hasTeams, isReady, teamRequestInit } = selection;
   const headers = new Headers(teamRequestInit.headers);
@@ -77,7 +85,7 @@ function Harness({ destinationOrgId }: { destinationOrgId?: string | null }) {
         selection={selection}
         onClick={() => {}}
         isBusy={false}
-        isDisabled={false}
+        isDisabled={isIncomplete}
       />
       <button onClick={selection.forgetCompanyWide}>Closed</button>
       <div data-testid="has-teams">{String(hasTeams)}</div>
@@ -137,6 +145,7 @@ function currentValue() {
 
 beforeEach(() => {
   process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+  useAuthStore.setState({ user: { id: "me" } as User });
   window.localStorage.clear();
   useOrgTeamStore.setState({
     activeOrgID: null,
@@ -264,6 +273,19 @@ describe("TeamPicker", () => {
     await waitFor(() => expect(currentValue()).toBe("team-b"));
     expect(screen.getByTestId("team-header").textContent).toBe("team-b");
     expect(getLastUsedTeam("org-1")).toBe("team-b");
+  });
+
+  it("lets the team be changed while the form isn't complete", async () => {
+    seedTeams([GENERAL, TEAM_A]);
+    render(<Harness isIncomplete />);
+
+    expect(
+      screen.getByRole("button", { name: "Save to General" }),
+    ).toHaveProperty("disabled", true);
+    await pick("Growth");
+    expect(
+      await screen.findByRole("button", { name: "Save to Growth" }),
+    ).toHaveProperty("disabled", true);
   });
 
   it("starts from the team picked last", () => {
@@ -516,8 +538,8 @@ describe("the line under the button", () => {
   });
 
   it("says so when the organization is known only after the form is there", async () => {
-    noteTeamName("org-1", "team-a", "Growth");
-    noteTeamLeft("org-1", "team-a");
+    noteTeamName(MY_NOTE, "team-a", "Growth");
+    noteTeamLeft(MY_NOTE, "team-a");
     render(<Harness />);
     act(() => seedTeams([GENERAL]));
 
@@ -535,7 +557,7 @@ describe("the line under the button", () => {
       "create-surface-teams",
       JSON.stringify({ "org-1:copilot": "team-b" }),
     );
-    noteTeamName("org-1", "team-b", "Platform");
+    noteTeamName(MY_NOTE, "team-b", "Platform");
     act(() => seedTeams([GENERAL, TEAM_A, TEAM_B]));
     unmount();
 
@@ -543,6 +565,32 @@ describe("the line under the button", () => {
     render(<Harness />);
     expect(
       await screen.findByText(/^You are no longer in Platform/),
+    ).toBeDefined();
+  });
+
+  it("says nothing of a team somebody else on this computer left", async () => {
+    noteTeamName(MY_NOTE, "team-a", "Growth");
+    noteTeamLeft(MY_NOTE, "team-a");
+    useAuthStore.setState({ user: { id: "somebody-else" } as User });
+    seedTeams([GENERAL]);
+    render(<Harness />);
+
+    expect(
+      await screen.findByText("Everyone in General can run and change it."),
+    ).toBeDefined();
+  });
+
+  it("follows to another organization's own note", async () => {
+    noteTeamName(MY_NOTE, "team-a", "Growth");
+    noteTeamLeft(MY_NOTE, "team-a");
+    seedTeams([{ ...GENERAL, id: "team-general-2", orgId: "org-2" }]);
+    useOrgTeamStore.setState({ activeOrgID: "org-2" });
+    render(<Harness />);
+    expect(screen.queryByText(/^You are no longer/)).toBeNull();
+
+    act(() => seedTeams([GENERAL]));
+    expect(
+      await screen.findByText(/^You are no longer in Growth/),
     ).toBeDefined();
   });
 

@@ -79,7 +79,8 @@ export function TeamActionButton({
         type={type}
         size={size}
         loading={isBusy}
-        disabled={isDisabled || !selection.isReady}
+        disabled={!selection.isReady}
+        primaryDisabled={isDisabled}
         onPrimaryClick={onClick}
         primaryLabel={
           isBusy ? words.busy : <PlaceLabel action={action} place={place} />

@@ -8,6 +8,15 @@ interface NotedTeam {
   hasLeft?: boolean;
 }
 
+/** Whose note it is: one person's, in one organization, so that nobody else on
+ *  the same computer reads it. Null while either isn't known. */
+export function getTeamNoteKey(
+  userId: string | undefined,
+  orgId: string | null,
+) {
+  return userId && orgId ? `${userId}:${orgId}` : null;
+}
+
 function readAll(): Record<string, NotedTeam> {
   try {
     const parsed: unknown = JSON.parse(
@@ -21,32 +30,32 @@ function readAll(): Record<string, NotedTeam> {
   }
 }
 
-function write(orgId: string, noted: NotedTeam | null) {
-  const { [orgId]: _, ...others } = readAll();
+function write(key: string, noted: NotedTeam | null) {
+  const { [key]: _, ...others } = readAll();
   storage.set(
     Key.NEW_WORK_TEAM_NAMES,
-    JSON.stringify(noted ? { ...others, [orgId]: noted } : others),
+    JSON.stringify(noted ? { ...others, [key]: noted } : others),
   );
 }
 
-export function noteTeamName(orgId: string, id: string, name: string) {
-  const noted = readAll()[orgId];
+export function noteTeamName(key: string, id: string, name: string) {
+  const noted = readAll()[key];
   if (noted?.id === id && noted.name === name && !noted.hasLeft) return;
-  write(orgId, { id, name });
+  write(key, { id, name });
 }
 
-export function noteTeamLeft(orgId: string, id: string) {
-  const noted = readAll()[orgId];
-  if (noted?.id === id) write(orgId, { ...noted, hasLeft: true });
+export function noteTeamLeft(key: string, id: string) {
+  const noted = readAll()[key];
+  if (noted?.id === id) write(key, { ...noted, hasLeft: true });
 }
 
 /** The team new work went to until the person left it, until a form has said
  *  so. */
-export function getLeftTeam(orgId: string) {
-  const noted = readAll()[orgId];
+export function getLeftTeam(key: string) {
+  const noted = readAll()[key];
   return noted?.hasLeft ? noted : null;
 }
 
-export function forgetLeftTeam(orgId: string) {
-  if (getLeftTeam(orgId)) write(orgId, null);
+export function forgetLeftTeam(key: string) {
+  if (getLeftTeam(key)) write(key, null);
 }
