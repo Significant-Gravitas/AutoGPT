@@ -219,6 +219,25 @@ describe("A team's Experts tab", () => {
     ).toBeDefined();
   });
 
+  it("never shows for a moment where it is closed", async () => {
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    serveTeam();
+    server.use(
+      http.get("*/api/orgs/:orgId/workspaces/:teamId/experts", async () => {
+        await answered;
+        return HttpResponse.json({ experts: [], permissions: READS });
+      }),
+    );
+    renderExpertsTab("");
+    await screen.findByRole("tab", { name: "Chats" });
+    expect(screen.queryByRole("tab", { name: "Experts" })).toBeNull();
+    answer();
+    expect(await screen.findByRole("tab", { name: "Experts" })).toBeDefined();
+  });
+
   it("isn't there while teams' experts are closed for the account", async () => {
     serveTeam();
     server.use(

@@ -9,7 +9,10 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import { ConnectionRow } from "@/components/contextual/SharedConnections/ConnectionRow";
-import { accountLine } from "@/components/contextual/SharedConnections/helpers";
+import {
+  accountLine,
+  connectionName,
+} from "@/components/contextual/SharedConnections/helpers";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -78,7 +81,7 @@ export function ConnectionList({
                         variant="ghost"
                         size="icon-sm"
                         leadingIcon={MoreVerticalIcon}
-                        aria-label={`More for ${serviceName(connection)}`}
+                        aria-label={`More for ${connectionName(connection)}`}
                         withTooltip={false}
                       />
                     </DropdownMenuTrigger>

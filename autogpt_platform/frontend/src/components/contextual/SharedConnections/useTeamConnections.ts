@@ -8,6 +8,10 @@ import { okData } from "@/app/api/helpers";
 import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 
+// One request for each expert, so not at every return to the window. Giving,
+// connecting and removing have them read at once.
+const USES_STALE_MS = 30_000;
+
 interface Args {
   orgID: string;
   teamID: string;
@@ -26,7 +30,7 @@ export function useTeamConnections({ orgID, teamID, experts }: Args) {
     queries: experts.map((expert) =>
       getListTeamExpertConnectionsQueryOptions(orgID, teamID, expert.id, {
         request,
-        query: { select: okData },
+        query: { select: okData, staleTime: USES_STALE_MS },
       }),
     ),
   });

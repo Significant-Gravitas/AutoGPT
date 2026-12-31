@@ -286,7 +286,7 @@ describe("Connecting for a team", () => {
     await waitFor(() => expect(button).toHaveProperty("disabled", true));
     expect(screen.getByText(sentence)).toBeDefined();
     expect(
-      screen.getByRole("button", { name: "More for Stripe" }),
+      screen.getByRole("button", { name: "More for Stripe, Acme payments" }),
     ).toBeDefined();
   });
 });
@@ -326,7 +326,9 @@ describe("Removing a connection", () => {
     );
     await screen.findByText(/Maria uses it/);
     await userEvent.click(
-      screen.getByRole("button", { name: `More for ${service}` }),
+      screen.getByRole("button", {
+        name: new RegExp(`^More for ${service}, `),
+      }),
     );
     await userEvent.click(
       await screen.findByRole("menuitem", {

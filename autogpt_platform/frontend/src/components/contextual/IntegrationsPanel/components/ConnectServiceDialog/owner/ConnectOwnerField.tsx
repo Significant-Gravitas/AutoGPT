@@ -1,5 +1,7 @@
 "use client";
 
+import { useId } from "react";
+
 import { Avatar, AvatarFallback } from "@/components/atoms/Avatar/Avatar";
 import { Button } from "@/components/atoms/Button/Button";
 import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
@@ -22,6 +24,7 @@ interface Props {
  *  where it isn't asked. */
 export function ConnectOwnerField({ isSignIn }: Props) {
   const choice = useConnectOwner();
+  const headingID = useId();
   const { user } = useAuth();
   if (!choice) return null;
   const {
@@ -40,12 +43,12 @@ export function ConnectOwnerField({ isSignIn }: Props) {
     <div className="flex flex-col gap-3">
       {isAsking ? (
         <div className="flex flex-col gap-2">
-          <Text id="connect-owner" variant="body" weight="medium">
+          <Text id={headingID} variant="body" weight="medium">
             Which team?
           </Text>
           <div
             role="radiogroup"
-            aria-labelledby="connect-owner"
+            aria-labelledby={headingID}
             className="flex flex-col gap-1 rounded-xl border border-border-base p-1"
           >
             <TeamChoice
