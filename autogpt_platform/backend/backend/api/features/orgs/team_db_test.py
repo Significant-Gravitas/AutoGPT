@@ -40,6 +40,7 @@ class _TeamMembers:
             isBillingManager=False,
             status=status,
             joinedAt=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            invitedByUserId=None,
             User=SimpleNamespace(email=f"{user_id}@example.com", name=user_id),
         )
 
