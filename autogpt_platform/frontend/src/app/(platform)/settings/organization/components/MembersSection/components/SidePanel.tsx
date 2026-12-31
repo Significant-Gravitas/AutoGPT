@@ -16,9 +16,11 @@ import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 interface Props {
   isOpen: boolean;
   onClose: () => void;
-  picture: ReactNode;
+  /** It can't be left just now. */
+  isHeldOpen?: boolean;
+  picture?: ReactNode;
   title: string;
-  detail: string;
+  detail?: string;
   children: ReactNode;
 }
 
@@ -28,6 +30,7 @@ interface Props {
 export function SidePanel({
   isOpen,
   onClose,
+  isHeldOpen = false,
   picture,
   title,
   detail,
@@ -38,6 +41,11 @@ export function SidePanel({
   // Radix gives focus back only to a trigger of its own; the drawer sees to it
   // itself.
   const [openers] = useState(getOpeners);
+
+  function handleOpenChange(open: boolean) {
+    if (!open && !isHeldOpen) onClose();
+  }
+
   const content = <div className="flex flex-col gap-5">{children}</div>;
   const heading = (
     <span className="flex min-w-0 items-center gap-3 pr-8 text-left">
@@ -46,14 +54,16 @@ export function SidePanel({
         <Text variant="h5" as="span" className="[overflow-wrap:anywhere]">
           {title}
         </Text>
-        <Text
-          variant="small"
-          as="span"
-          tone="muted"
-          className="[overflow-wrap:anywhere]"
-        >
-          {detail}
-        </Text>
+        {detail ? (
+          <Text
+            variant="small"
+            as="span"
+            tone="muted"
+            className="[overflow-wrap:anywhere]"
+          >
+            {detail}
+          </Text>
+        ) : null}
       </span>
     </span>
   );
@@ -62,25 +72,24 @@ export function SidePanel({
     return (
       <Dialog
         title={heading}
-        controlled={{
-          isOpen,
-          set: (open) => {
-            if (!open) onClose();
-          },
-        }}
+        forceOpen={isOpen && isHeldOpen}
+        controlled={{ isOpen, set: handleOpenChange }}
       >
         <Dialog.Content>{content}</Dialog.Content>
       </Dialog>
     );
 
   return (
-    <Sheet open={isOpen} onOpenChange={(open) => !open && onClose()}>
+    <Sheet open={isOpen} onOpenChange={handleOpenChange}>
       <SheetContent
         className="w-full overflow-y-auto sm:max-w-md"
+        {...(detail ? null : { "aria-describedby": undefined })}
         onCloseAutoFocus={(event) => returnFocus(openers, event)}
       >
         <SheetTitle className="sr-only">{title}</SheetTitle>
-        <SheetDescription className="sr-only">{detail}</SheetDescription>
+        {detail ? (
+          <SheetDescription className="sr-only">{detail}</SheetDescription>
+        ) : null}
         <div aria-hidden className="pb-5">
           {heading}
         </div>
