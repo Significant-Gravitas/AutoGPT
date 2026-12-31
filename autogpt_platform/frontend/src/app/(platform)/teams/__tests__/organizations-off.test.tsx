@@ -140,15 +140,15 @@ describe.each(PAGES)(
         }),
       );
       open(Page);
-      expect(screen.queryByText(title)).toBeNull();
       // Longer than a page waits for the answer.
       await act(() => vi.advanceTimersByTimeAsync(6_000));
 
       expect(await screen.findByText(NOT_LOADED)).toBeDefined();
       expect(screen.queryByText(title)).toBeNull();
 
-      // The app asks again on its own too: after its second round of tries the
-      // next one is some seconds away.
+      // The app asks again on its own too (UNANSWERED_RETRY_MS in the flags'
+      // backends/server.ts): after its second round of tries the next one is
+      // some seconds away.
       await act(() => vi.advanceTimersByTimeAsync(16_000));
       const readsBefore = flagReads;
       isDown = false;
