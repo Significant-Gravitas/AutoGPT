@@ -25,6 +25,7 @@ from backend.api.features.experts.models import (
     WEEKLY_BUDGET_MAX_CREDITS,
     ExpertBudgetUpdate,
     ExpertSetupStatus,
+    ExpertSoulUpdate,
     ExpertWorkflowRef,
     RaisedExpertProfile,
     strip_expert_name,
@@ -196,6 +197,12 @@ class TeamExpert(BaseModel):
     identity: str
     voice_preferences: str
     boundaries: str
+    soul_version: str = Field(
+        default="",
+        description="Changes with its name, identity, voice and boundaries, and with "
+        "nothing else. Sent along when saving those, a save that would replace "
+        "somebody else's is refused.",
+    )
     workflows: list[ExpertWorkflowRef]
     budgets: TeamExpertBudgets | None = Field(
         description="Null for someone who only looks at the team."
@@ -261,6 +268,7 @@ class TeamExpert(BaseModel):
             identity=expert.identity,
             voice_preferences=expert.voice_preferences,
             boundaries=expert.boundaries,
+            soul_version=soul_version(row),
             workflows=expert.workflows,
             budgets=(
                 None
@@ -283,6 +291,40 @@ class TeamExpert(BaseModel):
                 None if only_looks else needs_someone_responsible
             ),
         )
+
+
+def soul_version(row: prisma.models.Expert) -> str:
+    return _soul_hash(row.name, row.identity, row.voicePreferences, row.boundaries)
+
+
+def _soul_hash(*said: str | None) -> str:
+    return hashlib.sha256(
+        json.dumps([text or "" for text in said]).encode()
+    ).hexdigest()
+
+
+class TeamExpertProfileUpdate(ExpertSoulUpdate):
+    soul_version: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The expert's `soul_version` as these texts were written. The save "
+        "is refused with 409 if somebody saved others since.",
+    )
+
+    def would_replace(self, row: prisma.models.Expert) -> bool:
+        """Whether the save puts these texts in the place of ones its writer hasn't
+        seen. One sent twice doesn't."""
+        saved = soul_version(row)
+        return self.soul_version not in (None, saved) and saved != _soul_hash(
+            self.name, self.identity, self.voice_preferences, self.boundaries
+        )
+
+
+class TeamExpertProfileRefusal(BaseModel):
+    """Why nothing was saved."""
+
+    detail: str
+    code: Literal["soul_changed"] | None = None
 
 
 class TeamExpertDetail(BaseModel):
