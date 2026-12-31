@@ -256,26 +256,33 @@ describe("A team's expert's page", () => {
     });
   });
 
-  it("lists what the expert may spend", async () => {
-    search.value = "?tab=limits";
-    renderPage();
-    const limits = await screen.findByRole("region", { name: "Limits" });
-    expect(
-      within(limits)
-        .getAllByRole("definition")
-        .map((value) => value.textContent),
-    ).toEqual([
-      "$20.00 a week",
-      "$5.00 a day",
-      "No limit",
-      "Past $10.50 in a week",
-    ]);
-    expect(
-      within(limits).getByText(
-        "For workflow runs and paid tools. All 5 members of Design share these limits.",
-      ),
-    ).toBeDefined();
-  });
+  it.each([
+    ["the week", undefined, "Past $10.50 in a week"],
+    ["the day", "day" as const, "Past $10.50 in a day"],
+  ])(
+    "lists what the expert may spend, approval by %s",
+    async (_, window, past) => {
+      if (expert.budgets) {
+        expert = {
+          ...expert,
+          budgets: { ...expert.budgets, approval_window: window },
+        };
+      }
+      search.value = "?tab=limits";
+      renderPage();
+      const limits = await screen.findByRole("region", { name: "Limits" });
+      expect(
+        within(limits)
+          .getAllByRole("definition")
+          .map((value) => value.textContent),
+      ).toEqual(["$20.00 a week", "$5.00 a day", "No limit", past]);
+      expect(
+        within(limits).getByText(
+          "For workflow runs and paid tools. All 5 members of Design share these limits.",
+        ),
+      ).toBeDefined();
+    },
+  );
 
   it("opens the Overview for a tab that isn't there", async () => {
     search.value = "?tab=runs";
