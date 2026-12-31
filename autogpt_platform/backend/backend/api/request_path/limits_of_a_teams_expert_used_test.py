@@ -7,7 +7,6 @@ from typing import Any
 import httpx
 import pytest
 
-from backend.api.features.experts import team_experts
 from backend.api.request_path.conftest import Account
 from backend.api.request_path.team_expert_runs_test import (
     MID_WINDOW,
@@ -27,11 +26,6 @@ __all__ = ["clock_mid_window", "organizations_on", "scene"]
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 NONE_USED = {"weekly": 0, "daily": 0, "five_hour": 0}
-
-
-@pytest.fixture(autouse=True)
-def read_mid_window(monkeypatch: pytest.MonkeyPatch, clock_mid_window: None) -> None:
-    monkeypatch.setattr(team_experts, "spend_now", lambda: MID_WINDOW)
 
 
 async def test_everybody_who_reads_its_limits_reads_what_is_used_of_them(

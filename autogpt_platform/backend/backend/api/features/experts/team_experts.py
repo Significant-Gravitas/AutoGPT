@@ -44,6 +44,7 @@ from backend.api.features.orgs.rollout import (
 )
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.copilot.scheduled_chats.forget import forget_failures
+from backend.data import expert_spend
 from backend.data.expert_access import (
     ROUTINES_WHEN_ARCHIVED,
     TeamExpertStanding,
@@ -51,7 +52,6 @@ from backend.data.expert_access import (
     team_expert_standing,
     team_experts_where,
 )
-from backend.data.expert_spend import SpendWindow, get_spend, spend_now, window_end
 from backend.data.team_expert_connections import ConnectionPlace, granted_rows
 from backend.integrations.credential_scope import TeamExpertActor
 from backend.integrations.expert_connections import team_expert_actor
@@ -312,12 +312,12 @@ async def _chat_refusal(user_id: str, expert_id: str, *, chats: bool) -> str | N
 
 
 async def _limits_used(expert_id: str) -> TeamExpertLimitsUsed:
-    now = spend_now()
+    now = expert_spend.spend_now()
 
-    async def used(window: SpendWindow) -> UsedOfALimit:
+    async def used(window: expert_spend.SpendWindow) -> UsedOfALimit:
         return UsedOfALimit(
-            used=await get_spend(expert_id, window, now),
-            from_zero_at=window_end(window, now),
+            used=await expert_spend.get_spend(expert_id, window, now),
+            from_zero_at=expert_spend.window_end(window, now),
         )
 
     weekly, daily, five_hour = await asyncio.gather(
