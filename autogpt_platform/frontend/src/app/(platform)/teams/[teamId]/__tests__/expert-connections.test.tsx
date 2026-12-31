@@ -216,6 +216,31 @@ describe("What a team's expert can use", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("says which routine loses a connection with it, and that turning it on again isn't enough", async () => {
+    openTab({
+      routines: { "Weekly invoices": [STRIPE.id], "Monday notes": [] },
+    });
+    const sheet = await openSheet(/Needs Google/, "What can Quinn use?");
+    expect(
+      await sheet.findByText(
+        "Turning one off changes Quinn only, routines included. Design keeps the connection. A routine doesn't get it back when it is turned on again.",
+      ),
+    ).toBeDefined();
+    const row = within(sheet.getByRole("listitem", { name: "Stripe" }));
+    expect(row.getByText("“Weekly invoices” uses it")).toBeDefined();
+    const stripe = sheet.getByRole("switch", { name: /can use Stripe/ });
+    await userEvent.click(stripe);
+    expect(
+      await sheet.findByText("“Weekly invoices” can't use Stripe any more."),
+    ).toBeDefined();
+    await waitFor(() => expect(stripe).toHaveProperty("disabled", false));
+    await userEvent.click(stripe);
+    expect(
+      await sheet.findByText("“Weekly invoices” doesn't have Stripe back."),
+    ).toBeDefined();
+    expect(sheet.queryByText(/any more/)).toBeNull();
+  });
+
   it("puts the switch back when it couldn't be changed", async () => {
     openTab();
     server.use(

@@ -28,7 +28,12 @@ import {
 import { NothingConnected } from "@/components/contextual/SharedConnections/NothingConnected";
 
 import { MissingService } from "./MissingService";
-import { whatWaits, whoCan } from "./helpers";
+import {
+  whatRoutinesLost,
+  whatWaits,
+  whichRoutinesUseIt,
+  whoCan,
+} from "./helpers";
 import { useExpertConnections } from "./useExpertConnections";
 
 interface Props {
@@ -142,6 +147,7 @@ export function ExpertConnections(props: Props) {
                     key={connection.id}
                     connection={connection}
                     detail={accountLine(connection)}
+                    note={whichRoutinesUseIt(choice.routinesOf(connection))}
                     mark={
                       choice.needs(connection) && !choice.isUsed(connection) ? (
                         <Badge variant="warning" size="small">
@@ -182,11 +188,28 @@ export function ExpertConnections(props: Props) {
           ))}
           {canChoose && groups.length > 0 ? (
             <Text variant="small" tone="muted">
-              Turning one off changes {expert.name} only.{" "}
+              Turning one off changes {expert.name} only
+              {choice.hasRoutines ? ", routines included" : ""}.{" "}
               {ofTeam.length > 0 ? startOfSentence : orgName} keeps the
               connection.
+              {choice.hasRoutines
+                ? " A routine doesn't get it back when it is turned on again."
+                : null}
             </Text>
           ) : null}
+          <div role="status" className="flex flex-col gap-1 empty:hidden">
+            {choice.lost.map(({ connectionID, service, titles }) => (
+              <div key={connectionID} ref={reveal} className="scroll-mb-24">
+                <Text variant="small" tone="warning-strong">
+                  {whatRoutinesLost(
+                    titles,
+                    service,
+                    choice.isUsedByID(connectionID),
+                  )}
+                </Text>
+              </div>
+            ))}
+          </div>
           {canChoose && groups.length > 0 && choice.stoppedSwitching ? (
             <Text variant="small" tone="muted">
               {choice.stoppedSwitching}

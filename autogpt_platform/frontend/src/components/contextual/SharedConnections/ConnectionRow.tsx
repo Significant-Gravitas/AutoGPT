@@ -14,6 +14,8 @@ interface Props {
     "provider" | "service" | "service_name" | "service_icon"
   >;
   detail: string;
+  /** A second grey line, such as which routines use it. */
+  note?: string | null;
   /** Beside the name, such as "Quinn needs it". */
   mark?: ReactNode;
   /** At the end of the row, such as a switch or its three dots. */
@@ -22,7 +24,13 @@ interface Props {
 
 /** A connection a team or an organization owns: the service, then which
  *  account it is and who uses it. */
-export function ConnectionRow({ connection, detail, mark, children }: Props) {
+export function ConnectionRow({
+  connection,
+  detail,
+  note,
+  mark,
+  children,
+}: Props) {
   const name = serviceName(connection);
   return (
     <li aria-label={name} className="flex items-center gap-3 p-3">
@@ -53,6 +61,16 @@ export function ConnectionRow({ connection, detail, mark, children }: Props) {
         >
           {detail}
         </Text>
+        {note ? (
+          <Text
+            as="span"
+            variant="small"
+            tone="secondary"
+            className="break-words"
+          >
+            {note}
+          </Text>
+        ) : null}
       </span>
       {children}
     </li>

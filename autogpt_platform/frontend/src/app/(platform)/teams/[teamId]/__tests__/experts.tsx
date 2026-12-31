@@ -106,6 +106,8 @@ interface ServedExperts {
   connections?: SharedCredentialMeta[];
   // By expert, the ids of the connections it uses.
   uses?: Record<string, string[]>;
+  // Of every expert: a title, and the ids of the connections it may use.
+  routines?: Record<string, string[]>;
 }
 
 /** The team's experts and connections as the server answers for them. Gives
@@ -115,8 +117,10 @@ export function serveTeamExperts({
   permissions = MANAGES,
   connections = [],
   uses = {},
+  routines = {},
 }: ServedExperts = {}) {
   const used: Record<string, string[]> = { ...uses };
+  const routinesNow = { ...routines };
   const switched: [string, "on" | "off"][] = [];
   const usedBy = (expertID: string) =>
     connections.filter(({ id }) => used[expertID]?.includes(id));
@@ -145,6 +149,16 @@ export function serveTeamExperts({
     http.get("*/api/integrations/shared-credentials", () =>
       HttpResponse.json(connections),
     ),
+    http.get("*/api/orgs/:orgId/workspaces/:teamId/experts/:id/routines", () =>
+      HttpResponse.json({
+        permissions,
+        routines: Object.entries(routinesNow).map(([title, ids]) => ({
+          id: title,
+          title,
+          connection_ids: ids,
+        })),
+      }),
+    ),
     http.get(expertPath, ({ params }) => listFor(String(params.expertId))),
     http.post(expertPath, async ({ params, request }) => {
       const { credential_id: id } = (await request.json()) as {
@@ -159,6 +173,11 @@ export function serveTeamExperts({
       const expertID = String(params.expertId);
       switched.push([String(params.id), "off"]);
       used[expertID] = (used[expertID] ?? []).filter((id) => id !== params.id);
+      // As the server does; giving it back to the expert doesn't undo it.
+      for (const title of Object.keys(routinesNow))
+        routinesNow[title] = routinesNow[title].filter(
+          (id) => id !== params.id,
+        );
       return new HttpResponse(null, { status: 204 });
     }),
   );

@@ -46,6 +46,32 @@ export function whoCan(
   return `${names} can ${what}.`;
 }
 
+function nameRoutines(titles: string[]) {
+  return titles.length > 2
+    ? `${titles.length} routines`
+    : titles.map((title) => `“${title}”`).join(" and ");
+}
+
+/** "“Month end” uses it", or null where none does. */
+export function whichRoutinesUseIt(titles: string[]) {
+  if (titles.length === 0) return null;
+  return `${nameRoutines(titles)} ${titles.length === 1 ? "uses" : "use"} it`;
+}
+
+/** "“Month end” can't use Google any more.", for the routines that lost a
+ *  connection; `isBack` once the expert itself has it again. */
+export function whatRoutinesLost(
+  titles: string[],
+  service: string,
+  isBack: boolean,
+) {
+  if (isBack)
+    return titles.length === 1
+      ? `“${titles[0]}” doesn't have ${service} back.`
+      : `${titles.length} routines don't have ${service} back.`;
+  return `${nameRoutines(titles)} can't use ${service} any more.`;
+}
+
 interface NeedsArgs {
   needed: string[];
   /** The services the team or the organization has. */

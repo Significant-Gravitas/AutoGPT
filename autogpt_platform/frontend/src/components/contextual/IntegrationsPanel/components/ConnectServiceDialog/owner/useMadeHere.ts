@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 
 import { getV1ListCredentials } from "@/app/api/__generated__/endpoints/integrations/integrations";
+import type { ConnectedResponse } from "@/app/api/__generated__/models/connectedResponse";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 
@@ -45,10 +46,8 @@ export function useMadeHere({ orgID, isOpen }: Args) {
 
 type Own = Pick<CredentialsMetaResponse, "id" | "provider">;
 
-interface Connected extends Own {
-  // Left out, it means false.
-  made_new?: boolean;
-}
+// `made_new` left out means false.
+type Connected = Own & Pick<ConnectedResponse, "made_new">;
 
 /** Whether it is on the person's own list. Null when that can't be read. */
 export async function isOnOwnList(credentialID: string, orgID: string) {

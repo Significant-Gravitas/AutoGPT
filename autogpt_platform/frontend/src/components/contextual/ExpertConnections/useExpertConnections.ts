@@ -24,14 +24,16 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 import { neededProviders } from "./helpers";
+import { useRoutineConnections } from "./useRoutineConnections";
 
 interface Args {
   orgID: string;
   team: TeamResponse;
   expert: TeamExpert;
+  canChoose: boolean;
 }
 
-export function useExpertConnections({ orgID, team, expert }: Args) {
+export function useExpertConnections({ orgID, team, expert, canChoose }: Args) {
   const queryClient = useQueryClient();
   const request = getTenantRequestInit(orgID, null);
   const connections = useTeamConnections({
@@ -45,6 +47,11 @@ export function useExpertConnections({ orgID, team, expert }: Args) {
   const [isConnecting, setIsConnecting] = useState(false);
   const [wantedProvider, setWantedProvider] = useState<string | null>(null);
   const { stopped, stoppedSwitching } = useStoppedConnecting(orgID);
+  const { hasRoutines, routinesOf, lost, beforeTakingAway } =
+    useRoutineConnections({
+      expert,
+      canChoose,
+    });
   const all = [...connections.ofTeam, ...connections.ofOrg];
 
   async function change(connectionID: string, isOn: boolean) {
@@ -76,10 +83,12 @@ export function useExpertConnections({ orgID, team, expert }: Args) {
   }
 
   async function handleSwitch(connection: SharedCredentialMeta, isOn: boolean) {
+    const noteLost = isOn ? null : beforeTakingAway(connection);
     setFailure(null);
     setSwitched((before) => ({ ...before, [connection.id]: isOn }));
     try {
       await change(connection.id, isOn);
+      noteLost?.();
     } catch (error) {
       noteFailure(error);
     }
@@ -111,6 +120,15 @@ export function useExpertConnections({ orgID, team, expert }: Args) {
     }
   }
 
+  function isUsedByID(connectionID: string) {
+    const connection = all.find(({ id }) => id === connectionID);
+    if (!connection) return false;
+    return (
+      switched[connectionID] ??
+      (connections.usersOf(connection)?.length ?? 0) > 0
+    );
+  }
+
   return {
     ofTeam: connections.ofTeam,
     ofOrg: connections.ofOrg,
@@ -122,13 +140,15 @@ export function useExpertConnections({ orgID, team, expert }: Args) {
     ),
     needs: (connection: SharedCredentialMeta) =>
       neededProviders(expert).includes(connection.provider),
-    isUsed: (connection: SharedCredentialMeta) =>
-      switched[connection.id] ??
-      (connections.usersOf(connection)?.length ?? 0) > 0,
+    isUsed: ({ id }: SharedCredentialMeta) => isUsedByID(id),
+    isUsedByID,
     isSwitching: (connection: SharedCredentialMeta) =>
       connection.id in switched,
     handleSwitch,
     failure,
+    hasRoutines,
+    routinesOf,
+    lost,
     stopped,
     stoppedSwitching,
     isConnecting,
