@@ -84,6 +84,7 @@ export function LeaveTeamDialog({
           <LeaveQuestion
             orgID={orgID}
             team={team}
+            orgName={orgName}
             isAlone={isAlone}
             stay={stay}
             onStay={onClose}

@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
+from backend.api.features.orgs import customer_setup_admin
 from backend.api.features.orgs import db as orgs_db
 from backend.api.request_path.conftest import waiting_on
 from backend.api.request_path.customer_setup_test import (
@@ -119,6 +120,22 @@ async def test_a_setup_that_gives_nothing_any_more_doesnt_keep_it(
     assert left.accessRevoked is True
 
 
+async def test_an_ended_setup_for_an_address_they_havent_proved_is_left_alone(
+    shop: Shop,
+) -> None:
+    """It isn't theirs, so nothing is decided about it."""
+    buyer, org_id = await _customer(shop)
+    setup = await _another_setup(shop, buyer)
+    await prisma.authuser.update(where={"id": buyer}, data={"emailVerified": False})
+    long_ago = datetime.now(UTC) - timedelta(days=400)
+    await prisma.orgcustomersetup.update(where={"id": setup}, data={"endsAt": long_ago})
+
+    assert (await _take_back(shop, buyer, org_id))["outcome"] == "turned_off"
+
+    left = await prisma.orgcustomersetup.find_unique_or_raise(where={"id": setup})
+    assert left.accessRevoked is False
+
+
 async def test_a_setup_that_becomes_theirs_meanwhile_is_left_alone(
     shop: Shop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -128,13 +145,13 @@ async def test_a_setup_that_becomes_theirs_meanwhile_is_left_alone(
     address = {"email": f"{buyer}@example.com"}
     elsewhere = {"email": f"other-{uuid.uuid4().hex}@example.com"}
     await prisma.orgcustomersetup.update(where={"id": setup}, data={**elsewhere})
-    remove_grant = org_access_take_back.remove_grant
+    switch_off = org_access_take_back.switch_off
 
-    async def as_the_address_changes(*args: Any) -> None:
+    async def as_the_address_changes(*args: Any) -> list[str]:
         await prisma.orgcustomersetup.update(where={"id": setup}, data={**address})
-        await remove_grant(*args)
+        return await switch_off(*args)
 
-    monkeypatch.setattr(org_access_take_back, "remove_grant", as_the_address_changes)
+    monkeypatch.setattr(org_access_take_back, "switch_off", as_the_address_changes)
 
     assert (await _take_back(shop, buyer, org_id))["outcome"] == "turned_off"
 
@@ -253,15 +270,15 @@ async def test_an_organization_started_just_after_it_finds_the_access_gone(
     shop: Shop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     buyer, org_id = await _customer(shop)
-    remove_grant = org_access_take_back.remove_grant
+    switch_off = org_access_take_back.switch_off
     decided, go_on = asyncio.Event(), asyncio.Event()
 
-    async def slowly(*args: Any) -> None:
+    async def slowly(*args: Any) -> list[str]:
         decided.set()
         await asyncio.wait_for(go_on.wait(), 30)
-        await remove_grant(*args)
+        return await switch_off(*args)
 
-    monkeypatch.setattr(org_access_take_back, "remove_grant", slowly)
+    monkeypatch.setattr(org_access_take_back, "switch_off", slowly)
     tasks = [asyncio.create_task(_asks(shop, shop.staff, buyer, org_id))]
     try:
         await asyncio.wait_for(decided.wait(), 30)
@@ -275,6 +292,64 @@ async def test_an_organization_started_just_after_it_finds_the_access_gone(
     assert isinstance(asked, httpx.Response) and isinstance(started, httpx.Response)
     assert asked.json()["outcome"] == "turned_off", asked.text
     assert started.status_code == 403, started.text
+
+
+async def test_a_setup_saved_just_after_it_gives_the_access_again(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It waits for the decision, which hasn't seen it, and isn't stopped by it."""
+    buyer, org_id = await _customer(shop)
+    switch_off = org_access_take_back.switch_off
+    decided, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slowly(*args: Any) -> list[str]:
+        decided.set()
+        await asyncio.wait_for(go_on.wait(), 30)
+        return await switch_off(*args)
+
+    monkeypatch.setattr(org_access_take_back, "switch_off", slowly)
+    tasks = [asyncio.create_task(_asks(shop, shop.staff, buyer, org_id))]
+    try:
+        await asyncio.wait_for(decided.wait(), 30)
+        tasks.append(asyncio.create_task(_saves_another(shop, buyer)))
+        await waiting_on([f"org-memberships:{buyer}"])
+    finally:
+        go_on.set()
+        answers = await asyncio.gather(*tasks, return_exceptions=True)
+
+    asked, saved = answers
+    assert isinstance(asked, httpx.Response) and isinstance(saved, httpx.Response)
+    assert asked.json()["outcome"] == "turned_off", asked.text
+    assert saved.status_code == 200, saved.text
+    assert await _from_setup(shop, buyer) is True
+
+
+async def test_a_setup_being_saved_meanwhile_keeps_it(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    buyer, org_id = await _customer(shop)
+    give, given, go_on = customer_setup_admin.audit, asyncio.Event(), asyncio.Event()
+
+    async def slowly(*args: Any, **more: Any) -> None:
+        await give(*args, **more)
+        given.set()
+        await asyncio.wait_for(go_on.wait(), 30)
+
+    monkeypatch.setattr(customer_setup_admin, "audit", slowly)
+    tasks = [asyncio.create_task(_saves_another(shop, buyer))]
+    try:
+        await asyncio.wait_for(given.wait(), 30)
+        tasks.append(asyncio.create_task(_asks(shop, shop.staff, buyer, org_id)))
+        await waiting_on([f"org-memberships:{buyer}"])
+    finally:
+        go_on.set()
+        answers = await asyncio.gather(*tasks, return_exceptions=True)
+
+    saved, asked = answers
+    assert isinstance(asked, httpx.Response) and isinstance(saved, httpx.Response)
+    assert saved.status_code == 200, saved.text
+    assert asked.json()["outcome"] == "kept", asked.text
+    assert "setup_waiting" in asked.json()["kept_because"]
 
 
 async def test_only_staff_take_it_back(shop: Shop) -> None:
@@ -311,6 +386,14 @@ async def _another_setup(shop: Shop, buyer: str) -> str:
         credit_reference=f"INV-{uuid.uuid4().hex[:8]}",
     )
     return waits["id"]
+
+
+async def _saves_another(shop: Shop, buyer: str) -> httpx.Response:
+    return await shop.set_up(
+        buyer,
+        organization_name=f"Next {buyer}",
+        credit_reference=f"INV-{uuid.uuid4().hex[:8]}",
+    )
 
 
 async def _is_kept(shop: Shop, buyer: str, org_id: str, why: str) -> None:

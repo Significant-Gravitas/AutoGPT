@@ -27,6 +27,7 @@ import {
 } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL } from "../../__tests__/fixtures";
+import { renderPage } from "../../__tests__/render-page";
 import TeamPlacePage from "../page";
 import {
   DESIGN_MEMBERS,
@@ -266,11 +267,12 @@ describe("The members of a team", () => {
   });
 
   it.each([
-    ["7 days", "the moment it is sent", "2026-12-23T15:00:30Z"],
-    ["7 days", "a minute before the next day", "2026-12-24T14:59:30Z"],
-    ["6 days", "a minute into the next day", "2026-12-24T15:01:30Z"],
-    ["1 day", "in its last minute", "2026-12-30T15:00:10Z"],
-  ])("says an invitation has %s left %s", async (left, _when, now) => {
+    ["the moment it is sent", "2026-12-23T15:00:30Z", ", with 7 days left"],
+    ["a minute before midnight", "2026-12-23T23:59:00Z", ", with 7 days left"],
+    ["a minute after midnight", "2026-12-24T00:01:00Z", ", with 6 days left"],
+    ["on its last day", "2026-12-29T23:59:00Z", ", with 1 day left"],
+    ["after its last day", "2026-12-30T00:01:00Z", " until Wed, 3:00 PM"],
+  ])("says how long an invitation is open %s", async (_when, now, open) => {
     vi.setSystemTime(new Date(now));
     await openMembers({
       invitations: [
@@ -288,7 +290,7 @@ describe("The members of a team", () => {
 
     expect(
       await screen.findByText(
-        `mei@acme.test is invited, with ${left} left. They join Design when they accept.`,
+        `mei@acme.test is invited${open}. They join Design when they accept.`,
       ),
     ).toBeDefined();
   });
@@ -542,7 +544,7 @@ describe("Adding people", () => {
 
   it("opens from the first tab too", async () => {
     serveTeam();
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     expect(await openAddPeople()).toBeDefined();
     expect(

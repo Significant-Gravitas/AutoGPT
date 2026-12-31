@@ -13,6 +13,7 @@ import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
 import { ListLoading, ListView } from "./components/ListView";
 import { DetailView } from "./components/DetailView/DetailView";
+import { ConnectOwnerProvider, type ConnectOwner } from "./owner/ConnectOwner";
 import { useConnectServiceDialog } from "./useConnectServiceDialog";
 import { useMeasuredHeight } from "./useMeasuredHeight";
 import { duration, ease } from "@/components/styles/motion";
@@ -27,6 +28,11 @@ interface Props {
   /** Opens with the service search already filled in. */
   initialQuery?: string;
   preferMcp?: boolean;
+  /** Asks whose the connection will be. Without it, it is the person's own. */
+  askWhose?: { orgID: string; preset: ConnectOwner | null };
+  /** After it was given to a team or the organization, in place of the
+   *  dialog's own words. */
+  onGiven?: (credential: CredentialsMetaResponse, owner: ConnectOwner) => void;
 }
 
 const DEFAULT_TITLE = "Connect a service";
@@ -60,6 +66,8 @@ export function ConnectServiceDialog({
   initialProviderId,
   initialQuery,
   preferMcp,
+  askWhose,
+  onGiven,
 }: Props) {
   const {
     query,
@@ -76,17 +84,32 @@ export function ConnectServiceDialog({
     handleSelect,
     handleBack,
     handleSuccess,
+    owner,
+    setOwner,
+    running,
+    setRunning,
   } = useConnectServiceDialog({
     open,
     onOpenChange,
     onConnected,
     initialProviderId,
     initialQuery,
+    askWhose,
+    onGiven,
   });
 
   const reduceMotion = useReducedMotion();
   const variants = reduceMotion ? reducedVariants : stepVariants;
   const [contentRef, contentHeight] = useMeasuredHeight<HTMLDivElement>();
+
+  const detail = selectedProvider ? (
+    <DetailView
+      provider={selectedProvider}
+      onBack={handleBack}
+      onSuccess={handleSuccess}
+      preferMcp={preferMcp}
+    />
+  ) : null;
 
   return (
     <Dialog
@@ -147,12 +170,20 @@ export function ConnectServiceDialog({
                     animate="active"
                     exit="exit"
                   >
-                    <DetailView
-                      provider={selectedProvider!}
-                      onBack={handleBack}
-                      onSuccess={handleSuccess}
-                      preferMcp={preferMcp}
-                    />
+                    {askWhose ? (
+                      <ConnectOwnerProvider
+                        orgID={askWhose.orgID}
+                        owner={owner}
+                        setOwner={setOwner}
+                        isAskedFirst={askWhose.preset === null}
+                        running={running}
+                        setRunning={setRunning}
+                      >
+                        {detail}
+                      </ConnectOwnerProvider>
+                    ) : (
+                      detail
+                    )}
                   </motion.div>
                 )}
               </AnimatePresence>

@@ -15,6 +15,7 @@ import {
 } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL, ORG_ID } from "../../__tests__/fixtures";
+import { renderPage } from "../../__tests__/render-page";
 import { TeamWorkflowsTab } from "../components/TeamWorkflowsTab/TeamWorkflowsTab";
 import TeamPlacePage from "../page";
 import { GRACE, serveTeam, signInAs, signOut, workflow } from "./place";
@@ -110,7 +111,7 @@ async function openWorkflows(
   name = "Made in Design",
   queryClient?: QueryClient,
 ) {
-  render(<TeamPlacePage />, { queryClient });
+  renderPage(<TeamPlacePage />, { queryClient });
   await userEvent.click(await screen.findByRole("tab", { name: "Workflows" }));
   return screen.findByRole("region", { name });
 }

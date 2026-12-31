@@ -67,6 +67,7 @@ export const ORGANIZATION = {
   seats_in_use: 1,
   balance: 250_000,
   access_enabled: true,
+  from_setup: true,
 };
 
 const LISTED = {
@@ -169,6 +170,7 @@ interface Account {
   id?: string;
   emailVerified?: boolean;
   banned?: boolean;
+  closed?: boolean;
   organizations?: (typeof ORGANIZATION)[];
 }
 
@@ -191,7 +193,7 @@ export function accounts(...known: Account[]) {
               last_signed_in_at: null,
               is_verified: account.emailVerified ?? true,
               is_banned: account.banned ?? false,
-              is_closed: false,
+              is_closed: account.closed ?? false,
               has_access: false,
               organizations: [],
             }

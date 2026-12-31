@@ -25,8 +25,27 @@ describe("describeOnce", () => {
     [new Date(2027, 0, 1, 18, 30), NEW_YEARS_DAY, "Once, on Jan 1 at 6:30 PM"],
   ])("%s, read %s", (runAt, now, words) => {
     // Some systems put a narrow space before AM and PM.
-    expect(describeOnce(runAt, now).replace(/\s/g, " ")).toBe(words);
+    expect(describeOnce(runAt, { now }).replace(/\s/g, " ")).toBe(words);
   });
+});
+
+it("says that it ran, whatever the time is now", () => {
+  const say = (now: Date) =>
+    describeOnce(new Date(2026, 11, 31, 6, 0), { now, hasRun: true }).replace(
+      /\s/g,
+      " ",
+    );
+  expect(say(NEW_YEARS_EVE)).toBe("Ran once, on Dec 31 at 6:00 AM");
+  expect(say(NEW_YEARS_DAY)).toBe("Ran once, on Dec 31, 2026 at 6:00 AM");
+});
+
+it("says the day, the hour and the year of the zone it is given", () => {
+  const runAt = new Date("2027-01-01T03:00:00Z");
+  const now = new Date("2026-12-31T12:00:00Z");
+  const say = (timeZone: string) =>
+    describeOnce(runAt, { now, timeZone }).replace(/\s/g, " ");
+  expect(say("Europe/London")).toBe("Once, on Jan 1, 2027 at 3:00 AM");
+  expect(say("America/Chicago")).toBe("Once, on Dec 31 at 9:00 PM");
 });
 
 describe("proposeNewTime", () => {

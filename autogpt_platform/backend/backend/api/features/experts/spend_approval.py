@@ -28,12 +28,13 @@ from backend.copilot.constants import (
     COPILOT_NODE_PREFIX,
     SPEND_REVIEW_MARKER,
 )
-from backend.data import human_review
+from backend.data import expert_spend, human_review
 from backend.data.execution import ExecutionStatus, update_graph_execution_stats
 from backend.data.expert_access import owner_access_where, team_expert_at_work_where
 from backend.data.expert_spend import (
     SpendWindow,
     get_spend,
+    read_spends,
     spend_approved,
     window_start,
 )
@@ -148,10 +149,33 @@ async def approval_needed_by_team(
     """What an expert a team owns has spent and its threshold, while its paid work is
     refused until someone who manages the team's experts approves more. *spent* is what
     the caller read of the window *now* falls in."""
-    past = await _past(expert.id, threshold_of(expert), spent)
+    now = now or expert_spend.spend_now()
+    past = await _past(expert.id, threshold_of(expert), spent=spent, now=now)
     if past is None or await spend_approved(expert.id, approval_window(), now):
         return None
     return past
+
+
+async def approvals_needed_by_teams(
+    experts: list[prisma.models.Expert], now: datetime
+) -> dict[str, tuple[int, int]]:
+    """:func:`approval_needed_by_team` of all of them, read at once; only of those that
+    wait for it."""
+    if not settings.config.enable_credit:
+        return {}
+    thresholds = {
+        expert.id: threshold
+        for expert in experts
+        if (threshold := threshold_of(expert)) is not None
+    }
+    spends = await read_spends(list(thresholds), approval_window(), now)
+    return {
+        expert_id: (spend.spent, thresholds[expert_id])
+        for expert_id, spend in spends.items()
+        if spend.spent is not None
+        and spend.spent >= thresholds[expert_id]
+        and not spend.approved
+    }
 
 
 def threshold_of(expert: prisma.models.Expert | None) -> int | None:
@@ -167,14 +191,18 @@ def threshold_of(expert: prisma.models.Expert | None) -> int | None:
 
 
 async def _past(
-    expert_id: str, threshold: int | None, spent: int | None = None
+    expert_id: str,
+    threshold: int | None,
+    *,
+    spent: int | None = None,
+    now: datetime | None = None,
 ) -> tuple[int, int] | None:
-    """Its spend in the window, *spent* if that was read, and *threshold*, once it
+    """Its spend in the window *now* falls in, *spent* if that was read, and *threshold*, once it
     reached that."""
     if threshold is None or not settings.config.enable_credit:
         return None
     if spent is None:
-        spent = await get_spend(expert_id, approval_window())
+        spent = await get_spend(expert_id, approval_window(), now)
     return (spent, threshold) if spent >= threshold else None
 
 

@@ -1,7 +1,15 @@
 import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
@@ -32,7 +40,10 @@ beforeEach(() => {
   vi.setSystemTime(TODAY);
 });
 
-afterEach(closeOrgBilling);
+afterEach(() => {
+  closeOrgBilling();
+  focusManager.setFocused(undefined);
+});
 
 const PAYS =
   "Acme pays for you here, so you don't need a plan of your own. Nicholas looks after the plan.";
@@ -190,6 +201,20 @@ describe("A team admin's Billing", () => {
     expect(
       screen.getByText("A plan of your own lives in your personal account."),
     ).toBeDefined();
+  });
+
+  it("lists your own charges in every team, also those you don't manage", async () => {
+    await team(planForMember(), "?tab=you");
+    const yours = await findCharges("Your charges");
+
+    expect(
+      yours
+        .getAllByTestId("charged-to")
+        .map((line) => line.closest("button")?.textContent),
+    ).toEqual([
+      "Lead listGrowth · Today, 4:42 PMToday, 4:42 PM$0.71",
+      "Release notesPlatform · Today, 4:42 PMToday, 4:42 PM$0.71",
+    ]);
   });
 
   it("lists the team's charges by person, without your work elsewhere", async () => {
@@ -400,6 +425,7 @@ describe("A team admin's Billing", () => {
       handlers: [
         chargesOf([
           charge("Lead list", "Sales", SAM),
+          charge("Weekly post", "Growth", SAM),
           charge("Release notes", "Platform", SAM),
         ]),
       ],
@@ -420,15 +446,17 @@ describe("A team admin's Billing", () => {
     const latest = within(
       within(
         await screen.findByRole("dialog", { name: /^Sam Okafor/ }),
-      ).getByRole("region", { name: "Latest charges" }),
+      ).getByRole("region", { name: "Latest charges in Platform" }),
     );
     expect(await latest.findByText("Release notes")).toBeDefined();
     expect(latest.queryByText("Lead list")).toBeNull();
+    expect(latest.queryByText("Weekly post")).toBeNull();
   });
 
   it("doesn't go back to waiting when a month that failed answers after all", async () => {
     let isDown = true;
     const arrival = Promise.withResolvers<void>();
+    onTestFinished(() => arrival.resolve());
     const askedForAll = vi.fn();
     openOrgBilling({
       viewer: SAM,
@@ -458,14 +486,12 @@ describe("A team admin's Billing", () => {
 
     isDown = false;
     await userEvent.setup().click(retry);
-    try {
-      await waitFor(() => expect(askedForAll).toHaveBeenCalled());
-      expect(
-        await screen.findByRole("tab", { name: "Your teams" }),
-      ).toBeDefined();
-    } finally {
-      arrival.resolve();
-    }
+    await waitFor(() => expect(askedForAll).toHaveBeenCalled());
+    expect(
+      await screen.findByRole("tab", { name: "Your teams" }),
+    ).toBeDefined();
+
+    arrival.resolve();
     expect(await screen.findByRole("tab", { name: "Platform" })).toBeDefined();
   });
 
@@ -527,7 +553,6 @@ describe("A team admin's Billing", () => {
       expect(screen.getByText(/^\$250\.00 this month/)).toBeDefined();
     });
     expect(screen.getByRole("tab", { name: "Platform" })).toBe(tab);
-    focusManager.setFocused(undefined);
   });
 
   it("puts a plan that has ended above both sides", async () => {
@@ -595,7 +620,7 @@ describe("The end of the plan, to those who can't renew it", () => {
     [
       "some days after its last day",
       new Date("2027-01-04T00:00:00Z"),
-      "Acme's plan ends on Thu, Dec 31. Everything works until Sun, Jan 3, 2027. After that it's read-only until renewed. Nothing you make will be deleted. Nicholas, its owner, looks after the plan.",
+      "Acme's plan ends on Thu, Dec 31. Everything works until Sun, Jan 3. After that it's read-only until renewed. Nothing you make will be deleted. Nicholas, its owner, looks after the plan.",
     ],
   ])(
     "is told two weeks ahead, when all stops %s",

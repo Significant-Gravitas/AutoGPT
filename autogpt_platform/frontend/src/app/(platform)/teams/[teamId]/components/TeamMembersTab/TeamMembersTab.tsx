@@ -14,9 +14,15 @@ import { teamInSentence } from "../../../helpers";
 import { countMembers } from "../../helpers";
 import { GeneralMembers } from "./components/GeneralMembers";
 import { MemberRow } from "./components/MemberRow";
+import { NotAddedStrip } from "./components/NotAddedStrip/NotAddedStrip";
 import { PersonPanel } from "./components/PersonPanel/PersonPanel";
 import { RemovePersonDialog } from "./components/RemovePersonDialog/RemovePersonDialog";
-import { describeInvitation, describeMember, whomToAsk } from "./helpers";
+import {
+  describeInvitation,
+  describeMember,
+  isJustMade,
+  whomToAsk,
+} from "./helpers";
 import { useTeamMembersTab } from "./useTeamMembersTab";
 
 interface Props {
@@ -31,6 +37,7 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
     now,
     userID,
     ownerID,
+    makerID,
     mayChange,
     members,
     shown,
@@ -76,6 +83,7 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
 
   return (
     <div className="flex max-w-[46rem] flex-col gap-3">
+      <NotAddedStrip orgID={orgID} team={team} members={members} />
       <div className="flex items-center justify-between gap-3">
         {hasSearch ? (
           <SearchInput
@@ -116,6 +124,8 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
                   isYou,
                   teamName,
                   ownerOf: member.user_id === ownerID ? orgName : null,
+                  isNewTeam: isJustMade(team.created_at, now),
+                  isMaker: member.user_id === makerID,
                   now,
                 })}
                 onOpen={

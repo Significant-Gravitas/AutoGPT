@@ -6,6 +6,7 @@ import {
   parseExtraState,
   recordGivenExtra,
   scheduleApply,
+  scheduleWait,
   type ExtraEntry,
   type LinkRow,
 } from "./store";
@@ -149,8 +150,9 @@ export async function applyTier(
     const member = await getMember(env, deps, link.discord_id);
     if (member === null || member.pending) {
       const dueAt = now + waitForMember(link, now);
-      await scheduleApply(env, link.discord_id, link.github_id, dueAt);
+      await scheduleWait(env, link.discord_id, link.github_id, link.linked_at, dueAt, now);
       link.apply_due_at = dueAt;
+      link.waiting_since ??= now;
       return member === null ? "not_member" : "screening";
     }
 
@@ -183,10 +185,11 @@ export async function applyTier(
     }
     const record = { state: link.extra_state };
     const extraState = JSON.stringify(await applyExtras(env, deps, link, member, tiers, extras, now, added, record));
-    if (await markApplied(env, link.discord_id, link.github_id, applied, extraState, record.state)) {
+    if (await markApplied(env, link.discord_id, link.github_id, link.linked_at, applied, extraState, record.state)) {
       link.applied_role_id = applied;
       link.extra_state = extraState;
       link.apply_due_at = null;
+      link.waiting_since = null;
     } else {
       // A relink replaced the link, or another apply changed this member's
       // record, since this one read it. Nothing is saved, and the link is made

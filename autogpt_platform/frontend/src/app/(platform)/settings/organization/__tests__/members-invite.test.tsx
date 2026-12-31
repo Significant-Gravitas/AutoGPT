@@ -224,7 +224,7 @@ describe("Typing addresses", () => {
       "books@acme.testInvited before. Sends a new one",
       "ravi@acme.testNo seat left",
       "bob@acme.testAlready a member",
-      "MEI@acme.testInvited, 4 days left",
+      "MEI@acme.testInvited, 5 days left",
       "ravi.patel@acmeNot a valid address",
     ]);
     const more = dialog.getByRole("link", { name: "Ask for 1 more seat" });
@@ -1066,7 +1066,7 @@ describe("An invitation, opened", () => {
       }),
     ).toBeDefined();
     expect(results(panel)).toEqual([
-      "4 days left, until Sun, Dec 27",
+      "Open until Sun, Dec 27",
       "Holds 1 of your 15 seats until then",
       "Joins General and Marketing",
     ]);
@@ -1087,6 +1087,18 @@ describe("An invitation, opened", () => {
         "Only mei@acme.test can use it, until Tue, Dec 29. This is the only time it is shown.",
       ),
     ).toBeDefined();
+  });
+
+  it.each([
+    ["two days before its last day", "2026-12-25", "Open until Sun, Dec 27"],
+    ["the day before its last day", "2026-12-26", "Ends tomorrow, Sun, Dec 27"],
+    ["on its last day", "2026-12-27", "Ends today, Sun, Dec 27"],
+    ["after its last day", "2026-12-28", "Open until Mon, Dec 28, 4:00 PM"],
+  ])("says how long it is open %s", async (_, day, line) => {
+    vi.setSystemTime(new Date(`${day}T10:00:00Z`));
+    mockOrg({ orgInvitations: [MEI] });
+    const panel = await openInvitation(MEI.email);
+    expect(results(panel)[0]).toBe(line);
   });
 
   it("stays open while a new link is on its way", async () => {

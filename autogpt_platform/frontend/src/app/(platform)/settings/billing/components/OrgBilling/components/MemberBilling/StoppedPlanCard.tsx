@@ -4,8 +4,8 @@ import { Text } from "@/components/atoms/Text/Text";
 import { useNowMinute } from "@/hooks/useNowMinute";
 import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 
-import { AskOwner } from "../../../PlanContact/AskOwner";
-import { firstName } from "../../../PlanContact/message";
+import { AskOwner } from "@/components/contextual/PlanContact/AskOwner";
+import { firstName } from "@/components/contextual/PlanContact/message";
 import { describeStoppedPlan } from "../../member-words";
 import { StoppedAndKept } from "../PlanCard/StoppedAndKept";
 import { WhoCanRenew } from "./WhoCanRenew";
