@@ -971,7 +971,12 @@ describe("A team's expert's page once the plan has stopped", () => {
   );
 
   it("says nothing of the plan to somebody who could do nothing here anyway", async () => {
-    permissions = { ...MANAGER, access: "member", can_manage: false, can_stop: false };
+    permissions = {
+      ...MANAGER,
+      access: "team_member",
+      can_manage: false,
+      can_stop: false,
+    };
     servePlan("ended");
     renderPage();
 

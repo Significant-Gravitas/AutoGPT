@@ -15,12 +15,7 @@ interface Props {
   onRetry?: () => void;
 }
 
-export function SetupStatus({
-  expert,
-  isRetrying,
-  offReason,
-  onRetry,
-}: Props) {
+export function SetupStatus({ expert, isRetrying, offReason, onRetry }: Props) {
   if (expert.setup_status === "installing") {
     return (
       <div

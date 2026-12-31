@@ -36,11 +36,7 @@ export function EmptyTeamState({ companyName, offReason }: Props) {
         >
           {companyName ? "Browse the Marketplace" : "Browse the marketplace"}
         </PlanLinkButton>
-        <PlanLinkButton
-          href="/raise"
-          variant="secondary"
-          offReason={offReason}
-        >
+        <PlanLinkButton href="/raise" variant="secondary" offReason={offReason}>
           {createExpert}
         </PlanLinkButton>
       </div>

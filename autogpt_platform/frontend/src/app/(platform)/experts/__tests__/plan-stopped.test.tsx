@@ -137,9 +137,10 @@ describe("The Experts page of an organization whose plan has stopped", () => {
       expect(
         screen.getByRole("button", { name: "Frankie actions" }),
       ).toHaveProperty("disabled", false);
-      expect(
-        screen.getByRole("button", { name: "Edit Soul" }),
-      ).toHaveProperty("disabled", false);
+      expect(screen.getByRole("button", { name: "Edit Soul" })).toHaveProperty(
+        "disabled",
+        false,
+      );
     },
   );
 
