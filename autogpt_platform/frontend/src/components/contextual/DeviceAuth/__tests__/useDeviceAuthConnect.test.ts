@@ -34,6 +34,7 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
 const connecting = vi.hoisted(() => ({
   isForOthers: false,
   hold: () => () => {},
+  readyToMake: () => Promise.resolve(),
 }));
 vi.mock(
   "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner",

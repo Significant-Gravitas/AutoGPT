@@ -144,7 +144,8 @@ describe("Connecting for a team", () => {
       expect(toastSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           title: "Design has HubSpot",
-          description: "All 9 members of Design can use it.",
+          description:
+            "All 9 members of Design can use it. Choose which experts do.",
         }),
       ),
     );
@@ -166,7 +167,7 @@ describe("Connecting for a team", () => {
       expect(toastSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           description:
-            "You're the only one in Design so far. Everyone who joins can use it.",
+            "You're the only one in Design so far. Everyone who joins can use it. Choose which experts do.",
         }),
       ),
     );
@@ -184,7 +185,9 @@ describe("Connecting for a team", () => {
       teams.getAllByRole("radio").map((choice) => choice.textContent),
     ).toEqual([
       expect.stringMatching(/Just you/),
-      expect.stringMatching(/Design9 members\. Everyone in it can use it/),
+      expect.stringMatching(
+        /Design9 members\. Everyone in it can use it, and the experts you choose\./,
+      ),
     ]);
     await userEvent.click(teams.getByRole("radio", { name: /^Just you/ }));
     await userEvent.click(dialog.getByRole("button", { name: "Save API key" }));
@@ -232,7 +235,9 @@ describe("Connecting for a team", () => {
     const dialog = await openForm("Connect for Design");
     await userEvent.click(dialog.getByRole("button", { name: "Change" }));
     const acme = dialog.getByRole("radio", { name: /^Acme/ });
-    expect(acme.textContent).toContain("All 12 members of Acme can use it.");
+    expect(acme.textContent).toContain(
+      "All 12 members of Acme, and any team's expert that is given it.",
+    );
     await userEvent.click(acme);
     expect(
       dialog.getByText(
@@ -409,6 +414,40 @@ describe("Removing a connection", () => {
         "It keeps working at Stripe until someone turns it off there.",
       ),
     ).toBeDefined();
+  });
+
+  it.each([
+    [
+      "says that a pasted token goes on working",
+      { mcp_auth_scheme: "bearer" as const },
+      "The key is deleted here",
+    ],
+    [
+      "says of an older one only afterwards that it may",
+      {},
+      "MCP: tools.test is signed out at Tools",
+    ],
+  ])("%s", async (_, fields, line) => {
+    const tools = sharedConnection("mcp-1", "mcp", {
+      type: "oauth2",
+      title: "MCP: tools.test",
+      service_name: "Tools",
+      ...fields,
+    });
+    const { dialog } = await askToRemove(tools, "Tools", gone(null));
+    expect(dialog.getByText(line)).toBeDefined();
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Remove for everyone in Design" }),
+    );
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Removed Tools from Design",
+          description: "It may still work at Tools. Take it away there too.",
+          duration: Infinity,
+        }),
+      ),
+    );
   });
 
   it("says what becomes of a saved login", async () => {

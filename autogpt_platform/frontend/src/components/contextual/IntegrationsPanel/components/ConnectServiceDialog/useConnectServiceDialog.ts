@@ -62,7 +62,7 @@ export function useConnectServiceDialog({
       shown.current = null;
     };
   }, [open, opening, owner.id]);
-  const giveNewConnection = useGiveNewConnection({
+  const { giveNewConnection, ownListRead } = useGiveNewConnection({
     orgID: askWhose?.orgID ?? null,
     isOpen: open,
   });
@@ -136,7 +136,8 @@ export function useConnectServiceDialog({
     } else {
       sayStillYours();
     }
-    onOpenChange(false);
+    // Not a dialog that was opened again meanwhile.
+    if (shown.current?.opening === opening) onOpenChange(false);
   }
 
   return {
@@ -158,5 +159,6 @@ export function useConnectServiceDialog({
     setOwner,
     running,
     setRunning,
+    ownListRead,
   };
 }

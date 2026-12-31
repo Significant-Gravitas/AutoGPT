@@ -34,7 +34,7 @@ export function useMCPConnectPanel({
     allowedAuthMethods[0] === "oauth" ? "form" : "manual-token";
   const [phase, setPhase] = useState(initialPhase);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const { hold } = useConnectingFor();
+  const { hold, readyToMake } = useConnectingFor();
   const [allowChanges, setAllowChanges] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
@@ -77,6 +77,7 @@ export function useMCPConnectPanel({
                 ]),
               ],
         signal,
+        beforeExchange: readyToMake,
       });
       signal.throwIfAborted();
       if (!credential || "reason" in credential) {
@@ -134,6 +135,7 @@ export function useMCPConnectPanel({
     const release = hold();
     const signal = startRequest();
     try {
+      await readyToMake();
       const credential = await storeMCPToken(
         trimmedURL,
         manual.token.trim(),

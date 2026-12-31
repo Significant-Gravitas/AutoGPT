@@ -219,7 +219,9 @@ function fatesOf({
       mark: null,
     });
   fates.push(
-    connection.type === "oauth2"
+    // A pasted token for an MCP server is kept as a sign-in, but nothing signs
+    // it out at the service.
+    connection.type === "oauth2" && !connection.mcp_auth_scheme
       ? {
           icon: Logout03Icon,
           text: `${connection.username || connection.title || "The account"} is signed out at ${service}`,

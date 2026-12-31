@@ -84,7 +84,7 @@ function serveSlowly(id: string) {
       return HttpResponse.json({ given: true, credential: STRIPE });
     }),
   );
-  return { answer: () => answer(), given };
+  return { answer: () => answer(), given, made };
 }
 
 async function openService(id: string, ways: Way[]) {
@@ -111,15 +111,13 @@ async function reopen(id: string) {
   return dialog;
 }
 
-async function saveKey(form: Form) {
+async function saveKey(form: Form, button = "Connect for Design") {
   await userEvent.type(await form.findByLabelText("Name"), "New");
   await userEvent.type(
     form.getByLabelText("API key", { selector: "input" }),
     "a-key-to-test-with",
   );
-  await userEvent.click(
-    form.getByRole("button", { name: "Connect for Design" }),
-  );
+  await userEvent.click(form.getByRole("button", { name: button }));
 }
 
 async function saveLogin(form: Form) {
@@ -244,6 +242,49 @@ describe("From pressing Connect to the team having it", () => {
     );
     expect(given).toEqual([]);
     expect(screen.getByRole("dialog")).toBeDefined();
+  });
+
+  it("leaves a dialog open that was opened again after connecting for oneself", async () => {
+    const { answer, given } = serveSlowly("hubspot");
+    const form = await openService("hubspot", ["api_key"]);
+    await userEvent.click(await form.findByRole("button", { name: "Change" }));
+    await userEvent.click(form.getByRole("radio", { name: /^Just you/ }));
+    await saveKey(form, "Save API key");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await reopen("hubspot");
+    answer();
+    await waitFor(() => expect(said()).toEqual(["API key saved"]));
+    expect(given).toEqual([]);
+    expect(screen.getByRole("dialog")).toBeDefined();
+  });
+
+  it("doesn't take a new key for an old one when their list comes late", async () => {
+    const { answer, given, made } = serveSlowly("hubspot");
+    let list = () => {};
+    const listed = new Promise<void>((resolve) => {
+      list = resolve;
+    });
+    let isSaved = false;
+    server.use(
+      http.get("*/api/integrations/credentials", async () => {
+        await listed;
+        return HttpResponse.json(isSaved ? [made] : []);
+      }),
+      http.post("*/api/integrations/:provider/credentials", () => {
+        isSaved = true;
+        return HttpResponse.json(made);
+      }),
+    );
+    const form = await openService("hubspot", ["api_key"]);
+    await saveKey(form);
+    await waitFor(() =>
+      expect(isOff(form.getByRole("button", { name: "Change" }))).toBe(true),
+    );
+    expect(isSaved).toBe(false);
+    list();
+    await waitFor(() => expect(given).toEqual(["hubspot"]));
+    answer();
   });
 
   it("gives nothing once the page was left", async () => {

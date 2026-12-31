@@ -12,7 +12,10 @@ const { giveNew, sayStillYours } = vi.hoisted(() => ({
 }));
 
 vi.mock("../owner/useGiveNewConnection", () => ({
-  useGiveNewConnection: () => giveNew,
+  useGiveNewConnection: () => ({
+    giveNewConnection: giveNew,
+    ownListRead: () => Promise.resolve(),
+  }),
   sayStillYours,
 }));
 

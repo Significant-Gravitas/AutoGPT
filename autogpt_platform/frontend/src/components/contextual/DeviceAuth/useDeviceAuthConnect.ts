@@ -48,7 +48,7 @@ export function useDeviceAuthConnect({
   const credentialsActions = useContext(CredentialsActionsContext);
   const [phase, setPhase] = useState<Phase>("idle");
   // Whoever gives it on says what became of it.
-  const { isForOthers, hold } = useConnectingFor();
+  const { isForOthers, hold, readyToMake } = useConnectingFor();
   useHoldWhile(phase === "awaiting_user" || phase === "polling");
   const [userCode, setUserCode] = useState("");
   const [verificationUrl, setVerificationUrl] = useState("");
@@ -233,6 +233,10 @@ export function useDeviceAuthConnect({
       // Clamp: this drives a setTimeout, so a 0 or absurd value from the
       // provider would either spin the loop or stall it forever.
       intervalRef.current = Math.min(Math.max(data.interval || 5, 1), 60);
+
+      // The poll that finds it approved makes the connection.
+      await readyToMake();
+      if (isUnmountedRef.current || runId !== runIdRef.current) return;
 
       // Start polling. Use the clamped value, not the raw one — an upstream
       // `interval: 0` would otherwise spin the first poll immediately.

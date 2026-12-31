@@ -46,20 +46,26 @@ export function useRemoveConnectionDialog({
       else setHasFailed(true);
       return;
     }
+    const stillWorks = whatStillWorks(revoked);
     toast({
       title: `Removed ${service} from ${ownerName}`,
       description:
-        revoked === null
-          ? undefined
-          : revoked
-            ? `It is signed out at ${service}.`
-            : `We couldn't sign it out at ${service}. Take away AutoGPT's access there too.`,
-      variant: revoked === false ? "default" : "success",
+        stillWorks ?? (revoked ? `It is signed out at ${service}.` : undefined),
+      variant: stillWorks ? "default" : "success",
       // It asks for something, so it stays until it is closed.
-      duration: revoked === false ? Infinity : undefined,
+      duration: stillWorks ? Infinity : undefined,
     });
     onClose();
     void refreshConnections(queryClient);
+  }
+
+  /** Null when nothing is left to do. A key's dialog has said so before. */
+  function whatStillWorks(revoked: boolean | null) {
+    if (revoked === false)
+      return `We couldn't sign it out at ${service}. Take away AutoGPT's access there too.`;
+    return revoked === null && connection.type === "oauth2"
+      ? `It may still work at ${service}. Take it away there too.`
+      : null;
   }
 
   return { isRemoving, isInUse, hasFailed, handleRemove };

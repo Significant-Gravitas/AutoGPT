@@ -65,7 +65,7 @@ export function sayGiven(
  *  dialog is: one they had before stays theirs. */
 export function useGiveNewConnection({ orgID, isOpen }: Args) {
   const { give, refresh } = useGiveConnection();
-  const wasMadeHere = useMadeHere({ orgID, isOpen });
+  const { wasMadeHere, ownListRead } = useMadeHere({ orgID, isOpen });
 
   async function giveIfNew(giving: Giving) {
     const { credential, owner } = giving;
@@ -127,7 +127,7 @@ export function useGiveNewConnection({ orgID, isOpen }: Args) {
     onGiven(credential, owner);
   }
 
-  return giveIfNew;
+  return { giveNewConnection: giveIfNew, ownListRead };
 }
 
 function accountOf(credential: CredentialsMetaResponse) {

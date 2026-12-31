@@ -22,7 +22,7 @@ export function useMadeHere({ orgID, isOpen }: Args) {
 
   /** Null when it can't be told: a list can't be read, or something else the
    *  person had is gone meanwhile. */
-  return async function wasMadeHere(credential: Own) {
+  async function wasMadeHere(credential: Own) {
     if (!orgID) return null;
     const [had, has] = await Promise.all([before.current, readOwn(orgID)]);
     if (!had || !has) return null;
@@ -31,6 +31,15 @@ export function useMadeHere({ orgID, isOpen }: Args) {
     if (gone.some(({ provider }) => provider === credential.provider))
       return false;
     return gone.length === 0 ? true : null;
+  }
+
+  return {
+    wasMadeHere,
+    /** Until what they had is known. A connection made sooner could be on that
+     *  list already, and look like one from before. */
+    ownListRead: async () => {
+      await before.current;
+    },
   };
 }
 

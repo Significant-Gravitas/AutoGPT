@@ -29,7 +29,7 @@ export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
   // Whoever gives it on says what became of it.
-  const { isForOthers, hold } = useConnectingFor();
+  const { isForOthers, hold, readyToMake } = useConnectingFor();
 
   const form = useForm<ApiKeyConnectFormValues>({
     resolver: zodResolver(apiKeyConnectSchema),
@@ -41,6 +41,7 @@ export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
     const release = hold();
     setIsPending(true);
     try {
+      await readyToMake();
       // customMutator throws on non-2xx, so reaching this line means success.
       // Trust HTTP semantics rather than pinning to a specific 2xx code —
       // proxies / future backend changes can swap 201 ↔ 200 without this

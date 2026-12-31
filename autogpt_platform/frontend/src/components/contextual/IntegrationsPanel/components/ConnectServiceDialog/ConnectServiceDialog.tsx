@@ -98,6 +98,7 @@ export function ConnectServiceDialog({
     setOwner,
     running,
     setRunning,
+    ownListRead,
   } = useConnectServiceDialog({
     open,
     onOpenChange,
@@ -191,6 +192,7 @@ export function ConnectServiceDialog({
                         isForOthers={askWhose.isForOthers ?? false}
                         running={running}
                         setRunning={setRunning}
+                        ownListRead={ownListRead}
                       >
                         {detail}
                       </ConnectOwnerProvider>

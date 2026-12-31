@@ -39,6 +39,7 @@ interface ConnectOwnerChoice extends ReturnType<typeof useConnectOwners> {
   /** Something is being connected, for whoever was chosen when it began. */
   isSettled: boolean;
   setRunning: Dispatch<SetStateAction<number>>;
+  ownListRead: () => Promise<void>;
   /** "Just you" is no answer. */
   isForOthers: boolean;
 }
@@ -65,6 +66,7 @@ interface Props {
    *  form can be gone before what it sent is answered. */
   running: number;
   setRunning: Dispatch<SetStateAction<number>>;
+  ownListRead: () => Promise<void>;
   children: ReactNode;
 }
 
@@ -77,6 +79,7 @@ export function ConnectOwnerProvider({
   isForOthers,
   running,
   setRunning,
+  ownListRead,
   children,
 }: Props) {
   const owners = useConnectOwners(orgID);
@@ -93,6 +96,7 @@ export function ConnectOwnerProvider({
         isForOthers,
         isSettled: running > 0,
         setRunning,
+        ownListRead,
       }}
     >
       {children}
@@ -123,10 +127,15 @@ export function useIsForOthers() {
  *  the choice as it is from `hold()` until what that returns is called, also
  *  when the form is gone by then. */
 export function useConnectingFor() {
-  const setRunning = useConnectOwner()?.setRunning;
+  const choice = useConnectOwner();
+  const isForOthers = useIsForOthers();
   return {
-    isForOthers: useIsForOthers(),
-    hold: () => holdChoice(setRunning),
+    isForOthers,
+    hold: () => holdChoice(choice?.setRunning),
+    /** To wait for before the server makes the connection. */
+    readyToMake: async () => {
+      if (isForOthers) await choice?.ownListRead();
+    },
   };
 }
 

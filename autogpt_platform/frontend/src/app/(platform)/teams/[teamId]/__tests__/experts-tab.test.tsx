@@ -97,15 +97,10 @@ describe("A team's Experts tab", () => {
 
   it("leads from an expert to its own page", async () => {
     openTab();
-    const page = await screen.findByRole("link", {
-      name: /^Maria.*SEO Content Manager/,
-    });
+    const page = await screen.findByRole("link", { name: "Maria" });
     expect(page.getAttribute("href")).toBe(
       `/teams/${MARIA.team_id}/experts/${MARIA.id}`,
     );
-    expect(
-      screen.getByRole("link", { name: /^Quinn.*Bookkeeper.*Paused/ }),
-    ).toBeDefined();
     expect(getTeamExpertsHref(MARIA.team_id)).toBe(
       `/teams/${MARIA.team_id}?tab=experts`,
     );

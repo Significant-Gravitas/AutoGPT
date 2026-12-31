@@ -73,7 +73,7 @@ export function useOAuthConnect({
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
   // Whoever gives it on says what became of it.
-  const { isForOthers, hold } = useConnectingFor();
+  const { isForOthers, hold, readyToMake } = useConnectingFor();
   const isPendingRef = useRef(false);
   const abortRef = useRef<(() => void) | null>(null);
   const isUnmountedRef = useRef(false);
@@ -193,6 +193,7 @@ export function useOAuthConnect({
       const { code, state } = await promise;
       abortRef.current = null;
 
+      await readyToMake();
       const exchanged = await postV1ExchangeOauthCodeForTokens(
         provider,
         {

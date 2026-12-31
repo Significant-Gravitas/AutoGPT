@@ -153,7 +153,11 @@ describe("Connecting for a team with a sign-in", () => {
     await userEvent.click(
       await dialog.findByRole("button", { name: "Sign in for Design" }),
     );
-    await waitFor(() => expect(said()).toEqual(["Design has Google"]));
+    await waitFor(() =>
+      expect(said()).toEqual([
+        "Design has Google, signed in as design@acme.test",
+      ]),
+    );
     expect(given).toEqual(["made-here"]);
     expect(ownIDs()).toEqual(["mine"]);
   });
@@ -268,7 +272,7 @@ describe("Connecting for a team with a sign-in", () => {
     [
       "is on nobody's list but the team's",
       true,
-      { title: "Design has Google" },
+      { title: "Design has Google, signed in as design@acme.test" },
     ],
     [
       "can't be looked up",
@@ -318,6 +322,33 @@ describe("Connecting for a team with a sign-in", () => {
         ).toBeDefined();
     },
   );
+
+  it("waits for what the person had before the sign-in is made a connection", async () => {
+    const other = account("made-here", "google", "design@acme.test");
+    const { given, ownIDs } = serveSignIn([], other, [other]);
+    let list = () => {};
+    const listed = new Promise<void>((resolve) => {
+      list = resolve;
+    });
+    server.use(
+      http.get("*/api/integrations/credentials", async () => {
+        await listed;
+        return HttpResponse.json(ownIDs().length > 0 ? [other] : []);
+      }),
+    );
+    const dialog = await openService("google", /^Google/);
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Sign in for Design" }),
+    );
+    await waitFor(() =>
+      expect(
+        dialog.getByRole("button", { name: "Change" }).hasAttribute("disabled"),
+      ).toBe(true),
+    );
+    expect(ownIDs()).toEqual([]);
+    list();
+    await waitFor(() => expect(given).toEqual(["made-here"]));
+  });
 
   it("can't tell when something else the person had is gone", async () => {
     const other = account("made-here", "google", "design@acme.test");
