@@ -11,27 +11,30 @@ export type PlanLinePlace =
   // Under the switches for what an expert may use.
   | "switches";
 
-// Whether the line there says that chats are off.
-export function speaksOfChats(place: PlanLinePlace) {
-  return place !== "connect" && place !== "switches";
+// Whether the line there depends on what the reader's chats run on. By a
+// Connect and under the switches it says nothing of chats, and in a chat that is
+// off it is known.
+export function dependsOnConnection(place: PlanLinePlace) {
+  return !["connect", "switches", "chat"].includes(place);
 }
 
 interface Args {
   plan: OrgPlanResponse;
   orgName: string;
   place: PlanLinePlace;
-  // The reader's chats run on their own AI connection, which needs no plan.
-  doChatsWork: boolean;
+  // Known to be off: not on the reader's own AI connection, which needs no
+  // plan, nor when it can't be read what their chats run on.
+  areChatsOff: boolean;
 }
 
-export function planLineSentence({ plan, orgName, place, doChatsWork }: Args) {
+export function planLineSentence({ plan, orgName, place, areChatsOff }: Args) {
   const stopped = whatStopped(plan, orgName);
   if (place === "connect")
     return `${stopped}, so nothing new can be connected until ${WHEN_BACK[plan.state]}. Removing still works.`;
   if (place === "switches")
     return `${stopped}, so nothing new can be turned on until ${WHEN_BACK[plan.state]}. Turning one off still works.`;
 
-  const what = doChatsWork ? "Workflows" : "Chats and workflows";
+  const what = areChatsOff ? "Chats and workflows" : "Workflows";
   if (plan.state === "none")
     return `${stopped}. ${what} start when it has one.`;
   if (plan.state === "canceled")

@@ -66,9 +66,14 @@ function StoppedSentence({
   orgName,
   organizationID,
 }: StoppedSentenceProps) {
-  const { startsWithoutPlan: doChatsWork } = useChatWork(organizationID);
+  const { offReason: chatsOff } = useChatWork(organizationID);
   const unsaved = useUnsavedWork();
   return unsaved
     ? unsavedWorkSentence(plan, orgName, unsaved)
-    : planLineSentence({ plan, orgName, place: "page", doChatsWork });
+    : planLineSentence({
+        plan,
+        orgName,
+        place: "page",
+        areChatsOff: chatsOff !== null,
+      });
 }
