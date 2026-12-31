@@ -337,6 +337,7 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
         )}
       >
         <Text
+          id={error ? `${inputId}-error` : undefined}
           data-slot="input-error"
           variant="small"
           weight="medium"

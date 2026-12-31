@@ -20,7 +20,7 @@ interface Props {
 }
 
 export function EditOrgForm({ orgName, edit }: Props) {
-  const { form, isSaving, hasFailed } = edit;
+  const { form, isSaving, failure } = edit;
   return (
     <Form form={form} onSubmit={edit.handleSubmit} spacing="stack">
       {/* Held while it saves: what is typed then would be lost. */}
@@ -37,7 +37,9 @@ export function EditOrgForm({ orgName, edit }: Props) {
                 textSize="body-lg"
                 error={fieldState.error?.message}
                 aria-invalid={Boolean(fieldState.error)}
-                aria-describedby="org-name-note"
+                aria-describedby={
+                  fieldState.error ? "org-name-error" : "org-name-note"
+                }
                 wrapperClassName={fieldState.error ? undefined : "!mb-0"}
               />
               {fieldState.error ? null : (
@@ -65,7 +67,7 @@ export function EditOrgForm({ orgName, edit }: Props) {
           )}
         />
       </fieldset>
-      {hasFailed ? (
+      {failure ? (
         <Text
           variant="small"
           tone="error-strong"
@@ -73,12 +75,12 @@ export function EditOrgForm({ orgName, edit }: Props) {
           className="flex items-center gap-2"
         >
           <Icon icon={Alert02Icon} size={16} />
-          We couldn&apos;t save that.
+          {failure}
         </Text>
       ) : null}
       <div className="flex flex-col gap-2 pt-2 lg:flex-row-reverse">
         <Button type="submit" loading={isSaving} disabled={!edit.canSave}>
-          {hasFailed ? "Try again" : "Save changes"}
+          {failure ? "Try again" : "Save changes"}
         </Button>
         <Button
           type="button"

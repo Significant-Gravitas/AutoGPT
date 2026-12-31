@@ -16,7 +16,6 @@ import {
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
 import {
-  firstName,
   joinNames,
   MEMBERS_SECTION_ID,
   memberRowId,
@@ -53,7 +52,11 @@ export function RemoveMemberDialog({
 }: Props) {
   const { isRemoving, isRemoved, refusal, teamsToHandOver, handleRemove } =
     useRemoveMemberDialog({ org, member, onRemoved: onClose });
-  const { They, them, verb } = wordsFor(member);
+  const isBlocked = teamsToHandOver.length > 0;
+  const { They, them, verb } = wordsFor(
+    member,
+    isBlocked ? personName(member) : undefined,
+  );
   const seats = seatCount(plan);
 
   return (
@@ -80,9 +83,13 @@ export function RemoveMemberDialog({
         <ReturnFocusTo
           elementId={isRemoved ? MEMBERS_SECTION_ID : memberRowId(member)}
         />
-        {teamsToHandOver.length > 0 ? (
+        {isBlocked ? (
           <div className="lg:pb-3">
-            <OnlyTeamAdmin member={member} teams={teamsToHandOver} />
+            <OnlyTeamAdmin
+              name={personName(member)}
+              them={them}
+              teams={teamsToHandOver}
+            />
           </div>
         ) : (
           <div className="flex flex-col gap-3">
@@ -96,14 +103,14 @@ export function RemoveMemberDialog({
           </div>
         )}
         <DialogFoot>
-          {teamsToHandOver.length === 0 ? (
+          {!isBlocked ? (
             <Text variant="small" tone="muted">
               {seats ? `${seatsFreed(member, seats, waiting)} ` : null}
               {They} {verb("keeps", "keep")} their own AutoGPT account and{" "}
               {verb("isn't", "aren't")} told by email.
             </Text>
           ) : null}
-          {refusal && teamsToHandOver.length === 0 ? (
+          {refusal && !isBlocked ? (
             <Alert variant="error">
               <AlertDescription>{refusal}</AlertDescription>
             </Alert>
@@ -112,7 +119,7 @@ export function RemoveMemberDialog({
             <Button variant="secondary" disabled={isRemoving} onClick={onClose}>
               Keep {them}
             </Button>
-            {teamsToHandOver.length > 0 ? (
+            {isBlocked ? (
               <GoToTeams teams={teamsToHandOver} />
             ) : (
               <Button
@@ -145,19 +152,20 @@ function GoToTeams({ teams }: { teams: TeamResponse[] }) {
 }
 
 function OnlyTeamAdmin({
-  member,
+  name,
+  them,
   teams,
 }: {
-  member: OrgMemberResponse;
+  name: string;
+  them: string;
   teams: TeamResponse[];
 }) {
-  const { them } = wordsFor(member);
   const teamNames = joinNames(teams.map((team) => team.name));
   return (
     <Alert variant="warning">
       <AlertTitle>
         <span className="block leading-snug [overflow-wrap:anywhere]">
-          {firstName(member)} is the only team admin of {teamNames}
+          {name} is the only team admin of {teamNames}
         </span>
       </AlertTitle>
       <AlertDescription>

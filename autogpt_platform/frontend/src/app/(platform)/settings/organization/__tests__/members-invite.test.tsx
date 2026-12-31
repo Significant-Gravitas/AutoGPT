@@ -529,6 +529,7 @@ describe("Sending", () => {
       dialog.getByRole("button", { name: "Send 3 invitations" }),
     );
     await screen.findByRole("dialog", { name: "2 sent, 3 not sent" });
+    await dialog.findByText("Not sent. A seat is free again.");
     expect(results(dialog)).toEqual([
       "hana@acme.testEmailed. They have until Tue, Dec 29.Copy link",
       "ravi@acme.testNot emailed. Send them the link yourself.Copy link",
@@ -558,6 +559,72 @@ describe("Sending", () => {
         (r) => typeof r !== "string" && r.email === "hana@acme.test",
       ),
     ).toHaveLength(1);
+  });
+
+  it("shows the results while the page is still read again", async () => {
+    let arrive = () => {};
+    const held = new Promise<void>((resolve) => (arrive = resolve));
+    let isHeld = false;
+    mockOrg({ plan: { ...TEAM_PLAN, seats: 3, seats_in_use: 2 } });
+    server.use(
+      getGetV2ListWorkspacesMockHandler(async () => {
+        if (isHeld) await held;
+        return [];
+      }),
+    );
+    serveInvitations(() => refuse(409, "Try later."));
+    const dialog = await openInvite();
+    await userEvent.type(field(dialog), "hana@acme.test ravi@acme.test ");
+    isHeld = true;
+    try {
+      await userEvent.click(
+        dialog.getByRole("button", { name: "Send 1 invitation" }),
+      );
+      await screen.findByRole("dialog", { name: "None were sent" });
+      expect(results(dialog)[1]).toBe(
+        "ravi@acme.testNot sent. No seat is free.Ask for more seats",
+      );
+    } finally {
+      arrive();
+    }
+    await waitFor(() =>
+      expect(results(dialog)[1]).toBe(
+        "ravi@acme.testNot sent. A seat is free again.Try again",
+      ),
+    );
+  });
+
+  it("offers no seat when the plan can't be read again", async () => {
+    mockOrg({ plan: { ...TEAM_PLAN, seats: 3, seats_in_use: 2 } });
+    let hasSent = false;
+    const readAgain = vi.fn();
+    server.use(
+      getGetV2GetOrganizationPlanMockHandler(() => {
+        if (hasSent) {
+          readAgain();
+          throw HttpResponse.json({ detail: "Down" }, { status: 500 });
+        }
+        return { ...TEAM_PLAN, seats: 3, seats_in_use: 2 };
+      }),
+    );
+    serveInvitations(() => {
+      hasSent = true;
+      return refuse(409, "Try later.");
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const dialog = await openInvite({ queryClient });
+    await userEvent.type(field(dialog), "hana@acme.test ravi@acme.test ");
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Send 1 invitation" }),
+    );
+    await screen.findByRole("dialog", { name: "None were sent" });
+    await waitFor(() => expect(readAgain).toHaveBeenCalled());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(results(dialog)[1]).toBe(
+      "ravi@acme.testNot sent. No seat is free.Ask for more seats",
+    );
   });
 
   it("asks for as many seats as were missing", async () => {

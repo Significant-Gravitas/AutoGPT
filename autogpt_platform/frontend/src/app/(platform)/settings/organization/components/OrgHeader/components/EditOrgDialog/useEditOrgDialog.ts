@@ -10,6 +10,7 @@ import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { companyAboutSchema } from "@/components/contextual/CompanyAboutField/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
+import { saveFailure } from "./helpers";
 import { useShowSavedOrg } from "../../../../useShowSavedOrg";
 
 const editOrgSchema = z.object({
@@ -42,7 +43,7 @@ export function useEditOrgDialog({ org, onClose, onSaved }: Args) {
   const {
     mutate: updateOrg,
     isPending: isSaving,
-    isError: hasFailed,
+    error,
   } = usePatchV2UpdateOrganization();
   const { isDirty, isValid } = form.formState;
 
@@ -87,7 +88,7 @@ export function useEditOrgDialog({ org, onClose, onSaved }: Args) {
   return {
     form,
     isSaving,
-    hasFailed: hasFailed && !isSaving,
+    failure: error && !isSaving ? saveFailure(error) : null,
     isDirty,
     canSave: isDirty && isValid,
     isDiscarding,
