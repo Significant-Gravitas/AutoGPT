@@ -12,10 +12,9 @@ export const READ_ONLY_TITLE =
 
 export function ReadOnlyBanner() {
   const { organizationId } = useBuilderTenantScope();
-  const { teamId, setTeamId, hasTeams, isReady } =
-    useCreateTeamSelection(organizationId);
+  const teamSelection = useCreateTeamSelection(organizationId);
   const { duplicate, isDuplicating, canDuplicate, isCheckingLibrary } =
-    useDuplicateGraph(teamId);
+    useDuplicateGraph(teamSelection.teamId);
 
   // Show the Duplicate CTA immediately while we look up the library agent, only
   // falling back to the "add to library" hint once we know it can't be forked.
@@ -33,9 +32,8 @@ export function ReadOnlyBanner() {
       {showDuplicate && (
         <div className="flex items-center gap-2">
           <TeamPicker
-            hasTeams={hasTeams}
-            value={teamId}
-            onChange={setTeamId}
+            selection={teamSelection}
+            organizationOption="company-wide"
             hideLabel
             label="Duplicate into team"
             className="!h-9 w-40"
@@ -46,7 +44,7 @@ export function ReadOnlyBanner() {
             size="small"
             onClick={duplicate}
             loading={isDuplicating}
-            disabled={!canDuplicate || !isReady}
+            disabled={!canDuplicate || !teamSelection.isReady}
             leftIcon={<Icon icon={Copy01Icon} className="size-4" />}
           >
             Duplicate

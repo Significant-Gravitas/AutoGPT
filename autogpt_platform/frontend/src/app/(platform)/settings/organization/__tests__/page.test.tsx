@@ -109,7 +109,11 @@ async function goToTab(
   await userEvent.click(await screen.findByRole("tab", { name }));
 }
 
+const ADDRESS = window.location.href;
+
 afterEach(() => {
+  // Clicking a tab writes it into the address.
+  window.history.replaceState(null, "", ADDRESS);
   delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
 });
 
@@ -172,7 +176,7 @@ describe("OrganizationSettingsPage", () => {
     render(<OrganizationSettingsPage />);
 
     await goToTab("Members");
-    expect(await screen.findByText("Members (2)")).toBeDefined();
+    expect(await screen.findByText("2 members")).toBeDefined();
     expect(screen.getAllByTestId("org-member-row")).toHaveLength(2);
     expect(screen.getByText("Bob")).toBeDefined();
     expect(screen.queryByTestId("org-invitations-section")).toBeNull();
@@ -509,7 +513,7 @@ describe("OrganizationSettingsPage", () => {
     render(<OrganizationSettingsPage />);
 
     expect(
-      await screen.findByText(/Failed to load organization/i),
+      await screen.findByText("We couldn't load Acme Inc's settings."),
     ).toBeDefined();
     expect(screen.queryByTestId("org-members-section")).toBeNull();
   });
@@ -590,8 +594,12 @@ describe("OrganizationSettingsPage", () => {
     await goToTab("Members");
     await screen.findByText("Bob");
     await userEvent.click(screen.getByRole("button", { name: "Remove Bob" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(/^Remove Bob \(bob@acme\.test\) from/),
+    ).toBeDefined();
     await userEvent.click(
-      await screen.findByRole("button", { name: "Remove member" }),
+      within(dialog).getByRole("button", { name: "Remove member" }),
     );
 
     await waitFor(() => {
@@ -993,6 +1001,37 @@ describe("OrganizationSettingsPage", () => {
 
     const membersTab = await screen.findByRole("tab", { name: "Members" });
     expect(membersTab.getAttribute("data-state")).toBe("active");
+    expect(await screen.findByTestId("org-members-section")).toBeDefined();
+  });
+
+  it("follows a link to another tab while the page is open", async () => {
+    mockOrg();
+    mockSearchParams.current = new URLSearchParams({ tab: "teams" });
+    const { rerender } = render(<OrganizationSettingsPage />);
+    expect(await screen.findByTestId("org-teams-section")).toBeDefined();
+
+    mockSearchParams.current = new URLSearchParams({ tab: "members" });
+    rerender(<OrganizationSettingsPage />);
+    expect(await screen.findByTestId("org-members-section")).toBeDefined();
+    expect(screen.queryByTestId("org-teams-section")).toBeNull();
+  });
+
+  it("opens a clicked tab, and still follows a link after it", async () => {
+    mockOrg();
+    mockSearchParams.current = new URLSearchParams({ tab: "members" });
+    const { rerender } = render(<OrganizationSettingsPage />);
+    await screen.findByTestId("org-members-section");
+
+    await goToTab("Teams");
+    expect(await screen.findByTestId("org-teams-section")).toBeDefined();
+    expect(window.location.search).toBe("?tab=teams");
+
+    // The address now names the clicked tab, so the same link is a change.
+    mockSearchParams.current = new URLSearchParams(window.location.search);
+    rerender(<OrganizationSettingsPage />);
+    expect(screen.getByTestId("org-teams-section")).toBeDefined();
+    mockSearchParams.current = new URLSearchParams({ tab: "members" });
+    rerender(<OrganizationSettingsPage />);
     expect(await screen.findByTestId("org-members-section")).toBeDefined();
   });
 

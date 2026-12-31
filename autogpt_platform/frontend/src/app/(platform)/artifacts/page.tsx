@@ -1,5 +1,6 @@
 "use client";
 
+import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { useExpertMap } from "@/app/(platform)/copilot/useExpertMap";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -20,7 +21,7 @@ import {
 import { useArtifactsFolders } from "./useArtifactsFolders";
 import { useArtifactsPage } from "./useArtifactsPage";
 import { duration, ease } from "@/components/styles/motion";
-import { useExpertWords } from "@/services/experts/experts-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 
 const SECTION_VARIANTS: Variants = {
   hidden: { opacity: 0, y: 8, filter: "blur(8px)" },
@@ -42,7 +43,7 @@ const MAIN_CLASS_NAME =
 
 export default function ArtifactsPage() {
   const reduceMotion = useReducedMotion();
-  const words = useExpertWords();
+  const words = useExpertsLabels();
   const {
     folders,
     isLoading: isFoldersLoading,
@@ -101,6 +102,7 @@ export default function ArtifactsPage() {
 
   return (
     <main className={MAIN_CLASS_NAME}>
+      <OrganizationTabTitle page="Files" otherwise="Files" />
       {/* The chrome's inset header owns the title row and shows storage usage
           beside it (see InsetHeaderActions). */}
       <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
@@ -207,6 +209,7 @@ export default function ArtifactsPage() {
                   name: expertsById.get(expertFilter)?.name ?? null,
                 }
               : null,
+            labels: words,
           })}
           compactEmpty={hasFolders}
           hasMore={hasMore}
