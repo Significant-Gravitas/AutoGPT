@@ -16,7 +16,6 @@ import {
   getGetV2GetOrganizationDetailsMockHandler,
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListOrganizationMembersMockHandler401,
-  getPatchV2UpdateOrganizationMockHandler,
   getPostV2TransferOrganizationOwnershipMockHandler,
   getPostV2TransferOrganizationOwnershipMockHandler422,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -91,7 +90,7 @@ vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
   };
 });
 
-async function goToTab(name: "General" | "Members" | "Teams" | "Spend") {
+async function goToTab(name: "Members" | "Teams" | "Spend") {
   await userEvent.click(await screen.findByRole("tab", { name }));
 }
 
@@ -131,51 +130,46 @@ describe("OrganizationSettingsPage", () => {
     expect(requests).toBe(0);
   });
 
-  it("gives a team org's owner every tab, with profile and danger zone on General", async () => {
+  it("opens on Members, with the organization's own things above and below", async () => {
     mockOrg();
     render(<OrganizationSettingsPage />);
 
-    expect(await screen.findByTestId("org-profile-section")).toBeDefined();
+    expect(await screen.findByTestId("org-members-section")).toBeDefined();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Acme Inc" }),
+    ).toBeDefined();
+    expect(screen.queryByText(/^Manage /)).toBeNull();
+    expect(screen.queryByLabelText("URL slug")).toBeNull();
     expect(screen.getByTestId("org-danger-zone")).toBeDefined();
 
     const tabs = screen.getAllByRole("tab").map((tab) => tab.textContent);
-    expect(tabs).toEqual(["General", "Members", "Teams", "Spend"]);
+    expect(tabs).toEqual(["Members", "Teams", "Spend"]);
+    // Inactive tabs' sections stay unmounted until selected.
+    expect(screen.queryByTestId("org-teams-section")).toBeNull();
+    expect(screen.queryByTestId("org-team-spend-section")).toBeNull();
   });
 
   it("shows a team org's owner no shared memory settings, which the rollout leaves out", async () => {
     mockOrg();
     render(<OrganizationSettingsPage />);
 
-    expect(await screen.findByTestId("org-profile-section")).toBeDefined();
+    expect(await screen.findByTestId("org-members-section")).toBeDefined();
     expect(screen.queryByRole("heading", { name: "Shared memory" })).toBeNull();
     expect(screen.queryByText("Hold new memories for review")).toBeNull();
-  });
-
-  it("shows the members on the Members tab", async () => {
-    mockOrg();
-    render(<OrganizationSettingsPage />);
-
-    await goToTab("Members");
-    expect(await screen.findByText("2 members")).toBeDefined();
-    expect(screen.getAllByTestId("org-member-row")).toHaveLength(2);
-    expect(screen.getByText("Bob")).toBeDefined();
   });
 
   it("hides admin-only sections from a plain member", async () => {
     mockOrg({ members: membersViewedAs(PLAIN_MEMBER) });
     render(<OrganizationSettingsPage />);
 
-    await screen.findByTestId("org-profile-section");
+    await screen.findByTestId("org-members-section");
     expect(screen.queryByTestId("org-danger-zone")).toBeNull();
     expect(screen.queryByRole("combobox", { name: "New owner" })).toBeNull();
-    expect(screen.queryByText("Save changes")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
 
     // Every member sees the organization's teams, and their own spend.
     expect(screen.getByRole("tab", { name: "Teams" })).toBeDefined();
     expect(screen.getByRole("tab", { name: "Spend" })).toBeDefined();
-
-    await goToTab("Members");
-    await screen.findByTestId("org-members-section");
     expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
   });
 
@@ -387,51 +381,8 @@ describe("OrganizationSettingsPage", () => {
     mockOrg({ members: [OWNER_MEMBER] });
     render(<OrganizationSettingsPage />);
 
-    await screen.findByTestId("org-profile-section");
+    await screen.findByTestId("org-members-section");
     expect(screen.queryByTestId("org-danger-zone")).toBeNull();
-  });
-
-  it("updates the org profile", async () => {
-    const patchSpy = vi.fn();
-    mockOrg();
-    server.use(
-      getPatchV2UpdateOrganizationMockHandler(() => {
-        patchSpy();
-        return { ...TEAM_ORG, name: "Acme Corp" };
-      }),
-    );
-    render(<OrganizationSettingsPage />);
-
-    const nameInput = await screen.findByLabelText("Name");
-    await userEvent.clear(nameInput);
-    await userEvent.type(nameInput, "Acme Corp");
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-
-    await waitFor(() => {
-      expect(patchSpy).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it("defaults to the General tab", async () => {
-    mockOrg();
-    render(<OrganizationSettingsPage />);
-
-    const generalTab = await screen.findByRole("tab", { name: "General" });
-    expect(generalTab.getAttribute("data-state")).toBe("active");
-    expect(screen.getByTestId("org-profile-section")).toBeDefined();
-    // Inactive tabs' sections stay unmounted until selected.
-    expect(screen.queryByTestId("org-members-section")).toBeNull();
-    expect(screen.queryByTestId("org-team-spend-section")).toBeNull();
-  });
-
-  it("reveals the members roster when the Members tab is selected", async () => {
-    mockOrg();
-    render(<OrganizationSettingsPage />);
-
-    await screen.findByTestId("org-profile-section");
-    await goToTab("Members");
-
-    expect(await screen.findByTestId("org-members-section")).toBeDefined();
   });
 
   it("opens the tab a ?tab= deep link names", async () => {
@@ -475,12 +426,15 @@ describe("OrganizationSettingsPage", () => {
     expect(await screen.findByTestId("org-members-section")).toBeDefined();
   });
 
-  it("opens Members from an old link to the Invitations tab", async () => {
-    mockOrg();
-    mockSearchParams.current = new URLSearchParams({ tab: "invitations" });
-    render(<OrganizationSettingsPage />);
-    expect(await screen.findByTestId("org-members-section")).toBeDefined();
-  });
+  it.each(["profile", "invitations", "bogus"])(
+    "opens Members from ?tab=%s",
+    async (tab) => {
+      mockOrg();
+      mockSearchParams.current = new URLSearchParams({ tab });
+      render(<OrganizationSettingsPage />);
+      expect(await screen.findByTestId("org-members-section")).toBeDefined();
+    },
+  );
 
   it("opens the Teams tab a ?tab=teams link names", async () => {
     mockOrg();
@@ -490,14 +444,5 @@ describe("OrganizationSettingsPage", () => {
     const teamsTab = await screen.findByRole("tab", { name: "Teams" });
     expect(teamsTab.getAttribute("data-state")).toBe("active");
     expect(await screen.findByTestId("org-teams-section")).toBeDefined();
-  });
-
-  it("ignores an unknown ?tab= value and falls back to the General default", async () => {
-    mockOrg();
-    mockSearchParams.current = new URLSearchParams({ tab: "bogus" });
-    render(<OrganizationSettingsPage />);
-
-    const generalTab = await screen.findByRole("tab", { name: "General" });
-    expect(generalTab.getAttribute("data-state")).toBe("active");
   });
 });
