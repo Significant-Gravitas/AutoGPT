@@ -33,6 +33,8 @@ export interface SpendDays {
   label: string;
   // After an amount: "this month", "in November"
   when: string;
+  // After what there was none of: "from Dec 1 to 23"
+  within: string;
 }
 
 // Chosen days, or all days up to one.
@@ -50,18 +52,27 @@ interface Args {
 }
 
 export function describeDays(args: Args): SpendDays {
+  const days = nameDays(args);
+  return { ...days, within: days.within ?? `from ${days.label}` };
+}
+
+type NamedDays = Omit<SpendDays, "within"> & { within?: string };
+
+function nameDays(args: Args): NamedDays {
   const { choice, chosen, now, orgName, madeAt } = args;
   if (choice === "chosen" && chosen && !chosen.from) {
-    const { to } = chosen;
-    const until = `until ${dayName(to, now)}`;
-    const hasStart = madeAt !== null && madeAt <= to;
-    return {
-      to: endOfDay(to),
-      label: hasStart
-        ? spanLabel(madeAt, to, now)
-        : `Until ${dayName(to, now)}`,
-      when: hasStart ? `from ${spanLabel(madeAt, to, now)}` : until,
-    };
+    const to = endOfDay(chosen.to);
+    if (!madeAt || madeAt > to) {
+      const until = `until ${dayName(to, now)}`;
+      return {
+        to,
+        label: `Until ${dayName(to, now)}`,
+        when: until,
+        within: until,
+      };
+    }
+    const label = spanLabel(madeAt, to, now);
+    return { to, label, when: `from ${label}` };
   }
   if (choice === "chosen" && chosen?.from) {
     const label = spanLabel(chosen.from, chosen.to, now);
@@ -90,13 +101,15 @@ export function describeDays(args: Args): SpendDays {
       when: "in the last 30 days",
     };
   }
-  if (choice === "since-start")
-    return {
-      label: madeAt ? spanLabel(madeAt, now, now) : `Since ${orgName} started`,
-      when: madeAt
-        ? `since ${dayName(madeAt, now)}`
-        : `since ${orgName} started`,
-    };
+  if (choice === "since-start") {
+    if (madeAt)
+      return {
+        label: spanLabel(madeAt, now, now),
+        when: `since ${dayName(madeAt, now)}`,
+      };
+    const since = `since ${orgName} started`;
+    return { label: `Since ${orgName} started`, when: since, within: since };
+  }
   const from = startOfMonth(now);
   return { from, label: spanLabel(from, now, now), when: "this month" };
 }

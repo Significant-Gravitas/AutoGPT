@@ -38,9 +38,7 @@ export function WorkCard({ card, orgName }: Props) {
       isError={usage.isError}
       onRetry={usage.retry}
       message={
-        usage.isEmpty
-          ? `No workflow runs or paid tools from ${days.label}.`
-          : null
+        usage.isEmpty ? `No workflow runs or paid tools ${days.within}.` : null
       }
     >
       {rows.map(({ team, total_spent: used }) => {

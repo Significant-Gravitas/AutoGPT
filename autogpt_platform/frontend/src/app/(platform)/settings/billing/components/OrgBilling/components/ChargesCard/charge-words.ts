@@ -53,7 +53,7 @@ export function noCharges({
       title: `None of the newest charges were ${onlyThose}.`,
       detail: "Older ones may be.",
     };
-  if (days) return { title: `No charges from ${days.label}.`, detail: null };
+  if (days) return { title: `No charges ${days.within}.`, detail: null };
   return EMPTY[view ?? "own"];
 }
 
