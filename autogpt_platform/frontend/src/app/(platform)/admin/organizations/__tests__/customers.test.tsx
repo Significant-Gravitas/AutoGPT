@@ -129,49 +129,49 @@ describe("Every customer in the list", () => {
   });
 
   it.each([
-    [ACME, "Active", "Business, 14 of 15 seats", "Jun 30, 2027", false],
-    [WHITFIELD, "Active", "Enterprise, 142 of 200 seats", "No last day", false],
+    ["Active", "Business, 14 of 15 seats", "Jun 30, 2027", false, ACME],
+    ["Active", "Enterprise, 142 of 200 seats", "No last day", false, WHITFIELD],
     [
-      JUNIPER,
       "Active, ends in 8 days",
       "Max, 7 of 8 seats",
       "Dec 31, 2026",
       true,
+      JUNIPER,
     ],
     [
-      { ...JUNIPER, ends_at: "2026-12-25T00:00:00Z" },
       "Active, ends tomorrow",
       "Max, 7 of 8 seats",
       "Dec 24, 2026",
       true,
+      { ...JUNIPER, ends_at: "2026-12-25T00:00:00Z" },
     ],
     [
-      { ...JUNIPER, ends_at: "2026-12-24T00:00:00Z" },
       "Active, ends today",
       "Max, 7 of 8 seats",
       "Dec 23, 2026",
       true,
+      { ...JUNIPER, ends_at: "2026-12-24T00:00:00Z" },
     ],
     [
       // The server lists it as ending from tomorrow on.
-      { ...JUNIPER, ends_at: "2027-01-23T00:00:00Z", state: "active" },
       "Active",
       "Max, 7 of 8 seats",
       "Jan 22, 2027",
       true,
+      { ...JUNIPER, ends_at: "2027-01-23T00:00:00Z", state: "active" },
     ],
-    [COBALT, "Ended, read-only", "Pro, 6 of 6 seats", "Dec 12, 2026", true],
+    ["Ended, read-only", "Pro, 6 of 6 seats", "Dec 12, 2026", true, COBALT],
     [
-      GRACE,
       "Ended, works until Jan 7",
       "Business, 14 of 15 seats",
       "Dec 20, 2026",
       true,
+      GRACE,
     ],
-    [OAKLINE, "Canceled", "Business, 14 of 15 seats", "Oct 31, 2026", false],
+    ["Canceled", "Business, 14 of 15 seats", "Oct 31, 2026", false, OAKLINE],
   ])(
-    "shows $name as it is",
-    async (customer, state, plan, lastDay, canRenew) => {
+    "shows one as '%s', with %s and %s",
+    async (state, plan, lastDay, canRenew, customer) => {
       waiting(() => []);
       customers(() => [customer]);
       render(<TeamCustomers />);
@@ -233,6 +233,8 @@ describe("Every customer in the list", () => {
 
     search("j");
     search("juni");
+    // The setups wait with the customers for what is typed to settle.
+    expect(rowNames()).toContain("Saltmarsh");
     await waitFor(() => expect(rowNames()).toEqual(["Juniper Travel"]));
     expect(asked.slice(before)).toEqual([
       { name_or_email: "juni", page: 1, page_size: 25 },
@@ -291,7 +293,9 @@ describe("Every customer in the list", () => {
     expect(
       (await findRow("Hers")).getAllByText("Active, ends in 17 days"),
     ).not.toHaveLength(0);
-    expect((await findRow("Late")).getAllByText("Ended")).not.toHaveLength(0);
+    expect(
+      (await findRow("Late")).getAllByText("Ended, still works"),
+    ).not.toHaveLength(0);
     expect(rowNames()).toHaveLength(4);
     // Why a row is there that the search doesn't explain.
     expect(bare.getByText("mia@acme.test is a member")).toBeDefined();
@@ -387,6 +391,29 @@ describe("Every customer in the list", () => {
     expect(screen.queryByRole("button", { name: /^Show/ })).toBeNull();
   });
 
+  it("says when only the counts couldn't be loaded, and loads them again", async () => {
+    let isDown = true;
+    waiting(() => []);
+    customers(() => [ACME]);
+    server.use(
+      http.post("*/api/admin/org-plans/search", async ({ request }) => {
+        const ask = (await request.clone().json()) as { page_size: number };
+        return isDown && ask.page_size === 1
+          ? HttpResponse.json({ detail: "Down" }, { status: 500 })
+          : undefined;
+      }),
+    );
+    render(<TeamCustomers />);
+    const sentence = "Couldn't load how many customers there are.";
+    expect(await screen.findByText(sentence)).toBeDefined();
+    await findRow("Acme");
+    isDown = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByRole("tab", { name: "All 1" })).toBeDefined();
+    expect(screen.queryByText(sentence)).toBeNull();
+  });
+
   it("keeps the customers' failure out of the tabs that have none", async () => {
     waiting(() => []);
     server.use(
@@ -396,7 +423,7 @@ describe("Every customer in the list", () => {
     );
     render(<TeamCustomers />);
     const failure = "Couldn't load the customers.";
-    await screen.findByText(failure, {}, { timeout: 8000 });
+    await screen.findByText(failure);
     openTab("Waiting 0");
 
     expect(await screen.findByText("Nobody is waiting.")).toBeDefined();
@@ -416,11 +443,7 @@ describe("Every customer in the list", () => {
     );
     render(<TeamCustomers />);
     expect(
-      await screen.findByText(
-        "Couldn't load the customers.",
-        {},
-        { timeout: 8000 },
-      ),
+      await screen.findByText("Couldn't load the customers."),
     ).toBeDefined();
     expect(rowNames()).toEqual(["Saltmarsh"]);
     // It isn't known how many there are.

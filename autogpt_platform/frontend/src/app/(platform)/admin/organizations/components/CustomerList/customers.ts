@@ -8,7 +8,8 @@ import { isCanceled } from "../../plan";
 import { normalizeAddress } from "../AddressCheck/checkAddress";
 import { getRenewedEnd } from "../PlanDialogs/helpers";
 
-/** How long before its last day the server lists a plan as ending. */
+/** How long before its last day the server lists a plan as ending
+ * (LISTED_AS_ENDING_DAYS in org_plan_list.py). */
 const ENDING_DAYS = 30;
 
 /** An organization as a row of the list. */
@@ -95,7 +96,7 @@ export function describeCustomer({ state, endsAt, worksUntil }: Customer) {
     case ListedOrgPlanState.grace:
       return worksUntil
         ? `Ended, works until ${formatShort(worksUntil)}`
-        : "Ended";
+        : "Ended, still works";
     case ListedOrgPlanState.ended:
       return "Ended, read-only";
     case ListedOrgPlanState.canceled:

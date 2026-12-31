@@ -53,9 +53,13 @@ export function CustomerRecord({
   });
   // What is here may be from before a save, until a read works again.
   const isOld = !!org && (query.isError || query.failureCount > 0);
-  // It went on after all. Forgotten, not hidden: it may be turned off again.
-  if (toggle.error && org?.access_enabled && !isOld) toggle.forgetError();
   const notInEffect = org ? describeNotInEffect(org) : null;
+
+  function openJob(next: CustomerJob) {
+    // They went on after all, and what opens may turn them off again.
+    if (org?.access_enabled) toggle.forgetError();
+    setJob(next);
+  }
 
   return (
     <>
@@ -132,11 +136,11 @@ export function CustomerRecord({
                 org={org}
                 isTurning={toggle.isSending}
                 onTurnOn={() => toggle.turn(true)}
-                onJob={setJob}
+                onJob={openJob}
                 onSetUp={onSetUp}
               />
             )}
-            {toggle.error ? (
+            {toggle.error && (isOld || !org.access_enabled) ? (
               <Text variant="small" tone="error" className="break-words">
                 {toggle.error}
               </Text>

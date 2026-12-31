@@ -9,12 +9,13 @@ import { FailedRow, ListHeader, LoadingRows, MoreRow } from "./ListParts";
 import { OrganizationRow } from "./OrganizationRow";
 import { SetupRow } from "./SetupRow";
 
+const RENEW_FOOT =
+  "Renew adds one year to the last day. You see now beside after before it is saved.";
+
 const FOOTS: Partial<Record<TabID, string>> = {
   waiting: "A setup waits until they sign up, or you cancel it.",
-  "ending-soon":
-    "Renew adds one year to the last day. You see now beside after before it is saved.",
-  ended:
-    "Renew adds one year to the last day. You see now beside after before it is saved.",
+  "ending-soon": RENEW_FOOT,
+  ended: RENEW_FOOT,
 };
 
 interface Props {
@@ -71,6 +72,11 @@ export function CustomerRows({
         {customers.isError ? (
           <FailedRow onRetry={customers.retry}>
             {"Couldn't load the customers."}
+          </FailedRow>
+        ) : null}
+        {customers.didCountsFail && !customers.isError ? (
+          <FailedRow onRetry={customers.retry}>
+            {"Couldn't load how many customers there are."}
           </FailedRow>
         ) : null}
         {customers.isIncomplete ? (
