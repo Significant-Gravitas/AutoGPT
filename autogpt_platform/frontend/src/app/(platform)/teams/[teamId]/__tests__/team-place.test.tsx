@@ -1,7 +1,15 @@
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { getGetV2ListSessionsMockHandler } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { getGetV1ListAllExecutionsMockHandler200 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
@@ -299,7 +307,7 @@ describe("A member's team place", () => {
     await userEvent.click(await screen.findByRole("tab", { name: "Members" }));
 
     expect(
-      await screen.findByText("Everyone in Acme is in this team."),
+      await screen.findByText(/^Everyone at Acme is in General/),
     ).toBeDefined();
     expect(screen.queryByRole("button", { name: "Leave team" })).toBeNull();
   });
@@ -387,6 +395,7 @@ describe("A member's team place", () => {
         onReconnect.add(handler);
         return () => onReconnect.delete(handler);
       });
+    onTestFinished(() => listen.mockRestore());
     let status = "RUNNING";
     openTeam(DESIGN);
     server.use(
@@ -409,7 +418,6 @@ describe("A member's team place", () => {
     act(() => onReconnect.forEach((handler) => handler()));
 
     await waitFor(() => expect(screen.queryByText("Running")).toBeNull());
-    listen.mockRestore();
   });
 
   it("reads the team again when reading it fails for another reason", async () => {
@@ -512,8 +520,9 @@ describe("A team place outside a company", () => {
     expect(recorded.seen).toHaveLength(0);
   });
 
-  it("is not found in a personal organization", () => {
+  it("is not found in somebody else's personal organization", () => {
     openCompany(true);
+    useOrgTeamStore.setState({ personalOrgID: "org-own" });
     openTeam(DESIGN);
 
     expect(() => render(<TeamPlacePage />)).toThrow("NEXT_NOT_FOUND");

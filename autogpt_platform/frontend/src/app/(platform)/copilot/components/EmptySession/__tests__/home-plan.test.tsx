@@ -243,10 +243,10 @@ describe("a plan that ends within two weeks", () => {
     expect(await screen.findByText(/in 9 days/)).toBeDefined();
   });
 
-  it("is back when the days left count down, wherever the person is", async () => {
+  it("stays hidden until the person's own next day", async () => {
     process.env.TZ = "America/New_York";
-    vi.setSystemTime(new Date("2027-01-05T23:00:00Z"));
     workInAcme(planStatus({ state: "ending", can_renew: true }));
+    vi.setSystemTime(new Date("2027-01-05T23:00:00Z"));
     const { unmount } = openHome();
     expect(await screen.findByText(/in 10 days/)).toBeDefined();
     fireEvent.click(
@@ -255,6 +255,12 @@ describe("a plan that ends within two weeks", () => {
     unmount();
 
     vi.setSystemTime(new Date("2027-01-06T01:00:00Z"));
+    const sameEvening = openHome();
+    await planStateIs("ending");
+    expect(screen.queryByText(new RegExp(READ_ONLY))).toBeNull();
+    sameEvening.unmount();
+
+    vi.setSystemTime(new Date("2027-01-06T13:00:00Z"));
     openHome();
     expect(await screen.findByText(/in 9 days/)).toBeDefined();
   });
@@ -389,7 +395,11 @@ describe("a plan that has ended", () => {
   it("says that the plan is back though the first read of it fails", async () => {
     let status: OrgPlanStatus = planStatus({ state: "ended", can_renew: true });
     workInAcme(() => status);
-    openHome();
+    openHome({
+      queryClient: new QueryClient({
+        defaultOptions: { queries: { retry: false, retryDelay: 0 } },
+      }),
+    });
     const checkAgain = await screen.findByRole("button", {
       name: "Check again",
     });
@@ -405,9 +415,7 @@ describe("a plan that has ended", () => {
     );
     fireEvent.click(checkAgain);
 
-    expect(
-      await screen.findByText("Acme's plan was renewed", {}, { timeout: 5000 }),
-    ).toBeDefined();
+    expect(await screen.findByText("Acme's plan was renewed")).toBeDefined();
   });
 
   it("says when it couldn't check", async () => {

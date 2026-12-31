@@ -31,6 +31,7 @@ describe("when the plan status is asked again", () => {
       status(60 * 60_000),
       FIVE_MINUTES,
     ],
+    ["within the second, when a boundary has just passed", status(-400), 600],
     ["at the poll, with no end date", status(null), FIVE_MINUTES],
     [
       "at the poll, once every boundary has passed",
