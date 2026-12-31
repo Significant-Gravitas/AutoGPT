@@ -27,6 +27,8 @@ export function useWaitingPlan() {
   return {
     plan: (enabled && data) || null,
     isLoading: !ready || isLoading,
+    /** Organizations are on; nobody starts one while they are off. */
+    isOn: enabled === true,
     refetch,
   };
 }

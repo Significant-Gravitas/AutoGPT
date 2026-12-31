@@ -4,10 +4,14 @@ import {
   useWaitingPlan,
   type WaitingPlan,
 } from "@/components/contextual/StartOrganization/useWaitingPlan";
+import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { Key, storage } from "@/services/storage/local-storage";
 
 export function usePlanBar() {
-  const { plan, isLoading } = useWaitingPlan();
+  // Without payments the dialog says nothing of plans, so neither does Home.
+  const { isPaymentEnabled, isResolved } = usePlatformPayment();
+  const waiting = useWaitingPlan();
+  const plan = isPaymentEnabled ? waiting.plan : null;
   const [hidden, setHidden] = useState(() =>
     storage.get(Key.TEAM_PLAN_BAR_DISMISSED),
   );
@@ -20,7 +24,7 @@ export function usePlanBar() {
 
   return {
     plan,
-    isLoading,
+    isLoading: waiting.isLoading || (waiting.plan !== null && !isResolved),
     isVisible: plan !== null && hidden !== markOf(plan),
     handleHide,
   };

@@ -6,7 +6,7 @@ import { getInvitationHref } from "@/components/contextual/InvitationSheet/helpe
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
 
-import { useWaitingPlan } from "./useWaitingPlan";
+import { useWaitingPlan, type WaitingPlan } from "./useWaitingPlan";
 
 type Refusal = { kind: "no-plan"; name: string } | { kind: "changed" };
 
@@ -18,7 +18,7 @@ interface Args {
 export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   const router = useRouter();
   const { isPaymentEnabled, isResolved: isPaymentKnown } = usePlatformPayment();
-  const { plan, refetch } = useWaitingPlan();
+  const { plan, refetch, isOn } = useWaitingPlan();
   const { invitations } = useWaitingInvitations();
   const [isAsked, setIsAsked] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
@@ -27,7 +27,7 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   // AutoGPT may have set a plan up, changed it or taken it back since it was
   // last read, so it is asked again before anything says there is none.
   useEffect(() => {
-    if (!open) return;
+    if (!open || !isOn) return;
     let isCurrent = true;
     void refetch().finally(() => {
       if (isCurrent) setIsAsked(true);
@@ -37,9 +37,10 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
       setIsAsked(false);
       setRefusal(null);
     };
-  }, [open, refetch]);
+  }, [open, isOn, refetch]);
 
   function currentView() {
+    if (!isOn) return null;
     if (refusal?.kind === "changed") return "changed";
     if (refusal?.kind === "no-plan") return "ask";
     if (!isPaymentKnown) return null;
@@ -53,9 +54,13 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   const [shown, setShown] = useState<ReturnType<typeof currentView>>(null);
   if (view !== null && shown !== view) setShown(view);
 
+  /** Answers whether the plan explains it. If the same one still waits, or that
+   * can't be read, the server's own reason is all there is to say. */
   async function handlePlanRefused(name: string) {
-    const { data } = await refetch();
+    const { data, isError } = await refetch();
+    if (isError || (data && isSamePlan(data, plan))) return false;
     setRefusal(data ? { kind: "changed" } : { kind: "no-plan", name });
+    return true;
   }
 
   function handleClose() {
@@ -80,4 +85,8 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     handleClose,
     handleViewInvitation,
   };
+}
+
+function isSamePlan(now: WaitingPlan, before: WaitingPlan | null) {
+  return JSON.stringify(now) === JSON.stringify(before);
 }

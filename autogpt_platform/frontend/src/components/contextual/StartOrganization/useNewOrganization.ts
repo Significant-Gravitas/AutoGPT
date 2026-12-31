@@ -24,8 +24,9 @@ interface Args {
   about: string | null;
   /** It is created only together with the team plan that waits. */
   isForPlan: boolean;
-  /** No plan can start with it, so nothing was created. */
-  onPlanRefused: (name: string) => Promise<void>;
+  /** No plan can start with it, so nothing was created. Answers whether it was
+   * explained; otherwise the reason stands under the name. */
+  onPlanRefused: (name: string) => Promise<boolean>;
   onBusyChange?: (isBusy: boolean) => void;
 }
 
@@ -85,8 +86,11 @@ export function useNewOrganization({
       setOrgs([...orgs, normalizeOrg(org)]);
       await openOrganization(org.id);
     } catch (error) {
-      if (isForPlan && isPlanRefusal(error)) await onPlanRefused(values.name);
-      else form.setError("name", { message: creationError(error) });
+      const isExplained =
+        isForPlan && isPlanRefusal(error) && (await onPlanRefused(values.name));
+      if (!isExplained) {
+        form.setError("name", { message: creationError(error) });
+      }
     } finally {
       setIsCreating(false);
     }

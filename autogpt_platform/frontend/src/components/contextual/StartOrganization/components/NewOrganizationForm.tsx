@@ -18,7 +18,7 @@ interface Props {
   invitations: UserInvitationResponse[];
   onViewInvitation: (invitation: UserInvitationResponse) => void;
   onBusyChange: (isBusy: boolean) => void;
-  onPlanRefused: (name: string) => Promise<void>;
+  onPlanRefused: (name: string) => Promise<boolean>;
   onNotNow: () => void;
 }
 
