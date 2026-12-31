@@ -36,7 +36,7 @@ export function RoutineSheet({
   const isLarge = isLargeScreen(useBreakpoint());
   // What was open stays drawn while it slides away.
   const [last, setLast] = useState(shown);
-  if (shown && shown !== last && shown.routine.id !== last?.routine.id) {
+  if (shown && shown.routine.id !== last?.routine.id) {
     setLast(shown);
   }
   const drawn = shown ?? last;

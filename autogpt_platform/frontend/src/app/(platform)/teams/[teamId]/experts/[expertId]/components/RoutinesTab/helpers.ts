@@ -65,10 +65,14 @@ function sayWhyStopped(
   who: Args["who"],
   teamName: string,
 ) {
-  if (reason !== "not_a_manager" || !who) {
+  if (reason !== "not_a_manager") {
     return "Nobody is responsible for it, so it doesn't run.";
   }
   const experts = `${nameInSentence(teamName)}'s experts`;
+  // The members are still loading, or this one has left the organization.
+  if (!who) {
+    return `Whoever was responsible no longer manages ${experts}, so it doesn't run.`;
+  }
   return who === "you"
     ? `You no longer manage ${experts}, so it doesn't run.`
     : `${who.name} no longer manages ${experts}, so it doesn't run.`;

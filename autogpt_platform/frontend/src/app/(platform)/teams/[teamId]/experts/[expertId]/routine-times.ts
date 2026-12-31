@@ -65,7 +65,10 @@ function sayWindows(times: string) {
 
 // "H": any minute of that hour, picked when the routine is switched on.
 function sayWindow(hour: number) {
-  return `between ${sayHour(hour, false)} and ${sayHour(hour + 1)}`;
+  // The half of the day is said once, unless the window goes over noon or
+  // midnight.
+  const isOverHalf = hour % 12 === 11;
+  return `between ${sayHour(hour, isOverHalf)} and ${sayHour(hour + 1)}`;
 }
 
 function describeDays(field: string | undefined) {
