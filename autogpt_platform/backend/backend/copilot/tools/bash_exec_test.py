@@ -1731,20 +1731,21 @@ class TestBashExecE2BTimeouts:
     async def test_reattach_failing_past_the_deadline_is_the_timeout(self):
         # The box pauses just before the deadline and the reattach only
         # fails once the deadline has passed.
+        timeout = 2
         proc = _counting(60)
         box = _FakeBox(limit=1.8, process=proc)
         box.set_timeout = AsyncMock(side_effect=RuntimeError("E2B API down"))
 
         async def slow_failing_connect(*args, **kwargs):
-            # Until the 2s are over, by the clock they are counted on.
+            # Fails only after the command's deadline, by the loop's clock.
             loop = asyncio.get_running_loop()
-            while loop.time() < box.started_at + 2:
+            while loop.time() < box.started_at + timeout:
                 await asyncio.sleep(_TICK)
             raise TimeoutException("deadline exceeded while reconnecting")
 
         box.commands.connect = AsyncMock(side_effect=slow_failing_connect)
 
-        result = await _run(box, timeout=2)
+        result = await _run(box, timeout=timeout)
 
         assert isinstance(result, BashExecResponse)
         assert result.timed_out is True
