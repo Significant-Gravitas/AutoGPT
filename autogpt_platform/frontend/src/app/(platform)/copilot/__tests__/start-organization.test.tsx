@@ -91,6 +91,7 @@ const TERMS = {
   seats: 15,
   ends_at: new Date("2027-07-01T00:00:00Z"),
   credits: 250_000,
+  version: "as-shown",
 } as const;
 
 const NOTHING: DefaultOrgResponse = {
