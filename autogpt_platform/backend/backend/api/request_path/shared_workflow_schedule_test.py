@@ -23,6 +23,7 @@ from backend.data.execution import GraphExecutionEntry
 from backend.data.org_credit import OrgCreditModel
 from backend.executor import scheduler
 from backend.executor import utils as execution_utils
+from backend.util.exceptions import GraphValidationError
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -181,6 +182,36 @@ async def test_without_a_share_to_run_it_nothing_starts(
         is None
     )
     assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+async def test_its_owner_is_told_when_the_teams_version_does_not_run(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    started: list[GraphExecutionEntry],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The notice is written only for a schedule that is as the run read it, so what is
+    told about is the schedule as saved, whichever version was tried."""
+    await _share(api, scene, scene.design, version=1)
+    await _save(api, scene, 2)
+    await _share(api, scene, scene.design, version=2)
+    add_graph_execution = execution_utils.add_graph_execution
+
+    async def refuses_the_second(**run: Any) -> Any:
+        if run["graph_version"] == 2:
+            raise GraphValidationError("Needs a connection")
+        return await add_graph_execution(**run)
+
+    monkeypatch.setattr(execution_utils, "add_graph_execution", refuses_the_second)
+    told = AsyncMock()
+    monkeypatch.setattr(scheduler.schedule_skips, "skip_invalid_run", told)
+
+    await _tick(scene)
+
+    assert started == []
+    [[schedule, error]] = [call.args for call in told.await_args_list]
+    assert schedule.graph_version == 1
+    assert "Needs a connection" in str(error)
 
 
 # --------------------------------------------------------------------- helpers

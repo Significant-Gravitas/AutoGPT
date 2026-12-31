@@ -551,13 +551,14 @@ async def _start_scheduled_run(
     """Start the run a schedule is for. A schedule of a workflow that was shared with
     its team names the version shared at the time. When that one may no longer be run,
     it runs the version the team was given since, as the same person, in the same team.
-    With no share left, the refusal stands."""
+    With no share left, the refusal stands. *args* stay as they are saved: a notice of
+    a skipped run is written only for a schedule that hasn't changed."""
 
-    async def start() -> GraphExecutionWithNodes:
+    async def start(graph_version: int) -> GraphExecutionWithNodes:
         return await execution_utils.add_graph_execution(
             user_id=args.user_id,
             graph_id=args.graph_id,
-            graph_version=args.graph_version,
+            graph_version=graph_version,
             inputs=args.input_data,
             graph_credentials_inputs=args.input_credentials,
             organization_id=args.organization_id,
@@ -569,7 +570,7 @@ async def _start_scheduled_run(
         )
 
     try:
-        return await start()
+        return await start(args.graph_version)
     except GraphNotAccessibleError:
         if args.organization_id is None or args.team_id is None:
             raise
@@ -582,8 +583,7 @@ async def _start_scheduled_run(
             f"Schedule {args.schedule_id} runs version {shared} of graph "
             f"#{args.graph_id}, which its team has now, not {args.graph_version}"
         )
-        args.graph_version = shared
-        return await start()
+        return await start(shared)
 
 
 async def _paused_for_an_ended_plan(args: "GraphExecutionJobArgs") -> bool:
