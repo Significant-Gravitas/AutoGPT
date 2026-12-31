@@ -3402,6 +3402,52 @@
         }
       }
     },
+    "/api/admin/org-customer-setups/{setup_id}/move": {
+      "post": {
+        "tags": ["admin", "admin"],
+        "summary": "Move a waiting customer setup",
+        "description": "Give a setup that isn't applied yet to another address, with what was sold.\nAsks about the account there as setting one up does, with nothing changed until\nit is answered, and takes back the organization access it gave before.\nAdmin-only.",
+        "operationId": "postAdminMove a waiting customer setup",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "setup_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Setup Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/MovedCustomerSetup" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CustomerSetupResult" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/org-plans/orgs": {
       "get": {
         "tags": ["admin", "admin"],
@@ -33448,6 +33494,11 @@
               { "type": "null" }
             ],
             "title": "Last Signed In At"
+          },
+          "email_now": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Email Now",
+            "description": "The address it signs in with, when it has claimed the setup and that isn't the setup's any more."
           }
         },
         "type": "object",
@@ -40140,6 +40191,50 @@
         "required": ["value", "label", "provider"],
         "title": "ModelInfo"
       },
+      "MovedCustomerSetup": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 320,
+            "minLength": 3,
+            "title": "Email"
+          },
+          "organization_name": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Organization Name",
+            "description": "As when setting one up. With neither this nor an id, the name the setup has."
+          },
+          "organization_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Organization Id",
+            "description": "An organization of the new address's account. One chosen before stays chosen only if it is that account's."
+          },
+          "create_another": {
+            "type": "boolean",
+            "title": "Create Another",
+            "description": "As when setting one up: asked, and chosen.",
+            "default": false
+          },
+          "confirmed_account_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Confirmed Account Id",
+            "description": "The account that uses the new address, when the admin was asked and confirmed that it is the customer's."
+          }
+        },
+        "type": "object",
+        "required": ["email"],
+        "title": "MovedCustomerSetup",
+        "description": "The new address, and what the admin answers when asked. What was sold stays."
+      },
       "MyAgentsSortBy": {
         "type": "string",
         "enum": ["most_recent", "name"],
@@ -44127,6 +44222,10 @@
           "template_id": { "type": "string", "title": "Template Id" },
           "name": { "type": "string", "title": "Name" },
           "role": { "type": "string", "title": "Role" },
+          "job_title": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Job Title"
+          },
           "avatar_url": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Avatar Url"
@@ -44142,7 +44241,7 @@
         "type": "object",
         "required": ["template_id", "name", "role"],
         "title": "RecommendedExpert",
-        "description": "One roster template Otto suggests hiring first.\n\n``template_id`` is always a live template — the model only ever picks\nids off the roster it was shown, and anything else is dropped before\nstorage. ``name``/``role``/``avatar_url`` are copied from that\ntemplate server-side rather than trusted from the model, so a card\ncan never introduce an expert who does not exist."
+        "description": "One roster template Otto suggests hiring first.\n\n``template_id`` is always a live template — the model only ever picks\nids off the roster it was shown, and anything else is dropped before\nstorage. ``name``/``role``/``job_title``/``avatar_url`` are copied from that\ntemplate server-side rather than trusted from the model, so a card\ncan never introduce an expert who does not exist."
       },
       "RecommendedExpertsResponse": {
         "properties": {

@@ -12,6 +12,11 @@ beforeEach(() => {
 
 afterEach(() => {
   delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
+  useOrgTeamStore.setState({
+    activeOrgID: null,
+    personalOrgID: null,
+    orgs: [],
+  });
 });
 
 test.each([
