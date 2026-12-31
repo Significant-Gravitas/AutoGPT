@@ -146,6 +146,7 @@ async def list_team_runs(
         "expertId": expert_id,
         "category": ActivityEventCategory.RUN,
         # One entry for each run: its start, or its end if it never had a chat.
+        # `_COUNT_RUNS` counts the same ones: change both together.
         "OR": [
             {"eventType": RUN_STARTED},
             {"eventType": RUN_FINISHED, "sessionId": None},
