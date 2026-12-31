@@ -26,7 +26,7 @@ export function OtherRecipients({ people, onChoose, onCloseAutoFocus }: Props) {
           variant="link-quiet"
           size="inline"
           tone="secondary"
-          className="h-9 px-2"
+          className="mx-2 h-9"
           rightIcon={<Icon icon={ArrowDown01Icon} size={16} />}
         >
           and {people.length} {people.length === 1 ? "other" : "others"}
