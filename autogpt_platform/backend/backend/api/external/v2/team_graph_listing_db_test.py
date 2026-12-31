@@ -30,6 +30,8 @@ from backend.api.features.library._add_to_library import library_scope_key
 from backend.data import graph as graph_db
 from backend.data.db import prisma
 from backend.data.org_migration import create_personal_org
+from backend.data.organization_settings import with_company_workflow_managers
+from backend.util.json import SafeJson
 
 from .key_scope_test_support import clean_up, make_key
 
@@ -141,7 +143,12 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
     await prisma.user.create(data={"id": user, "email": f"{user}@example.com"})
     users.append(user)
     org = await prisma.organization.create(
-        data={"name": f"Team listing {suffix}", "slug": f"team-listing-{suffix}"}
+        data={
+            "name": f"Team listing {suffix}",
+            "slug": f"team-listing-{suffix}",
+            # Its plain members save in its home as well.
+            "settings": SafeJson(with_company_workflow_managers({}, "MEMBERS")),
+        }
     )
     orgs.append(org.id)
     await prisma.orgmember.create(

@@ -20,6 +20,7 @@ from backend.blocks.agent import AgentExecutorBlock
 from backend.data import graph as graph_db
 from backend.data import ownership
 from backend.data.graph import GraphSettings
+from backend.data.organization_settings import with_company_workflow_managers
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
@@ -262,6 +263,10 @@ async def test_an_organizations_own_entry_is_its_admins_to_delete(
         await orgs_db.add_org_member(org.id, user_id)
     await prisma.models.OrgMember.prisma().update_many(
         where={"orgId": org.id, "userId": admin}, data={"isAdmin": True}
+    )
+    await prisma.models.Organization.prisma().update(
+        where={"id": org.id},
+        data={"settings": SafeJson(with_company_workflow_managers({}, "MEMBERS"))},
     )
     graph = await graphs_routes.create_new_graph(
         CreateGraph(graph=create_test_graph()), maker, _ctx(maker, org.id, None)

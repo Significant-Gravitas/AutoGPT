@@ -26,6 +26,8 @@ from backend.copilot.gate.subject import NO_OP
 from backend.data import graph as graph_db
 from backend.data.db import prisma
 from backend.data.execution import ExecutionStatus
+from backend.data.organization_settings import with_company_workflow_managers
+from backend.util.json import SafeJson
 
 from ._test_data import (
     _create_user_with_profile,
@@ -56,7 +58,12 @@ async def world(mocker) -> AsyncIterator[World]:
     # Bootstrapped by the lookup, and nothing else deletes them.
     creator_personal = await get_user_default_team(creator.id)
     work = await prisma.organization.create(
-        data={"name": "Work", "slug": f"work-{uuid.uuid4().hex[:8]}"}
+        data={
+            "name": "Work",
+            "slug": f"work-{uuid.uuid4().hex[:8]}",
+            # A co-member saves in its home as well.
+            "settings": SafeJson(with_company_workflow_managers({}, "MEMBERS")),
+        }
     )
     try:
         work_team = await prisma.team.create(

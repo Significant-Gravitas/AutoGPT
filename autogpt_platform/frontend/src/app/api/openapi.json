@@ -32161,6 +32161,13 @@
             "description": "Whether Otto may see and control the screens of members' computers there. Never while members_computers_allowed is false.",
             "default": true
           },
+          "company_workflow_managers": {
+            "type": "string",
+            "enum": ["ADMINS", "MEMBERS"],
+            "title": "Company Workflow Managers",
+            "description": "Who may add and change the workflows the organization shares with all its members: its owner and admins, or every member. Every member sees and runs them.",
+            "default": "ADMINS"
+          },
           "default_team": {
             "anyOf": [
               { "$ref": "#/components/schemas/TeamResponse" },
@@ -42497,6 +42504,13 @@
             "title": "Members Screens Allowed",
             "description": "Whether Otto may see and control the screens of members' computers there. Never while members_computers_allowed is false.",
             "default": true
+          },
+          "company_workflow_managers": {
+            "type": "string",
+            "enum": ["ADMINS", "MEMBERS"],
+            "title": "Company Workflow Managers",
+            "description": "Who may add and change the workflows the organization shares with all its members: its owner and admins, or every member. Every member sees and runs them.",
+            "default": "ADMINS"
           }
         },
         "type": "object",
@@ -51561,6 +51575,14 @@
             "anyOf": [{ "type": "boolean" }, { "type": "null" }],
             "title": "Members Screens Allowed",
             "description": "Whether Otto may see and control the screens of members' computers there. Left out, it stays as it is."
+          },
+          "company_workflow_managers": {
+            "anyOf": [
+              { "type": "string", "enum": ["ADMINS", "MEMBERS"] },
+              { "type": "null" }
+            ],
+            "title": "Company Workflow Managers",
+            "description": "Who may add and change the workflows a team organization shares with all its members: its owner and admins, or every member. Left out, it stays as it is."
           }
         },
         "type": "object",

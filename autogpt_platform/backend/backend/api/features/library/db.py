@@ -2519,6 +2519,10 @@ async def _entry_to_change(
                 or current.organizationId != candidate.organizationId
                 or current.teamId != candidate.teamId
                 or current.agentGraphId != candidate.agentGraphId
+                # Again: who may change it can't change any more from here on.
+                or not await shared_entries.may_use_entry(
+                    current, user_id, ownership.SharedAction.EDIT
+                )
             ):
                 raise NotFoundError(f"Library agent #{library_agent_id} not found")
             yield current
