@@ -5543,7 +5543,6 @@
       "get_rule",
       "get_rule_run",
       "get_sync",
-      "list_api_tokens",
       "list_imports",
       "list_integrations",
       "list_reconciliations",
