@@ -54,8 +54,9 @@ export function leavingOutcomes(
   waiting: InvitationResponse[] | null,
 ): Outcome[] {
   const deleted = { fate: "deleted", badge: "Deleted" } as const;
-  // A member can't read the invitations, and hardly any has ever sent one.
-  const mayHaveSent = waiting !== null || flagsToRole(leaver) !== "member";
+  // Invitations that couldn't be read are mentioned only for a role that can
+  // send them.
+  const mayHaveSent = waiting !== null || leaver.is_admin;
   const sentLine = mayHaveSent
     ? sentInvitationsLine(leaver, "you", waiting)
     : null;

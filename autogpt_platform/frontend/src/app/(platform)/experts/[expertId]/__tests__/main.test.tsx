@@ -947,22 +947,23 @@ describe("ExpertDetailPage", () => {
     expect(screen.getByText("No workflows match.")).toBeDefined();
   });
 
-  test("toggles the Soul panel closed from the header button", async () => {
+  test("keeps an open Soul, and what was typed, when it is asked for again", async () => {
     const user = userEvent.setup();
     render(<ExpertDetailPage />);
 
     const editSoul = await screen.findByRole("button", { name: "Edit Soul" });
     await user.click(editSoul);
-    expect(
-      screen.getByRole("complementary", { name: "Maria's Soul" }),
-    ).toBeDefined();
+    const identity = () =>
+      screen.getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Identity and personality",
+      });
+    await user.clear(identity());
+    await user.type(identity(), "Crisp.");
 
+    // Closed by the first press, it would come back unchanged with the second.
     await user.click(editSoul);
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("complementary", { name: "Maria's Soul" }),
-      ).toBeNull();
-    });
+    await user.click(editSoul);
+    expect(identity().value).toBe("Crisp.");
   });
 
   test("draws the activity graph and marks the expert active this week", async () => {
