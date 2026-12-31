@@ -57,6 +57,7 @@ def _build_catalog() -> CatalogPayload:
             CatalogProvider(name="open_router", display_name="OpenRouter"),
             CatalogProvider(name="openai", display_name="OpenAI"),
             CatalogProvider(name="v0", display_name="v0 by Vercel"),
+            CatalogProvider(name="xai", display_name="xAI"),
         ],
         creators=[
             CatalogCreator(name="amazon", display_name="Amazon"),
@@ -2246,6 +2247,36 @@ def _build_catalog() -> CatalogPayload:
                     output_credits_per_1m=900.0,
                     cache_read_credits_per_1m=60.0,
                 ),
+            ),
+            # Direct xAI models run only on the user's own key, so they cost no
+            # platform credits. xAI charges double from 200k prompt tokens, so
+            # prompts stop at 180k in case its tokenizer counts more than our
+            # estimate.
+            CatalogModel(
+                slug="grok-4.7",
+                display_name="Grok 4.7 (xAI key)",
+                provider="xai",
+                creator="xai",
+                context_window=500000,
+                max_input_tokens=180000,
+                price_tier=3,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                cost=CatalogModelCost(run_credits=0),
+            ),
+            CatalogModel(
+                slug="grok-4.3",
+                display_name="Grok 4.3 (xAI key)",
+                provider="xai",
+                creator="xai",
+                context_window=1000000,
+                max_input_tokens=180000,
+                price_tier=2,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                cost=CatalogModelCost(run_credits=0),
             ),
             CatalogModel(
                 slug="x-ai/grok-4.20-multi-agent",
