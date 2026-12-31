@@ -463,8 +463,8 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
       });
       await openList();
       const panel = screen.getByRole("dialog");
-      await within(panel).findByText(
-        "Couldn't check Platform. Try again, or take it off to hire without it.",
+      expect((await within(panel).findByRole("status")).textContent).toBe(
+        "We couldn't check whether you can hire for Platform. Try again, or take it off.",
       );
       return { button, panel };
     }
@@ -513,7 +513,7 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
       await tick(name);
       const hire = await within(panel).findByRole("button", { name: label });
       expect(hire.hasAttribute("disabled")).toBe(true);
-      expect(within(panel).getByText(/^Couldn't check Platform/)).toBeDefined();
+      expect(within(panel).getByRole("status")).toBeDefined();
       expect(
         within(panel).getByRole("button", { name: "Remove Platform" }),
       ).toBeDefined();
@@ -540,7 +540,7 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
       await takeOff();
       const hire = await within(panel).findByRole("button", { name: "Hire" });
       expect(hire.hasAttribute("disabled")).toBe(false);
-      expect(within(panel).queryByText(/^Couldn't check Platform/)).toBeNull();
+      expect(within(panel).queryByRole("status")).toBeNull();
       // Off, it can't be ticked again.
       await tick("Platform");
       expect(

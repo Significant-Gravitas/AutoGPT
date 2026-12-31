@@ -50,14 +50,13 @@ export function HireLine({ expertName, hiring }: LineProps) {
   const { failedTeams, askAgain } = hiring.hireFor;
   if (failedTeams.length > 0) {
     return (
-      <div role="status" className="flex flex-col items-start gap-1.5">
-        <Text variant="small" tone="secondary">
-          {describeFailed(failedTeams)}
-        </Text>
+      <Text variant="small" tone="secondary" role="status">
+        {describeFailed(failedTeams)}{" "}
         <Button variant="link" size="inline-xs" onClick={askAgain}>
           Try again
         </Button>
-      </div>
+        {`, or take ${failedTeams.length === 1 ? "it" : "them"} off.`}
+      </Text>
     );
   }
   const line = describeHire(expertName, hiring.hireFor.targets);

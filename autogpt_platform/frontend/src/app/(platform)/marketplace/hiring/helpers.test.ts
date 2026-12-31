@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  describeFailed,
   describeHire,
   describeOutcome,
   describeOwners,
@@ -99,6 +100,19 @@ describe("describeOwners", () => {
         isYours,
       ),
     ).toBe(mark);
+  });
+});
+
+describe("describeFailed", () => {
+  it.each([
+    [[PLATFORM], "Platform"],
+    [[LONG], "this team"],
+    [[PLATFORM, DESIGN], "Platform and Design"],
+    [[PLATFORM, DESIGN, LONG], "3 of these teams"],
+  ])("%#", (failed, who) => {
+    expect(describeFailed(failed)).toBe(
+      `We couldn't check whether you can hire for ${who}.`,
+    );
   });
 });
 

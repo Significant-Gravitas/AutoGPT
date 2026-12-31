@@ -68,10 +68,20 @@ export function describeHire(expertName: string, targets: HireTargets) {
   return teams.length === 1 ? describeOneTeam(expertName, teams[0]) : null;
 }
 
-/** Why nothing is hired: some of those it is for couldn't be asked. */
+/** Why nothing is hired: teams it is for couldn't be asked. Then comes "Try
+ *  again, or take it off." */
 export function describeFailed(failed: HireTargets["teams"]) {
-  const names = listNames(failed.map(({ team }) => team.name));
-  return `Couldn't check ${names}. Try again, or take ${failed.length === 1 ? "it" : "them"} off to hire without ${failed.length === 1 ? "it" : "them"}.`;
+  const names = failed.map(({ team }) => team.name);
+  const [name] = names;
+  const who =
+    names.length > 2
+      ? `${names.length} of these teams`
+      : names.length === 2
+        ? listNames(names)
+        : nameInSentence(name) === name
+          ? name
+          : "this team";
+  return `We couldn't check whether you can hire for ${who}.`;
 }
 
 function describeOneTeam(
