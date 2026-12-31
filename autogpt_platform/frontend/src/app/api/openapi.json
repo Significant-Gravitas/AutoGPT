@@ -17884,7 +17884,7 @@
       "get": {
         "tags": ["v2", "orgs", "invitations", "orgs", "invitations"],
         "summary": "List pending invitations",
-        "description": "Who is invited and hasn't answered, for the owner, admins and billing\nmanagers. An invitation's link and its token are never in it.",
+        "description": "Who is invited and hasn't answered, for the owner, admins and billing\nmanagers, with who sent each and the names of its teams, private ones too. An\ninvitation's link and its token are never in it.",
         "operationId": "getV2List pending invitations",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -31267,6 +31267,12 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Team Name"
           },
+          "team_is_private": {
+            "type": "boolean",
+            "title": "Team Is Private",
+            "description": "Whether that team is private. Its name is null for a reader who can't see it.",
+            "default": false
+          },
           "details_hidden": {
             "type": "boolean",
             "title": "Details Hidden",
@@ -37748,6 +37754,17 @@
             "items": { "type": "string" },
             "type": "array",
             "title": "Team Ids"
+          },
+          "invited_by": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Invited By",
+            "description": "Who sent it, as the member list names them. Null once their account is gone."
+          },
+          "teams": {
+            "items": { "$ref": "#/components/schemas/InvitedTeam" },
+            "type": "array",
+            "title": "Teams",
+            "description": "The teams it is for, without those deleted since."
           }
         },
         "type": "object",
@@ -37760,7 +37777,19 @@
           "created_at",
           "team_ids"
         ],
-        "title": "InvitationResponse"
+        "title": "InvitationResponse",
+        "description": "One in the organization's list, which alone says who sent it and names its\nteams."
+      },
+      "InvitedTeam": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" },
+          "is_private": { "type": "boolean", "title": "Is Private" }
+        },
+        "type": "object",
+        "required": ["id", "name", "is_private"],
+        "title": "InvitedTeam",
+        "description": "A team an invitation is for, also to a reader who isn't in it."
       },
       "InvoiceListItem": {
         "properties": {
@@ -48970,7 +48999,7 @@
           "team_is_private": {
             "type": "boolean",
             "title": "Team Is Private",
-            "description": "Whether the team it names is private, also for a reader who isn't in it and finds it in no list of teams.",
+            "description": "Whether the team is private. Its name is null for a reader who can't see it.",
             "default": false
           },
           "includes_everyone": {

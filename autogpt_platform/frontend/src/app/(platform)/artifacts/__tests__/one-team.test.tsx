@@ -28,6 +28,7 @@ vi.mock("next/navigation", async () =>
   (await import("./navigation-mock")).navigationMock(),
 );
 
+import { StorageUsage } from "../components/StorageUsage/StorageUsage";
 import ArtifactsPage from "../page";
 
 const UPLOAD_URL = `${environment.getAGPTServerBaseUrl()}/api/workspace/files/upload`;
@@ -57,11 +58,14 @@ beforeEach(() => {
   }
   server.use(
     getListExpertIdentitiesMockHandler([]),
-    getGetWorkspaceStorageUsageMockHandler({
-      used_bytes: 0,
-      limit_bytes: 1_000_000_000,
-      used_percent: 0,
-      file_count: 0,
+    getGetWorkspaceStorageUsageMockHandler(({ request }) => {
+      note("storage", request);
+      return {
+        used_bytes: 0,
+        limit_bytes: 1_000_000_000,
+        used_percent: 0,
+        file_count: 0,
+      };
     }),
     http.get("/api/proxy/api/workspace/files", ({ request }) => {
       note("files", request);
@@ -114,6 +118,38 @@ test("shows every file when asked, even with a team open in the app", async () =
   await waitFor(() => expect(asked).toContain("files home"));
   expect(screen.queryByText("Your files in Design")).toBeNull();
   expect(asked).not.toContain("files team-ops");
+  expect(
+    screen.getByText(
+      "All your files, from every team. A file you add here is in no team.",
+    ),
+  ).toBeDefined();
+});
+
+test("counts the storage of the team the address names", async () => {
+  useOrgTeamStore.setState({ activeTeamID: "team-ops" });
+  resetNavigation("teamId=team-design");
+  render(<StorageUsage />);
+
+  await screen.findByTestId("storage-usage");
+  expect(asked).toEqual(["storage team-design"]);
+});
+
+test("adds nothing until it knows the team", async () => {
+  useOrgTeamStore.setState({ teams: [], isLoaded: false });
+  resetNavigation("teamId=team-design");
+  render(<ArtifactsPage />);
+
+  await userEvent.click(await screen.findByTestId("artifacts-new-menu"));
+  for (const item of await screen.findAllByRole("menuitem")) {
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+  }
+
+  useOrgTeamStore.setState({ teams: [DESIGN], isLoaded: true });
+  await waitFor(() =>
+    expect(
+      screen.getByTestId("artifacts-upload-file").getAttribute("aria-disabled"),
+    ).toBeNull(),
+  );
 });
 
 test("opened the ordinary way, it lists the team open in the app", async () => {

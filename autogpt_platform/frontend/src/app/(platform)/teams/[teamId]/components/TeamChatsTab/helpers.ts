@@ -10,8 +10,6 @@ export const TEAM_FILE_LIMIT = 100;
 /** The chats the box shows before "All {n} of your chats here". */
 export const CHATS_SHOWN = 4;
 export const WORKFLOWS_SHOWN = 3;
-/** Initials shown before "+{n}". */
-export const FACES_SHOWN = 5;
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
