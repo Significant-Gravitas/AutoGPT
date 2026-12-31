@@ -7,28 +7,28 @@ from backend.api.features.experts.scheduling import (
     effective_weekly_budget,
     has_open_weekly_budget_pause,
 )
-from backend.api.features.experts.team_expert_models import TeamExpertPause
+from backend.api.features.experts.team_expert_models import PauseOfTeamExpert
 from backend.data.expert_spend import get_weekly_spend
 
 
-async def pause_of(row: prisma.models.Expert) -> TeamExpertPause | None:
+async def pause_of(row: prisma.models.Expert) -> PauseOfTeamExpert | None:
     """Of *row*, a team's expert, or None while it isn't paused."""
     if row.schedulesPausedAt is None:
         return None
     if await has_open_weekly_budget_pause(row.id):
-        return TeamExpertPause(
+        return PauseOfTeamExpert(
             why="weekly_budget",
             used=await get_weekly_spend(row.id),
             weekly_budget=effective_weekly_budget(row),
         )
     pause = await _by_hand(row.id)
     if pause is None:
-        return TeamExpertPause(why="by_hand")
+        return PauseOfTeamExpert(why="by_hand")
     person = await prisma.models.User.prisma().find_unique(
         where={"id": pause.actorUserId}
     )
     details = pause.afterJson if isinstance(pause.afterJson, dict) else {}
-    return TeamExpertPause(
+    return PauseOfTeamExpert(
         why="by_hand",
         paused_by_user_id=pause.actorUserId,
         paused_by_name=(person.name or None) if person else None,

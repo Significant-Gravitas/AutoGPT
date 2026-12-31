@@ -129,7 +129,7 @@ class TeamExpertBudgetUpdate(ExpertBudgetUpdate):
     )
 
 
-class TeamExpertPause(BaseModel):
+class PauseOfTeamExpert(BaseModel):
     """Why the expert is paused, and who paused it. `paused_at` says since when."""
 
     why: Literal["weekly_budget", "by_hand"]
@@ -191,7 +191,7 @@ class TeamExpert(BaseModel):
         "loosest a member may choose; null is the platform's default.",
     )
     paused_at: datetime | None
-    pause: TeamExpertPause | None = Field(
+    pause: PauseOfTeamExpert | None = Field(
         default=None,
         description="Why, and by whom, while it is paused. Null for someone who only "
         "looks at the team.",
@@ -215,7 +215,7 @@ class TeamExpert(BaseModel):
         connected_providers: list[str],
         *,
         needs_someone_responsible: bool,
-        pause: TeamExpertPause | None,
+        pause: PauseOfTeamExpert | None,
     ) -> "TeamExpert":
         """*row*, a team's, with its workflows included, as someone of *standing*
         sees it. Its limits, who hired it, why it is paused and what its routines need
