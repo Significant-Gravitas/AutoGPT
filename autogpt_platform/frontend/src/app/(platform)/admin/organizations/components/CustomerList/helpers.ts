@@ -1,5 +1,5 @@
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
-import { getSetupName, needsStaff } from "../CustomerSetups/states";
+import { needsStaff } from "../CustomerSetups/states";
 
 export const ROWS_AT_A_TIME = 25;
 
@@ -7,9 +7,16 @@ export const TABS = [
   { id: "all", label: "All", nothing: "No team customers yet." },
   { id: "needs-you", label: "Needs you", nothing: "Nothing needs you." },
   { id: "waiting", label: "Waiting", nothing: "Nobody is waiting." },
+  {
+    id: "no-plan",
+    label: "No plan",
+    nothing: "No account is on without a plan.",
+  },
 ] as const;
 
 export type TabID = (typeof TABS)[number]["id"];
+/** The tabs that hold setups. */
+export type SetupTabID = Exclude<TabID, "no-plan">;
 
 export function isTabID(value: string): value is TabID {
   return TABS.some((tab) => tab.id === value);
@@ -18,7 +25,7 @@ export function isTabID(value: string): value is TabID {
 /** The rows of each tab, each in the order it is worked through. */
 export function sortIntoTabs(
   setups: PendingCustomerSetup[],
-): Record<TabID, PendingCustomerSetup[]> {
+): Record<SetupTabID, PendingCustomerSetup[]> {
   const stuck = setups.filter(needsStaff).sort(byNewest);
   const waiting = setups.filter((setup) => !needsStaff(setup));
   return {
@@ -44,11 +51,9 @@ function toTime(value: Date | string) {
   return new Date(value).getTime();
 }
 
-export function matchesSearch(setup: PendingCustomerSetup, search: string) {
+export function matchesSearch(search: string, ...texts: (string | null)[]) {
   const term = search.trim().toLowerCase();
-  return [getSetupName(setup), setup.email].some((text) =>
-    text.toLowerCase().includes(term),
-  );
+  return texts.some((text) => text?.toLowerCase().includes(term));
 }
 
 export function putFirst(setups: PendingCustomerSetup[], id?: string) {

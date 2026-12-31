@@ -297,8 +297,9 @@ describe("/admin/users", () => {
     const control = await screen.findByTestId("org-access-control");
     expect(within(control).getByText("Off")).toBeDefined();
     fireEvent.click(within(control).getByRole("button", { name: "Turn on" }));
+    await turnOnWithoutAPlan("Testing team pages");
 
-    await waitFor(() => expect(enabled).toEqual([ALEX.id]));
+    await waitFor(() => expect(enabled).toEqual(["Testing team pages"]));
     const updated = await screen.findByTestId("org-access-control");
     expect(await within(updated).findByText("On")).toBeDefined();
     expect(within(updated).getByText(/by admin@agpt\.co/)).toBeDefined();
@@ -319,6 +320,7 @@ describe("/admin/users", () => {
 
     const control = await screen.findByTestId("org-access-control");
     fireEvent.click(within(control).getByRole("button", { name: "Turn on" }));
+    await turnOnWithoutAPlan("Demo");
 
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith(
@@ -326,6 +328,7 @@ describe("/admin/users", () => {
           title: `Organizations are on for ${ALEX.email}`,
           description: "The team organization they own is on too: Acme Inc.",
           variant: "success",
+          isPrivate: true,
         }),
       ),
     );
@@ -350,24 +353,27 @@ describe("/admin/users", () => {
       await within(control).findByRole("button", { name: "Turn off" }),
     );
     const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Turn off" }));
+    const turnOff = within(dialog).getByRole("button", { name: "Turn off" });
+    await waitFor(() => expect(turnOff).toHaveProperty("disabled", false));
+    fireEvent.click(turnOff);
 
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith({
         title: `Organizations are off for ${ALEX.email}`,
         description: expect.stringMatching(/still waiting for this address/),
         variant: "success",
+        isPrivate: true,
       }),
     );
   });
 
-  it("links to the team plans of the account being looked up", async () => {
+  it("links to the organizations of the account being looked up, with their plans", async () => {
     renderPage(`?user=${ALEX.id}`);
 
     const control = await screen.findByTestId("org-access-control");
     expect(
       within(control)
-        .getByRole("link", { name: "Team plans" })
+        .getByRole("link", { name: "Open in Team customers" })
         .getAttribute("href"),
     ).toBe(`/admin/organizations?account=${encodeURIComponent(ALEX.email)}`);
   });
@@ -383,6 +389,23 @@ describe("/admin/users", () => {
     expect(screen.queryByRole("button", { name: /impersonate/i })).toBeNull();
   });
 });
+
+// The question that comes before it, with this account filled in and checked.
+async function turnOnWithoutAPlan(reason: string) {
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Turn on without a plan?" }),
+  );
+  expect(dialog.getByLabelText("Account email")).toHaveProperty(
+    "value",
+    ALEX.email,
+  );
+  fireEvent.change(await dialog.findByLabelText("Reason"), {
+    target: { value: reason },
+  });
+  fireEvent.click(
+    dialog.getByRole("button", { name: "Turn on without a plan" }),
+  );
+}
 
 function renderPage(search: string) {
   return render(
@@ -400,6 +423,11 @@ async function chooseOption(combobox: RegExp, option: RegExp) {
 
 function mockUserRoutes(user: typeof ALEX) {
   server.use(
+    http.get("*/api/auth/admin/list-users", ({ request }) => {
+      const asked = new URL(request.url).searchParams.get("filterValue");
+      return HttpResponse.json({ users: asked === user.email ? [user] : [] });
+    }),
+    http.get("*/api/admin/org-plans/orgs", () => HttpResponse.json([])),
     http.get("*/api/auth/admin/get-user", ({ request }) =>
       new URL(request.url).searchParams.get("id") === user.id
         ? HttpResponse.json(user)
@@ -460,8 +488,9 @@ function mockEnableOrgAccess() {
     http.get(`*/api/admin/org-access/users/${ALEX.id}`, () =>
       HttpResponse.json(orgAccess(ALEX, enabled.length > 0)),
     ),
-    http.put(`*/api/admin/org-access/users/${ALEX.id}`, () => {
-      enabled.push(ALEX.id);
+    http.put(`*/api/admin/org-access/users/${ALEX.id}`, async ({ request }) => {
+      const { note } = (await request.json()) as { note: string };
+      enabled.push(note);
       return HttpResponse.json(orgAccess(ALEX, true));
     }),
   );

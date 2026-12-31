@@ -1,19 +1,28 @@
 "use client";
 
 import { useExpertMap } from "@/app/(platform)/copilot/useExpertMap";
-import { useGetV1ListUserApiKeys } from "@/app/api/__generated__/endpoints/api-keys/api-keys";
+import {
+  getGetV1ListUserApiKeysQueryKey,
+  useGetV1ListUserApiKeys,
+} from "@/app/api/__generated__/endpoints/api-keys/api-keys";
 import { usePostV2LeaveWorkspace } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
+import { firstName } from "../../../people";
 import { useOwnExpertsHere } from "../../../useOwnExpertsHere";
 import { useRefreshTeams } from "../../../useRefreshTeams";
 import { useTeamChats } from "../../../useTeamChats";
 import { useTeamFileCount } from "../../../useTeamFileCount";
-import type { CountedFate } from "../../FateList/fates";
-import { describeChats, describeFiles, nameExperts } from "../helpers";
+import { useTeamRights } from "../../../useTeamRights";
+import { line } from "../../FateList/fates";
+import { describeChats, describeExperts, describeFiles } from "../helpers";
 
 interface Args {
   orgID: string;
@@ -22,21 +31,27 @@ interface Args {
   onLeft: () => void;
 }
 
-function line(text: string, isAny: boolean): CountedFate {
-  return { text, mark: isAny ? "Deleted" : null };
-}
-
 export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
   const refreshTeams = useRefreshTeams(orgID);
+  const { userID, owner } = useTeamRights(orgID);
   const place = { orgID, teamID: team.id };
   const chats = useTeamChats(place);
   const files = useTeamFileCount(place);
   const own = useOwnExpertsHere(place);
   // Unread, the line about keys shows anyway: no use in asking for long.
   const keys = useGetV1ListUserApiKeys({
-    query: { select: okData, retry: false },
+    query: {
+      select: okData,
+      retry: false,
+      queryKey: getTeamScopedQueryKey(
+        getGetV1ListUserApiKeysQueryKey(),
+        orgID,
+        team.id,
+      ),
+    },
+    request: getTenantRequestInit(orgID, team.id),
   });
-  const { expertsById, hasExpertsLoaded } = useExpertMap({
+  const { expertsById, hasExpertsLoaded, isExpertsError } = useExpertMap({
     organizationId: orgID,
     teamId: null,
   });
@@ -74,7 +89,11 @@ export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
     if (!chat.expert_id) return [AUTOPILOT_NAME];
     return expertsById.get(chat.expert_id)?.name ?? [];
   });
-  const expertNames = nameExperts(own.experts.map((expert) => expert.name));
+  // Fired experts go too. Nothing says in which team they were, so with any,
+  // or when they can't be read, the list allows for some here.
+  const mayHaveFired =
+    isExpertsError ||
+    [...expertsById.values()].some((expert) => expert.isArchived);
 
   return {
     // What couldn't be counted is deleted all the same.
@@ -89,16 +108,15 @@ export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
         ),
     experts: own.isError
       ? line("Your own experts here", true)
-      : expertNames
-        ? line(
-            `${expertNames}, your own ${own.experts.length === 1 ? "expert" : "experts"} here`,
-            true,
-          )
-        : line("No experts of your own here", false),
+      : describeExperts(
+          own.experts.map((expert) => expert.name),
+          mayHaveFired,
+        ),
     mayHaveKeys:
       !keys.data ||
       keys.data.some(
-        (key) => key.team_id_restriction === team.id && key.status === "ACTIVE",
+        (key) =>
+          key.team_id_restriction === team.id && key.status !== "REVOKED",
       ),
     isLoading:
       keys.isLoading ||
@@ -106,6 +124,7 @@ export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
       files.isLoading ||
       own.isLoading ||
       !hasExpertsLoaded,
+    heir: owner && owner.user_id !== userID ? firstName(owner) : null,
     isLeaving,
     leave,
   };

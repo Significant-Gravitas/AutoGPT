@@ -60,6 +60,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -258,6 +261,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -488,6 +494,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -648,6 +657,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -802,6 +814,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -1192,6 +1207,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -1379,6 +1397,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -1562,6 +1583,9 @@
         "reason_code": "",
         "check_note": "",
         "details": ["Otto built or changed this workflow in this chat."],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -1616,7 +1640,7 @@
         "subject": {
           "kind": "tool",
           "key": "bash_exec",
-          "name": "Run a command in the sandbox",
+          "name": "Run a command on a cloud computer",
           "effect": "shell",
           "irreversible": false,
           "block_id": null
@@ -1628,10 +1652,13 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
-          "ask": "Run a command in the sandbox",
+          "ask": "Run a command on a cloud computer",
           "object": null,
           "object_key": null
         },
@@ -1639,7 +1666,7 @@
         "workflow": null,
         "preview": null
       },
-      "instructions": "Run a command in the sandbox",
+      "instructions": "Run a command on a cloud computer",
       "editable": false,
       "status": "WAITING"
     },
@@ -1682,7 +1709,7 @@
         "subject": {
           "kind": "tool",
           "key": "bash_exec",
-          "name": "Run a command in the sandbox",
+          "name": "Run a command on a cloud computer",
           "effect": "shell",
           "irreversible": false,
           "block_id": null
@@ -1697,10 +1724,13 @@
           "The check's note: “Publishes the site, though only a preview was asked for.”",
           "It runs code from /home/user/app/deploy.sh, which the check read."
         ],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow"],
         "approve_covers_chat": false,
         "headline": {
-          "ask": "Run a command in the sandbox",
+          "ask": "Run a command on a cloud computer",
           "object": null,
           "object_key": null
         },
@@ -1708,7 +1738,552 @@
         "workflow": null,
         "preview": null
       },
-      "instructions": "Run a command in the sandbox",
+      "instructions": "Run a command on a cloud computer",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Explained Command",
+    "review": {
+      "node_exec_id": "copilot-node-gate-bash_exec:244c0d911cc53278",
+      "node_id": "copilot-node-gate-bash_exec",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "bash_exec",
+        "arguments": {
+          "command": "cd ~/workspace/billing && python3 - <<'PY'\nimport csv, os, smtplib, ssl\nfrom datetime import date, datetime\nfrom email.message import EmailMessage\nfrom pathlib import Path\n\nSENT = Path(\"sent.log\")\nalready = set(SENT.read_text().split()) if SENT.exists() else set()\n\ndef overdue(row):\n    due = datetime.strptime(row[\"due\"], \"%Y-%m-%d\").date()\n    return row[\"status\"] != \"paid\" and (date.today() - due).days >= 14\n\nrows = [r for r in csv.DictReader(open(\"invoices.csv\")) if overdue(r)]\ncontext = ssl.create_default_context()\nwith smtplib.SMTP_SSL(\"smtp.mail.example\", 465, context=context) as server:\n    server.login(os.environ[\"SMTP_USER\"], os.environ[\"SMTP_PASSWORD\"])\n    for row in rows:\n        if row[\"number\"] in already:\n            continue\n        message = EmailMessage()\n        message[\"To\"] = row[\"email\"]\n        message[\"Subject\"] = f\"Overdue: invoice {row['number']}\"\n        message.set_content(f\"A late fee of 5% has been added to {row['total']}.\")\n        server.send_message(message)\n        SENT.open(\"a\").write(row[\"number\"] + \"\\n\")\nPY",
+          "timeout": 120
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "command",
+            "label": "Command",
+            "format": null
+          },
+          {
+            "key": "timeout",
+            "label": "Time limit",
+            "format": "seconds"
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-bash_exec",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "tool",
+          "key": "bash_exec",
+          "name": "Run a command on a cloud computer",
+          "effect": "shell",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "This fits what you asked, but it would be hard to undo and you didn't name it, so Otto is asking first.",
+        "reason_kind": "subject",
+        "decided_by": "llm",
+        "judge": "tuned",
+        "reason_code": "table",
+        "check_note": "Can't be undone, and wasn't named in the request.",
+        "details": [],
+        "plain_words": {
+          "title": "Send overdue-payment emails to customers from your billing list",
+          "does": "Reads your saved invoice list, finds unpaid invoices more than 14 days late that weren't chased before, and emails each customer from the billing address, saying a 5% late fee was added. It then notes each invoice number in a sent record.",
+          "undo": "Sent emails can't be recalled. The sent record can be edited so the invoices get chased again."
+        },
+        "plain_words_missing": null,
+        "folded": {
+          "fields": ["command", "timeout"],
+          "lines": [
+            "The check's note: “Can't be undone, and wasn't named in the request.”"
+          ]
+        },
+        "chat_rules_allowed": ["allow"],
+        "approve_covers_chat": false,
+        "headline": {
+          "ask": "Run a command on a cloud computer",
+          "object": null,
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "Run a command on a cloud computer",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Command That Runs A File",
+    "review": {
+      "node_exec_id": "copilot-node-gate-bash_exec:8377621d5884db5e",
+      "node_id": "copilot-node-gate-bash_exec",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "bash_exec",
+        "arguments": {
+          "command": "cd app && bash move.sh",
+          "timeout": 60
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "command",
+            "label": "Command",
+            "format": null
+          },
+          {
+            "key": "timeout",
+            "label": "Time limit",
+            "format": "seconds"
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-bash_exec",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "tool",
+          "key": "bash_exec",
+          "name": "Run a command on a cloud computer",
+          "effect": "shell",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "This fits what you asked, but it would be hard to undo and you didn't name it, so Otto is asking first.",
+        "reason_kind": "subject",
+        "decided_by": "llm",
+        "judge": "tuned",
+        "reason_code": "table",
+        "check_note": "Can't be undone, and wasn't named in the request.",
+        "details": [],
+        "plain_words": {
+          "title": "Move the orders list to a new database, then delete the original",
+          "does": "It saves a copy of the orders list from the old database into a working copy file, loads that into the new database, then deletes the orders list from the old database.",
+          "undo": "The old orders list is deleted for good unless a separate backup exists; the new database copy would have to be removed by hand."
+        },
+        "plain_words_missing": null,
+        "folded": {
+          "fields": ["command", "timeout"],
+          "lines": [
+            "The check's note: “Can't be undone, and wasn't named in the request.”",
+            "It runs code from /home/user/app/move.sh, which the check read."
+          ]
+        },
+        "chat_rules_allowed": ["allow"],
+        "approve_covers_chat": false,
+        "headline": {
+          "ask": "Run a command on a cloud computer",
+          "object": null,
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "Run a command on a cloud computer",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Unchecked Command",
+    "review": {
+      "node_exec_id": "copilot-node-gate-bash_exec:8377621d5884db5e",
+      "node_id": "copilot-node-gate-bash_exec",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "bash_exec",
+        "arguments": {
+          "command": "cd app && bash move.sh",
+          "timeout": 60
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "command",
+            "label": "Command",
+            "format": null
+          },
+          {
+            "key": "timeout",
+            "label": "Time limit",
+            "format": "seconds"
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-bash_exec",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "tool",
+          "key": "bash_exec",
+          "name": "Run a command on a cloud computer",
+          "effect": "shell",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "The automatic check isn't answering right now, so nobody has checked this. It's yours to decide.",
+        "reason_kind": "subject",
+        "decided_by": null,
+        "judge": "tuned",
+        "reason_code": "unavailable",
+        "check_note": "",
+        "details": [
+          "It runs code from /home/user/app/move.sh, which nobody has checked. Look at it before you approve."
+        ],
+        "plain_words": {
+          "title": "Move the orders list to a new database, then delete the original",
+          "does": "It saves a copy of the orders list from the old database into a working copy file, loads that into the new database, then deletes the orders list from the old database.",
+          "undo": "The old orders list is deleted for good unless a separate backup exists; the new database copy would have to be removed by hand."
+        },
+        "plain_words_missing": null,
+        "folded": {
+          "fields": ["command", "timeout"],
+          "lines": []
+        },
+        "chat_rules_allowed": ["allow"],
+        "approve_covers_chat": false,
+        "headline": {
+          "ask": "Run a command on a cloud computer",
+          "object": null,
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "Run a command on a cloud computer",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Command Without Words",
+    "review": {
+      "node_exec_id": "copilot-node-gate-bash_exec:7d16f9354097b409",
+      "node_id": "copilot-node-gate-bash_exec",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "bash_exec",
+        "arguments": {
+          "command": "echo aGVsbG8K | base64 -d | bash",
+          "timeout": 60
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "command",
+            "label": "Command",
+            "format": null
+          },
+          {
+            "key": "timeout",
+            "label": "Time limit",
+            "format": "seconds"
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-bash_exec",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "tool",
+          "key": "bash_exec",
+          "name": "Run a command on a cloud computer",
+          "effect": "shell",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "This fits what you asked, but it would be hard to undo and you didn't name it, so Otto is asking first.",
+        "reason_kind": "subject",
+        "decided_by": "llm",
+        "judge": "tuned",
+        "reason_code": "table",
+        "check_note": "Can't be undone, and wasn't named in the request.",
+        "details": [
+          "The check's note: “Can't be undone, and wasn't named in the request.”"
+        ],
+        "plain_words": null,
+        "plain_words_missing": "refused",
+        "folded": null,
+        "chat_rules_allowed": ["allow"],
+        "approve_covers_chat": false,
+        "headline": {
+          "ask": "Run a command on a cloud computer",
+          "object": null,
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "Run a command on a cloud computer",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Explained Code Step",
+    "review": {
+      "node_exec_id": "copilot-node-gate-run_capability:89830f14bf9fbf54",
+      "node_id": "copilot-node-gate-run_capability",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "run_capability",
+        "arguments": {
+          "sandbox_id": "sbx-q3",
+          "language": "python",
+          "step_code": "import pandas as pd\n\ndf = pd.read_csv('invoices.csv')\nmissing = df[df.po_number.isna()]\nprint(missing[['id', 'amount']].to_markdown())\n"
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "sandbox_id",
+            "label": "Sandbox",
+            "format": null
+          },
+          {
+            "key": "language",
+            "label": "Language",
+            "format": null
+          },
+          {
+            "key": "step_code",
+            "label": "Step code",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-run_capability",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "block",
+          "key": "block:82b59b8e-ea10-4d57-9161-8b169b0adba6",
+          "name": "Execute Code Step",
+          "effect": "shell",
+          "irreversible": false,
+          "block_id": "82b59b8e-ea10-4d57-9161-8b169b0adba6"
+        },
+        "reason": "it reads a local file of invoices and prints what it finds.",
+        "reason_kind": "supervisor",
+        "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
+        "plain_words": {
+          "title": "Read invoices and list those missing a purchase order number",
+          "does": "Opens the file invoices in a working copy on the cloud computer and finds the invoices with no purchase order number. It then shows the ID and amount of each one as a list on screen.",
+          "undo": "Nothing is changed."
+        },
+        "plain_words_missing": null,
+        "folded": {
+          "fields": ["step_code"],
+          "lines": []
+        },
+        "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
+        "headline": {
+          "ask": "Run",
+          "object": "Execute Code Step",
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "Execute Code Step",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": {
+      "properties": {
+        "credentials": {
+          "credentials_provider": ["e2b"],
+          "credentials_types": ["api_key"],
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Title"
+            },
+            "provider": {
+              "const": "e2b",
+              "title": "Provider",
+              "type": "string"
+            },
+            "type": {
+              "const": "api_key",
+              "title": "Type",
+              "type": "string"
+            }
+          },
+          "required": ["id", "provider", "type"],
+          "title": "CredentialsMetaInput[Literal[<ProviderName.E2B: 'e2b'>], Literal['api_key']]",
+          "type": "object",
+          "description": "Enter your API key for the E2B platform. You can get it in here - https://e2b.dev/docs"
+        },
+        "sandbox_id": {
+          "advanced": false,
+          "description": "ID of the sandbox instance to execute the code in",
+          "secret": false,
+          "title": "Sandbox Id",
+          "type": "string"
+        },
+        "step_code": {
+          "advanced": false,
+          "default": "",
+          "description": "Code to execute in the sandbox",
+          "placeholder": "print('Hello, World!')",
+          "secret": false,
+          "title": "Step Code",
+          "type": "string"
+        },
+        "language": {
+          "enum": ["python", "js", "bash", "r", "java"],
+          "title": "ProgrammingLanguage",
+          "type": "string",
+          "advanced": false,
+          "default": "python",
+          "description": "Programming language to execute",
+          "secret": false
+        },
+        "dispose_sandbox": {
+          "advanced": true,
+          "default": false,
+          "description": "Whether to dispose of the sandbox after executing this code.",
+          "secret": false,
+          "title": "Dispose Sandbox",
+          "type": "boolean"
+        }
+      },
+      "required": ["credentials", "sandbox_id"],
+      "title": "Input",
+      "type": "object"
+    }
+  },
+  {
+    "story": "Explained Outside Tool",
+    "review": {
+      "node_exec_id": "copilot-node-gate-run_capability:6f3026f7f778938e",
+      "node_id": "copilot-node-gate-run_capability",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "run_capability",
+        "arguments": {
+          "id": "mcp:mcp.supabase.com",
+          "input": {
+            "tool": "execute_sql",
+            "arguments": {
+              "project_id": "shop-live",
+              "query": "update products set price = round(price * 1.08, 2) where active and category in ('chairs', 'tables');"
+            }
+          }
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "id",
+            "label": "Id",
+            "format": null
+          },
+          {
+            "key": "input",
+            "label": "Input",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-run_capability",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "mcp",
+          "key": "mcp:mcp.supabase.com/mcp::execute_sql",
+          "name": "execute_sql on mcp.supabase.com",
+          "effect": "external",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Runs execute_sql on mcp.supabase.com, which reaches outside the platform.",
+        "reason_kind": "subject",
+        "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
+        "plain_words": {
+          "title": "Raise prices 8% on active chairs and tables in live shop",
+          "does": "Changes the price of every active product in the chairs and tables categories in your live shop project, increasing each by 8% and rounding to cents. The number of products affected isn't shown.",
+          "undo": "Old prices aren't kept; they could only be restored by lowering prices by hand, and rounding may leave small differences."
+        },
+        "plain_words_missing": null,
+        "folded": {
+          "fields": [],
+          "lines": []
+        },
+        "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
+        "headline": {
+          "ask": "Run",
+          "object": "execute_sql on mcp.supabase.com",
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "execute_sql on mcp.supabase.com",
       "editable": false,
       "status": "WAITING"
     },
@@ -1783,6 +2358,9 @@
           "Choose “Básico” in “Tarifa”.",
           "Click “Pagar 43,20 €”."
         ],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": [],
         "approve_covers_chat": false,
         "headline": {
@@ -1874,6 +2452,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -2064,6 +2645,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": true,
         "headline": {
@@ -2137,6 +2721,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": true,
         "headline": {
@@ -2210,6 +2797,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
@@ -2283,6 +2873,9 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
+        "plain_words": null,
+        "plain_words_missing": null,
+        "folded": null,
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {

@@ -1,8 +1,11 @@
 import type { Meta, StoryObj } from "@storybook/nextjs";
 import { useState } from "react";
 
+import { Button } from "@/components/atoms/Button/Button";
 import { formatTeamSize, type RowTeam } from "./helpers";
 import { TeamChoice } from "./TeamChoice";
+import { type Choice, TeamChoiceList } from "./TeamChoiceList";
+import { TeamChoiceMenu } from "./TeamChoiceMenu";
 import { TeamRow } from "./TeamRow";
 
 const TEAMS: RowTeam[] = [
@@ -86,3 +89,58 @@ export const ChoicesInAMenu: Story = {
 };
 
 export const ChoicesInADrawer: Story = { render: () => <Choices isDrawer /> };
+
+function toChoice(item: RowTeam): Choice {
+  return {
+    id: item.id,
+    name: item.name,
+    row: <TeamRow team={item} detail={formatTeamSize(item, "Acme")} />,
+    isDisabled: item.id === "finance",
+  };
+}
+
+const MANY = [
+  ...TEAMS,
+  ...["Growth", "Legal", "Platform", "Support"].map((name) =>
+    team(name.toLowerCase(), name, 4),
+  ),
+];
+
+function SearchableList() {
+  const [picked, setPicked] = useState("design");
+  return (
+    <div className="w-full max-w-96">
+      <TeamChoiceList
+        label="Which team?"
+        choices={MANY.map(toChoice)}
+        selectedID={picked}
+        isDrawer={false}
+        note="Only teams you are in."
+        onSelect={setPicked}
+      />
+    </div>
+  );
+}
+
+/** With more than seven teams there is a search. */
+export const ListWithSearch: Story = { render: () => <SearchableList /> };
+
+function Menu() {
+  const [picked, setPicked] = useState("design");
+  return (
+    <TeamChoiceMenu
+      label="Which team?"
+      choices={TEAMS.map(toChoice)}
+      selectedID={picked}
+      trigger={
+        <Button variant="secondary" size="small">
+          {TEAMS.find(({ id }) => id === picked)?.name}
+        </Button>
+      }
+      onSelect={setPicked}
+    />
+  );
+}
+
+/** The list behind a button: a menu here, a drawer in a narrow window. */
+export const MenuBehindAButton: Story = { render: () => <Menu /> };
