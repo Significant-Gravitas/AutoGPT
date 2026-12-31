@@ -1,6 +1,9 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { getExpertsHref } from "./team-expert-href";
 
+/** How long a message with a button stays: to read it, and to reach that. */
+export const TIME_TO_PRESS_MS = 10_000;
+
 interface Props {
   label: string;
   /** The team whose experts the page shows then. */

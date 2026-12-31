@@ -13,7 +13,10 @@ import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__g
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
-import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
+import {
+  getLastUsedTeam,
+  setLastUsedTeam,
+} from "@/components/contextual/TeamPicker/helpers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useHireTargetStore } from "@/services/experts/hire-target";
@@ -262,6 +265,16 @@ describe("One team's experts on the Experts page", () => {
       });
       onTestFinished(() => answer());
       let designAnswered = false;
+      // Every section and box that was ever there, however briefly.
+      const seen = new Set<string>();
+      const observer = new MutationObserver(() => {
+        for (const section of screen.queryAllByRole("region")) {
+          seen.add(section.getAttribute("aria-label") ?? "");
+        }
+        if (screen.queryByText("General has no experts yet")) seen.add("box");
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      onTestFinished(() => observer.disconnect());
       server.use(
         http.get(EXPERTS_URL, async ({ params }) => {
           if (params.teamID === "sales") await isHeld;
@@ -278,6 +291,9 @@ describe("One team's experts on the Experts page", () => {
 
       answer();
       expect(await findSection("Sales")).toBeDefined();
+      expect([...seen]).not.toContain("General experts");
+      expect([...seen]).not.toContain("Design experts");
+      expect([...seen]).not.toContain("box");
     });
 
     it("isn't held up by a team that can't be asked", async () => {
@@ -306,6 +322,12 @@ describe("One team's experts on the Experts page", () => {
       await findSection("Sales");
       await userEvent.click(screen.getByRole("link", { name: "Hire expert" }));
       expect(useHireTargetStore.getState().chosen).toBeNull();
+      // Nor does creating one start with a team, or the app move to it.
+      await userEvent.click(
+        screen.getByRole("link", { name: "Create an expert" }),
+      );
+      expect(useHireTargetStore.getState().chosen).toBeNull();
+      expect(getLastUsedTeam("org-acme")).toBe("general");
 
       await pickTeam("Sales", "Design");
       await findSection("Design");
@@ -327,16 +349,29 @@ describe("One team's experts on the Experts page", () => {
     ).toBeDefined();
   });
 
-  it("opens on the team a link names, until another is picked", async () => {
-    experts.sales = [teamExpert("Sasha", { team_id: "sales" })];
-    renderPage("?team=sales");
-    await findSection("Sales");
-    await userEvent.click(screen.getByRole("link", { name: "Hire expert" }));
-    expect(useHireTargetStore.getState().chosen?.ids).toEqual(["sales"]);
+  it.each([
+    ["General", "general"],
+    ["another team", "sales"],
+  ])(
+    "opens on the team the message names, with the app on %s",
+    async (_, lastUsed) => {
+      setLastUsedTeam("org-acme", lastUsed);
+      // Sales comes first and has experts too.
+      experts.sales = [teamExpert("Sasha", { team_id: "sales" })];
+      renderPage("?team=design");
+      expect(
+        await within(await findSection("Design")).findByRole("article", {
+          name: "Maria",
+        }),
+      ).toBeDefined();
+      await userEvent.click(screen.getByRole("link", { name: "Hire expert" }));
+      expect(useHireTargetStore.getState().chosen?.ids).toEqual(["design"]);
+      expect(getLastUsedTeam("org-acme")).toBe(lastUsed);
 
-    await pickTeam("Sales", "Design");
-    expect(await findSection("Design")).toBeDefined();
-  });
+      await pickTeam("Design", "Sales");
+      expect(await findSection("Sales")).toBeDefined();
+    },
+  );
 
   it("lists your teams with their experts, and shows the one you pick", async () => {
     experts.sales = ["Sasha", "Zara", "Max", "Vera"].map((name) =>
