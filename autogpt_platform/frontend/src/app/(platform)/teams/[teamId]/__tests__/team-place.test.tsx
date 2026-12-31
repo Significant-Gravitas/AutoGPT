@@ -260,6 +260,12 @@ describe("A member's team place", () => {
     expect(
       document.querySelector("title")?.getAttribute(PLAIN_TITLE_ATTRIBUTE),
     ).toBe("Team – AutoGPT Platform");
+    // Scripts and Next's announcer read the same for every team, so it is said.
+    expect(
+      await screen.findByText("Design · Acme – AutoGPT Platform", {
+        selector: "[role=status]",
+      }),
+    ).toBeDefined();
   });
 
   it("shows a workflow running in this team, whatever runs elsewhere", async () => {

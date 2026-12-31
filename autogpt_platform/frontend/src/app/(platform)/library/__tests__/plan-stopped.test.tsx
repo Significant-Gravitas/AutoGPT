@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -26,7 +27,12 @@ import { getGetV2ListFavoriteLibraryAgentsMockHandler } from "@/app/api/__genera
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { server } from "@/mocks/mock-server";
 import { syncMemberTeams } from "@/services/org-team/member-teams";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 
 import LibraryPage from "../page";
 
@@ -51,11 +57,14 @@ function openPage(
     getGetV2ListFavoriteLibraryAgentsMockHandler({ agents: [], ...NONE }),
     getGetV2ListLibraryFoldersMockHandler({ folders: [], ...NONE }),
   );
+  const queryClient = new QueryClient();
   render(
     <NuqsTestingAdapter hasMemory>
       <LibraryPage />
     </NuqsTestingAdapter>,
+    { queryClient },
   );
+  return queryClient;
 }
 
 const AUDIT = workflow({
@@ -65,9 +74,24 @@ const AUDIT = workflow({
   can_delete: true,
 });
 
-beforeEach(() => signInAs(GRACE));
+/** The page once everything it asked for is on screen, the plan included. */
+async function settled(queryClient: QueryClient) {
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+}
 
-afterEach(signOut);
+beforeEach(() => {
+  // The day the plan ended gets its year once that is over.
+  vi.useFakeTimers({
+    now: new Date("2026-12-23T15:00:00Z"),
+    toFake: ["Date"],
+  });
+  signInAs(GRACE);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  signOut();
+});
 
 describe("Workflows once the plan has stopped", () => {
   test.each(STOPPED)(
@@ -107,9 +131,10 @@ describe("Workflows once the plan has stopped", () => {
   test.each(RUNNING)(
     "switches nothing off while work can start (%s)",
     async (state) => {
-      openPage([AUDIT], state);
+      const queryClient = openPage([AUDIT], state);
 
       await screen.findByTestId("library-agent-card");
+      await settled(queryClient);
       expect(
         screen.getByRole<HTMLButtonElement>("button", { name: "Import" })
           .disabled,
@@ -142,8 +167,9 @@ describe("Workflows once the plan has stopped", () => {
           ]),
         ),
       );
-      openPage([AUDIT], state);
+      const queryClient = openPage([AUDIT], state);
       const row = within(await screen.findByTestId("shared-with-teams-row"));
+      await settled(queryClient);
 
       if (isOff) {
         const run = await row.findByRole<HTMLButtonElement>("button", {
