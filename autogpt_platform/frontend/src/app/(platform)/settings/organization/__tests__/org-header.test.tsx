@@ -326,7 +326,8 @@ describe("Edit", () => {
     openAs(OWNER_MEMBER);
     const dialog = await openEdit();
     await userEvent.clear(nameField(dialog));
-    expect(await dialog.findByText("Enter a name.")).toBeDefined();
+    const problem = await dialog.findByText("Enter a name.");
+    expect(nameField(dialog).getAttribute("aria-describedby")).toBe(problem.id);
     fireEvent.change(nameField(dialog), {
       target: { value: "x".repeat(101) },
     });

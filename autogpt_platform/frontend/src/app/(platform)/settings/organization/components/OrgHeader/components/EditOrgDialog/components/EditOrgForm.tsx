@@ -37,7 +37,9 @@ export function EditOrgForm({ orgName, edit }: Props) {
                 textSize="body-lg"
                 error={fieldState.error?.message}
                 aria-invalid={Boolean(fieldState.error)}
-                aria-describedby="org-name-note"
+                aria-describedby={
+                  fieldState.error ? "org-name-error" : "org-name-note"
+                }
                 wrapperClassName={fieldState.error ? undefined : "!mb-0"}
               />
               {fieldState.error ? null : (

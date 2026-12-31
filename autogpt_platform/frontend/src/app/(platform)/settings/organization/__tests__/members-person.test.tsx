@@ -490,9 +490,7 @@ describe("Removing someone", () => {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
     // Bob's row is gone, so whoever uses the keyboard goes on from the top.
-    await waitFor(() =>
-      expect(document.activeElement?.id).toBe("org-members"),
-    );
+    await waitFor(() => expect(document.activeElement?.id).toBe("org-members"));
   });
 
   it("says that an admin's open invitations are taken back, uncounted", async () => {
