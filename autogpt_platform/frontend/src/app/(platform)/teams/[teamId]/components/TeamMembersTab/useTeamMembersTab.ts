@@ -37,7 +37,11 @@ export function useTeamMembersTab({ orgID, team }: Args) {
     { query: { select: okData, enabled: isOrgAdmin && !team.is_default } },
   );
 
-  const members = sortMembers(membersQuery.data ?? [], userID);
+  // The team, read later, may say that the reader is no longer in it.
+  const inIt = (membersQuery.data ?? []).filter(
+    (member) => team.is_member || member.user_id !== userID,
+  );
+  const members = sortMembers(inIt, userID);
   const matching = matchPeople(members, query);
   const isSearching = query.trim() !== "";
   const shown =
