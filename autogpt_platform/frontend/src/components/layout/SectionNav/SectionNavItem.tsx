@@ -8,7 +8,7 @@ import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner
 import { Icon as UIIcon } from "@/components/atoms/Icon/Icon";
 import type { IconSvgElement } from "@hugeicons/react";
 import type { ReactNode } from "react";
-import { duration, ease } from "@/components/styles/motion";
+import { duration, ease, fadeOnly } from "@/components/styles/motion";
 
 export interface SectionNavLink {
   label: string;
@@ -73,10 +73,7 @@ export function SectionNavItem({ item, isActive }: Props) {
   const reduceMotion = useReducedMotion();
 
   const variants: Variants = reduceMotion
-    ? {
-        hidden: { opacity: 0 },
-        show: { opacity: 1, transition: { duration: duration.fast } },
-      }
+    ? fadeOnly({ opacity: 1, x: 0 }, duration.fast)
     : {
         hidden: { opacity: 0, x: -6 },
         show: {
