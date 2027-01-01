@@ -242,6 +242,11 @@ async def test_home_asks_only_those_it_would_run_for_to_take_it_over(
         "stopped_routines"
     ]
     assert (stopped["title"], stopped["responsible_name"]) == ("Digest", "Nina")
+    await db.user.update(where={"id": lead.user_id}, data={"name": None})
+    [item] = await _needs(api, scene, second)
+    assert item["description"] == (
+        "Ada can't run routines yet for whoever is responsible for it."
+    )
     # Neither whoever is responsible nor somebody it wouldn't run for either, and
     # nobody while that can't be read for whoever is responsible.
     assert await _needs(api, scene, lead) == []

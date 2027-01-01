@@ -27,8 +27,9 @@ def couldnt_check(expert: str) -> str:
 
 def cant_run_for(expert: str, responsible: str | None) -> str:
     """On Home, for a manager who could take it over. *responsible* is a name."""
-    whom = responsible or "whoever is responsible"
-    return f"{expert} can't run routines for {whom} yet."
+    if not responsible:
+        return f"{expert} can't run routines yet for whoever is responsible for it."
+    return f"{expert} can't run routines for {responsible} yet."
 
 
 def never_ran(expert: str) -> str:
