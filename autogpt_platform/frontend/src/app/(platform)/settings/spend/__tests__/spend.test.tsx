@@ -17,6 +17,7 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { planOf } from "@/tests/integrations/org-plan";
 
 import {
   closeOrgBilling,
@@ -24,7 +25,6 @@ import {
   NADIA,
   NICHOLAS,
   openOrgBilling,
-  planOf,
   PRIYA,
   SAM,
   teamOf,

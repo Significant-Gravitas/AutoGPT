@@ -65,9 +65,7 @@ export function LatestRuns({ expert, onOpenTab }: Props) {
               <li key={run.id}>
                 <button
                   type="button"
-                  onClick={() =>
-                    onOpenTab("runs", run.session_id ? { run: run.id } : {})
-                  }
+                  onClick={() => onOpenTab("runs", { run: run.id })}
                   className="flex w-full items-center gap-3 rounded-md py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
                   <RunSign run={run} />

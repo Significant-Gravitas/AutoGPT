@@ -94,6 +94,15 @@ export function ApprovalQueue({
           onReviewAll={null}
           onShow={queue.expand}
         />
+        {planNote ? (
+          <QueueFooter
+            rejectAll={null}
+            onContinue={null}
+            busy={anyBusy}
+            offReason={offReason}
+            planNote={planNote}
+          />
+        ) : null}
         {dialog}
       </section>
     );

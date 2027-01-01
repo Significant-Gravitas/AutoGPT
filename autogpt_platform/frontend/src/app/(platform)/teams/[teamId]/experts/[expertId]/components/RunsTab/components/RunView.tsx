@@ -1,6 +1,5 @@
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { Badge } from "@/components/atoms/Badge/Badge";
-import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { MessageResponse } from "@/components/organisms/Message/Message";
@@ -10,6 +9,7 @@ import type { Named } from "../../../useReader";
 import type { Run } from "../../../useTeamRuns";
 import { RUN_MARKS, sayDuration, sayUsage } from "../helpers";
 import { useRunView } from "../useRunView";
+import { LoadFailure } from "./LoadFailure";
 import { RunSteps } from "./RunSteps";
 
 interface Props {
@@ -58,14 +58,9 @@ export function RunView({ run, expert, teamName, timeZone, usage }: Props) {
       </div>
       {view.isLoading ? <Skeleton className="h-40 w-full rounded-xl" /> : null}
       {view.isError ? (
-        <div role="alert" className="flex items-center gap-3">
-          <Text variant="body" tone="muted">
-            Couldn&apos;t load this run.
-          </Text>
-          <Button variant="secondary" size="small" onClick={view.retry}>
-            Try again
-          </Button>
-        </div>
+        <LoadFailure onRetry={view.retry}>
+          Couldn&apos;t load this run.
+        </LoadFailure>
       ) : null}
       {view.result ? (
         <section className="flex flex-col gap-2">

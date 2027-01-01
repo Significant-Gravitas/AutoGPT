@@ -10,9 +10,10 @@ import type { ExpertsLabels } from "@/services/experts/experts-label";
 import type { Named } from "../../useReader";
 import type { Run, RunCount } from "../../useTeamRuns";
 
-/** One that never started. The server has a single entry for it, which is its
- *  start and its end; any other run ends later than it starts, also one whose
- *  chat was deleted since. */
+/** One that never started. No field says so. This relies on how the server logs
+ *  it: with a single entry, the end, whose time then stands for the start too
+ *  (`runs_from_events` in the backend's `run_log.py`). Any other run ends later
+ *  than it starts, also one whose chat was deleted since. */
 export function didNotRun({ status, started_at, ended_at }: Run) {
   return (
     status === "failed" &&
@@ -38,7 +39,7 @@ export function describeRun(run: Run) {
     return "Its record was deleted.";
   }
   if (run.status === "succeeded") {
-    return run.result ? toPlainText(run.result) : "";
+    return run.result ? toPlainText(run.result) : "Done.";
   }
   if (didNotRun(run))
     return ["Didn't run.", run.reason].filter(Boolean).join(" ");
@@ -72,16 +73,27 @@ export const RUN_MARKS = {
   running: { label: "Running", variant: "info" },
 } as const;
 
-/** "took 3 min", or null while it runs. */
+/** "took 3 min", "took under a minute", or null while it runs. */
 export function sayDuration({ started_at, ended_at }: Run) {
   if (!ended_at) return null;
   const ms = new Date(ended_at).getTime() - new Date(started_at).getTime();
-  return `took ${Math.max(1, Math.round(ms / 60_000))} min`;
+  return ms < 60_000
+    ? "took under a minute"
+    : `took ${Math.round(ms / 60_000)} min`;
 }
 
 export function sayUsage(who: Named | null) {
   if (!who) return null;
   return who === "you" ? "Ran on your usage." : `Ran on ${who.name}'s usage.`;
+}
+
+// As many characters of a result as its run has in the list.
+const RESULT_LENGTH = 2_000;
+
+function isResult(text: string, recorded: string) {
+  return [...recorded].length < RESULT_LENGTH
+    ? text === recorded
+    : text.startsWith(recorded);
 }
 
 interface ReadArgs {
@@ -93,23 +105,26 @@ interface ReadArgs {
 }
 
 /** A run's messages as the page shows them: what it was told, what it did one
- *  line each, and what it wrote last. */
+ *  line each, and its result: the message that the server recorded as such. A
+ *  note from a workflow it ran may come after that. */
 export function readRun({ run, messages, isFromStart, labels }: ReadArgs) {
   const told = messages.find(({ role }) => role === "user");
   const parts = messages
     .filter(({ role }) => role === "assistant")
     .flatMap((message) => message.parts);
-  const last = parts.findLastIndex(
-    (part) => part.type === "text" && part.text.trim() !== "",
+  const recorded = run.status === "succeeded" ? run.result : null;
+  const found = parts.findLastIndex(
+    (part) =>
+      recorded !== null &&
+      part.type === "text" &&
+      isResult(part.text, recorded),
   );
-  const lastPart = parts[last];
-  const isDone = run.status === "succeeded";
-  const written = lastPart?.type === "text" ? lastPart.text : null;
+  const whole = parts[found];
   return {
     instructions: isFromStart && told ? textOf(told) : null,
-    result: isDone ? (written ?? run.result) : null,
+    result: whole?.type === "text" ? whole.text : recorded,
     steps: parts.flatMap((part, index): ChainRow[] => {
-      if (isDone && index === last) return [];
+      if (index === found) return [];
       // Thinking isn't something it did.
       if (part.type === "reasoning") return [];
       if (part.type === "text") return sayText(part.text, index);

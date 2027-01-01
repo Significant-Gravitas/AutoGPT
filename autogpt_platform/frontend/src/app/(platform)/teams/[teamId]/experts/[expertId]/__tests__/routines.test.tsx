@@ -188,6 +188,11 @@ describe("The Routines tab of a team's expert", () => {
       /^Its runs\s*No record of its run today at /,
     ],
   ])("says of a routine's latest run that it %s", async (_, over, name) => {
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2026-12-30T12:00:00Z"),
+    });
+    onTestFinished(() => void vi.useRealTimers());
     const ended = new Date();
     const started =
       "ended_at" in over && over.ended_at
@@ -214,6 +219,27 @@ describe("The Routines tab of a team's expert", () => {
       await screen.findByRole("button", { name: /^Posts check/ }),
     );
     expect(await screen.findByRole("button", { name })).toBeDefined();
+  });
+
+  it("leads from an open routine to its runs alone", async () => {
+    routines = [routine("Posts check"), routine("Links check")];
+    const asked: (string | null)[] = [];
+    server.use(
+      http.get(`${EXPERT_URL}/runs`, ({ request }) => {
+        asked.push(new URL(request.url).searchParams.get("routine_id"));
+        return HttpResponse.json({ runs, has_more: false, next_before: null });
+      }),
+    );
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Links check/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Its runs/ }),
+    );
+    expect(await screen.findByText("Only “Links check”")).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(new Set(asked)).toEqual(new Set(["Links check"]));
   });
 
   it("gives the keyboard back to the row it was opened from", async () => {

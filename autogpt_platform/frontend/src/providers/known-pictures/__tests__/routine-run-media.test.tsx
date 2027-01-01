@@ -54,18 +54,32 @@ describe("a routine's run", () => {
     );
   });
 
-  // What reads a run from the API, and the file that puts the guard around it.
-  const GUARDED_BY: Record<string, string> = {
+  const EXPERT = "app/(platform)/teams/[teamId]/experts/[expertId]";
+  const RUNS_TAB = `${EXPERT}/components/RunsTab/RunsTab.tsx`;
+  const OVERVIEW = `${EXPERT}/components/OverviewTab/RunsOverview.tsx`;
+
+  // What reads a run from the API, or through the hooks that do, and the file
+  // that puts the guard around it. Null for one that shows nothing of what the
+  // run wrote.
+  const GUARDED_BY: Record<string, string | null> = {
     "app/(platform)/copilot/useChatSession.ts":
       "app/(platform)/copilot/CopilotChatHost.tsx",
-    "app/(platform)/teams/[teamId]/experts/[expertId]/useTeamRuns.ts":
-      "app/(platform)/teams/[teamId]/experts/[expertId]/components/RunsTab/RunsTab.tsx",
+    [`${EXPERT}/useTeamRuns.ts`]: RUNS_TAB,
+    [OVERVIEW]: OVERVIEW,
+    // When it last ran.
+    [`${EXPERT}/components/RoutinesTab/components/RoutineSheet.tsx`]: null,
+    [`${EXPERT}/components/RunsTab/components/RunRow.tsx`]: RUNS_TAB,
+    [`${EXPERT}/components/RunsTab/components/RunSign.tsx`]: RUNS_TAB,
+    [`${EXPERT}/components/RunsTab/components/RunView.tsx`]: RUNS_TAB,
+    [`${EXPERT}/components/RunsTab/helpers.ts`]: RUNS_TAB,
+    [`${EXPERT}/components/RunsTab/useRunView.ts`]: RUNS_TAB,
+    [`${EXPERT}/components/RunsTab/useRunsTab.ts`]: RUNS_TAB,
   };
 
   it("is drawn inside RoutineRunMedia wherever it is read", () => {
     const root = path.resolve(__dirname, "../../..");
     const readsRuns =
-      /\b(?:\w*(?:List|list)TeamExpertRuns\w*|\w*(?:Read|read)TeamExpertRun\w*|TeamExpertRun\w*|team_routine_run)\b/;
+      /\b(?:\w*(?:List|list)TeamExpertRuns\w*|\w*(?:Read|read)TeamExpertRun\w*|TeamExpertRun\w*|team_routine_run|useTeamRuns)\b/;
     const sources = readdirSync(root, { recursive: true, encoding: "utf8" })
       .map((file) => file.replaceAll("\\", "/"))
       .filter(
@@ -84,7 +98,8 @@ describe("a routine's run", () => {
       .filter(({ source }) => source.includes("<RoutineRunMedia"))
       .map(({ file }) => file);
     // A new one belongs in the list, with the guard around what it draws.
-    expect(readers).toEqual(Object.keys(GUARDED_BY));
-    expect(guards).toEqual(expect.arrayContaining(Object.values(GUARDED_BY)));
+    expect(readers.sort()).toEqual(Object.keys(GUARDED_BY).sort());
+    const wanted = Object.values(GUARDED_BY).filter((file) => file !== null);
+    expect(guards).toEqual(expect.arrayContaining(wanted));
   });
 });
