@@ -161,6 +161,19 @@ def all_team_experts_where(organization_id: str, team_id: str) -> ExpertWhereInp
     }
 
 
+def live_teams_experts_where(organization_id: str) -> ExpertWhereInput:
+    """Those of every team of the organization that isn't archived, for what counts
+    them all and shows nobody any of them."""
+    return {
+        "ownerType": OwnerType.TEAM,
+        "ownerUserId": None,
+        "organizationId": organization_id,
+        "visibility": ResourceVisibility.TEAM,
+        "isTemplate": False,
+        "Team": {"is": {"archivedAt": None}},
+    }
+
+
 def team_expert_at_work_where(user_id: str) -> ExpertWhereInput:
     """The experts *user_id* may start work with because their team owns them:
     not archived, in a live team of a live company organization they're an active

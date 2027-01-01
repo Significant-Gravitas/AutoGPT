@@ -4,7 +4,7 @@ import {
   getOwned,
   getOwnedWithoutPlan,
 } from "../AddressCheck/checkAddress";
-import { describeBlocked, getTiming } from "../AddressCheck/timing";
+import { BLOCKED, getTiming } from "../AddressCheck/timing";
 
 /** What saving a waiting setup again does. *account* is who has its address,
  * null when nobody does, and undefined when that isn't known. */
@@ -21,12 +21,15 @@ export function describeSavedAgain(
   if (!account) {
     return `It goes back to waiting: ${what} starts when they sign up and verify this address. If somebody had it already, it may be given at once.`;
   }
-  const blocked = describeBlocked(account);
-  if (blocked) return blocked;
-
   switch (getTiming(account, id !== null || !!name)) {
+    case "banned":
+      return BLOCKED.banned;
+    case "closed":
+      return BLOCKED.closed;
     case "not-proved":
       return `It goes back to waiting: ${what} starts when they verify this address. If they had it already, it may be given at once.`;
+    // Saved as it is, it isn't refused for want of a name.
+    case "needs-a-name":
     case "waits-for-theirs":
       return "The plan waits for the organization they create.";
     default:
@@ -45,9 +48,6 @@ function describeWhere(setup: PendingCustomerSetup, account: CheckedAccount) {
       : `${name} may be created at once, with everything above.`;
   }
   const free = getOwnedWithoutPlan(account);
-  if (free.length === 0) {
-    return "The plan waits for the organization they create.";
-  }
   return free.length === 1
     ? `${free[0].name} may get its plan at once, with everything above.`
     : "You may be asked which of their organizations it is for.";

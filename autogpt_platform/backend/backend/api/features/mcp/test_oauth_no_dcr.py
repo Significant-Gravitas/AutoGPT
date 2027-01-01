@@ -262,6 +262,44 @@ def test_every_registered_app_reads_settings_that_exist(host, app):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_asana_signs_in_with_the_configured_app(client):
+    with _discovering(
+        ASANA_PROTECTED_RESOURCE, ASANA_AUTH_SERVER, "https://app.asana.com"
+    ) as (_, settings, manager):
+        settings.secrets.asana_mcp_client_id = "1200000000000001"
+        settings.secrets.asana_mcp_client_secret = "asana-secret"
+
+        response = await client.post(
+            "/oauth/login", json={"server_url": "https://mcp.asana.com/v2/mcp"}
+        )
+
+    assert response.status_code == 200
+    login_url = urlsplit(response.json()["login_url"])
+    assert (login_url.scheme, login_url.hostname, login_url.path) == (
+        "https",
+        "app.asana.com",
+        "/-/oauth_authorize",
+    )
+    query = parse_qs(login_url.query)
+    assert query["client_id"] == ["1200000000000001"]
+    assert query["resource"] == ["https://mcp.asana.com/v2/mcp"]
+    assert query["scope"] == ["default"]
+    assert "asana-secret" not in login_url.query
+    state = manager.store.store_state_token.call_args.kwargs["state_metadata"]
+    assert state["client_secret"] == "asana-secret"
+    assert state["token_endpoint_auth_method"] == "client_secret_basic"
+    assert state["token_url"] == "https://app.asana.com/-/oauth_token"
+    assert state["revoke_url"] == "https://app.asana.com/-/oauth_revoke"
+
+
+@pytest.mark.parametrize(
+    "host,app", PREREGISTERED_APPS.items(), ids=list(PREREGISTERED_APPS)
+)
+def test_every_registered_app_reads_settings_that_exist(host, app):
+    assert {app.client_id_field, app.client_secret_field} <= Secrets.model_fields.keys()
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_hubspot_without_an_app_says_sign_in_is_not_set_up(client, login):
     _, _, manager = login
 

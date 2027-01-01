@@ -33,6 +33,8 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
 
 const connecting = vi.hoisted(() => ({
   isForOthers: false,
+  scopesToAsk: (): Promise<string[] | undefined> =>
+    Promise.resolve(["wallet", "profile"]),
   hold: () => () => {},
   readyToMake: () => Promise.resolve(),
 }));
@@ -78,9 +80,9 @@ function makeWrapper() {
   };
 }
 
-function render(onSuccess = vi.fn()) {
+function render(onSuccess = vi.fn(), scopes?: string[]) {
   return renderHook(
-    () => useDeviceAuthConnect({ provider: "stripe_link", onSuccess }),
+    () => useDeviceAuthConnect({ provider: "stripe_link", onSuccess, scopes }),
     { wrapper: makeWrapper() },
   );
 }
@@ -450,7 +452,33 @@ describe("useDeviceAuthConnect", () => {
         expect.objectContaining({ id: "cred-new" }),
       ),
     );
+    // All of it at once: it can't be widened later.
+    expect(initiate).toHaveBeenLastCalledWith(
+      expect.anything(),
+      { scopes: "wallet,profile" },
+      expect.anything(),
+    );
     expect(upsertSpy).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("asks for what its caller needs when nothing is known of the service for others", async () => {
+    connecting.isForOthers = true;
+    const { scopesToAsk } = connecting;
+    connecting.scopesToAsk = () => Promise.resolve(undefined);
+    onTestFinished(() => {
+      connecting.isForOthers = false;
+      connecting.scopesToAsk = scopesToAsk;
+    });
+    initiate.mockResolvedValue(initiated());
+    const { result } = render(vi.fn(), ["wallet"]);
+    await act(async () => {
+      await result.current.connect();
+    });
+    expect(initiate).toHaveBeenLastCalledWith(
+      "stripe_link",
+      { scopes: "wallet" },
+      expect.anything(),
+    );
   });
 });
