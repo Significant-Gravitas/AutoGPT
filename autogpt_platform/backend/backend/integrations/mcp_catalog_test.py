@@ -608,6 +608,47 @@ def test_services_sign_in_through_the_platforms_registered_app(
     assert host in PREREGISTERED_APPS
 
 
+# What https://mcp.asana.com/v2/mcp listed in tools/list on 2026-12-31.
+ASANA_TOOLS = """
+add_comment add_record_comment create_project create_project_confirm
+create_project_confirm_populate create_project_from_template
+create_project_preview_v3 create_project_status_update create_records
+create_table create_task_confirm create_task_from_template
+create_task_preview_v4 create_tasks delete_record delete_task get_agent
+get_attachments get_items_for_portfolio get_me get_my_tasks get_notifications
+get_portfolio get_portfolios get_project get_project_internal get_projects
+get_record get_records get_status_overview get_table get_tables get_task
+get_task_stories get_tasks get_teams get_user get_users get_workspace_agents
+log_widget_event save_project_changes_confirm save_task_changes_confirm
+search_objects search_objects_internal search_records search_tasks
+search_tasks_preview update_notifications update_project update_records
+update_table update_tasks
+""".split()
+
+
+def test_asana_effect_map_names_exactly_the_listed_tools():
+    effects = get_mcp_effect_maps()["mcp_asana"]
+    assert len(ASANA_TOOLS) == 52
+    assert sorted(effects.read + effects.external + effects.irreversible) == sorted(
+        ASANA_TOOLS
+    )
+
+
+@pytest.mark.parametrize(
+    "tool,asks",
+    [
+        ("delete_task", True),
+        ("delete_record", True),
+        ("update_tasks", False),
+        ("add_comment", False),
+        ("get_my_tasks", False),
+    ],
+)
+def test_asana_deletes_ask_first_and_reversible_changes_run(tool: str, asks: bool):
+    url = "https://mcp.asana.com/v2/mcp"
+    assert needs_review(tool, catalog_server=True, server_url=url) is asks
+
+
 # Every user scope https://mcp.slack.com/.well-known/oauth-protected-resource
 # listed on 2026-12-23.
 SLACK_MCP_RESOURCE_SCOPES = """
