@@ -11,9 +11,10 @@ from backend.util.exceptions import NotFoundError
 
 
 @pytest.mark.parametrize("attached", [True, False])
-async def test_a_row_written_by_an_older_server_counts_as_installed(attached: bool):
-    """It doesn't hold the expert's workflows, so it can win the insert. Without a row
-    there, the violation is another."""
+async def test_a_row_that_isnt_seen_and_holds_the_key_counts_as_installed(
+    attached: bool,
+):
+    """Its library entry was deleted. Without a row there, the violation is another."""
     workflows = SimpleNamespace(
         find_first=AsyncMock(
             return_value=SimpleNamespace(id="workflow-1") if attached else None

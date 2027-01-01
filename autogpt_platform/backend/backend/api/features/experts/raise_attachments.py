@@ -27,7 +27,6 @@ from backend.copilot.tools.skills import (
 )
 from backend.data.expert_access import owned_rows_where
 from backend.data.skill_scope import resolve_skill_registry_scope
-from backend.data.tenancy import agent_graph_attachment_barrier
 from backend.util.exceptions import ExpertNotFoundError, NotFoundError
 
 logger = logging.getLogger(__name__)
@@ -205,9 +204,8 @@ async def install_marketplace_workflow(
     """Install a marketplace listing and attach it to the expert.
 
     One that is there already stays (`workflow_once`). A row of the same listing version
-    that isn't seen there still holds the unique key: one whose library entry was
-    deleted, or one that a server with older code writes during a deployment. It is the
-    same attachment, so a unique violation counts as success.
+    whose library entry was deleted isn't seen there and still holds the unique key. It
+    is the same attachment, so a unique violation counts as success.
     """
     try:
         await _install_marketplace_workflow_once(
@@ -321,15 +319,7 @@ async def _link_library_workflow(
     )
     if library_agent is None:
         raise RaiseAttachmentUnavailableError("workflow", "library", library_agent_id)
-    async with agent_graph_attachment_barrier(library_agent.agentGraphId):
-        current = await prisma.models.LibraryAgent.prisma().find_first(
-            where={"id": library_agent_id, "isDeleted": False}
-        )
-        if current is None:
-            raise RaiseAttachmentUnavailableError(
-                "workflow", "library", library_agent_id
-            )
-        await attach_library_workflow(expert_id, current)
+    await attach_library_workflow(expert_id, library_agent)
 
 
 async def _library_agent_row(

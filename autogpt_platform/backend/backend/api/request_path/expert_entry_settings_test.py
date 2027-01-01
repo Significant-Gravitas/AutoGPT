@@ -133,6 +133,118 @@ async def test_settings_sent_with_the_version_are_for_who_manages_the_experts(
     assert await _runs_with(scene, expert) == (1, True)
 
 
+SHOWN = {
+    "is_archived": "isArchived",
+    "is_hidden": "isHidden",
+    "is_favorite": "isFavorite",
+    "auto_update_version": "useGraphIsActiveVersion",
+}
+
+
+@pytest.mark.parametrize("field", SHOWN)
+@pytest.mark.parametrize("who", ["member", "admin"])
+async def test_what_is_sent_with_the_version_is_for_who_manages_the_experts(
+    api: httpx.AsyncClient, scene: Scene, who: str, field: str
+) -> None:
+    """When it would change what the expert has, and then before anything moves."""
+    experts = await _entry(scene, 1, asks=True)
+    other = await _entry(scene, 2, asks=True)
+    expert = await _expert(scene, experts)
+    before = await _entries(scene)
+    person = scene.admin if who == "admin" else scene.member
+
+    moved = await _patch(api, scene, person, other, graph_version=1, **{field: True})
+
+    if who == "admin":
+        assert moved.status_code == 200, moved.text
+        [entry] = await _entries(scene)
+        assert (entry.id, getattr(entry, SHOWN[field])) == (other, True)
+        return
+    assert moved.status_code == 403, moved.text
+    assert EXPERT_HAS_IT in moved.text
+    assert await _entries(scene) == before
+    row = await db.expertworkflow.find_first_or_raise(where={"expertId": expert})
+    assert row.libraryAgentId == experts
+
+
+async def test_sent_as_the_expert_has_it_nothing_is_asked(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    await _expert(scene, await _entry(scene, 1, asks=True))
+    other = await _entry(scene, 2, asks=True)
+
+    moved = await _patch(
+        api, scene, scene.member, other, graph_version=1, is_archived=False
+    )
+
+    assert moved.status_code == 200, moved.text
+
+
+@pytest.mark.parametrize("field", SHOWN)
+@pytest.mark.parametrize("way", ["the version", "the active one"])
+async def test_the_entry_that_stays_is_shown_as_the_experts_was(
+    api: httpx.AsyncClient, scene: Scene, field: str, way: str
+) -> None:
+    """The other, which no expert has, was changed before, as any member may."""
+    other = await _entry(scene, 2, asks=True)
+    expert = await _expert(scene, await _entry(scene, 1, asks=True))
+    changed = await _patch(api, scene, scene.member, other, **{field: True})
+    assert changed.status_code == 200, changed.text
+
+    if way == "the version":
+        moved = await _patch(api, scene, scene.member, other, graph_version=1)
+    else:
+        moved = await api.put(
+            f"/api/graphs/{scene.graph_id}/versions/active",
+            json={"active_graph_version": 1},
+            headers=scene.headers(scene.member),
+        )
+
+    assert moved.status_code == 200, moved.text
+    [entry] = await _entries(scene)
+    assert (entry.id, getattr(entry, SHOWN[field])) == (other, False)
+    assert await _runs_with(scene, expert) == (1, True)
+
+
+@pytest.mark.parametrize("moving", [True, False])
+async def test_when_experts_have_both_it_stays_shown_if_either_was(
+    api: httpx.AsyncClient, scene: Scene, moving: bool
+) -> None:
+    first, second = await _entry(scene, 1, asks=True), await _entry(scene, 2, asks=True)
+    await _expert(scene, first)
+    await _expert(scene, second)
+    await db.libraryagent.update(
+        where={"id": second if moving else first},
+        data={"isArchived": True, "isHidden": True, "isFavorite": True},
+    )
+
+    moved = await _patch(api, scene, scene.admin, second, graph_version=1)
+
+    assert moved.status_code == 200, moved.text
+    [entry] = await _entries(scene)
+    assert (entry.isArchived, entry.isHidden, entry.isFavorite) == (False, False, True)
+
+
+async def test_a_member_still_saves_the_workflow_that_an_expert_has(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    expert = await _expert(scene, await _entry(scene, 1, asks=True))
+    await _entry(scene, 2, asks=True)
+    headers = scene.headers(scene.member)
+    read = await api.get(f"/api/graphs/{scene.graph_id}", headers=headers)
+    assert read.status_code == 200, read.text
+
+    saved = await api.put(
+        f"/api/graphs/{scene.graph_id}",
+        json={**read.json(), "description": "Shorter"},
+        headers=headers,
+    )
+
+    assert saved.status_code == 200, saved.text
+    assert await db.agentgraph.count(where={"id": scene.graph_id}) == 3
+    assert (await _runs_with(scene, expert))[1] is True
+
+
 @pytest.mark.parametrize("version", [1, 2])
 @pytest.mark.parametrize("older", ["the expert's", "the other"])
 @pytest.mark.parametrize("touched_last", ["the expert's", "the other"])

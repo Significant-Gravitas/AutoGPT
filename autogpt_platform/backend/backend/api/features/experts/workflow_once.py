@@ -7,9 +7,6 @@ is told. Every write of such a row asks here first, while it holds the expert's 
 so two at once can't both find none.
 """
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-
 import prisma.models
 import prisma.types
 from prisma import Prisma
@@ -23,7 +20,7 @@ from backend.api.features.library._add_to_library import (
 )
 from backend.data.db import prisma as db
 from backend.data.db import transaction
-from backend.data.tenancy import agent_graph_attachment_barrier
+from backend.data.tenancy import lock_agent_graph_shared
 from backend.util.exceptions import NotFoundError
 
 
@@ -62,22 +59,26 @@ async def attach_marketplace_workflow(
         raise NotFoundError(
             f"Store listing version {store_listing_version_id} not found"
         )
-    graph_id, version = listing.agentGraphId, listing.agentGraphVersion
-    async with agent_graph_attachment_barrier(graph_id), holding_workflows(expert_id):
-        if there := await there_already(db, expert_id, listing):
+    if there := await there_already(db, expert_id, listing):
+        return there
+    # In the library first, and that is committed before the expert's row is written.
+    # Each write takes the entry's row and then the workflow's, as every other one does;
+    # in one transaction, two installs on two experts would each hold what the other
+    # waits for. Nor is anything held meanwhile, which would keep one connection while
+    # this waits for another. Refuses a listing that can't be installed.
+    entry = await library_db.add_store_agent_to_library(
+        store_listing_version_id,
+        user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        track_listing_added=False,
+    )
+    async with transaction() as tx:
+        await _hold(tx, expert_id, listing.agentGraphId)
+        # Another install may have been faster, with this version or another.
+        if there := await there_already(tx, expert_id, listing):
             return there
-        # Committed before the expert's row is written. Each write takes the entry's row
-        # first and then the workflow's, as every other one does; in one transaction, two
-        # installs on two experts would each hold what the other waits for. Refuses a
-        # listing that can't be installed.
-        entry = await library_db.add_store_agent_to_library(
-            store_listing_version_id,
-            user_id,
-            organization_id=organization_id,
-            team_id=team_id,
-            track_listing_added=False,
-        )
-        row = await prisma.models.ExpertWorkflow.prisma().create(
+        row = await tx.expertworkflow.create(
             data={
                 "expertId": expert_id,
                 "storeListingVersionId": store_listing_version_id,
@@ -85,19 +86,33 @@ async def attach_marketplace_workflow(
                 "scheduleCron": schedule_cron,
             }
         )
-    return Attached(row=row, graph_id=graph_id, graph_version=version)
+    return Attached(
+        row=row,
+        graph_id=listing.agentGraphId,
+        graph_version=listing.agentGraphVersion,
+    )
 
 
 async def attach_library_workflow(
     expert_id: str, entry: prisma.models.LibraryAgent
 ) -> Attached:
     """Put the workflow of *entry* on the expert; or return the one that is there. The
-    caller has checked that they may."""
-    graph_id, version = entry.agentGraphId, entry.agentGraphVersion
-    async with agent_graph_attachment_barrier(graph_id), holding_workflows(expert_id):
-        if there := await find_workflow(db, expert_id, graph_id, version):
+    caller has checked that they may.
+
+    Raises:
+        NotFoundError: the entry was deleted meanwhile.
+    """
+    async with transaction() as tx:
+        await _hold(tx, expert_id, entry.agentGraphId)
+        current = await tx.libraryagent.find_first(
+            where={"id": entry.id, "isDeleted": False}
+        )
+        if current is None:
+            raise NotFoundError(f"Library agent #{entry.id} not found")
+        graph_id, version = current.agentGraphId, current.agentGraphVersion
+        if there := await find_workflow(tx, expert_id, graph_id, version):
             return there
-        row = await prisma.models.ExpertWorkflow.prisma().create(
+        row = await tx.expertworkflow.create(
             data={"expertId": expert_id, "libraryAgentId": entry.id}
         )
     return Attached(row=row, graph_id=graph_id, graph_version=version)
@@ -124,16 +139,14 @@ async def there_already(
     return there
 
 
-@asynccontextmanager
-async def holding_workflows(expert_id: str) -> AsyncIterator[None]:
-    """One workflow is put on this expert at a time. In a transaction of its own that
-    holds nothing else, so the writes inside commit as they go."""
-    async with transaction() as tx:
-        await tx.execute_raw(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-            f"expert-workflows:{expert_id}",
-        )
-        yield
+async def _hold(tx: Prisma, expert_id: str, graph_id: str) -> None:
+    """Until *tx* ends, the workflow can be attached, and one workflow is put on this
+    expert at a time. All in *tx*, so that an install takes one connection."""
+    await lock_agent_graph_shared(tx, graph_id)
+    await tx.execute_raw(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        f"expert-workflows:{expert_id}",
+    )
 
 
 async def find_workflow(
@@ -142,8 +155,8 @@ async def find_workflow(
     """The expert's workflow *graph_id*, in whichever version. One whose library entry
     was deleted isn't there any more.
 
-    Who writes a row by what this finds holds the expert's workflows until then: by
-    `holding_workflows`, or for a team's expert by the team's expert lock
+    Who writes a row by what this finds holds the expert's workflows in *client*'s
+    transaction: by `_hold`, or for a team's expert by the team's expert lock
     (`TeamExpertChange.lock_team`)."""
     row = await client.expertworkflow.find_first(
         where={

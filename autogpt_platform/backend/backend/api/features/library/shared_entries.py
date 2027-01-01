@@ -26,6 +26,7 @@ from prisma.types import (
     LibraryAgentInclude,
     LibraryAgentWhereInput,
 )
+from pydantic import BaseModel
 
 from backend.api.features.library._add_to_library import (
     library_scope_key,
@@ -286,12 +287,21 @@ async def require_may_change(
         raise NotAuthorizedError(EXPERT_HAS_IT)
 
 
-async def settings_experts_run_with(
+class ExpertsEntry(BaseModel):
+    """What a team's experts go on having of a workflow when its entries become one."""
+
+    settings: GraphSettings
+    # As in the row: whether the team's library shows it, and how.
+    fields: dict[str, bool]
+
+
+async def entry_experts_keep(
     tx: prisma.Prisma, entries: list[LibraryAgent]
-) -> GraphSettings | None:
-    """What a team's experts go on running a workflow with when *entries* for it become
-    one: the settings of the first that an expert has, and asking first if any that an
-    expert has does. None when no expert has one of them."""
+) -> ExpertsEntry | None:
+    """What stays of *entries* for one workflow, when they become one, for the team's
+    experts that have some of them: the settings of the first that an expert has, asking
+    first if any that an expert has does, and shown in the library if any of those is.
+    None when no expert has one of them."""
     rows = await ExpertWorkflow.prisma(tx).find_many(
         where={
             "libraryAgentId": {"in": [entry.id for entry in entries]},
@@ -299,11 +309,20 @@ async def settings_experts_run_with(
         }
     )
     has_an_expert = {row.libraryAgentId for row in rows}
-    theirs = [parse_settings(e.settings) for e in entries if e.id in has_an_expert]
+    theirs = [entry for entry in entries if entry.id in has_an_expert]
     if not theirs:
         return None
-    asks = any(settings.human_in_the_loop_safe_mode for settings in theirs)
-    return theirs[0].model_copy(update={"human_in_the_loop_safe_mode": asks})
+    settings = [parse_settings(entry.settings) for entry in theirs]
+    asks = any(each.human_in_the_loop_safe_mode for each in settings)
+    return ExpertsEntry(
+        settings=settings[0].model_copy(update={"human_in_the_loop_safe_mode": asks}),
+        fields={
+            "isArchived": all(entry.isArchived for entry in theirs),
+            "isHidden": all(entry.isHidden for entry in theirs),
+            "isFavorite": any(entry.isFavorite for entry in theirs),
+            "useGraphIsActiveVersion": theirs[0].useGraphIsActiveVersion,
+        },
+    )
 
 
 async def keep_listing_for_team(

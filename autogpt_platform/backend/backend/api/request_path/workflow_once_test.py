@@ -2,12 +2,14 @@
 and for a person's own. Through the real routes and Postgres."""
 
 import asyncio
-from typing import Any
+from collections.abc import AsyncIterator, Coroutine
+from typing import Any, TypeVar
 from unittest.mock import AsyncMock
 
 import httpx
 import prisma.models
 import pytest
+import pytest_asyncio
 from prisma.enums import APIKeyPermission, SubmissionStatus
 from pydantic import BaseModel
 from pytest_mock import MockerFixture
@@ -25,8 +27,12 @@ from backend.api.request_path.team_experts_test import (
 from backend.copilot.dream import scope_jobs
 from backend.copilot.executor import utils as turn_utils
 from backend.data.auth import api_key
+from backend.data.db import DATABASE_URL, add_param
 from backend.data.db import prisma as db
 from backend.util.background import _background_tasks
+from backend.util.testing import cancel_left_running
+
+T = TypeVar("T")
 
 __all__ = ["organizations_on", "scene"]
 
@@ -63,6 +69,30 @@ class Owner(BaseModel):
 
     async def library(self) -> int:
         return await db.libraryagent.count(where={**self.entries, "isDeleted": False})
+
+
+class Pool:
+    """The app's connections to the database, as many as a test says."""
+
+    async def of(self, connections: int) -> None:
+        """A query waits ten seconds for one, and then fails."""
+        url = add_param(DATABASE_URL, "connection_limit", str(connections))
+        await self._connect({"url": add_param(url, "pool_timeout", "10")})
+
+    async def as_before(self) -> None:
+        await self._connect(None)
+
+    async def _connect(self, datasource: Any) -> None:
+        await db.disconnect()
+        db._datasource = datasource
+        await db.connect()
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def pool(scene: Scene) -> AsyncIterator[Pool]:
+    pool = Pool()
+    yield pool
+    await pool.as_before()
 
 
 @pytest.fixture(params=["a team's", "a person's own"])
@@ -184,7 +214,7 @@ async def test_two_versions_at_once_make_one(
     async def together(*asked: Any) -> Any:
         found = await find(*asked)
         try:
-            await asyncio.wait_for(both.wait(), 2)
+            await asyncio.wait_for(both.wait(), 10)
         except (TimeoutError, asyncio.BrokenBarrierError):
             pass
         return found
@@ -194,7 +224,7 @@ async def test_two_versions_at_once_make_one(
         "backend.api.features.experts.team_expert_workflows.find_workflow", together
     )
 
-    answers = await asyncio.gather(
+    answers = await _all(
         *(
             owner.installs(api, store_listing_version_id=version)
             for version in (scene.listing_id, newer)
@@ -206,7 +236,9 @@ async def test_two_versions_at_once_make_one(
     assert there in ([None, "older_version"], ["newer_version", None])
     assert len({_id(answer) for answer in answers}) == 1
     assert len(await owner.has()) == 1
-    assert await owner.library() == kept + 1
+    # A person's library gets the workflow before the expert does, so each version can be
+    # in it. A team's gets what its expert has.
+    assert await owner.library() - kept in ((1,) if kind == "a team's" else (1, 2))
 
 
 @pytest.mark.parametrize(
@@ -233,7 +265,7 @@ async def test_two_experts_get_the_same_workflow_at_once(
         async def written(*args: Any, **asked: Any) -> Any:
             entry = await write(*args, **asked)
             try:
-                await asyncio.wait_for(both.wait(), 2)
+                await asyncio.wait_for(both.wait(), 10)
             except (TimeoutError, asyncio.BrokenBarrierError):
                 pass
             return entry
@@ -252,25 +284,9 @@ async def test_two_experts_get_the_same_workflow_at_once(
             await owner.installs(api, store_listing_version_id=scene.listing_id)
             return owner.expert_id
         person = scene.member if kind == "raised" else scene.outsider
-        raised = await api.post(
-            "/api/experts/raise",
-            json={
-                "name": "Ada",
-                "attachments": [
-                    {
-                        "kind": "workflow",
-                        "source": "marketplace",
-                        "id": scene.listing_id,
-                    }
-                ],
-            },
-            headers=person.headers(),
-        )
-        assert raised.status_code == 200, raised.text
-        assert raised.json()["failed_attachments"] == []
-        return raised.json()["expert"]["id"]
+        return await _raises(api, person, marketplace=scene.listing_id)
 
-    for expert_id in await asyncio.gather(*(gets_it(kind) for kind in kinds)):
+    for expert_id in await _all(*(gets_it(kind) for kind in kinds)):
         assert await db.expertworkflow.count(where={"expertId": expert_id}) == 1
 
 
@@ -294,17 +310,59 @@ async def test_one_from_the_marketplace_and_one_from_the_library_at_once(
             asyncio.create_task(third.installs(api, library_agent_id=entry_id))
         )
         # It is done by then, unless something holds it.
-        await asyncio.wait(others, timeout=2)
+        await asyncio.wait(others, timeout=10)
         return await add(*args, **asked)
 
     monkeypatch.setattr(
         library_db, "add_store_agent_to_library", once_the_other_is_at_it
     )
 
-    await second.installs(api, store_listing_version_id=scene.listing_id)
-    await asyncio.gather(*others)
+    try:
+        await second.installs(api, store_listing_version_id=scene.listing_id)
+        await asyncio.gather(*others)
+    finally:
+        await cancel_left_running(*others)
 
     for owner in (second, third):
+        assert len(await owner.has()) == 1
+
+
+async def test_one_install_needs_one_connection(
+    api: httpx.AsyncClient, scene: Scene, kind: str, pool: Pool
+) -> None:
+    """From the Marketplace, and the same workflow from the library."""
+    owner, other = await _owner(scene, kind), await _owner(scene, kind)
+
+    await pool.of(1)
+
+    await owner.installs(api, store_listing_version_id=scene.listing_id)
+    row = await db.expertworkflow.find_first_or_raise(
+        where={"expertId": owner.expert_id}
+    )
+    assert row.libraryAgentId is not None
+    if kind == "a person's own":
+        await other.installs(api, library_agent_id=row.libraryAgentId)
+        raised = await _raises(
+            api, scene.lead, marketplace=scene.listing_id, library=row.libraryAgentId
+        )
+        assert await db.expertworkflow.count(where={"expertId": raised}) == 1
+
+
+async def test_more_installs_at_once_than_the_pool_has_connections(
+    api: httpx.AsyncClient, scene: Scene, kind: str, pool: Pool
+) -> None:
+    """None holds a connection while it waits for another, or they would all wait."""
+    owners = [await _owner(scene, kind) for _ in range(6)]
+
+    await pool.of(2)
+
+    await _all(
+        *(
+            owner.installs(api, store_listing_version_id=scene.listing_id)
+            for owner in owners
+        )
+    )
+    for owner in owners:
         assert len(await owner.has()) == 1
 
 
@@ -595,6 +653,36 @@ async def test_a_teams_entry_takes_only_a_version_that_the_marketplace_has(
     assert [version for _, version in await owner.has()] == [1]
 
 
+async def test_a_teams_entry_that_takes_the_place_of_an_experts_changes_nothing_of_it(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """Somebody in the team who doesn't manage its experts, and a Marketplace workflow
+    that the team keeps in two versions."""
+    owner = await _owner(scene, "a team's")
+    entry = await _entry_of(owner, api, scene)
+    await _next_version(scene.listing_id)
+    other = await _entry_like(entry, version=2)
+    headers = scene.member.headers(scene.org_id, scene.squad)
+
+    async def moves(**sent: Any) -> int:
+        answer = await api.patch(
+            f"/api/library/agents/{other}",
+            json={"graph_version": 1, **sent},
+            headers=headers,
+        )
+        return answer.status_code
+
+    assert await moves(is_archived=True) == 403
+    kept = await db.libraryagent.find_unique_or_raise(where={"id": entry.id})
+    assert (kept.isArchived, kept.agentGraphVersion) == (False, 1)
+    assert await moves() == 200
+    row = await db.expertworkflow.find_first_or_raise(
+        where={"expertId": owner.expert_id}, include={"LibraryAgent": True}
+    )
+    assert row.LibraryAgent is not None
+    assert (row.libraryAgentId, row.LibraryAgent.isArchived) == (other, False)
+
+
 async def test_a_teams_entry_takes_no_version_that_another_team_holds(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
@@ -770,6 +858,33 @@ async def _owner(scene: Scene, kind: str) -> Owner:
         expert_id=made.id,
         entries={"userId": person.user_id},
     )
+
+
+async def _raises(api: httpx.AsyncClient, person: Account, **attachments: str) -> str:
+    """An expert of *person*'s, created with a workflow from each source."""
+    raised = await api.post(
+        "/api/experts/raise",
+        json={
+            "name": "Ada",
+            "attachments": [
+                {"kind": "workflow", "source": source, "id": id}
+                for source, id in attachments.items()
+            ],
+        },
+        headers=person.headers(),
+    )
+    assert raised.status_code == 200, raised.text
+    assert raised.json()["failed_attachments"] == []
+    return raised.json()["expert"]["id"]
+
+
+async def _all(*calls: Coroutine[Any, Any, T]) -> list[T]:
+    """Every answer, or none left running once one fails."""
+    tasks = [asyncio.create_task(call) for call in calls]
+    try:
+        return await asyncio.gather(*tasks)
+    finally:
+        await cancel_left_running(*tasks)
 
 
 async def _entry_of(

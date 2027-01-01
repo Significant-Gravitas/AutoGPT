@@ -85,6 +85,7 @@ from backend.util.feature_flag import Flag
 from backend.util.json import SafeJson
 from backend.util.posthog_events import PostHogEvent
 from backend.util.test import SpinTestServer, join_test_org
+from backend.util.testing import cancel_left_running
 
 # Everything below that names a catalog expert or reads its content checks a
 # rule the catalog must always meet, never the catalog's current copy: pinning
@@ -1281,12 +1282,11 @@ async def test_raise_expert_restores_existing_first_job_library_agent(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_first_job_install_lets_the_link_of_an_older_server_stand(
+async def test_first_job_install_lets_a_link_without_an_entry_stand(
     server: SpinTestServer,
 ):
-    """A server that runs the code from before the expert's workflows are held can
-    write the link first: this one then loses the unique constraint, and the caller
-    still sees success because the workflow is attached."""
+    """It names no workflow that is there, and holds the listing's unique key. The caller
+    still sees success because the listing is attached."""
     owner = await _create_seed_user()
     slv_id = await _seed_store_listing(server)
     # Raised in its owner's personal workspace, where its workflows install.
@@ -7564,7 +7564,7 @@ async def test_two_installs_at_once_make_one_row_and_one_event(
         """Each has looked before the other installs, if nothing holds one back."""
         found = await find(*asked)
         try:
-            await asyncio.wait_for(both.wait(), 2)
+            await asyncio.wait_for(both.wait(), 10)
         except (TimeoutError, asyncio.BrokenBarrierError):
             pass
         return found
@@ -7573,14 +7573,18 @@ async def test_two_installs_at_once_make_one_row_and_one_event(
         patch.object(workflow_once, "find_workflow", together),
         patch.object(experts_db, "emit_funnel_event") as emit,
     ):
-        one, other = await asyncio.gather(
-            *(
+        installs = [
+            asyncio.create_task(
                 experts_db.install_workflow(
                     test_user.id, hired.expert.id, store_listing_version_id=slv_id
                 )
-                for _ in range(2)
             )
-        )
+            for _ in range(2)
+        ]
+        try:
+            one, other = await asyncio.gather(*installs)
+        finally:
+            await cancel_left_running(*installs)
 
     assert one.id == other.id
     assert {one.already_there, other.already_there} == {None, "this_version"}

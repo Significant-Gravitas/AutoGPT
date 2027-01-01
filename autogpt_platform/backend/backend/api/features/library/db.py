@@ -1505,8 +1505,10 @@ async def update_agent_version_in_library(
             organization's, which the user may change. It can be the entry a team
             keeps for a marketplace workflow, whose versions aren't the team's.
 
-    When the entry takes the place of one that a team's expert has, it takes over the
-    settings the expert runs the workflow with (`settings_experts_run_with`).
+    When the entry takes the place of one that a team's expert has, it takes over what
+    the expert has of it: the settings it runs the workflow with, and how the library
+    shows it (`entry_experts_keep`). To send along something else, the user needs to
+    manage the team's experts, as for changing the expert's entry itself.
 
     Raises:
         DatabaseError: If there's an error with the update.
@@ -1516,9 +1518,9 @@ async def update_agent_version_in_library(
         LibraryAgentInAnotherOrganizationError: If the target version is in
             the user's library in an organization outside ``organization_ids``.
         NotAuthorizedError: If the target version is one of the user's own,
-            outside ``organization_ids``, or if *settings* would change those a
-            team's expert runs the workflow with and the user doesn't manage the
-            team's experts.
+            outside ``organization_ids``, or if *settings* or *extra_fields*
+            would change what a team's expert has and the user doesn't manage the
+            team's experts. Nothing is changed then.
     """
     logger.debug(
         f"Updating agent version in library for user #{user_id}, "
@@ -1604,18 +1606,25 @@ async def update_agent_version_in_library(
         experts = None
         if conflicts:
             staying = [library_agent, *(c for c in conflicts if not c.isDeleted)]
-            experts = await shared_entries.settings_experts_run_with(tx, staying)
-            if experts is not None and experts.model_copy(update=sent) != experts:
-                for conflict in conflicts:
-                    await shared_entries.require_may_change(conflict, user_id, tx)
+            experts = await shared_entries.entry_experts_keep(tx, staying)
+            if experts is not None and (
+                experts.settings.model_copy(update=sent) != experts.settings
+                or any(
+                    (extra_fields or {}).get(field, has) != has
+                    for field, has in experts.fields.items()
+                )
+            ):
+                for each in staying:
+                    await shared_entries.require_may_change(each, user_id, tx)
             await _move_expert_workflows(tx, conflicts, library_agent.id)
             await prisma.models.LibraryAgent.prisma(tx).delete_many(
                 where={"id": {"in": [conflict.id for conflict in conflicts]}}
             )
 
         if settings is not None or experts is not None:
-            kept = (experts or base).model_copy(update=sent)
+            kept = (experts.settings if experts else base).model_copy(update=sent)
             extra_fields = {
+                **(experts.fields if experts else {}),
                 **(extra_fields or {}),
                 "settings": SafeJson(kept.model_dump()),
             }
@@ -2383,19 +2392,21 @@ async def _assert_target_version(
     *,
     shared_place: ownership.Place | None = None,
 ) -> None:
-    """Refuse a graph version the user may not point a library entry at. With
-    *shared_place* it is the entry that the team or organization there keeps, in which
-    goes a version of its own or one the marketplace has: no other team's, and no
-    person's otherwise, the user's own included.
+    """Refuse a graph version the user may not point a library entry at. Which
+    may go in depends on whose entry it is:
 
-    Any of their own, within *organization_ids* when given: running the entry
-    runs that version, billed where the entry is. That holds for a shared entry too,
-    whether or not the marketplace has it. Of another user's, a
-    marketplace agent's, only one that adding it to the library would install
-    (the same predicate): a version in the library that was ever submitted can
-    be read, run and forked, so pointing at a pending or rejected one would
-    unlock it. A refused version of another user's answers as a missing one
-    does, so neither shows which versions exist.
+    - Their own: any version of theirs; and of another user's, a marketplace
+      agent's, one that adding it to the library would install.
+    - The one that the team or organization in *shared_place* keeps: a version
+      that it owns itself, or a person's, the user's own included, that adding
+      it to the library would install.
+
+    A version in the library that was ever submitted can be read, run and
+    forked, so pointing at a pending or rejected one would unlock it. Running
+    the entry runs the version, billed where the entry is, so the user's own
+    versions are also limited to *organization_ids* when given. A refused
+    version of another user's answers as a missing one does, so neither shows
+    which versions exist.
     """
     not_found = NotFoundError(f"Graph #{graph_id} v{version} not found")
     target = await prisma.models.AgentGraph.prisma(tx).find_unique(
@@ -2710,26 +2721,24 @@ async def _update_library_agent_locked(
             organization_id=organization_id,
             team_id_restriction=team_id_restriction,
         )
-        if graph_version == agent.graph_version:
-            # No move, so nothing to ask about the version: the marketplace may have
-            # withdrawn it since.
-            if not update_fields and settings is None:
-                return agent
-            graph_version = None
-    if graph_version is not None:
-        # Update to the specified version using existing function
-        return await update_agent_version_in_library(
-            user_id=user_id,
-            agent_graph_id=agent.graph_id,
-            agent_graph_version=graph_version,
-            organization_id=agent.organization_id,
-            team_id=agent.team_id,
-            library_agent_id=library_agent_id,
-            extra_fields=update_fields or None,
-            settings=settings,
-            organization_ids=organization_ids,
-            shared_entry=owner_where if is_shared else None,
-        )
+        if graph_version != agent.graph_version:
+            # Update to the specified version using existing function
+            return await update_agent_version_in_library(
+                user_id=user_id,
+                agent_graph_id=agent.graph_id,
+                agent_graph_version=graph_version,
+                organization_id=agent.organization_id,
+                team_id=agent.team_id,
+                library_agent_id=library_agent_id,
+                extra_fields=update_fields or None,
+                settings=settings,
+                organization_ids=organization_ids,
+                shared_entry=owner_where if is_shared else None,
+            )
+        # No move, so nothing to ask about the version: the marketplace may have
+        # withdrawn it since.
+        if not update_fields and settings is None:
+            return agent
 
     # Otherwise, just update the simple fields
     if not update_fields and settings is None:
