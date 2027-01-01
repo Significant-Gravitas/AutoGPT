@@ -42,6 +42,7 @@ interface StreamState {
   sessionId: string | null;
   status: ChatStatus;
   isFinishProbing: boolean;
+  heldKey?: string | null;
 }
 
 const sendMessage = vi.fn();
@@ -132,6 +133,7 @@ it("waits until the last answer has settled", async () => {
   const sent = view.send("Use these prices", [PRICES]);
   await waitFor(() => expect(uploadFileDirect).toHaveBeenCalled());
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(view.chat().pendingSend).not.toBeNull();
   expect(sendMessage).not.toHaveBeenCalled();
 
   view.update({ isFinishProbing: false });
@@ -221,6 +223,50 @@ it.each(UPLOADS)(
     );
   },
 );
+
+it("says once that the words are back, when their chat is open again by then", async () => {
+  const upload = Promise.withResolvers<typeof UPLOADED>();
+  uploadFileDirect.mockReturnValue(upload.promise);
+  const left = renderChat();
+  const sent = left.send("Use these prices", [PRICES]);
+
+  left.unmount();
+  renderChat();
+  upload.resolve(UPLOADED);
+  await act(() => sent);
+
+  expect(sendMessage).not.toHaveBeenCalled();
+  expect(useCopilotUIStore.getState().recoveredDraft).toBe("Use these prices");
+  expect(toast.mock.calls).toEqual([
+    [
+      {
+        title: "Message not sent",
+        description:
+          "You opened another workflow before it went out. Its text is back in the composer; attach the files again.",
+      },
+    ],
+  ]);
+});
+
+it("promises nothing where nothing is kept", async () => {
+  const upload = Promise.withResolvers<typeof UPLOADED>();
+  uploadFileDirect.mockReturnValue(upload.promise);
+  const left = renderChat({ heldKey: null });
+  const sent = left.send("Use these prices", [PRICES]);
+
+  left.unmount();
+  upload.resolve(UPLOADED);
+  await act(() => sent);
+
+  expect(toast).toHaveBeenCalledWith({
+    title: "Message not sent",
+    description:
+      "You opened another workflow before it went out. Its text wasn't kept; write it again and attach the files.",
+  });
+  expect(JSON.stringify(window.sessionStorage)).not.toContain(
+    "Use these prices",
+  );
+});
 
 // The upload's failure is logged as well as shown.
 function silenceUploadError() {

@@ -3,6 +3,8 @@ import { http, HttpResponse } from "msw";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
@@ -29,7 +31,19 @@ vi.mock("@/lib/auth/actions", async (importOriginal) => ({
 // box.
 
 const PRICES = new File(["x"], "prices.pdf", { type: "application/pdf" });
+const UPLOADED = {
+  file_id: "file-1",
+  name: "prices.pdf",
+  path: "/prices.pdf",
+  mime_type: "application/pdf",
+  size_bytes: 1,
+};
 const turns: Record<string, unknown>[] = [];
+
+function signIn() {
+  useAuthStore.setState({ user: { id: "user-a" } as User });
+  onTestFinished(() => useAuthStore.setState({ user: null }));
+}
 
 beforeEach(() => {
   turns.length = 0;
@@ -76,13 +90,7 @@ async function attachAndSend() {
 it("sends the file with the message", async () => {
   server.use(
     http.post("*/api/workspace/files/upload", () =>
-      HttpResponse.json({
-        file_id: "file-1",
-        name: "prices.pdf",
-        path: "/prices.pdf",
-        mime_type: "application/pdf",
-        size_bytes: 1,
-      }),
+      HttpResponse.json(UPLOADED),
     ),
   );
   const { panel } = await attachAndSend();
@@ -108,6 +116,42 @@ it("keeps the message and the file when it can't be uploaded", async () => {
     (await screen.findAllByText(/The file is too large/)).length,
   ).toBeGreaterThan(0);
   expect(turns).toHaveLength(1);
+});
+
+it("keeps the words for the next chat when it is closed while the file uploads", async () => {
+  signIn();
+  const upload = Promise.withResolvers<void>();
+  onTestFinished(() => upload.resolve());
+  const uploading = vi.fn();
+  server.use(
+    http.post("*/api/workspace/files/upload", async () => {
+      uploading();
+      await upload.promise;
+      return HttpResponse.json(UPLOADED);
+    }),
+  );
+  await attachAndSend();
+  await waitFor(() => expect(uploading).toHaveBeenCalled());
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Close memory chat" }),
+  );
+  upload.resolve();
+  expect(
+    await screen.findByText(
+      "You left the chat before it went out. Its text will be in the composer of the next chat you open here; attach the files again.",
+    ),
+  ).toBeDefined();
+  expect(turns).toHaveLength(1);
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "View my summary" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByLabelText<HTMLTextAreaElement>("Chat message input").value,
+    ).toBe("Remember these"),
+  );
 });
 
 it("says why it takes no file without a plan, in a chat that goes on", async () => {

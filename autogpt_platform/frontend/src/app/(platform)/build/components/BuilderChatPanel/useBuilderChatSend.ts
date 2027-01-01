@@ -9,12 +9,13 @@ import {
 } from "@/app/(platform)/copilot/helpers/workspaceAttachments";
 import type { SendInput } from "@/app/(platform)/copilot/stream/turnRuntime";
 import { useCopilotPendingChips } from "@/app/(platform)/copilot/useCopilotPendingChips";
+import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { useSettleGate } from "@/app/(platform)/copilot/useSettleGate";
 import * as Sentry from "@sentry/nextjs";
 import type { ChatStatus } from "ai";
 import { useEffect, useInsertionEffect, useRef } from "react";
 import { isQueueRefusal } from "./helpers";
-import { useAttachmentSend } from "./useAttachmentSend";
+import { useAttachmentSend, type KeptIn } from "./useAttachmentSend";
 import {
   chatShownUnder,
   noteFailedSetAside,
@@ -156,16 +157,24 @@ export function useBuilderChatSend({
   }
 
   async function waitForTurn(forSessionId: string) {
-    while (sessionIdRef.current === forSessionId && (await waitUntilSettled()))
+    while (sessionIdRef.current === forSessionId) {
+      if (!(await waitUntilSettled())) return false;
+      // Another follow-up can have started a turn in this same settle.
       if (!isInFlightRef.current) return sessionIdRef.current === forSessionId;
+    }
     return false;
   }
 
-  /** In the composer when a chat under its `heldKey` opens, or in the one that
-   *  has opened since. */
-  function keepForItsChat(forSessionId: string, text: string) {
-    if (chatShownUnder(heldKey ?? forSessionId)) returnLeftBehind(text);
-    else held.setAside(held.hold(forSessionId, text));
+  /** Under its `heldKey` until a chat there opens, or in the composer of the
+   *  one that has opened since. */
+  function keepForItsChat(forSessionId: string, text: string): KeptIn {
+    if (heldKey === null) return "nowhere";
+    if (chatShownUnder(heldKey)) {
+      useCopilotUIStore.getState().restoreDraft(text);
+      return "composer";
+    }
+    held.setAside(held.hold(forSessionId, text));
+    return heldKey === forSessionId ? "its-chat" : "next-chat";
   }
 
   /**

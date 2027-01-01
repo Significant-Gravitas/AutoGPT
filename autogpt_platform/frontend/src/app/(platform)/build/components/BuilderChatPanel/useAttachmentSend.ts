@@ -9,6 +9,18 @@ import type { SendInput } from "@/app/(platform)/copilot/stream/turnRuntime";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import type { UploadTenantScope } from "@/lib/direct-upload";
 
+/** Where the text of a message waits whose chat was left before it went out. */
+export type KeptIn = "composer" | "its-chat" | "next-chat" | "nowhere";
+
+const WHAT_NOW: Record<KeptIn, string> = {
+  composer: "Its text is back in the composer; attach the files again.",
+  "its-chat":
+    "Its text will be back in its chat's composer; attach the files again.",
+  "next-chat":
+    "Its text will be in the composer of the next chat you open here; attach the files again.",
+  nowhere: "Its text wasn't kept; write it again and attach the files.",
+};
+
 interface Args {
   sessionId: string | null;
   tenantScope?: UploadTenantScope;
@@ -16,8 +28,8 @@ interface Args {
   waitForTurn: (sessionId: string) => Promise<boolean>;
   dispatch: (input: SendInput) => void;
   isShown: (sessionId: string) => boolean;
-  /** Keeps the text for its own chat, which is no longer on screen. */
-  setAside: (sessionId: string, text: string) => void;
+  /** Keeps the text of a message whose chat was left, and says where. */
+  setAside: (sessionId: string, text: string) => KeptIn;
   /** Why it didn't go out when its chat was left. */
   leftReason: string;
 }
@@ -61,12 +73,12 @@ export function useAttachmentSend({
       if (isShown(forSessionId)) throw error;
     }
     if (wentOut) return;
-    if (message.text) setAside(forSessionId, message.text);
+    const whatNow = message.text
+      ? WHAT_NOW[setAside(forSessionId, message.text)]
+      : "Attach the files again to send them.";
     toast({
       title: "Message not sent",
-      description: message.text
-        ? `${leftReason} Its text will be back in its chat's composer; attach the files again.`
-        : `${leftReason} Attach the files again to send them.`,
+      description: `${leftReason} ${whatNow}`,
     });
   }
 
