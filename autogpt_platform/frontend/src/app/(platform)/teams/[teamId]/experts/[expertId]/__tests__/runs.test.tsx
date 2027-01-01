@@ -51,23 +51,26 @@ function run(id: string, over: Partial<TeamExpertRun> = {}): TeamExpertRun {
     routine_id: "posts",
     title: "Posts check",
     status: "succeeded",
+    started: true,
     reason: null,
     started_at: started,
     ended_at: new Date(started.getTime() + 3 * 60_000),
     responsible_user_id: "nadia",
     result: RESULT,
+    result_message_id: "m3",
     session_id: `chat-${id}`,
     ...over,
   };
 }
 
 const MISSED = run("missed", {
-  // The server has one entry for it, its start and its end.
   started_at: NOW,
   ended_at: NOW,
   status: "failed",
+  started: false,
   session_id: null,
   result: null,
+  result_message_id: null,
   reason: "The daily limit was used up.",
 });
 
@@ -112,6 +115,22 @@ function fail() {
   return HttpResponse.json({ detail: "Down" }, { status: 500 });
 }
 
+function serveRun(
+  find: (id: unknown) => TeamExpertRun | undefined,
+  isDown = false,
+) {
+  return http.get(`${EXPERT_URL}/runs/:id`, ({ params }) => {
+    // The count has an address of its own.
+    if (params.id === "count") return;
+    askedByID.push(String(params.id));
+    if (isDown) return fail();
+    const found = find(params.id);
+    return found
+      ? HttpResponse.json(found)
+      : HttpResponse.json({ detail: "No such run" }, { status: 404 });
+  });
+}
+
 function serveMessages(messages: object[]) {
   server.use(
     http.get(`${EXPERT_URL}/runs/:session/messages`, () =>
@@ -137,6 +156,7 @@ function serveUnreadable() {
 let hasEarlier: boolean;
 let runs: TeamExpertRun[];
 let asked: URLSearchParams[];
+let askedByID: string[];
 const COMPUTER = window.innerWidth;
 
 function setScreenWidth(width: number) {
@@ -165,7 +185,9 @@ beforeEach(() => {
   runs = [];
   hasEarlier = false;
   asked = [];
+  askedByID = [];
   server.use(
+    serveRun((id) => runs.find((one) => one.id === id)),
     http.get(`${EXPERT_URL}/routines`, () =>
       HttpResponse.json({
         routines: [{ id: "posts", title: "Posts check", enabled: true }],
@@ -418,7 +440,7 @@ describe("The Runs tab of a team's expert", () => {
 
   describe("with a link to one run", () => {
     /** As the server pages them: `count` runs, the first the newest. */
-    function serveMany(count: number, failsFrom = Infinity) {
+    function serveMany(count: number, isRunDown = false) {
       const all = Array.from({ length: count }, (_, i) =>
         run(`r${i + 1}`, { title: `Check ${i + 1}` }),
       );
@@ -429,13 +451,13 @@ describe("The Runs tab of a team's expert", () => {
           const start =
             all.findIndex(({ id }) => id === params.get("before")) + 1;
           const end = start + Number(params.get("limit"));
-          if (start >= failsFrom) return refuse();
           return HttpResponse.json({
             runs: all.slice(start, end),
             has_more: end < count,
             next_before: end < count ? all[end - 1].id : null,
           });
         }),
+        serveRun((id) => all.find((one) => one.id === id), isRunDown),
       );
     }
 
@@ -457,8 +479,10 @@ describe("The Runs tab of a team's expert", () => {
       expect(
         await screen.findByRole("article", { name: "Check 45" }),
       ).toBeDefined();
-      // Not the newest on the way either.
+      // Not the newest on the way either, and no older runs are loaded for it.
       expect([...opened]).toEqual(["Check 45"]);
+      expect(askedByID).toEqual(["r45"]);
+      expect(asked).toHaveLength(1);
     });
 
     it.each([
@@ -476,37 +500,25 @@ describe("The Runs tab of a team's expert", () => {
       expect(screen.queryByRole("article")).toBeNull();
     });
 
-    it("looks no further than a limit by itself", async () => {
-      serveMany(230);
-      renderPage("?tab=runs&run=r215");
-      // By text: with this many rows a search by role takes seconds.
-      const line = "This run isn't among the latest 200 runs.";
-      expect(
-        await screen.findByText(line, {}, { timeout: 8_000 }),
-      ).toBeDefined();
-      expect(asked).toHaveLength(10);
-      expect(document.querySelector("article")).toBeNull();
-
-      await userEvent.click(screen.getByText("Look further back"));
-      await waitFor(
-        () =>
-          expect(
-            document.querySelector("article")?.getAttribute("aria-label"),
-          ).toBe("Check 215"),
-        { timeout: 8_000 },
-      );
-      expect(asked).toHaveLength(11);
-    }, 30_000);
-
-    it("says when it couldn't look further", async () => {
-      serveMany(50, 20);
+    it("says when it couldn't be read, and reads it again", async () => {
+      serveMany(50, true);
       renderPage("?tab=runs&run=r45");
       expect(await screen.findByText("Couldn't load this run.")).toBeDefined();
+      expect(screen.getByText("Check 1")).toBeDefined();
       serveMany(50);
       await userEvent.click(screen.getByRole("button", { name: "Try again" }));
       expect(
         await screen.findByRole("article", { name: "Check 45" }),
       ).toBeDefined();
+    });
+
+    it("asks for nothing by an address that names no run", async () => {
+      serveMany(3);
+      renderPage(`?tab=runs&run=${encodeURIComponent("../../maria")}`);
+      expect(
+        await screen.findByText("This run isn't here any more."),
+      ).toBeDefined();
+      expect(askedByID).toEqual([]);
     });
 
     it("says why one that didn't run can't be opened", async () => {

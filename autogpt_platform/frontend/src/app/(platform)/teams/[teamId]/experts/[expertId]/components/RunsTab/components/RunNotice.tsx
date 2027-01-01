@@ -31,7 +31,6 @@ export function RunNotice({ tab }: { tab: RunsTabState }) {
   }
   const words = {
     gone: "This run isn't here any more.",
-    further: `This run isn't among the latest ${tab.runs?.length} runs.`,
     failed: "Couldn't load this run.",
   }[sought];
   return (
@@ -39,13 +38,8 @@ export function RunNotice({ tab }: { tab: RunsTabState }) {
       <Text variant="body" tone="muted">
         {words}
       </Text>
-      {sought === "further" ? (
-        <Button variant="secondary" size="small" onClick={tab.lookFurther}>
-          Look further back
-        </Button>
-      ) : null}
       {sought === "failed" ? (
-        <Button variant="secondary" size="small" onClick={tab.retry}>
+        <Button variant="secondary" size="small" onClick={tab.retryRun}>
           Try again
         </Button>
       ) : null}

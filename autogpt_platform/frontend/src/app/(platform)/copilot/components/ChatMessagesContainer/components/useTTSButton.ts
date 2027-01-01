@@ -1,11 +1,18 @@
 "use client";
 
-import { useEffect, useInsertionEffect, useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useInsertionEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { useTextToSpeech } from "@/components/contextual/Chat/components/ChatMessage/useTextToSpeech";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
+import { VoiceOffReasonContext } from "../../../VoiceOffReasonContext";
 import { synthesizeSpeech } from "../../../voice/speechApi";
 import { takeSpeakableChunks } from "../../../voice/speechChunker";
 import {
@@ -17,12 +24,13 @@ import { stripMarkdownForSpeech } from "../../../voice/stripMarkdownForSpeech";
 interface Args {
   text: string;
   sessionID: string | null;
+  organizationID: string | null;
 }
 
-export function useTTSButton({ text, sessionID }: Args) {
+export function useTTSButton({ text, sessionID, organizationID }: Args) {
   const cleanText = stripMarkdownForSpeech(text);
   const browser = useTextToSpeech(cleanText);
-  const server = useServerSpeech(cleanText, sessionID);
+  const server = useServerSpeech(cleanText, sessionID, organizationID);
 
   // The speech route 404s when voice mode is off for the user, so without the
   // flag there is nothing to fall back to and the button must not offer one.
@@ -31,23 +39,30 @@ export function useTTSButton({ text, sessionID }: Args) {
   // move Stop to the other path and strand the audio that is already speaking.
   const speaking = server.isPlaying || browser.status === "playing";
   const viaServer = speaking ? server.isPlaying : !browser.hasVoices;
+  const voiceOffReason = useContext(VoiceOffReasonContext);
 
   return {
     canSpeak: Boolean(cleanText) && (browser.hasVoices || canFallBack),
+    // The browser reads without the server, and what plays can be stopped.
+    offReason: viaServer && !speaking ? voiceOffReason : null,
     isPlaying: viaServer ? server.isPlaying : browser.status === "playing",
     toggle: viaServer ? server.toggle : browser.toggle,
   };
 }
 
-function useServerSpeech(text: string, sessionID: string | null) {
+function useServerSpeech(
+  text: string,
+  sessionID: string | null,
+  organizationID: string | null,
+) {
   const { toast } = useToast();
   const [isPlaying, setIsPlaying] = useState(false);
   const playerRef = useRef<SpeechPlayer | null>(null);
   const reportedRef = useRef(false);
-  const sessionRef = useRef(sessionID);
+  const chatRef = useRef({ sessionID, organizationID });
   useInsertionEffect(() => {
-    sessionRef.current = sessionID;
-  }, [sessionID]);
+    chatRef.current = { sessionID, organizationID };
+  }, [sessionID, organizationID]);
 
   useEffect(() => {
     playerRef.current?.stop();
@@ -78,7 +93,12 @@ function useServerSpeech(text: string, sessionID: string | null) {
   function ensurePlayer(): SpeechPlayer {
     if (!playerRef.current) {
       playerRef.current = createSpeechPlayer({
-        synthesize: (chunk) => synthesizeSpeech(chunk, sessionRef.current),
+        synthesize: (chunk) =>
+          synthesizeSpeech(
+            chunk,
+            chatRef.current.sessionID,
+            chatRef.current.organizationID,
+          ),
         onIdle: () => setIsPlaying(false),
         onError: report,
       });

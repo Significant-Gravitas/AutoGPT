@@ -24,6 +24,9 @@ export function useRunView({ run, expert }: Args) {
         messages: convertChatSessionMessagesToUiMessages(sessionID, messages, {
           isComplete: run.status !== "running",
         }).messages,
+        resultRow:
+          messages.find(({ id }) => id === run.result_message_id)?.sequence ??
+          null,
         isFromStart: !hasEarlier,
         labels,
       })

@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from backend.api.features.experts import team_expert_chats, team_expert_workflows
 from backend.api.features.library import db as library_db
+from backend.api.features.library import shared_entries
 from backend.api.features.library.shared_entries import EXPERT_HAS_IT
 from backend.api.request_path.conftest import Account, Accounts
 from backend.data import graph as graph_db
@@ -108,6 +109,82 @@ async def test_when_experts_have_both_the_one_that_asks_wins(
     asks = moving or giving_way
     assert await _runs_with(scene, has_first) == (1, asks)
     assert await _runs_with(scene, has_second) == (1, asks)
+
+
+@pytest.mark.parametrize("expert_has_it", [True, False])
+@pytest.mark.parametrize("managers", ["ADMINS", "MEMBERS"])
+async def test_an_entry_says_who_may_update_it(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    scene: Scene,
+    expert_has_it: bool,
+    managers: str,
+) -> None:
+    """As an update itself answers. Somebody who only looks at the team can't read the
+    entry, and may not."""
+    await db.team.update(
+        where={"id": scene.team_id},
+        data={"expertManagers": managers, "joinPolicy": "OPEN"},
+    )
+    looks = await accounts.personal()
+    general = await db.team.find_first_or_raise(
+        where={"orgId": scene.org_id, "isDefault": True}
+    )
+    await accounts.join(looks, scene.org_id, general.id)
+    entry = await _entry(scene, 1, asks=True)
+    if expert_has_it:
+        await _expert(scene, entry)
+
+    async def told(headers: dict[str, str]) -> bool | None:
+        read = await api.get(f"/api/library/agents/{entry}", headers=headers)
+        by_graph = await api.get(
+            f"/api/library/agents/by-graph/{scene.graph_id}", headers=headers
+        )
+        batch = await api.get(
+            "/api/library/agents/batch", params={"ids": entry}, headers=headers
+        )
+        assert read.status_code == 200, read.text
+        said = read.json()["can_update"]
+        assert by_graph.json()["can_update"] is said, by_graph.text
+        assert [one["can_update"] for one in batch.json()] == [said], batch.text
+        return said
+
+    asking = {
+        "member": scene.headers(scene.member),
+        "admin": scene.headers(scene.admin),
+    }
+    answers = {who: await told(headers) for who, headers in asking.items()}
+
+    assert answers == {
+        "admin": True,
+        "member": managers == "MEMBERS" or not expert_has_it,
+    }
+    row = await db.libraryagent.find_unique_or_raise(where={"id": entry})
+    told = await shared_entries.updatable_entries([row], looks.user_id)
+    assert told == {entry: False}
+    for who, headers in asking.items():
+        updated = await api.patch(
+            f"/api/library/agents/{entry}", json={"graph_version": 2}, headers=headers
+        )
+        assert updated.is_success is answers[who], (who, updated.text)
+        await db.libraryagent.update_many(
+            where={"id": entry}, data={"agentGraphVersion": 1}
+        )
+
+
+async def test_who_may_update_isnt_said_of_ones_own_nor_in_a_list(
+    api: httpx.AsyncClient, accounts: Accounts, scene: Scene
+) -> None:
+    own = await accounts.workflow(scene.member, scene.org_id, scene.team_id)
+    shared = await _entry(scene, 1, asks=True)
+    headers = scene.headers(scene.member)
+
+    read = await api.get(f"/api/library/agents/{own.library_agent_id}", headers=headers)
+    listed = await api.get("/api/library/agents", headers=headers)
+
+    assert read.json()["can_update"] is None
+    told = {one["id"]: one["can_update"] for one in listed.json()["agents"]}
+    assert told == {own.library_agent_id: None, shared: None}
 
 
 @pytest.mark.parametrize("who", ["member", "admin"])

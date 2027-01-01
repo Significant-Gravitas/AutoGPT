@@ -43,6 +43,18 @@ async def add_details(
     ]
 
 
+async def with_workflow_count(
+    team: TeamResponse, viewer_id: str, *, viewable: bool
+) -> TeamResponse:
+    """One team with its workflow count, as `add_details` has it."""
+    count = None
+    if viewable:
+        count = (await _workflow_counts(team.org_id, [team.id], viewer_id)).get(
+            team.id, 0
+        )
+    return team.model_copy(update={"workflow_count": count})
+
+
 def may_view_workflows(
     viewer: RequestContext, team: Team, membership: TeamMember | None
 ) -> bool:
