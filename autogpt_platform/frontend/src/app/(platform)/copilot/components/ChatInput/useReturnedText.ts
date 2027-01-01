@@ -1,9 +1,16 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import {
   selectionOf,
   setSelection,
   type FieldSelection,
 } from "../CredentialMention/editorHelpers";
+import type { RefusedMessage } from "../../store";
+
+/** Messages that came back into the box and haven't left it since, as one. */
+export interface CameBack {
+  sessionId: string;
+  message: RefusedMessage;
+}
 
 interface Args {
   inputId: string;
@@ -12,6 +19,9 @@ interface Args {
   /** Whether the box still shows the draft the text belongs to. */
   isShown: () => boolean;
   disabled: boolean;
+  /** What came back into the box before and is still there: it was sent
+   *  earlier, so it stays on top. */
+  cameBackRef?: RefObject<CameBack | null>;
   /** Called once text is back in a box that held none. */
   onEmptyFilled: () => void;
 }
@@ -26,6 +36,7 @@ export function useReturnedText({
   setValue,
   isShown,
   disabled,
+  cameBackRef,
   onEmptyFilled,
 }: Args) {
   const isComposing = useRef(false);
@@ -51,14 +62,21 @@ export function useReturnedText({
       input && input === document.activeElement ? selectionOf(input) : null;
     let wasEmpty = false;
     setValue((current) => {
-      const next = restoreFailedDraft(current, text);
+      const earlier = cameBackRef?.current?.message.text;
+      const top = earlier ? `${earlier}\n\n` : "";
+      // The box ends after what came back, or goes on with the person's words.
+      const at = top && `${current}\n\n`.startsWith(top) ? top.length : 0;
+      const typed = current.slice(at);
+      const next = current.slice(0, at)
+        ? top + restoreFailedDraft(typed, text)
+        : restoreFailedDraft(current, text);
       const shift = next.length - current.length;
       wasEmpty = !current.trim();
       if (!wasEmpty && selection && shift > 0)
         moved.current = {
           value: next,
-          start: selection.start + shift,
-          end: selection.end + shift,
+          start: selection.start + (selection.start < at ? 0 : shift),
+          end: selection.end + (selection.end < at ? 0 : shift),
         };
       return next;
     });

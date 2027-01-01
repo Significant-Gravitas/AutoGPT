@@ -5,7 +5,7 @@ import { backInComposer, holdsWords } from "../../helpers/backInComposer";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { focusComposer } from "./helpers";
 import { useChatDraft } from "./useChatDraft";
-import { useReturnedText } from "./useReturnedText";
+import { useReturnedText, type CameBack } from "./useReturnedText";
 import {
   ChangeEvent,
   FormEvent,
@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
   useLayoutEffect,
+  type RefObject,
 } from "react";
 
 interface Args {
@@ -30,6 +31,7 @@ interface Args {
   inputId?: string;
   draftKey?: string;
   autoFocus?: boolean;
+  cameBackRef?: RefObject<CameBack | null>;
   /** Names what failed in the toast, e.g. a scheduled send. */
   failureTitle?: string | ((error: unknown) => string);
 }
@@ -44,6 +46,7 @@ export function useChatInput({
   inputId = "chat-input",
   draftKey,
   autoFocus = true,
+  cameBackRef,
   failureTitle = "Couldn't send message",
 }: Args) {
   const [value, setValue, isShown] = useChatDraft(draftKey);
@@ -65,6 +68,7 @@ export function useChatInput({
     setValue,
     isShown,
     disabled,
+    cameBackRef,
     onEmptyFilled() {
       if (autoFocus && !isTouchDevice()) focusComposer(inputId);
     },

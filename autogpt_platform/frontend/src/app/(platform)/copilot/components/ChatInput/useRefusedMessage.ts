@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, type RefObject } from "react";
 import {
   giveBackToChat,
   noteBackInBox,
@@ -10,6 +10,7 @@ import {
   type WorkspaceAttachment,
 } from "../../helpers/workspaceAttachments";
 import { useCopilotUIStore, type RefusedMessage } from "../../store";
+import type { CameBack } from "./useReturnedText";
 
 interface Args {
   sessionId: string | null;
@@ -19,6 +20,8 @@ interface Args {
   /** How many more files the box can hold. */
   freeSlots: number;
   putBack: (message: RefusedMessage) => void;
+  /** What of them is in the box. */
+  cameBackRef: RefObject<CameBack | null>;
   /** What stays in the box as it turns to another chat. */
   keep: (value: string, attachments: Attachment[]) => void;
 }
@@ -34,15 +37,13 @@ export function useRefusedMessage({
   attachments,
   freeSlots,
   putBack,
+  cameBackRef,
   keep,
 }: Args) {
   const waiting = useCopilotUIStore((state) =>
     sessionId ? state.refusedMessages?.[sessionId] : undefined,
   );
   const takeRefused = useCopilotUIStore((state) => state.takeRefused);
-  const inBox = useRef<{ sessionId: string; message: RefusedMessage } | null>(
-    null,
-  );
   const isEmpty = !value && attachments.length === 0;
 
   useLayoutEffect(
@@ -52,18 +53,18 @@ export function useRefusedMessage({
 
   // Sent or cleared.
   useLayoutEffect(() => {
-    if (isEmpty) inBox.current = null;
-  }, [isEmpty]);
+    if (isEmpty) cameBackRef.current = null;
+  }, [isEmpty, cameBackRef]);
 
   useLayoutEffect(() => {
-    const left = inBox.current;
+    const left = cameBackRef.current;
     if (!left || left.sessionId === sessionId) return;
-    inBox.current = null;
+    cameBackRef.current = null;
     const { message, rest } = splitBox(left.message, value, attachments);
     if (!message) return;
     giveBackToChat(left.sessionId, message);
     keep(rest.value, rest.attachments);
-  }, [sessionId, value, attachments, keep]);
+  }, [sessionId, value, attachments, keep, cameBackRef]);
 
   // Drawn in the same commit, so no key can be typed into the old text.
   useLayoutEffect(() => {
@@ -73,11 +74,21 @@ export function useRefusedMessage({
     const taken = waiting.slice(0, count);
     noteBackInBox(taken, inputId);
     takeRefused(sessionId, count);
-    const message = joined(taken);
-    const earlier = inBox.current ? [inBox.current.message] : [];
-    inBox.current = { sessionId, message: joined([message, ...earlier]) };
-    putBack(message);
-  }, [sessionId, waiting, freeSlots, inputId, takeRefused, putBack]);
+    const earlier = cameBackRef.current ? [cameBackRef.current.message] : [];
+    putBack(joined(taken));
+    cameBackRef.current = {
+      sessionId,
+      message: joined([...earlier, ...taken]),
+    };
+  }, [
+    sessionId,
+    waiting,
+    freeSlots,
+    inputId,
+    takeRefused,
+    putBack,
+    cameBackRef,
+  ]);
 }
 
 function joined(messages: RefusedMessage[]): RefusedMessage {

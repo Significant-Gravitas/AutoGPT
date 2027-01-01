@@ -250,13 +250,21 @@ it("keeps one for its own chat while another is open", async () => {
   expect(await screen.findByText("prices.pdf")).toBeDefined();
 });
 
-it("keeps the caret when a send from the box itself fails", async () => {
+/** A box whose sends stay out until the returned call fails the last. */
+function openHeld(sessionId: string) {
   let fail = () => {};
-  const onSend = () =>
-    new Promise<void>((_, reject) => {
-      fail = () => reject(new Error("offline"));
-    });
-  render(<ChatInput onSend={onSend} />);
+  onSend.mockImplementation(
+    () =>
+      new Promise<void>((_, reject) => {
+        fail = () => reject(new Error("offline"));
+      }),
+  );
+  open(sessionId);
+  return () => act(async () => fail());
+}
+
+it("keeps the caret when a send from the box itself fails", async () => {
+  const fail = openHeld("chat-1");
   type("Use these prices");
   fireEvent.submit(box().closest("form")!);
   await waitFor(() => expect(box().value).toBe(""));
@@ -264,10 +272,55 @@ it("keeps the caret when a send from the box itself fails", async () => {
   box().focus();
   box().setSelectionRange(3, 3);
 
-  await act(async () => fail());
+  await fail();
   const above = "Use these prices\n\n";
   await waitFor(() => expect(box().value).toBe(`${above}And the totals`));
   expect(box().selectionStart).toBe(above.length + 3);
+});
+
+it("holds both, in the order they were sent, when the next send fails too", async () => {
+  const fail = openHeld("chat-1");
+  // The second goes out while the first is on its way.
+  refuse("chat-1", "Second", ...files("second", 2));
+  await screen.findByText("second-0.pdf");
+  fireEvent.submit(box().closest("form")!);
+  await waitFor(() => expect(box().value).toBe(""));
+  refuse("chat-1", "First", ...files("first", 2));
+  await waitFor(() => expect(box().value).toBe("First"));
+  type("First\n\nAnd the totals");
+
+  await fail();
+  await waitFor(() =>
+    expect(box().value).toBe("First\n\nSecond\n\nAnd the totals"),
+  );
+  const chips = () =>
+    screen
+      .getAllByText(/^(first|second)-\d+\.pdf$/)
+      .map((chip) => chip.textContent);
+  await waitFor(() =>
+    expect(chips()).toEqual([
+      "first-0.pdf",
+      "first-1.pdf",
+      "second-0.pdf",
+      "second-1.pdf",
+    ]),
+  );
+});
+
+it("waits while the next send may still need the room for its files", async () => {
+  const fail = openHeld("chat-1");
+  refuse("chat-1", "Second", ...files("second", MAX_ATTACHMENTS));
+  await screen.findByText("second-0.pdf");
+  fireEvent.submit(box().closest("form")!);
+  await waitFor(() => expect(box().value).toBe(""));
+  refuse("chat-1", "First", ...files("first", 1));
+  expect(box().value).toBe("");
+
+  await fail();
+  await waitFor(() => expect(box().value).toBe("Second"));
+  expect(await screen.findAllByText(/^second-\d+\.pdf$/)).toHaveLength(
+    MAX_ATTACHMENTS,
+  );
 });
 
 it("joins a file that was dropped before the box was there", async () => {

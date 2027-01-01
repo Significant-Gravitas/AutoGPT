@@ -24,6 +24,8 @@ import {
   ReactNode,
   memo,
   useEffect,
+  useInsertionEffect,
+  useRef,
   useState,
 } from "react";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
@@ -33,6 +35,7 @@ import {
   type WorkspaceAttachment,
   MAX_FOLDER_ATTACHMENTS,
   appendWithinCap,
+  attachmentKey,
   MAX_ATTACHMENTS,
   partitionAttachments,
   workspaceFolderToAttachment,
@@ -78,6 +81,7 @@ import {
 } from "./helpers";
 import { useChatInput } from "./useChatInput";
 import { useRefusedMessage } from "./useRefusedMessage";
+import type { CameBack } from "./useReturnedText";
 import { useChatMentions } from "./useChatMentions";
 import { useConnectedIntegrations } from "./useConnectedIntegrations";
 import { useOnboardingMicGlow } from "./useOnboardingMicGlow";
@@ -226,6 +230,13 @@ export const ChatInput = memo(function ChatInput({
   const showAdvancedComposerControls = useGetFlag(Flag.CHAT_MODE_OPTION);
   const showWorkspaceFiles = useGetFlag(Flag.CHAT_WORKSPACE_FILES);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const attachmentsRef = useRef(attachments);
+  useInsertionEffect(() => {
+    attachmentsRef.current = attachments;
+  });
+  // Files of a send that is out: if it fails, they come back.
+  const [sendingCount, setSendingCount] = useState(0);
+  const cameBackRef = useRef<CameBack | null>(null);
   // How many files the cap turned away on the last attach; 0 hides the notice.
   const [refusedCount, setRefusedCount] = useState(0);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
@@ -299,10 +310,11 @@ export const ChatInput = memo(function ChatInput({
       throw new ReportedSendError(uploadOffReason);
     }
     // Chips clear eagerly for the same reason the text does (see
-    // useChatInput.handleSend); a failed send restores them unless the
-    // user already attached new ones in the meantime.
+    // useChatInput.handleSend); a failed send puts them back, after those that
+    // came back before it and ahead of any attached since.
     const sent = attachments;
     setAttachments([]);
+    setSendingCount(sent.length);
     setRefusedCount(0);
     const files = localFiles.length > 0 ? localFiles : undefined;
     const workspaceFiles =
@@ -310,8 +322,23 @@ export const ChatInput = memo(function ChatInput({
     try {
       await onSend(message, files, workspaceFiles);
     } catch (error) {
-      setAttachments((prev) => (prev.length > 0 ? prev : sent));
+      const earlier = new Set(
+        cameBackRef.current?.message.attachments.map(attachmentKey),
+      );
+      const isEarlier = (held: Attachment) => earlier.has(attachmentKey(held));
+      const { next, refused } = appendWithinCap(
+        [],
+        [
+          ...attachmentsRef.current.filter(isEarlier),
+          ...sent,
+          ...attachmentsRef.current.filter((held) => !isEarlier(held)),
+        ],
+      );
+      setAttachments(next);
+      setRefusedCount(refused);
       throw error;
+    } finally {
+      setSendingCount(0);
     }
   }
 
@@ -335,6 +362,7 @@ export const ChatInput = memo(function ChatInput({
     inputId,
     draftKey,
     autoFocus,
+    cameBackRef,
     failureTitle: atReset ? sendAtResetFailureTitle : undefined,
   });
 
@@ -344,7 +372,10 @@ export const ChatInput = memo(function ChatInput({
     value,
     attachments,
     // A dropped file on its way in is counted first.
-    freeSlots: droppedFiles?.length ? 0 : MAX_ATTACHMENTS - attachments.length,
+    freeSlots: droppedFiles?.length
+      ? 0
+      : MAX_ATTACHMENTS - attachments.length - sendingCount,
+    cameBackRef,
     putBack({ text, attachments: files }) {
       if (text) giveBack(text);
       if (files.length > 0) addAttachments(files);
