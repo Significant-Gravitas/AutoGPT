@@ -10,7 +10,9 @@ The note is a card for the owner, not part of the conversation: its metadata
 keeps it out of everything the model reads (``hidden_rows``).
 """
 
+import logging
 import uuid
+from asyncio import timeout
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -20,7 +22,11 @@ from pydantic import BaseModel, Field
 from backend.copilot.hidden_rows import HIDDEN_FROM_MODEL_KEY
 from backend.copilot.scheduled_chats.cadence import runs_more_than_weekly
 from backend.copilot.turn_queue import TurnRefusal
-from backend.data.db_accessors import chat_db
+from backend.data.db_accessors import chat_db, org_plan_db
+from backend.data.entitlement import team_org_snapshot
+from backend.util.dropped_cancel import raise_a_dropped_cancel
+
+logger = logging.getLogger(__name__)
 
 # The ``kind`` the chat page renders as a card rather than a reply.
 NOTICE_METADATA_KIND = "scheduled_chat_notice"
@@ -30,6 +36,7 @@ INTEGRATIONS_PATH = "/settings/integrations"
 
 _MESSAGE_NAMESPACE = uuid.UUID("5d0a3a4e-2f3b-5c8e-9a51-6e7c0b1d2f43")
 _TITLE_MAX = 60
+_ORGANIZATION_TIMEOUT_SECONDS = 5
 
 # Skipped before it started: a used-up limit, no plan, a lost ChatGPT plan.
 # Failed after it started (``failure_notices``): a connection, an unlinked chat
@@ -46,8 +53,10 @@ NoticeReason = Literal[
     "resumed",
 ]
 # What became of the skipped run: a repeating schedule keeps its next time, a
-# one-shot either waits for its usage window to reset or is gone.
-SkippedRun = Literal["recurring", "waits_for_reset", "dropped"]
+# one-shot either waits for its usage window to reset or is gone, at once or
+# after PLAN_RENEWAL_WAIT_DAYS of waiting for its organization's plan.
+SkippedRun = Literal["recurring", "waits_for_reset", "dropped", "waited_out"]
+PLAN_RENEWAL_WAIT_DAYS = 90
 
 
 class NoticeLink(BaseModel):
@@ -88,6 +97,15 @@ NoticeAction = Annotated[
 ]
 
 
+class PlanOrganization(BaseModel):
+    """The organization whose plan a scheduled chat runs on."""
+
+    name: str | None = None
+    # False when it couldn't be read whether it is one: somebody's own place has an
+    # organization id too.
+    certain: bool = True
+
+
 class ScheduledChatNotice(BaseModel):
     reason: NoticeReason
     headline: str
@@ -126,13 +144,17 @@ def skip_notice(
     run: SkippedRun,
     user_timezone: str | None = None,
     crons: list[str] | None = None,
+    organization: PlanOrganization | None = None,
 ) -> ScheduledChatNotice | None:
     """What to tell the owner about a run *refusal* stopped, or None when
     there is nothing for them to do (a banned account, or an outage on our
-    side) or the organization already says it (one whose plan has ended shows
-    a banner, and its schedules run again by themselves once it's renewed).
+    side) or the run only waits for an ended plan's renewal: the chat and the
+    Scheduled page say so while it does. Once a one-shot has *waited_out* its
+    days it is gone, and its chat is told.
     Times are in *user_timezone*, the one the schedule was made in, else
-    UTC. *crons* are the schedule's, for offering to run it less often."""
+    UTC. *crons* are the schedule's, for offering to run it less often.
+    *organization* is the one without a plan (`plan_organization`), None when
+    the owner's own plan decides."""
     if refusal.kind == "usage" and refusal.window in ("daily", "weekly"):
         notice = _usage_notice(
             refusal, title=title, run=run, user_timezone=user_timezone
@@ -159,7 +181,10 @@ def skip_notice(
             run=run,
             headline="Skipped: scheduled chats need a plan",
             window_key=f"no_plan:{_iso_week(now)}",
+            organization=organization,
         )
+    if refusal.kind == "plan_ended" and run == "waited_out":
+        return _waited_out_notice(title=title, organization=organization, now=now)
     if refusal.kind == "codex_access":
         # A one-shot is gone by now; only a repeating schedule comes back.
         after = (
@@ -224,15 +249,27 @@ def _usage_notice(
 
 
 def _plan_notice(
-    *, title: str, run: SkippedRun, headline: str, window_key: str
+    *,
+    title: str,
+    run: SkippedRun,
+    headline: str,
+    window_key: str,
+    organization: PlanOrganization | None = None,
 ) -> ScheduledChatNotice:
     """No window resets these, so a repeating schedule waits for a plan, and
-    the note repeats at most weekly while it does."""
-    body = (
-        f"“{title}” didn't run. Scheduled chats start again once you choose a plan."
-        if run == "recurring"
-        else f"“{title}” didn't run. Scheduled chats need a plan."
-    )
+    the note repeats at most weekly while it does. A single chat is gone."""
+    if organization is None:
+        plan, one = "you choose a plan", "you have one"
+    elif not organization.certain:
+        plan, one = "there is a plan", "there is one"
+    else:
+        holder = organization.name or "your organization"
+        plan, one = f"{holder} has a plan", f"{holder} has one"
+    if run == "recurring":
+        after = f"Scheduled chats start again once {plan}."
+    else:
+        after = f"Scheduled chats need a plan. Ask for it again once {one}."
+    body = f"“{title}” didn't run. {after}"
     return ScheduledChatNotice(
         reason="no_plan",
         headline=headline,
@@ -240,6 +277,47 @@ def _plan_notice(
         actions=[NoticeLink(label="Choose a plan", href=BILLING_PATH)],
         window_key=window_key,
     )
+
+
+def _waited_out_notice(
+    *, title: str, organization: PlanOrganization | None, now: datetime
+) -> ScheduledChatNotice:
+    holder = (organization.name if organization else None) or "your organization"
+    return ScheduledChatNotice(
+        reason="no_plan",
+        headline=(
+            f"Skipped: waited {PLAN_RENEWAL_WAIT_DAYS} days for the plan to be renewed"
+        ),
+        body=(
+            f"“{title}” never ran. Ask for it again once {holder}'s plan is renewed."
+        ),
+        actions=[NoticeLink(label="Choose a plan", href=BILLING_PATH)],
+        window_key=f"plan_renewal:{_iso_week(now)}",
+    )
+
+
+async def plan_organization(
+    refusal: TurnRefusal, organization_id: str | None, *, run: SkippedRun | None = None
+) -> PlanOrganization | None:
+    """The organization whose plan stopped the run, for the note's words. None when it
+    is the owner's own plan, or the note names none."""
+    if refusal.kind != "no_plan" and run != "waited_out":
+        return None
+    organization = PlanOrganization(certain=False)
+    try:
+        async with timeout(_ORGANIZATION_TIMEOUT_SECONDS):
+            team = await team_org_snapshot(organization_id)
+            raise_a_dropped_cancel()
+            if team is None:
+                return None
+            organization.certain = True
+            organization.name = await org_plan_db().query_org_name(team.org_id)
+    except Exception:
+        logger.warning(
+            f"Could not read organization {organization_id} for a skipped chat's note",
+            exc_info=True,
+        )
+    return organization
 
 
 def schedule_title(*, routine_title: str | None, message: str) -> str:

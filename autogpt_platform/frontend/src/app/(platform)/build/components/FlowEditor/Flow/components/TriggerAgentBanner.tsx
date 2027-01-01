@@ -18,9 +18,12 @@ import {
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
 import { getLibraryAgentHref } from "@/services/org-team/builder";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
+import { BuilderPlanNotice } from "../../../BuilderActions/components/BuilderPlanNotice/BuilderPlanNotice";
 
 export const TriggerAgentBanner = () => {
   const tenantScope = useBuilderTenantScope();
+  const { stoppedPlan } = useOrgWork(tenantScope.organizationId);
   // It starts by itself: there is no run button here.
   useDropRunLink(true);
   const [{ flowID }] = useQueryStates({
@@ -51,34 +54,38 @@ export const TriggerAgentBanner = () => {
   );
 
   return (
-    <Alert
-      shape="builder"
-      className="absolute bottom-4 left-1/2 z-sticky w-auto -translate-x-1/2 select-none"
-    >
-      <AlertTitle>You are building a Trigger Workflow</AlertTitle>
-      <AlertDescription>
-        Your workflow will listen for its trigger and will run when the time is
-        right.
-        <br />
-        You can view its activity in your{" "}
-        <Link
-          href={
-            libraryAgent
-              ? getLibraryAgentHref(
-                  libraryAgent.id,
-                  libraryAgent.organization_id ?? tenantScope.organizationId,
-                  libraryAgent.team_id ?? tenantScope.teamId,
-                )
-              : "/library"
-          }
-          className="underline"
-        >
-          <Text variant="body" leading="5" as="span" tone="inherit">
-            Workflow Library
-          </Text>
-        </Link>
-        .
-      </AlertDescription>
-    </Alert>
+    <div className="absolute bottom-4 left-1/2 z-sticky flex -translate-x-1/2 flex-col items-center gap-2">
+      <BuilderPlanNotice organizationID={tenantScope.organizationId} />
+      <Alert shape="builder" className="w-auto select-none">
+        <AlertTitle>You are building a Trigger Workflow</AlertTitle>
+        <AlertDescription>
+          {stoppedPlan ? null : (
+            <>
+              Your workflow will listen for its trigger and will run when the
+              time is right.
+              <br />
+            </>
+          )}
+          You can view its activity in your{" "}
+          <Link
+            href={
+              libraryAgent
+                ? getLibraryAgentHref(
+                    libraryAgent.id,
+                    libraryAgent.organization_id ?? tenantScope.organizationId,
+                    libraryAgent.team_id ?? tenantScope.teamId,
+                  )
+                : "/library"
+            }
+            className="underline"
+          >
+            <Text variant="body" leading="5" as="span" tone="inherit">
+              Workflow Library
+            </Text>
+          </Link>
+          .
+        </AlertDescription>
+      </Alert>
+    </div>
   );
 };

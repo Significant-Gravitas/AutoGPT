@@ -1,7 +1,8 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
 import { Expert } from "@/app/api/__generated__/models/expert";
-import { Button } from "@/components/atoms/Button/Button";
 import { getCategoryHex } from "@/components/molecules/ExpertAvatar/colors";
 import { ExpertIdentityDetails } from "@/components/molecules/ExpertIdentityDetails/ExpertIdentityDetails";
 import { CategoryTag } from "@/app/(platform)/marketplace/components/CategoryChip/CategoryTag";
@@ -26,6 +27,9 @@ export function ExpertDetailHeader({
   onEditSoul,
   onChat,
 }: Props) {
+  const { offReason: chatOffReason } = useChatWork(undefined, {
+    startsOnSaved: true,
+  });
   const cover = getExpertCover(expert);
   const topic = expert.categories?.[0];
 
@@ -71,14 +75,15 @@ export function ExpertDetailHeader({
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <EditSoulButton isWaiting={isSoulWaiting} onClick={onEditSoul} />
-          <Button
+          <WorkButton
+            offReason={chatOffReason}
             variant="primary"
             size="small"
             leadingIcon={BubbleChatIcon}
             onClick={onChat}
           >
             Chat
-          </Button>
+          </WorkButton>
         </div>
       </div>
       <ExpertBudgetSection

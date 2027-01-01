@@ -170,7 +170,13 @@ export function useCopilotPendingReviews({
     return mergeReviews(results.map((result) => result.data));
   }
 
-  return { pendingReviews, answeredReviews, refetch };
+  return {
+    pendingReviews,
+    answeredReviews,
+    refetch,
+    // The chat's own list; each run's comes in when its run pauses.
+    isLoading: !!chatSessionId && forChat.isLoading,
+  };
 }
 
 // One list for all the runs, oldest first, as the chat's own list is.

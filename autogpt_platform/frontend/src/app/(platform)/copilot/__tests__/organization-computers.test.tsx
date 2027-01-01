@@ -28,6 +28,7 @@ import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { LocalFolderPicker } from "../components/EmptySession/components/ExecutionTargetPicker/components/LocalFolderPicker/LocalFolderPicker";
 import { CopilotTenantScopeProvider } from "../CopilotTenantScopeContext";
+import { POLL_INTERVAL_MS } from "../hooks/useConnectedComputers";
 import { useCopilotUIStore } from "../store";
 import { budgetHandlers, renderChat } from "./budget-helpers";
 import {
@@ -325,6 +326,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   resetChatRuntimes();
   storage.clean(Key.COPILOT_LOCAL_PC_WARNING_ACKED);
@@ -419,11 +421,14 @@ describe("choosing where a new chat runs", () => {
   });
 
   test("a computer chosen before is given up as soon as the menu says why", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const user = openTheNewChat();
     await chooseTheFolder(user);
     acme = "no computers";
 
     await openTheMenu(user, "Workstation");
+    // The list they chose from is too new to be asked for at once.
+    await act(() => vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS));
 
     await waitFor(() =>
       expect(screen.getAllByText(NOT_IN_ACME)).toHaveLength(2),

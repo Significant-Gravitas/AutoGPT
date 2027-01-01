@@ -1,3 +1,4 @@
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import {
   getGetV2GetSpecificAgentMockHandler,
   getGetV2GetSpecificAgentResponseMock,
@@ -35,6 +36,7 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
 describe("MainAgentPage", () => {
   afterEach(() => vi.unstubAllEnvs());
   beforeEach(() => {
+    servePlan("active");
     mockUseAuth.mockReturnValue({
       user: null,
     });

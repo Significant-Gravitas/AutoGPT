@@ -13,6 +13,7 @@ import { toMemberTeams } from "@/services/org-team/member-teams";
 import { normalizeOrg, normalizeTeam } from "@/services/org-team/normalize";
 import type { Org, Team } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
+import { watchForRefusal } from "@/services/org-team/lost-organization";
 import { handleRefusedLookup } from "./helpers";
 
 // A lookup's answer, or that it failed, and whether because the API refused
@@ -28,6 +29,10 @@ async function lookUp<T>(
   init: { headers: Record<string, string> },
   read: (data: unknown) => T,
 ): Promise<Lookup<T>> {
+  const handleRefusedScope = watchForRefusal(
+    init.headers[ORG_HEADER_NAME],
+    init.headers[TEAM_HEADER_NAME],
+  );
   let res: Response;
   try {
     // With the headers every request carries, so an admin acting as someone
@@ -47,11 +52,7 @@ async function lookUp<T>(
   if (!res.ok) {
     return {
       ok: false,
-      refused: await handleRefusedLookup(
-        res,
-        init.headers[ORG_HEADER_NAME],
-        init.headers[TEAM_HEADER_NAME],
-      ),
+      refused: await handleRefusedLookup(res, handleRefusedScope),
     };
   }
   try {

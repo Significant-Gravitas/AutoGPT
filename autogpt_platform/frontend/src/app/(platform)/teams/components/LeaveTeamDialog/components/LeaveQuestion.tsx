@@ -38,11 +38,11 @@ export function LeaveQuestion({
     files,
     experts,
     mayHaveKeys,
-    heir,
+    ownWorkflows,
     isLoading,
     isLeaving,
     leave,
-  } = useLeaveQuestion({ orgID, team, isAlone, onBusy, onLeft });
+  } = useLeaveQuestion({ orgID, orgName, team, isAlone, onBusy, onLeft });
   const teamName = teamInSentence(team.name);
 
   return (
@@ -61,9 +61,7 @@ export function LeaveQuestion({
             files,
             experts,
             mayHaveKeys,
-            orgName,
-            isAlone,
-            heir,
+            ownWorkflows,
           })}
         />
       )}

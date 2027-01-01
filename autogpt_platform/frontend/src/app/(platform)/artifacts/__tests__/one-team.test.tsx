@@ -93,7 +93,7 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => useOrgTeamStore.setState({ teams: [] }));
+afterEach(() => useOrgTeamStore.setState({ teams: [], orgs: [] }));
 
 test("lists, and adds to, the team the address names", async () => {
   resetNavigation("teamId=team-design");
@@ -280,6 +280,8 @@ test.each(STOPPED)(
     expect(
       await screen.findAllByRole("button", { name: /^Ask Nicholas/ }),
     ).toHaveLength(1);
+    // What is off here is adding, not chats.
+    expect(screen.queryByText(/Chats and workflows start/)).toBeNull();
     expect(
       (
         await screen.findByRole<HTMLButtonElement>("button", {
@@ -295,6 +297,5 @@ test.each(STOPPED)(
     expect(upload.getAttribute("aria-disabled")).toBe("true");
     await userEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
     expect(await screen.findByRole("dialog")).toBeDefined();
-    useOrgTeamStore.setState({ orgs: [] });
   },
 );

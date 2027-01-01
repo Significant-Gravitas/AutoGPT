@@ -1,4 +1,6 @@
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { getTeamInitial } from "@/components/atoms/TeamTile/helpers";
+import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
 import { PlainNote } from "./PlainNote";
@@ -44,11 +46,21 @@ interface MarketplacesProps {
   isTeams: boolean;
   /** Its name, if the person may see that team. */
   teamName: string | null;
+  /** Left out where they can't. */
+  onDuplicate?: () => void;
+  /** Why it is off, if it is. */
+  offReason: string | null;
 }
 
 /** An entry for somebody else's workflow, which only its maker could share. */
-export function MarketplacesWorkflow({ isTeams, teamName }: MarketplacesProps) {
-  const whose = teamName ? `${teamName}'s` : "a team's";
+export function MarketplacesWorkflow({
+  isTeams,
+  teamName,
+  onDuplicate,
+  offReason,
+}: MarketplacesProps) {
+  const whose = !isTeams ? "your own" : teamName ? `${teamName}'s` : "a team's";
+  const forWhom = isTeams ? "another of your teams" : "one of your teams";
 
   return (
     <div className="flex flex-col gap-5">
@@ -56,10 +68,27 @@ export function MarketplacesWorkflow({ isTeams, teamName }: MarketplacesProps) {
         From the Marketplace
       </Text>
       <PlainNote>
-        {isTeams
-          ? `It's ${whose} copy of a Marketplace workflow, so it can't be shared. To give another of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace.`
-          : "It's your own copy of a Marketplace workflow, so it can't be shared. To give one of your teams its own copy, choose “Duplicate workflow” on the workflow's card. A duplicate doesn't get updates from the Marketplace."}
+        It&apos;s {whose} copy of a Marketplace workflow, so it can&apos;t be
+        shared.
+        {onDuplicate
+          ? ` To give ${forWhom} its own copy, duplicate it. A duplicate doesn't get updates from the Marketplace.`
+          : null}
       </PlainNote>
+      {onDuplicate ? (
+        <div className="self-end max-md:w-full">
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              variant="secondary"
+              size="small"
+              disabled={offReason !== null}
+              onClick={onDuplicate}
+              className="max-md:w-full"
+            >
+              Duplicate workflow
+            </Button>
+          </ReadOnlyReasonTooltip>
+        </div>
+      ) : null}
     </div>
   );
 }

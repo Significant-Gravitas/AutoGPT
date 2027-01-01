@@ -1,3 +1,4 @@
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Toaster } from "@/components/molecules/Toast/toaster";
@@ -12,6 +13,7 @@ import {
 } from "@/tests/integrations/test-utils";
 import type { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
+import { useState } from "react";
 import { ShareAgentDialog } from "../ShareAgentDialog";
 
 export const NOW = new Date(2026, 11, 22, 12);
@@ -127,6 +129,8 @@ export const MEMBERS = [
   member("lee", "Lee Chen"),
   member("nadia", "Nadia Rahman", true),
   member("mo", "Mo Haddad"),
+  member("lee-b", "Lee Brown"),
+  member("sam", "Sam Okafor"),
 ];
 
 type Failure = { failsWith: number; detail?: string };
@@ -169,6 +173,7 @@ export class ShareServer {
   requests: string[] = [];
 
   listen() {
+    servePlan("active");
     server.use(
       http.all(`${API}/*`, ({ request }) => {
         if (/\/(orgs|graphs)\//.test(request.url))
@@ -233,6 +238,7 @@ export const WORKFLOW = {
   graph_version: 3,
   name: "Release notes draft",
   owner_type: "TEAM",
+  organization_id: "org-1",
   team_id: "platform",
   creator_name: "Unknown",
   can_access_graph: true,
@@ -280,13 +286,21 @@ export async function openTerms(name: string) {
   return trigger;
 }
 
+/** The box as its callers hold it: open until it closes itself. */
+function Box({ agent }: { agent: LibraryAgent }) {
+  const [isOpen, setIsOpen] = useState(true);
+  return (
+    <ShareAgentDialog agent={agent} isOpen={isOpen} setIsOpen={setIsOpen} />
+  );
+}
+
 export function openBox(
   agent: LibraryAgent = WORKFLOW,
   queryClient?: QueryClient,
 ) {
   return render(
     <>
-      <ShareAgentDialog agent={agent} isOpen setIsOpen={() => {}} />
+      <Box agent={agent} />
       <Toaster />
     </>,
     { queryClient },

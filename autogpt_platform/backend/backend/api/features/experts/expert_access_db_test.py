@@ -15,7 +15,6 @@ each answers it as it does someone else's, whoever asks. Its own calls are in
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import prisma.enums
@@ -497,13 +496,13 @@ CASES = [
     ),
     Case(
         name="install_marketplace_workflow",
-        call=lambda s: raise_attachments._install_marketplace_workflow_once_locked(
+        call=lambda s: raise_attachments.install_marketplace_workflow(
             s.user_id, s.expert_id, str(uuid.uuid4())
         ),
         found=set(),
         refused=NO_TENANCY,
-        # Past the expert: no such listing to attach.
-        otherwise={"live": "ForeignKeyViolationError"},
+        # Past the expert, and only then: no such listing to attach.
+        otherwise={"live": "NotFoundError"},
     ),
     Case(
         name="list_routines",
@@ -1039,16 +1038,6 @@ def quiet(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         (setup, "_user_credentials", []),
         (setup, "expert_allowed_credential_ids", []),
         (spend_approval, "get_spend", 10_000_000),
-        (
-            raise_attachments.library_db,
-            "is_store_listing_version_available_for_install",
-            True,
-        ),
-        (
-            raise_attachments.library_db,
-            "add_store_agent_to_library_in_transaction",
-            SimpleNamespace(id=None),
-        ),
     ):
         monkeypatch.setattr(module, name, AsyncMock(return_value=answer))
     monkeypatch.setattr(spend_approval, "approval_threshold", lambda: 1)

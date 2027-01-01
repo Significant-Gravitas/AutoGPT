@@ -11,7 +11,7 @@ import { useId } from "react";
 
 import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
@@ -131,26 +131,24 @@ export function TeamBox({
           </li>
         </RowList>
       ) : (
-        <>
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-separator bg-surface px-4 py-3">
-            <Text variant="body" tone="secondary">
-              No workflows yet
-            </Text>
-            <ReadOnlyReasonTooltip reason={offReason}>
-              <Button
-                variant="secondary"
-                size="row"
-                leadingIcon={PlusSignIcon}
-                disabled={offReason !== null}
-                onClick={() => router.push(newWorkflowInTeam(orgID, team.id))}
-              >
-                New workflow
-              </Button>
-            </ReadOnlyReasonTooltip>
-          </div>
-          {isLineElsewhere ? null : <PlanLine organizationID={orgID} />}
-        </>
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-separator bg-surface px-4 py-3">
+          <Text variant="body" tone="secondary">
+            No workflows yet
+          </Text>
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              variant="secondary"
+              size="row"
+              leadingIcon={PlusSignIcon}
+              disabled={offReason !== null}
+              onClick={() => router.push(newWorkflowInTeam(orgID, team.id))}
+            >
+              New workflow
+            </Button>
+          </ReadOnlyReasonTooltip>
+        </div>
       )}
+      {isLineElsewhere ? null : <PlanLine organizationID={orgID} />}
       {isMembersError ? (
         <LoadFailed
           message={`We couldn't load ${team.name}'s members.`}

@@ -4,7 +4,6 @@ import { OffMenuItem } from "@/app/(platform)/components/PlanLine/OffMenuItem";
 import {
   getGetV2ListLibraryAgentsQueryKey,
   useDeleteV2DeleteLibraryAgent,
-  postV2ForkLibraryAgent,
 } from "@/app/api/__generated__/endpoints/library/library";
 import {
   usePostV2BulkMoveAgents,
@@ -35,14 +34,10 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { isInAPersonsLibrary } from "../helpers";
 import { ShareAgentDialog } from "../../ShareAgentDialog/ShareAgentDialog";
 import { canShareWithATeam } from "../../ShareAgentDialog/helpers";
-import {
-  getTenantRequestInit,
-  setLastUsedTeam,
-} from "@/components/contextual/TeamPicker/helpers";
-import { getDoneMessage } from "@/components/contextual/TeamPicker/teamActions";
-import { getWorkPlace } from "@/components/contextual/TeamPicker/workPlace";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { getBuilderHref } from "@/services/org-team/builder";
-import { DuplicateWorkflowDialog } from "./DuplicateWorkflowDialog";
+import { useDuplicateWorkflow } from "../../../hooks/useDuplicateWorkflow";
+import { DuplicateWorkflowDialog } from "../../DuplicateWorkflowDialog/DuplicateWorkflowDialog";
 
 interface AgentCardMenuProps {
   agent: LibraryAgent;
@@ -59,7 +54,6 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
   const [showShareDialog, setShowShareDialog] = useState(false);
   const [isDeletingAgent, setIsDeletingAgent] = useState(false);
   const [showDuplicateDialog, setShowDuplicateDialog] = useState(false);
-  const [isDuplicatingAgent, setIsDuplicatingAgent] = useState(false);
   const [isRemovingFromFolder, setIsRemovingFromFolder] = useState(false);
 
   // Sharing targets a team, so it only shows in a team organization.
@@ -96,45 +90,14 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
     request: tenantRequest,
   });
 
-  // `request` names the place the copy goes to.
+  const { duplicate, isDuplicating } = useDuplicateWorkflow({
+    agent,
+    asksForTeam,
+    pageTeamId,
+  });
+
   async function handleDuplicateAgent(request: RequestInit) {
-    if (!agent.id) return;
-
-    setIsDuplicatingAgent(true);
-
-    try {
-      const result = await postV2ForkLibraryAgent(agent.id, request);
-
-      if (result.status === 200) {
-        await queryClient.refetchQueries({
-          queryKey: getGetV2ListLibraryAgentsQueryKey(),
-        });
-
-        const place = asksForTeam ? getWorkPlace(result.data) : null;
-        // As the other forms on a team's page do, but once it is used.
-        if (place?.team && pageTeamId) {
-          setLastUsedTeam(place.team.orgId, place.team.id);
-        }
-        toast({
-          title: place
-            ? getDoneMessage("Duplicated", place)
-            : "Workflow duplicated",
-          description: `${result.data.name} has been created.`,
-        });
-        setShowDuplicateDialog(false);
-      }
-    } catch (error: unknown) {
-      toast({
-        title: "Failed to duplicate workflow",
-        description:
-          error instanceof Error
-            ? error.message
-            : "An unexpected error occurred.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsDuplicatingAgent(false);
-    }
+    if (await duplicate(request)) setShowDuplicateDialog(false);
   }
 
   async function handleRemoveFromFolder() {
@@ -240,7 +203,7 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
                 if (asksForTeam) setShowDuplicateDialog(true);
                 else handleDuplicateAgent(tenantRequest);
               }}
-              disabled={isDuplicatingAgent}
+              disabled={isDuplicating}
             >
               Duplicate workflow
             </DropdownMenuItem>
@@ -342,7 +305,7 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
         startTeamId={pageTeamId}
         isOpen={showDuplicateDialog}
         setIsOpen={setShowDuplicateDialog}
-        isDuplicating={isDuplicatingAgent}
+        isDuplicating={isDuplicating}
         onDuplicate={handleDuplicateAgent}
       />
 
@@ -359,6 +322,7 @@ export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
       {canShare && (
         <ShareAgentDialog
           agent={agent}
+          pageTeamId={pageTeamId}
           isOpen={showShareDialog}
           setIsOpen={setShowShareDialog}
         />

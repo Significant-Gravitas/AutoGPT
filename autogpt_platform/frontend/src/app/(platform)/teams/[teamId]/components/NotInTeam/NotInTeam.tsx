@@ -1,42 +1,90 @@
 "use client";
 
-import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
-import { Button } from "@/components/atoms/Button/Button";
-import { Text } from "@/components/atoms/Text/Text";
+import { UserMultipleIcon } from "@hugeicons/core-free-icons";
 
+import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { getTeamBoxTone } from "@/components/atoms/TeamTile/helpers";
+import { cn } from "@/lib/utils";
+
+import { teamInSentence } from "../../../helpers";
+import { BoxHeading } from "../TeamChatsTab/components/BoxHeading";
+import { LoadFailed } from "../TeamChatsTab/components/RowList";
+import { TeamMembersTab } from "../TeamMembersTab/TeamMembersTab";
+import { RowsSkeleton } from "../TeamPlaceSkeleton";
+import { ExpertsLookedAt } from "./components/ExpertsLookedAt";
+import { JoinCard } from "./components/JoinCard";
+import { LookingInCard } from "./components/LookingInCard";
 import { useNotInTeam } from "./useNotInTeam";
 
 interface Props {
   orgID: string;
+  orgName: string;
   team: TeamResponse;
+  // When the team was read, and whether reading it again failed since.
+  readAt: number;
+  isStale: boolean;
+  onReadAgain: () => void;
+  onAddPeople: () => void;
 }
 
-/** Someone who isn't in the team: an open team they can join, to open it. */
-export function NotInTeam({ orgID, team }: Props) {
-  const { join, isJoining } = useNotInTeam({ orgID, team });
-  const isOpen = team.join_policy === "OPEN";
+/** A team for someone who isn't in it: an open one they can join, or a
+ *  private one the organization's owner and admins look after. */
+export function NotInTeam({
+  orgID,
+  orgName,
+  team,
+  readAt,
+  isStale,
+  onReadAgain,
+  onAddPeople,
+}: Props) {
+  const { isOpening, isLookingIn, isOrgAdmin, isOwner, askFor, sharing } =
+    useNotInTeam({ orgID, orgName, team, readAt });
+  const title = `Everyone in ${teamInSentence(team.name)}`;
+
+  if (isOpening) {
+    return isStale ? (
+      <LoadFailed message="We couldn't load this team." onRetry={onReadAgain} />
+    ) : (
+      <RowsSkeleton />
+    );
+  }
 
   return (
-    <section className="flex flex-col items-start gap-3 rounded-lg border border-separator bg-surface p-6">
-      <Text variant="h4" as="h2">
-        You&apos;re not in {team.name}
-      </Text>
-      {isOpen ? (
-        <>
-          <Text variant="body" tone="secondary">
-            Join {team.name} to open its chats, workflows and members. Its
-            members will see that you joined.
-          </Text>
-          <Button loading={isJoining} onClick={() => void join()}>
-            Join team
-          </Button>
-        </>
+    <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,26rem)] lg:gap-6">
+      {isLookingIn ? (
+        <LookingInCard
+          teamName={team.name}
+          orgName={orgName}
+          isOwner={isOwner}
+          askFor={askFor}
+        />
       ) : (
-        <Text variant="body" tone="secondary">
-          {team.name} is a private team: only its members can open it, and one
-          of its admins can add you.
-        </Text>
+        <JoinCard orgID={orgID} team={team} />
       )}
-    </section>
+      <section
+        aria-label={title}
+        className={cn(
+          "flex min-w-0 flex-col gap-3 rounded-2xl border p-4",
+          getTeamBoxTone(team.id, team.is_default),
+        )}
+      >
+        <BoxHeading
+          icon={UserMultipleIcon}
+          title={title}
+          detail={sharing}
+          onTint
+        />
+        <TeamMembersTab
+          orgID={orgID}
+          orgName={orgName}
+          team={team}
+          onAddPeople={onAddPeople}
+        />
+        {isOrgAdmin ? (
+          <ExpertsLookedAt orgID={orgID} team={team} askFor={askFor} />
+        ) : null}
+      </section>
+    </div>
   );
 }

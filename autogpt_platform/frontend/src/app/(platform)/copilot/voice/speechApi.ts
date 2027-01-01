@@ -2,16 +2,19 @@ import { environment } from "@/services/environment";
 
 import { getCopilotAuthHeaders } from "../helpers";
 
+/** Goes by the plan, and counts towards the usage, of the organization the
+ *  chat is in, as its messages do, whichever one is open. */
 export async function synthesizeSpeech(
   text: string,
   sessionId: string | null,
+  organizationId: string | null,
 ): Promise<Blob> {
   const response = await fetch(
     `${environment.getAGPTServerBaseUrl()}/api/chat/speech`,
     {
       method: "POST",
       headers: {
-        ...(await getCopilotAuthHeaders()),
+        ...(await getCopilotAuthHeaders({ organizationId, teamId: null })),
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ text, session_id: sessionId }),
@@ -19,7 +22,8 @@ export async function synthesizeSpeech(
   );
 
   if (!response.ok) {
-    throw new Error(speechFailure(response.status));
+    const { detail } = await response.json().catch(() => ({ detail: null }));
+    throw new Error(speechFailure(response.status, detail));
   }
 
   return response.blob();
@@ -44,12 +48,15 @@ export async function transcribeUtterance(audio: Blob): Promise<string> {
  * statuses a user actually meets. A bare code tells them nothing about what
  * to do next.
  */
-function speechFailure(status: number): string {
+function speechFailure(status: number, detail: unknown): string {
   if (status === 429) {
     return "You've reached your usage limit — voice replies are paused until it resets.";
   }
+  // The server says whose plan it is, the person's or the organization's.
   if (status === 402) {
-    return "Voice replies need an active AutoGPT subscription.";
+    return typeof detail === "string" && detail
+      ? detail
+      : "Voice replies need an active plan.";
   }
   if (status === 503) {
     return "Voice replies are unavailable right now. Try again shortly.";

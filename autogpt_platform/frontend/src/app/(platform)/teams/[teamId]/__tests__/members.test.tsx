@@ -696,9 +696,9 @@ describe("One member", () => {
     expect(
       dialog.getAllByRole("listitem").map((line) => line.textContent),
     ).toEqual([
-      "Lee's chats and files hereDeleted",
-      "Lee's runs, schedules, triggers and templates hereDeleted",
-      "Lee's own experts hereDeleted",
+      "Lee's chats, files and file folders hereDeleted",
+      "Lee's runs, schedules, triggers, templates, workflow folders and open approvals hereDeleted",
+      "Lee's own experts hereWith their routines, memory and skills.Deleted",
       "Workflows Lee added from the Marketplace hereLee can add them again.Deleted",
       "API keys Lee made for DesignAnything built on them stops working.Deleted",
       "Workflows Lee made in DesignThey stay with the teamKept",

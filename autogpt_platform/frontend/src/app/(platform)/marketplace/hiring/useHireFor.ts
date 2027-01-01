@@ -1,7 +1,7 @@
 import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { JUST_YOU, useHireTargetStore } from "@/services/experts/hire-target";
 import { useCompany } from "@/services/org-team/useCompany";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { type HiringTeam, useHiringTeams } from "./useHiringTeams";
 
 export function isFree({ mayHire, hasExpert }: HiringTeam) {
@@ -34,7 +34,7 @@ export function useHireFor({ templateID, isYours }: Args) {
   );
   const chosen = useHireTargetStore((state) => state.chosen);
   const choose = useHireTargetStore((state) => state.choose);
-  const { isReadOnly } = useOrgPlanStatus();
+  const { offReason } = useOrgWork();
   const mayHireForTeams = hiringTeams.some(({ mayHire }) => mayHire);
 
   const wanted = getWanted();
@@ -93,8 +93,8 @@ export function useHireFor({ templateID, isYours }: Args) {
     /** Those of them that couldn't be asked. */
     failedTeams: targets.teams.filter(({ isFailed }) => isFailed),
     askAgain,
-    /** The company's plan has ended: nobody can be hired. */
-    isReadOnly,
+    /** Why nobody can be hired: the company's plan has stopped. */
+    offReason,
     targets,
     isNobody: !targets.isYou && targets.teams.length === 0,
     isYours,
