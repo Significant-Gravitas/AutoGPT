@@ -121,7 +121,6 @@ function useCopilotPageSession() {
     parseAsString,
   );
   const isDryRun = useCopilotUIStore((s) => s.isDryRun);
-  const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
   const setArtifactTenantScope = useCopilotUIStore(
     (state) => state.setArtifactTenantScope,
   );
@@ -330,7 +329,6 @@ function useCopilotPageSession() {
     setKickoffParam,
     kickoffExpertId,
     isKickoffResolving,
-    setInitialPrompt,
     completeGreeting,
     sessionId,
     setSessionId,
@@ -398,7 +396,6 @@ function useCopilotPageChat(
     setKickoffParam,
     kickoffExpertId,
     isKickoffResolving,
-    setInitialPrompt,
     completeGreeting,
     sessionId,
     setSessionId,

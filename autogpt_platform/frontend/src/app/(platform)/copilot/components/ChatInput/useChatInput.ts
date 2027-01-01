@@ -6,7 +6,14 @@ import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { focusComposer } from "./helpers";
 import { useChatDraft } from "./useChatDraft";
 import { useReturnedText } from "./useReturnedText";
-import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
+import {
+  ChangeEvent,
+  FormEvent,
+  useEffect,
+  useRef,
+  useState,
+  useLayoutEffect,
+} from "react";
 
 interface Args {
   onSend: (message: string) => void;
@@ -78,7 +85,7 @@ export function useChatInput({
     [initialPrompt, setInitialPrompt, inputId, setValue],
   );
 
-  useEffect(
+  useLayoutEffect(
     function consumeRecoveredDraft() {
       if (!recoveredDraft) return;
       giveBack(recoveredDraft);

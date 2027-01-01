@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect } from "react";
+import { useLayoutEffect } from "react";
 import { showBox } from "../../helpers/backInComposer";
 import { useCopilotUIStore, type RefusedMessage } from "../../store";
 
@@ -20,7 +20,8 @@ export function useRefusedMessage({ sessionId, inputId, putBack }: Args) {
     [sessionId, inputId],
   );
 
-  useEffect(() => {
+  // Drawn in the same commit, so no key can be typed into the old text.
+  useLayoutEffect(() => {
     if (!sessionId || !refused) return;
     takeRefused(sessionId);
     putBack(refused);

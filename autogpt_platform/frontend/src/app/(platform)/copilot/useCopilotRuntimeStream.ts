@@ -37,7 +37,7 @@ import {
   providerFailureFingerprint,
   type ProviderFailure,
 } from "./providerFailure";
-import { useCopilotUIStore, type CopilotLlmModel } from "./store";
+import type { CopilotLlmModel } from "./store";
 import {
   createAssistantRunJoiner,
   createTailRenderer,

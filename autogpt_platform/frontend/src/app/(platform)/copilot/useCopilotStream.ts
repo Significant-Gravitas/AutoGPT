@@ -54,7 +54,6 @@ import {
   providerFailureFingerprint,
   type ProviderFailure,
 } from "./providerFailure";
-import { useCopilotUIStore } from "./store";
 import type { CopilotLlmModel } from "./store";
 import { useCopilotReconnect } from "./useCopilotReconnect";
 import { sdkStopStream, useCopilotStop } from "./useCopilotStop";

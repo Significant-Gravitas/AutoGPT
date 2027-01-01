@@ -16,7 +16,6 @@ import {
   type StoredAttachmentPart,
   type WorkspaceAttachment,
 } from "./helpers/workspaceAttachments";
-import { useCopilotUIStore } from "./store";
 import { useSettleGate } from "./useSettleGate";
 import type { SendInput } from "./stream/turnRuntime";
 

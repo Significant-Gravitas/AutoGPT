@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef } from "react";
 import {
   selectionOf,
   setSelection,
@@ -28,32 +28,9 @@ export function useReturnedText({
   disabled,
   onEmptyFilled,
 }: Args) {
-  const [waiting, setWaiting] = useState<string[]>([]);
-  const [isComposing, setIsComposing] = useState(false);
+  const isComposing = useRef(false);
+  const waiting = useRef<string[]>([]);
   const moved = useRef<(FieldSelection & { value: string }) | null>(null);
-
-  // In the same commit, so no key can be typed into the old text meanwhile.
-  useLayoutEffect(() => {
-    if (waiting.length === 0 || (isComposing && !disabled)) return;
-    const input = document.getElementById(inputId);
-    const selection =
-      input && input === document.activeElement ? selectionOf(input) : null;
-    let wasEmpty = false;
-    setValue((current) => {
-      const next = restoreFailedDraft(current, waiting.join("\n\n"));
-      const shift = next.length - current.length;
-      wasEmpty = !current.trim();
-      if (selection && !wasEmpty && shift > 0)
-        moved.current = {
-          value: next,
-          start: selection.start + shift,
-          end: selection.end + shift,
-        };
-      return next;
-    });
-    setWaiting([]);
-    if (wasEmpty) onEmptyFilled();
-  }, [waiting, isComposing, disabled, inputId, setValue, onEmptyFilled]);
 
   useLayoutEffect(() => {
     if (moved.current?.value !== value) return;
@@ -63,14 +40,41 @@ export function useReturnedText({
   }, [value, inputId]);
 
   function giveBack(text: string) {
-    if (isShown()) setWaiting((texts) => [...texts, text]);
-    else setValue((current) => restoreFailedDraft(current, text));
+    if (isComposing.current && isShown() && !disabled)
+      waiting.current.push(text);
+    else putBack(text);
+  }
+
+  function putBack(text: string) {
+    const input = isShown() ? document.getElementById(inputId) : null;
+    const selection =
+      input && input === document.activeElement ? selectionOf(input) : null;
+    let wasEmpty = false;
+    setValue((current) => {
+      const next = restoreFailedDraft(current, text);
+      const shift = next.length - current.length;
+      wasEmpty = !current.trim();
+      if (!wasEmpty && selection && shift > 0)
+        moved.current = {
+          value: next,
+          start: selection.start + shift,
+          end: selection.end + shift,
+        };
+      return next;
+    });
+    if (input && wasEmpty) onEmptyFilled();
   }
 
   return {
     giveBack,
-    onCompositionStart: () => setIsComposing(true),
-    onCompositionEnd: () => setIsComposing(false),
+    onCompositionStart() {
+      isComposing.current = true;
+    },
+    onCompositionEnd() {
+      isComposing.current = false;
+      const texts = waiting.current.splice(0);
+      if (texts.length > 0) putBack(texts.join("\n\n"));
+    },
   };
 }
 
