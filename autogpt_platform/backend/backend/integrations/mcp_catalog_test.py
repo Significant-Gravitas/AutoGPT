@@ -5,7 +5,10 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
-from backend.api.features.mcp.oauth_registration import PREREGISTERED_APPS
+from backend.api.features.mcp.oauth_registration import (
+    PREREGISTERED_APPS,
+    requested_scopes,
+)
 from backend.copilot.capabilities.mcp_review import looks_like_write, needs_review
 from backend.integrations.mcp_catalog import (
     MCPCatalogEntry,
@@ -560,6 +563,29 @@ def test_dial_is_connected_through_oauth_at_its_hosted_url():
     assert entry.mcp_server.auth_methods == ["oauth"]
 
 
+def test_fathom_finance_sign_in_asks_for_a_token_that_can_be_refreshed():
+    # The resource lists only connect-mcp, and offline_access is what makes the
+    # sign-in return a refresh token.
+    entry = get_mcp_catalog_entry_for_url("https://api.fathom.dev/mcp")
+    assert entry is not None and entry.name == "mcp_fathom_finance"
+    assert entry.mcp_server.oauth_scopes == ["connect-mcp", "offline_access"]
+
+
+def test_gleantap_sign_in_asks_for_the_scopes_its_resource_leaves_out():
+    entry = get_mcp_catalog_entry_for_url("https://mcp.gleantap.com/mcp")
+    assert entry is not None and entry.name == "mcp_gleantap"
+    resource = {"scopes_supported": ["contacts:read", "tasks:manage"]}
+    server = {"scopes_supported": ["contacts:read", "tasks:manage", "tasks:read"]}
+    assert "tasks:read" in requested_scopes(entry.mcp_server, resource, server)
+
+
+def test_tutorcruncher_defaults_to_the_usual_address_and_takes_another():
+    entry = get_mcp_catalog_entry_for_url("https://app.tutorcruncher.com/mcp")
+    assert entry is not None and entry.name == "mcp_tutorcruncher"
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.allow_custom_url
+
+
 @pytest.mark.parametrize(
     "name",
     [
@@ -579,12 +605,59 @@ def test_services_without_open_client_registration_take_a_pasted_token(name):
     assert entry.mcp_server.oauth_scopes is None
 
 
-def test_slack_signs_in_through_the_platforms_registered_slack_app():
-    entry = get_mcp_catalog_entry_for_url("https://mcp.slack.com/mcp")
-    assert entry is not None and entry.name == "mcp_slack"
-    assert entry.mcp_server.auth_methods == ["oauth", "bearer"]
-    assert entry.mcp_server.provider == "slack"
-    assert PREREGISTERED_APPS.keys() >= {"mcp.slack.com"}
+@pytest.mark.parametrize(
+    "host,url,name,provider,auth_methods",
+    [
+        (
+            "mcp.slack.com",
+            "https://mcp.slack.com/mcp",
+            "mcp_slack",
+            "slack",
+            ["oauth", "bearer"],
+        ),
+        (
+            "mcp.asana.com",
+            "https://mcp.asana.com/v2/mcp",
+            "mcp_asana",
+            "asana",
+            ["oauth"],
+        ),
+    ],
+)
+def test_services_sign_in_through_the_platforms_registered_app(
+    host, url, name, provider, auth_methods
+):
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None and entry.name == name
+    assert entry.mcp_server.auth_methods == auth_methods
+    assert entry.mcp_server.provider == provider
+    assert host in PREREGISTERED_APPS
+
+
+# What https://mcp.asana.com/v2/mcp listed in tools/list on 2026-12-31.
+ASANA_TOOLS = """
+add_comment add_record_comment create_project create_project_confirm
+create_project_confirm_populate create_project_from_template
+create_project_preview_v3 create_project_status_update create_records
+create_table create_task_confirm create_task_from_template
+create_task_preview_v4 create_tasks delete_record delete_task get_agent
+get_attachments get_items_for_portfolio get_me get_my_tasks get_notifications
+get_portfolio get_portfolios get_project get_project_internal get_projects
+get_record get_records get_status_overview get_table get_tables get_task
+get_task_stories get_tasks get_teams get_user get_users get_workspace_agents
+log_widget_event save_project_changes_confirm save_task_changes_confirm
+search_objects search_objects_internal search_records search_tasks
+search_tasks_preview update_notifications update_project update_records
+update_table update_tasks
+""".split()
+
+
+def test_asana_effect_map_names_exactly_the_listed_tools():
+    effects = get_mcp_effect_maps()["mcp_asana"]
+    assert len(ASANA_TOOLS) == 52
+    assert sorted(effects.read + effects.external + effects.irreversible) == sorted(
+        ASANA_TOOLS
+    )
 
 
 # Every user scope https://mcp.slack.com/.well-known/oauth-protected-resource
@@ -693,6 +766,13 @@ def test_stripe_key_connections_name_the_kind_of_key_to_create():
             [
                 "https://mcp.pandadoc.com/v1/mcp",
                 "https://mcp.pandadoc.eu/v1/mcp",
+            ],
+        ),
+        (
+            "mcp_duda",
+            [
+                "https://mcp.duda.co/mcp",
+                "https://mcp.eu.duda.co/mcp",
             ],
         ),
         (
@@ -1365,17 +1445,21 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_deel",
     "mcp_dial",
     "mcp_drata",
+    "mcp_duda",
     "mcp_egnyte",
     "mcp_dubsado",
     "mcp_evernote",
+    "mcp_fathom_finance",
     "mcp_fieldcamp",
     "mcp_follow_up_boss",
     "mcp_found",
     "mcp_givebutter",
     "mcp_godaddy",
+    "mcp_gorilladesk",
     "mcp_greenhouse",
     "mcp_gorgias",
     "mcp_harvest",
+    "mcp_helium_10",
     "mcp_highlevel",
     "mcp_honeybook",
     "mcp_hospitable",
@@ -1401,6 +1485,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_productive",
     "mcp_proposify",
     "mcp_quo",
+    "mcp_recharge",
     "mcp_qwilr",
     "mcp_recruit_crm",
     "mcp_samsara",
@@ -1415,7 +1500,9 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_tax1099",
     "mcp_teamviewer",
     "mcp_tiktok_ads",
+    "mcp_togal_ai",
     "mcp_trello",
+    "mcp_tutorcruncher",
     "mcp_vanta",
     "mcp_wheelhouse",
     "mcp_whitespark",
@@ -1478,6 +1565,14 @@ RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_activecampaign", "restore_campaign_version"),
     ("mcp_cal_com", "create_cal_event_phone_invite_link"),
     ("mcp_deel", "hiring_insights_take_home_pay_calculate"),
+    ("mcp_duda", "conversation_cancel"),
+    ("mcp_duda", "conversation_send_message"),
+    ("mcp_duda", "marketing_create_email_tmpl"),
+    ("mcp_duda", "marketing_email_recipe"),
+    ("mcp_duda", "marketing_email_tmpl_library"),
+    ("mcp_duda", "marketing_find_email_tmpls"),
+    ("mcp_duda", "marketing_update_email_tmpl"),
+    ("mcp_duda", "restore_aeo_prompts"),
     ("mcp_evernote", "restore_note"),
     ("mcp_follow_up_boss", "bulk_update_people"),
     ("mcp_follow_up_boss", "review_delete_record"),
@@ -1550,6 +1645,7 @@ def test_every_small_business_server_has_an_effect_map_or_is_read_only(name):
         "mcp_jibble",
         "mcp_moz_local",
         "mcp_qwilr",
+        "mcp_recharge",
         "mcp_recruit_crm",
         "mcp_stack",
         "mcp_vanta",
@@ -1567,6 +1663,15 @@ def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name)
     url = server.server_url or server.server_url_options[0].url
     assert needs_review("send_renamed_tool", catalog_server=True, server_url=url)
     assert not needs_review("get_renamed_tool", catalog_server=True, server_url=url)
+
+
+@pytest.mark.parametrize("tool", ["vibe_edit_rows", "vibe_edit_tables"])
+def test_duda_vibe_edits_that_can_delete_ask_first(tool):
+    # Duda's reference says they insert, update and delete.
+    server = next(e for e in get_mcp_catalog() if e.name == "mcp_duda").mcp_server
+    for option in server.server_url_options:
+        assert mcp_tool_effect(option.url, tool) == "irreversible"
+        assert needs_review(tool, catalog_server=True, server_url=option.url)
 
 
 def test_no_catalogued_server_is_limited_to_read_access():

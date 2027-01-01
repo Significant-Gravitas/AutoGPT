@@ -13,6 +13,8 @@ export interface ToastProps {
   dismissable?: boolean;
   /** Reusing a key replaces the toast already showing under it. */
   replaceKey?: string;
+  /** Somebody closed it; not when another takes its place. */
+  onDismiss?: () => void;
   /** Names somebody: kept out of what clicks and session replays record. */
   isPrivate?: boolean;
 }
@@ -38,6 +40,7 @@ function toast({
   dismissable = true,
   replaceKey,
   isPrivate = false,
+  onDismiss,
   ..._props
 }: Toast) {
   const message = title || description || "";
@@ -49,6 +52,7 @@ function toast({
     id: replaceKey,
     duration: lasting,
     action,
+    onDismiss,
     description: descriptionText,
     className: cn(
       isPrivate && "ph-no-capture",

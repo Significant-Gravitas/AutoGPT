@@ -446,7 +446,9 @@ describe("The Routines tab of a team's expert", () => {
       ),
     );
     renderPage("");
-    expect(await screen.findByText("Unavailable")).toBeDefined();
+    // The tile beside it can say the same of what was spent.
+    const tile = await screen.findByRole("button", { name: /^Routines/ });
+    expect(await within(tile).findByText("Couldn't load")).toBeDefined();
   });
 
   it("asks nothing about routines for somebody outside the team", async () => {

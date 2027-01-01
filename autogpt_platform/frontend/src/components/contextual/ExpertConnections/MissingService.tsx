@@ -7,22 +7,27 @@ import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/Integrat
 
 interface Props {
   provider: string;
+  /** What is missing of the service, in place of the service's name. */
+  name?: string;
   /** Beside the name: "Quinn needs it", "Missing". */
   mark: string;
   isNeeded?: boolean;
   sentence: string;
+  /** What to do about it, where there is nothing to press. */
+  more?: string | null;
   children?: ReactNode;
 }
 
 /** A service that is needed and that nobody has connected yet. */
 export function MissingService({
   provider,
+  name = serviceLabelFromIcon(provider),
   mark,
   isNeeded = true,
   sentence,
+  more,
   children,
 }: Props) {
-  const name = serviceLabelFromIcon(provider);
   return (
     <section
       aria-label={name}
@@ -54,6 +59,11 @@ export function MissingService({
           </Text>
         </span>
       </div>
+      {more ? (
+        <Text variant="small" tone="secondary">
+          {more}
+        </Text>
+      ) : null}
       {children}
     </section>
   );

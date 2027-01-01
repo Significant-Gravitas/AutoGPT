@@ -19,7 +19,9 @@ export function useTeamRights(orgID: string) {
   return {
     userID: user?.id ?? null,
     isOrgAdmin,
+    // What they may do isn't known yet.
     isLoading,
+    members: members ?? [],
     owner,
     ownerID: owner?.user_id ?? null,
     canChange: (team: TeamResponse) => isOrgAdmin || !!team.is_team_admin,

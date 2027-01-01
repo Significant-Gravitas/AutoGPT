@@ -17,6 +17,7 @@ import { FlaskConicalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useUsageExperience } from "@/services/usageExperience/useUsageExperience";
+import { useState } from "react";
 import { RoutineRunMedia } from "@/providers/known-pictures/known-pictures";
 import { useRateLimitRefresh } from "./components/RateLimitResetDialog/useRateLimitRefresh";
 
@@ -161,6 +162,8 @@ function ChatHostView({
   // another one than the page's for an expert hired there.
   const isHomeAboutThisOrganization =
     isUsageOrganizationPending || chatOrganizationId === sessionOrganizationId;
+  // An open chat's message box says it once the line there is on the page.
+  const [isToldInBox, setIsToldInBox] = useState(false);
 
   return (
     <ChatUsageOrganizationContext value={chatOrganizationId}>
@@ -173,7 +176,7 @@ function ChatHostView({
           controls, while there are none. */}
         <OrgPlanBanner
           organizationId={sessionOrganizationId}
-          isToldOnHome={!sessionId && isHomeAboutThisOrganization}
+          isToldOnPage={sessionId ? isToldInBox : isHomeAboutThisOrganization}
           className="mx-4 mt-3 peer-empty:mt-4 max-lg:peer-empty:mt-16"
         />
         <ConversationOrganization organizationId={sessionOrganizationId} />
@@ -265,6 +268,7 @@ function ChatHostView({
                 onBackendTurn={followBackendTurn}
                 floatingControls={floatingControls}
                 isLocalSession={isLocalSession}
+                onPlanLineShownChange={setIsToldInBox}
               />
             </RoutineRunMedia>
           </InterviewSurfaceContext>

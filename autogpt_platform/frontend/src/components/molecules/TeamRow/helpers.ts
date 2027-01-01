@@ -30,6 +30,11 @@ export function nameInSentence(name: string) {
   return name.length > LONGEST_NAME_IN_SENTENCE ? "the team" : name;
 }
 
+/** The same at the start of one. A name keeps the letters its people gave it. */
+export function nameFirstInSentence(name: string) {
+  return nameInSentence(name) === name ? name : "The team";
+}
+
 export function startSentence(text: string) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }

@@ -350,6 +350,22 @@
     }
   },
   {
+    "name": "mcp_asana",
+    "display_name": "Asana",
+    "description": "Search, create and update tasks, projects and portfolios, and post comments and status updates.",
+    "mcp_server": {
+      "server_url": "https://mcp.asana.com/v2/mcp",
+      "documentation_url": "https://developers.asana.com/docs/using-asanas-mcp-server",
+      "setup_instructions": "Sign in to Asana and allow access. The connection can see and change everything your Asana account can, in every workspace you belong to. If an admin of an Enterprise+ or Legacy Enterprise workspace has blocked the app, Asana asks you to request access when you sign in.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "asana",
+      "provider": "asana"
+    }
+  },
+  {
     "name": "mcp_atlan",
     "display_name": "Atlan",
     "description": "Search governed metadata, lineage, glossary terms, and supported catalog actions.",
@@ -990,6 +1006,30 @@
     }
   },
   {
+    "name": "mcp_duda",
+    "display_name": "Duda",
+    "description": "Build and edit Duda websites, blogs, online stores and booking pages, check site visits and form entries, and run email campaigns.",
+    "mcp_server": {
+      "documentation_url": "https://developer.duda.co/docs/duda-mcp-server",
+      "setup_instructions": "Choose the address where you sign in to Duda, then sign in and approve access. If you use neither, choose Custom URL and paste the MCP server URL from your Duda Account Settings. Your Duda plan decides what's available: managing client accounts needs Team, publishing a site needs a Custom plan, and email campaigns need Marketing Automation. Duda calls this feature a beta. Changes can reach live sites, and campaigns go to real contacts.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "oauth"
+      ],
+      "server_url_options": [
+        {
+          "label": "my.duda.co",
+          "url": "https://mcp.duda.co/mcp"
+        },
+        {
+          "label": "my.eu.duda.co (EU)",
+          "url": "https://mcp.eu.duda.co/mcp"
+        }
+      ],
+      "icon_id": "duda"
+    }
+  },
+  {
     "name": "mcp_egnyte",
     "display_name": "Egnyte",
     "description": "Search, read and summarize files in Egnyte, upload files, add comments and create share links.",
@@ -1032,6 +1072,29 @@
         "oauth"
       ],
       "icon_id": "evernote"
+    }
+  },
+  {
+    "name": "mcp_fathom_finance",
+    "display_name": "Fathom (finance)",
+    "description": "Ask about profit and loss, balance sheets, cash flow and KPIs across the companies you track in Fathom, the financial reporting tool, and queue its reports.",
+    "mcp_server": {
+      "server_url": "https://api.fathom.dev/mcp",
+      "documentation_url": "https://support.fathomhq.com/en/articles/18554804-use-oauth-to-connect-to-fathom-s-mcp-server",
+      "setup_instructions": "This is Fathom from fathomhq.com, not the Fathom meeting recorder. It's included in the Pro and Portfolio plans. Sign in with your Fathom email and password (single sign-on isn't supported) and choose an organization. Admins can connect right away; anyone else needs an admin to turn on their Fathom MCP permission. Or paste a personal access token, which lasts up to 90 days. The connection can't change your financial data.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "oauth_scopes": [
+        "connect-mcp",
+        "offline_access"
+      ],
+      "aliases": [
+        "fathomhq"
+      ],
+      "icon_id": "fathom_finance"
     }
   },
   {
@@ -1152,6 +1215,23 @@
     }
   },
   {
+    "name": "mcp_gleantap",
+    "display_name": "Gleantap",
+    "description": "Look up members and leads, build contact lists, send emails, texts and campaigns, answer conversations, and manage follow-ups and appointments for gyms, studios and other local businesses.",
+    "mcp_server": {
+      "server_url": "https://mcp.gleantap.com/mcp",
+      "documentation_url": "https://help.gleantap.com/use-gleantap-with-ai-assistants",
+      "setup_instructions": "Your Gleantap account needs the Agentic MCP Server add-on, which costs extra on every plan. Sign in, choose which workrooms (locations) to share, and approve the permissions you need. Or paste an API Secret from Settings → API, which opens every workroom. There is no practice mode: messages and campaigns reach real customers right away, and sends, deletes and contact merges can't be undone.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "oauth_request_all_scopes": true,
+      "icon_id": "gleantap"
+    }
+  },
+  {
     "name": "mcp_godaddy",
     "display_name": "GoDaddy",
     "description": "Search domains, review store orders, and manage your GoDaddy store's products, inventory and collections.",
@@ -1194,6 +1274,22 @@
         "oauth"
       ],
       "icon_id": "gong"
+    }
+  },
+  {
+    "name": "mcp_gorilladesk",
+    "display_name": "GorillaDesk",
+    "description": "Look up customers, jobs, schedules, estimates, invoices and payments for a pest control, lawn care or other field service business, and create customers, estimates, jobs and invoices.",
+    "mcp_server": {
+      "server_url": "https://api.gorilladesk.com/mcp/v1",
+      "documentation_url": "https://api.gorilladesk.com/mcp/v1/docs",
+      "setup_instructions": "Sign in as the GorillaDesk account owner or an admin, then choose what can be read and created. Or paste an API key from your GorillaDesk settings, which can only look things up. Nothing can be edited, deleted, refunded or sent. New records are real: a new job makes a lead or inactive customer active, and your GorillaDesk automations, such as customer reminders, apply to it.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "icon_id": "gorilladesk"
     }
   },
   {
@@ -1269,6 +1365,24 @@
         "oauth"
       ],
       "icon_id": "harvest"
+    }
+  },
+  {
+    "name": "mcp_helium_10",
+    "display_name": "Helium 10",
+    "description": "Research Amazon products, keywords and competitors, check your profits and ad results, and change ad bids, budgets and campaign status.",
+    "mcp_server": {
+      "server_url": "https://mcp.helium10.com/mcp",
+      "documentation_url": "https://kb.helium10.com/hc/en-us/articles/51580564409883-Getting-Started-with-Helium-10-MCP",
+      "setup_instructions": "You need a Helium 10 Diamond plan or higher, which has a monthly limit on calls. Sign in with your Helium 10 account; if you're a sub-user, the account owner must first turn on your MCP access in Access Management. Ad changes go to your live Amazon and Walmart campaigns and affect what you spend. Helium 10's support team only helps with Claude, ChatGPT and Cursor.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "aliases": [
+        "helium10"
+      ],
+      "icon_id": "helium_10"
     }
   },
   {
@@ -2192,6 +2306,21 @@
     }
   },
   {
+    "name": "mcp_recharge",
+    "display_name": "Recharge",
+    "description": "Look up subscribers, orders and subscription results for an online store that uses Recharge, skip or change upcoming orders, update or cancel subscriptions, and manage discounts.",
+    "mcp_server": {
+      "server_url": "https://mcp.rechargeapps.com/mcp",
+      "documentation_url": "https://support.getrecharge.com/hc/en-us/articles/45668908162583-Recharge-Merchant-Admin-MCP",
+      "setup_instructions": "Sign in to Recharge and approve access. Your own Recharge permissions decide what's available: for example, skipping an order needs Orders, cancelling a subscription needs Customers, and store reports need Analytics. The tools that make changes are in early access for all merchants. Changes affect real subscribers and what they are charged.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "recharge"
+    }
+  },
+  {
     "name": "mcp_recruit_crm",
     "display_name": "Recruit CRM",
     "description": "Search candidates, contacts, companies and jobs, log notes, tasks and calls, and move candidates through hiring stages.",
@@ -2606,6 +2735,24 @@
     }
   },
   {
+    "name": "mcp_togal_ai",
+    "display_name": "Togal.AI",
+    "description": "Set up construction takeoff projects, organize and rename drawing sheets, run Togal's AI takeoff on the pages you choose, and pull quantities for bids and reports.",
+    "mcp_server": {
+      "server_url": "https://mcp.togal.ai",
+      "documentation_url": "https://help.togal.ai/en/articles/17314056-togalmcp",
+      "setup_instructions": "Sign in with your Togal email and password and approve access. You need a paid Togal license, and your Togal admin may have to set up the connection for your organization first. Togal asks you to sign in again every 7 days. It can edit and delete any project you have permission to change.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "aliases": [
+        "togal"
+      ],
+      "icon_id": "togal_ai"
+    }
+  },
+  {
     "name": "mcp_treg",
     "display_name": "Treg",
     "description": "Discover and call tools through the Treg catalog and team gateway.",
@@ -2640,6 +2787,23 @@
         "oauth"
       ],
       "icon_id": "trello"
+    }
+  },
+  {
+    "name": "mcp_tutorcruncher",
+    "display_name": "TutorCruncher",
+    "description": "Look up clients, tutors, students, lessons, invoices and payments for a tutoring business, and add clients, schedule lessons and record payments.",
+    "mcp_server": {
+      "server_url": "https://app.tutorcruncher.com/mcp",
+      "documentation_url": "https://help.tutorcruncher.com/en/articles/16353126-connecting-ai-assistants-to-tutorcruncher",
+      "setup_instructions": "Sign in as a TutorCruncher administrator with the \"Use and configure the API\" permission, then tick Read, and Write to allow changes. It connects the one Branch you're signed in to. Or paste an API key from System → Settings → TutorCruncher API → API Integrations, which opens the whole Branch whatever your own permissions. Most accounts use the server URL shown; if the one under MCP connections in the same settings differs, use that instead. Changes are made in your live account.",
+      "connection_mode": "hosted",
+      "allow_custom_url": true,
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "icon_id": "tutorcruncher"
     }
   },
   {

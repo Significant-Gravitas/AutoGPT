@@ -36,6 +36,7 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertLimitsUsed,
     TeamExpertList,
     TeamExpertPermissions,
+    TeamExpertProfileUpdate,
     UsedOfALimit,
 )
 from backend.api.features.experts.team_expert_pause import pauses_of
@@ -62,7 +63,12 @@ from backend.data.expert_access import (
 from backend.data.team_expert_connections import ConnectionPlace, granted_rows
 from backend.integrations.credential_scope import TeamExpertActor
 from backend.integrations.expert_connections import team_expert_actor
-from backend.util.exceptions import ExpertNotFoundError, NotFoundError
+from backend.util.exceptions import (
+    CodedError,
+    ConflictError,
+    ExpertNotFoundError,
+    NotFoundError,
+)
 
 
 async def list_team_experts(
@@ -145,14 +151,37 @@ async def get_team_expert(
     )
 
 
+class SoulChangedError(CodedError, ConflictError):
+    def __init__(
+        self,
+        message: str = "This expert was changed since you opened it, so nothing was "
+        "saved.",
+        code: str = "soul_changed",
+    ) -> None:
+        super().__init__(message, code)
+
+
 async def update_profile(
     user_id: str,
     organization_id: str,
     team_id: str,
     expert_id: str,
-    profile: ExpertSoulUpdate,
+    profile: TeamExpertProfileUpdate,
 ) -> None:
+    """Save the expert's name and Soul, unless they aren't the ones *profile* was
+    written on any more.
+
+    Raises:
+        NotFoundError: no such team or expert, or *user_id* may not see it.
+        NotAuthorizedError: they may not manage the team's experts.
+        SoulChangedError: somebody saved others since. Nothing changes.
+    """
     async with changing_team_experts(user_id, organization_id, team_id) as change:
+        row = await change.lock_expert(expert_id)
+        if profile.is_saved_in(row):
+            return  # Sent twice, or opened and saved as it was.
+        if not profile.was_written_on(row):
+            raise SoulChangedError()
         await change.update(
             expert_id,
             {
