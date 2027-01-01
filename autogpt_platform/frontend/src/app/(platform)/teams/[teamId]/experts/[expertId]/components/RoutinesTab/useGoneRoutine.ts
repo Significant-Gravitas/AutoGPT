@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 
-import type { RoutineManaging } from "./useRoutineManaging";
+import type { RoutineDialog, RoutineManaging } from "./useRoutineManaging";
 import type { useRoutinesTab } from "./useRoutinesTab";
 
 /** When the routine that is open, or that a dialog is about, is removed meanwhile:
@@ -26,7 +26,7 @@ export function useGoneRoutine(
   function leave() {
     if (!gone) return;
     requests.knowGone(gone.id);
-    if (dialog) closeDialog(dialog);
+    if (dialog && isAbout(dialog, gone.id)) closeDialog(dialog);
     tab.closeRoutine(gone.id);
   }
 
@@ -49,3 +49,9 @@ export function useGoneRoutine(
 }
 
 export type GoneRoutine = ReturnType<typeof useGoneRoutine>;
+
+/** Another one's notice stays: it says what somebody has taken on. */
+function isAbout(dialog: RoutineDialog, id: string) {
+  if (dialog.kind === "add") return false;
+  return (dialog.kind === "new-notice" ? dialog.routine.id : dialog.id) === id;
+}

@@ -68,6 +68,11 @@ export function useRoutineRequests(expert: TeamExpert) {
     if (!answer || !queryClient.getQueryState(listKey)?.isInvalidated) return;
     const { notice } = findListed(answer.id) ?? {};
     keep(answer.id, { now: { ...answer, notice: answer.notice ?? notice } });
+    // It still has to be read, and another answer may come meanwhile.
+    void queryClient.invalidateQueries({
+      queryKey: listKey,
+      refetchType: "none",
+    });
   }
 
   function findListed(id: string) {

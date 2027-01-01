@@ -266,6 +266,61 @@ describe("What a team's expert needs, on its page", () => {
     ).toBeDefined();
   });
 
+  it("says that a routine needs somebody also when it can't be loaded which", async () => {
+    let isDown = true;
+    serveExpert(MANAGER, { needs_someone_responsible: true });
+    server.use(
+      http.get(`${EXPERT_URL}/routines`, () =>
+        isDown
+          ? HttpResponse.json({ detail: "Down" }, { status: 500 })
+          : HttpResponse.json({
+              routines: [
+                routine("Rankings watch", {
+                  responsible_user_id: null,
+                  stopped_by: "nobody_responsible",
+                }),
+              ],
+              permissions: MANAGER,
+            }),
+      ),
+    );
+    renderPage();
+    const cards = await findCards();
+    expect(
+      within(cards).getByText("A routine needs someone responsible"),
+    ).toBeDefined();
+    expect(
+      within(cards).getByText("Couldn't load Maria's routines."),
+    ).toBeDefined();
+    const again = () =>
+      within(cards).getByRole("button", { name: "Try again" });
+    await userEvent.click(again());
+    await waitFor(() => expect(again().hasAttribute("disabled")).toBe(false));
+
+    isDown = false;
+    await userEvent.click(again());
+    expect(
+      await screen.findByText("“Rankings watch” needs someone responsible"),
+    ).toBeDefined();
+    expect(
+      screen.queryByText("A routine needs someone responsible"),
+    ).toBeNull();
+  });
+
+  it("leaves a routine that needs somebody to its row, for a member", async () => {
+    serveExpert(MEMBER, { needs_someone_responsible: true });
+    serveRoutines([
+      routine("Rankings watch", {
+        responsible_user_id: null,
+        stopped_by: "nobody_responsible",
+      }),
+    ]);
+    renderPage();
+    expect(await screen.findByText("1 isn't running")).toBeDefined();
+    expect(queryCards()).toBeNull();
+    expect(screen.queryByText(/needs someone responsible/i)).toBeNull();
+  });
+
   it("shows nothing when nothing is needed", async () => {
     serveExpert();
     renderPage();

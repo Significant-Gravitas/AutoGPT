@@ -887,6 +887,20 @@ describe("Managing the routines of a team's expert", () => {
       },
     );
 
+    it("keeps what was typed also when a colleague saved the same before", async () => {
+      const { readAgain, form, prompt } = await openForm();
+      await retype(prompt, "Follow the links on the site.");
+      put("Links", { prompt: "Follow the links on the site.", version: "v2" });
+      await readAgain();
+      expect(
+        await form.findByText(`${CHANGED} Here is how it is now.`),
+      ).toBeDefined();
+      routines = [];
+      await readAgain();
+      expect(await form.findByText(GONE)).toBeDefined();
+      expect(prompt).toHaveProperty("value", "Follow the links on the site.");
+    });
+
     it("closes over one that was removed when nothing was typed", async () => {
       const { readAgain } = await openForm();
       routines = [];
@@ -1048,6 +1062,34 @@ describe("Managing the routines of a team's expert", () => {
       expect(
         within(note).getByText("It may use Acme site (github)."),
       ).toBeDefined();
+    });
+
+    it("keeps the note of one routine when another is removed", async () => {
+      const arrive = holdEnable();
+      routines = [off("Report"), routine("Links")];
+      const readAgain = renderPage();
+      await userEvent.click(await findSwitch("Report"));
+      const question = within(await findDialog("Switch on “Report”?"));
+      await userEvent.click(
+        await question.findByRole("checkbox", { name: "GitHub, Acme site" }),
+      );
+      await userEvent.click(
+        question.getByRole("button", { name: "Switch it on" }),
+      );
+      await userEvent.click(question.getByRole("button", { name: "Not now" }));
+      await userEvent.click(
+        await screen.findByRole("button", { name: /^Links/ }),
+      );
+      await findDialog("Links");
+      arrive();
+      await findDialog("“Report” is on");
+
+      routines = routines.filter(({ id }) => id !== "Links");
+      await readAgain();
+      expect(
+        await screen.findByText("“Links” was removed while you had it open"),
+      ).toBeDefined();
+      expect(await findDialog("“Report” is on")).toBeDefined();
     });
 
     it("shows the note on another tab of the page too", async () => {
@@ -1534,6 +1576,42 @@ describe("Managing the routines of a team's expert", () => {
     }
     arrive();
     await waitFor(() => expect(posts.hasAttribute("disabled")).toBe(false));
+  });
+
+  it("keeps both answers when two are switched and the list can't be read again", async () => {
+    let arrive = () => {};
+    const isHeld = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    onTestFinished(() => arrive());
+    routines = [routine("Posts check"), routine("Links")];
+    renderPage();
+    const switches = [
+      await findSwitch("Posts check"),
+      await findSwitch("Links"),
+    ];
+    server.use(
+      http.post(`${ROUTINES_URL}/:id/disable`, async ({ params }) => {
+        await isHeld;
+        return HttpResponse.json(
+          put(params.id, {
+            enabled: false,
+            responsible_user_id: null,
+            version: "v2",
+          }),
+        );
+      }),
+      http.get(ROUTINES_URL, () =>
+        HttpResponse.json({ detail: "Down" }, { status: 500 }),
+      ),
+    );
+    for (const one of switches) await userEvent.click(one);
+    arrive();
+    for (const one of switches) {
+      await waitFor(() =>
+        expect(one.getAttribute("aria-checked")).toBe("false"),
+      );
+    }
   });
 
   it("has no empty list where the server sends no note", async () => {

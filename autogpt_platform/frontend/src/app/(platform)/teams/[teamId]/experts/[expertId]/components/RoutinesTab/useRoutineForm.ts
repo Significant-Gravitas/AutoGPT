@@ -54,7 +54,7 @@ export function useRoutineForm({
   // Settled once it is gone: what was typed can still be copied out of here.
   const [keepsText, setKeepsText] = useState<boolean | null>(null);
   if (isGone && keepsText === null) {
-    setKeepsText(title.isNew() || prompt.isNew());
+    setKeepsText(title.isTyped || prompt.isTyped);
   }
   useEffect(() => {
     if (keepsText === false) onGone();

@@ -20,6 +20,9 @@ export function useTeamRoutines(expert: TeamExpert, enabled = true) {
   return {
     routines: query.data ?? null,
     isError: query.isError,
+    /** Also while it is asked again, which is no error any more. */
+    isMissing: query.data === undefined && query.errorUpdateCount > 0,
+    isAsking: query.isFetching,
     retry: () => void query.refetch(),
   };
 }

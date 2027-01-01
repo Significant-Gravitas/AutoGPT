@@ -13,6 +13,7 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { okData } from "@/app/api/helpers";
+import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { sayWhoPaused } from "@/services/experts/pause-words";
@@ -38,7 +39,8 @@ interface Props {
 }
 
 /** Over the tabs: what the expert waits for. Only somebody who manages it can
- *  do something about it; anyone else reads who can. */
+ *  do something about it; anyone else reads who can. That a routine needs somebody
+ *  stands for them in its row and on the Overview. */
 export function NeedsYou({ canManage, ...rest }: Props) {
   if (canManage) return <Cards {...rest} />;
   const isPaused = rest.expert.paused_at !== null;
@@ -58,7 +60,11 @@ function Cards({
 }: Omit<Props, "canManage">) {
   const { offReason } = useOrgWork(expert.organization_id);
   const lacksSomeone = expert.needs_someone_responsible ?? false;
-  const { routines } = useTeamRoutines(expert, lacksSomeone);
+  const { routines, isMissing, isAsking, retry } = useTeamRoutines(
+    expert,
+    lacksSomeone,
+  );
+  const isUnnamed = lacksSomeone && isMissing;
   const needs = listNeeds({
     expert,
     teamName: team.name,
@@ -66,23 +72,14 @@ function Cards({
     waitsForApproval,
     routines: (lacksSomeone && routines) || [],
   });
-  if (needs.length === 0) return null;
+  if (needs.length === 0 && !isUnnamed) return null;
 
   return (
     <section aria-label="Needs you" className="flex min-w-0 flex-col gap-2">
       {needs.map((need) => (
         <AttentionCardFrame
           key={need.action.routine_id ?? need.action.action}
-          icon={
-            <span className="inline-flex shrink-0 self-start pt-0.5">
-              <Icon
-                icon={ICONS[need.action.action]}
-                size={18}
-                tone="warning"
-                aria-hidden="true"
-              />
-            </span>
-          }
+          icon={<NeedIcon action={need.action.action} />}
           title={need.title}
           isWaiting={need.isWaiting}
           actions={
@@ -117,7 +114,41 @@ function Cards({
           ) : null}
         </AttentionCardFrame>
       ))}
+      {isUnnamed ? (
+        <AttentionCardFrame
+          icon={<NeedIcon action="take_over" />}
+          title="A routine needs someone responsible"
+          isWaiting
+          actions={
+            <Button
+              variant="secondary"
+              size="row"
+              loading={isAsking}
+              onClick={retry}
+            >
+              Try again
+            </Button>
+          }
+        >
+          <Text
+            variant="small"
+            as="span"
+            tone="secondary"
+            className="break-words"
+          >
+            Couldn&apos;t load {expert.name}&apos;s routines.
+          </Text>
+        </AttentionCardFrame>
+      ) : null}
     </section>
+  );
+}
+
+function NeedIcon({ action }: { action: HomeTeamExpertAction["action"] }) {
+  return (
+    <span className="inline-flex shrink-0 self-start pt-0.5">
+      <Icon icon={ICONS[action]} size={18} tone="warning" aria-hidden="true" />
+    </span>
   );
 }
 
