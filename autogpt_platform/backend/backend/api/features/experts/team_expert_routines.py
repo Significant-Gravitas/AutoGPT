@@ -56,6 +56,7 @@ from backend.data.expert_access import (
 )
 from backend.data.team_expert_connections import ConnectionPlace, granted_rows
 from backend.data.user import get_user_by_id
+from backend.integrations.service_identity import provider_name
 from backend.util.cron import next_run, validate_cron
 from backend.util.exceptions import (
     NotAuthorizedError,
@@ -260,12 +261,12 @@ async def _changed(
         raise
     if not wanted.changed:
         return row
-    if wanted.run_at is not None:
-        _future(wanted.run_at)
-    data: ExpertRoutineUpdateInput = {
-        **_as_stored(change, row, wanted, timezone),
-        "customizedAt": datetime.now(UTC),
-    }
+    data = _as_stored(change, row, wanted, timezone)
+    # Here and not in `_as_stored`, or a change sent again once its time has passed
+    # wouldn't be known as saved.
+    if (at := data.get("runAt")) is not None:
+        _future(at)
+    data["customizedAt"] = datetime.now(UTC)
     if not wanted.only_renames:
         data["asks"] = []
         if TeamExpertRoutine.of(row).enabled:
@@ -635,13 +636,21 @@ async def _given(
         organization_id=standing.organization_id, team_id=standing.team_id
     )
     rows = await granted_rows(place, [g.credentialId for g in grants], client)
-    names = {row.id: f"{row.displayName} ({row.provider})" for row in rows}
+    names = {row.id: _called(row) for row in rows}
     # A sign-in without a title is called after its service, as another one may be.
-    alike = [name for name, times in Counter(names.values()).items() if times > 1]
-    return {
-        id: f"{name[:-1]}, {id[:8]})" if name in alike else name
-        for id, name in names.items()
-    }
+    alike = {name for name, times in Counter(names.values()).items() if times > 1}
+    return {row.id: _called(row, with_date=names[row.id] in alike) for row in rows}
+
+
+def _called(
+    row: prisma.models.IntegrationCredential, *, with_date: bool = False
+) -> str:
+    # The name of one that an MCP server was signed in to says which it is.
+    says = [] if row.provider == "mcp" else [provider_name(row.provider)]
+    if with_date:
+        connected = row.createdAt.astimezone(UTC)
+        says.append(f"connected on {connected.day} {connected:%B %Y}")
+    return f"{row.displayName} ({', '.join(says)})" if says else row.displayName
 
 
 async def _notice(change: TeamExpertChange, row: prisma.models.ExpertRoutine) -> str:
@@ -676,20 +685,24 @@ def _what_to_know(
     # The frontend shows one sentence to a line. It knows where one begins by its
     # first word (`splitNotice` in services/experts/routine-notice.ts): give it any
     # other than It, Before, After, An and Its.
-    uses = [given[id] for id in row.connectionIds if id in given]
+    called = Counter(given[id] for id in row.connectionIds if id in given)
+    uses = [
+        name if times == 1 else f"{times} connections called {name}"
+        for name, times in called.items()
+    ]
     opens = addresses_in(row.prompt)
     return (
         f"It runs on your usage in {organization.name}, and everyone in the team who "
         f"can work with {expert.name} can read its runs. It reads and writes its "
         "result, and sends or changes nothing. "
         + (
-            f"It may use {', '.join(uses)}. Before it uses these accounts it may search "
-            "the web and open pages. After that it can ask each account anything, also "
-            "with what it read in the others. An account that searches or looks things "
-            "up on the web, opens pages or asks a model is closed from then on, like the "
-            "web itself."
+            f"It may use {', '.join(uses)}. Before it uses these connections it may "
+            "search the web and open pages. After that it can ask each one anything, "
+            "also with what it read in the others. Its connections that search or look "
+            "things up on the web, open pages or ask a model are closed from then on, "
+            "like the web itself."
             if uses
-            else "It may use no connected account."
+            else "It may use no connection."
         )
         + (f" Its instructions let it open {', '.join(opens)}." if opens else "")
     )

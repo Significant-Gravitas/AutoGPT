@@ -23,11 +23,12 @@ from backend.data.entitlement import (
     enforce_payment_paywall_to_read,
 )
 
-# These check in the handler, because whether the request does paid work
-# depends on its input: a chat's model route (the platform needs a plan, a
-# ChatGPT connection needs Max via enforce_codex_access_http), a search with a
-# query to embed, a skill's proposed change that is applied, not declined, or a
-# preset's change that does more than switch its trigger off.
+# These check in the handler, or in a dependency that reads the body, because
+# whether the request does paid work depends on its input: a chat's model route
+# (the platform needs a plan, a ChatGPT connection needs Max via
+# enforce_codex_access_http), a search with a query to embed, a skill's proposed
+# change that is applied, not declined, or a preset's change that does more than
+# switch its trigger off.
 CHECKED_IN_HANDLER = {
     "POST /api/chat/sessions",
     "POST /api/chat/sessions/{session_id}/continue",
