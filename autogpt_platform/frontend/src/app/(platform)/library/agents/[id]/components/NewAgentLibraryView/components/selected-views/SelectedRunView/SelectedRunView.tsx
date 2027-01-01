@@ -81,6 +81,10 @@ export function SelectedRunView({
     }
   }, [run?.status, runId, refetchReviews]);
 
+  // The line is about the workflow's organization, the answers need the plan of
+  // the run's.
+  const isToldByLine =
+    hasPlanLine && pendingReviews[0]?.organization_id === agent.organization_id;
   const withSummary = run?.stats?.activity_status;
   const withReviews = run?.status === AgentExecutionStatus.REVIEW;
 
@@ -169,7 +173,7 @@ export function SelectedRunView({
                           <PendingReviewsList
                             reviews={pendingReviews}
                             onReviewComplete={refetchReviews}
-                            hasPlanLine={hasPlanLine}
+                            planNote={isToldByLine ? null : undefined}
                             emptyMessage="No pending reviews for this execution"
                           />
                         ) : (

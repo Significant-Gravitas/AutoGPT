@@ -10,6 +10,8 @@ import type { ExpertIdentity } from "../../useExpertMap";
 import type { RunReviewTarget } from "../ChatMessagesContainer/helpers";
 import { ApprovalQueue } from "../ApprovalQueue/ApprovalQueue";
 import { isGateReview, toApprovalItem } from "../ApprovalQueue/helpers";
+import { waitsUntil } from "@/services/org-team/plan-status";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useCopilotPendingReviews } from "./useCopilotPendingReviews";
 
 type Props = {
@@ -49,6 +51,13 @@ export function CopilotPendingReviews(props: Props) {
   const otherReviews = pendingReviews.filter(
     (r) => !r.node_exec_id.startsWith(COPILOT_GATE_NODE_PREFIX),
   );
+
+  const { stoppedPlan, orgName, offReason } = useOrgWork(props.organizationId);
+  // Said once for all that waits here, under the last of it.
+  const planNote =
+    stoppedPlan && !hasPlanLine && pendingReviews.length > 0
+      ? waitsUntil(stoppedPlan, orgName, pendingReviews.length)
+      : null;
 
   // The cards leave the screen with their chat. An answer that lands later
   // must not make the chat now open look for a turn it doesn't have; the
@@ -115,7 +124,8 @@ export function CopilotPendingReviews(props: Props) {
         reviews={heldReviews}
         answered={answeredReviews}
         expertName={expertName}
-        hasPlanLine={hasPlanLine}
+        offReason={offReason}
+        planNote={otherReviews.length > 0 ? null : planNote}
         expert={
           expert
             ? {
@@ -133,7 +143,7 @@ export function CopilotPendingReviews(props: Props) {
         <PendingReviewsList
           reviews={otherReviews}
           onReviewComplete={handleReviewComplete}
-          hasPlanLine={hasPlanLine}
+          planNote={planNote}
         />
       )}
     </div>

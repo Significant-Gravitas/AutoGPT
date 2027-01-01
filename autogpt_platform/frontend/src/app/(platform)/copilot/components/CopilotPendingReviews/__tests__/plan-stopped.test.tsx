@@ -14,7 +14,11 @@ import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pen
 import { PendingReviewsList } from "@/components/organisms/PendingReviewsList/PendingReviewsList";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
+import {
+  ACME,
+  OrgPlanProbe,
+  PERSONAL,
+} from "@/tests/integrations/org-plan-status";
 import {
   render,
   screen,
@@ -99,6 +103,7 @@ function openChat({ waiting, answered = [], hasPlanLine }: ChatArgs) {
         chatSessionId={CHAT_SESSION}
         hasPlanLine={hasPlanLine}
       />
+      <OrgPlanProbe />
     </CopilotChatActionsProvider>,
   );
 }
@@ -162,6 +167,24 @@ describe("a chat's cards while the plan has stopped", () => {
     expect(isOff("Review all")).toBe(false);
   });
 
+  test("say it once together with the other reviews of the chat", async () => {
+    servePlan("canceled");
+    openChat({
+      waiting: [
+        card("a", "Alpha"),
+        step({ graph_exec_id: null, session_id: CHAT_SESSION }),
+      ],
+    });
+    await screen.findByRole("heading", { name: /Alpha/ });
+    await screen.findByText("Send Email");
+    expect(
+      await screen.findAllByText(/^(This waits|These wait) until Acme/),
+    ).toHaveLength(1);
+    expect(
+      screen.getByText("These wait until Acme has a plan again."),
+    ).toBeDefined();
+  });
+
   test("fold to one line each, with one note for all of them", async () => {
     servePlan("none");
     openChat({
@@ -188,6 +211,9 @@ describe("a chat's cards while the plan has stopped", () => {
     servePlan("active");
     openChat({ waiting: [card("a", "Alpha")] });
     await screen.findByRole("heading", { name: /Alpha/ });
+    await waitFor(() =>
+      expect(screen.getByTestId("org-plan").textContent).toBe("active"),
+    );
     expect(isOff("Approve")).toBe(false);
     expect(isOff("Reject")).toBe(false);
     expect(screen.queryByTestId("read-only-reason")).toBeNull();
@@ -228,7 +254,7 @@ describe("a workflow's review while the plan has stopped", () => {
 
   test("says nothing more on a page that has the plan's line", async () => {
     servePlan("canceled");
-    render(<PendingReviewsList reviews={[step()]} hasPlanLine />);
+    render(<PendingReviewsList reviews={[step()]} planNote={null} />);
     await waitFor(() => expect(isOff("Approve")).toBe(true));
     expect(screen.queryByText(/^This waits/)).toBeNull();
   });

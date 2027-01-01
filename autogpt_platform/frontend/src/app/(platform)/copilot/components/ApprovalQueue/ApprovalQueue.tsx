@@ -4,8 +4,6 @@ import type { HomeExpert } from "@/app/api/__generated__/models/homeExpert";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { HeldReviewDialog } from "@/app/(platform)/home/components/NeedsYou/components/HeldReviewDialog";
 import { cn } from "@/lib/utils";
-import { waitsUntil } from "@/services/org-team/plan-status";
-import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { ApprovalCard } from "./components/ApprovalCard/ApprovalCard";
 import { CompactApprovalLine } from "./components/CompactApprovalLine";
 import { QueueFooter } from "./components/QueueFooter";
@@ -32,8 +30,10 @@ interface Props {
   // The chat's Expert, or null in a chat with Otto.
   expertName?: string | null;
   expert?: HomeExpert | null;
-  // The plan's line is on the page, by its own word (`onShownChange`).
-  hasPlanLine?: boolean;
+  // Why nothing can be answered now; the answers are then off.
+  offReason?: string | null;
+  // What the cards wait for, where nothing else on the page says it.
+  planNote?: string | null;
   onAnswered: (turnFollows: boolean) => void;
   onContinued?: () => void;
 }
@@ -47,14 +47,12 @@ export function ApprovalQueue({
   answered,
   expertName = null,
   expert = null,
-  hasPlanLine = false,
+  offReason = null,
+  planNote = null,
   onAnswered,
   onContinued,
 }: Props) {
   const queue = useApprovalQueue({ items, answered, onAnswered, onContinued });
-  const { stoppedPlan, orgName, offReason } = useOrgWork(
-    items[0]?.scope.organization_id ?? null,
-  );
   const review = useChatReview({
     queue,
     reviews,
@@ -66,10 +64,6 @@ export function ApprovalQueue({
   if (pending.length === 0 && receipts.length === 0 && !dialogOpen) return null;
 
   const compact = pending.length >= COMPACT_FROM;
-  const planNote =
-    stoppedPlan && !hasPlanLine && pending.length > 0
-      ? waitsUntil(stoppedPlan, orgName, pending.length)
-      : null;
   const canRejectAll = pending.length >= 2 && !offReason;
   const mode = pending.find((item) => item.mode)?.mode ?? null;
   const asker = expertName ?? pending[0]?.asker ?? null;

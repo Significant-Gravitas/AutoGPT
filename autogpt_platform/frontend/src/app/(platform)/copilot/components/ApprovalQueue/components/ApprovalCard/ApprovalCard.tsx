@@ -106,7 +106,7 @@ export function ApprovalCard({
   );
 }
 
-// The button fills its half of the row on a phone, as without the frame.
+// On a phone each answer fills its half of the row, its tooltip's frame included.
 const FILLED = "min-w-0 [&>*]:flex-1";
 
 interface ActionsProps {

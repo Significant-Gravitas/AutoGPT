@@ -29,8 +29,9 @@ interface PendingReviewsListProps {
   reviews: PendingHumanReviewModel[];
   onReviewComplete?: () => void;
   emptyMessage?: string;
-  // The plan's line is on the page, by its own word (`onShownChange`).
-  hasPlanLine?: boolean;
+  // What they wait for while the plan has stopped: null where the page says it,
+  // and worked out here when left out.
+  planNote?: string | null;
 }
 
 // An expert's spend approval (backend SPEND_REVIEW_MARKER) unlocks her week,
@@ -41,7 +42,7 @@ export function PendingReviewsList({
   reviews,
   onReviewComplete,
   emptyMessage = "No pending reviews",
-  hasPlanLine = false,
+  planNote,
 }: PendingReviewsListProps) {
   const labels = useExpertsLabels();
   const [reviewDataMap, setReviewDataMap] = useState<Record<string, string>>(
@@ -95,10 +96,10 @@ export function PendingReviewsList({
   const { stoppedPlan, orgName, offReason } = useOrgWork(
     reviews[0]?.organization_id ?? null,
   );
-  const planNote =
-    stoppedPlan && !hasPlanLine
-      ? waitsUntil(stoppedPlan, orgName, reviews.length)
-      : null;
+  const ownNote = stoppedPlan
+    ? waitsUntil(stoppedPlan, orgName, reviews.length)
+    : null;
+  const note = planNote === undefined ? ownNote : planNote;
 
   function handleReviewDataChange(nodeExecId: string, data: string) {
     setReviewDataMap((prev) => ({ ...prev, [nodeExecId]: data }));
@@ -459,7 +460,7 @@ export function PendingReviewsList({
           </Text>
         </AttentionCard.Root>
       )}
-      {planNote ? <PlanNote className="px-4">{planNote}</PlanNote> : null}
+      {note ? <PlanNote className="px-4">{note}</PlanNote> : null}
     </div>
   );
 }

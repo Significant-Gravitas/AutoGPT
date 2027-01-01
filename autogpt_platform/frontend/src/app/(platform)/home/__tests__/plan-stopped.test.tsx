@@ -14,7 +14,11 @@ import { getPostV2ProcessReviewActionMockHandler200 } from "@/app/api/__generate
 import { getGetHomeDashboardMockHandler } from "@/app/api/__generated__/endpoints/home/home.msw";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
+import {
+  ACME,
+  OrgPlanProbe,
+  PERSONAL,
+} from "@/tests/integrations/org-plan-status";
 import {
   render,
   screen,
@@ -315,18 +319,22 @@ describe("Needs you while the plan has stopped", () => {
   test.each(RUNNING)(
     "keeps its order, and everything on, while the plan is %s",
     async (state) => {
-      const asked = Promise.withResolvers<void>();
       servePlan(state);
-      server.events.on("response:mocked", ({ request }) => {
-        if (request.url.endsWith("/plan")) asked.resolve();
-      });
       render(
-        <NeedsYou
-          dashboard={makeDashboard([held("a", "Alpha"), run("one"), QUESTION])}
-        />,
+        <>
+          <NeedsYou
+            dashboard={makeDashboard([
+              held("a", "Alpha"),
+              run("one"),
+              QUESTION,
+            ])}
+          />
+          <OrgPlanProbe />
+        </>,
       );
-      await act(() => asked.promise);
-      server.events.removeAllListeners();
+      await waitFor(() =>
+        expect(screen.getByTestId("org-plan").textContent).toBe(state),
+      );
 
       expect(listed("Alpha", "Step one", QUESTION.title)).toEqual([
         "Alpha",

@@ -21,7 +21,7 @@ import { FloatingReviewsPanel } from "@/components/organisms/FloatingReviewsPane
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { ACME } from "@/tests/integrations/org-plan-status";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { render } from "@/tests/integrations/test-utils";
 import { setTrialUser } from "@/tests/integrations/trial-fixtures";
 import { folder } from "../components/ApprovalQueue/__tests__/fixtures";
@@ -228,6 +228,19 @@ const PLACES: Place[] = [
     open() {
       serveRun();
       render(<SelectedRunView agent={AGENT} runId="run-1" />);
+    },
+  },
+  {
+    name: "a task whose workflow is of another organization",
+    hasLine: false,
+    open() {
+      serveRun();
+      render(
+        <SelectedRunView
+          agent={{ ...AGENT, organization_id: PERSONAL.id }}
+          runId="run-1"
+        />,
+      );
     },
   },
   {
