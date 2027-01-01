@@ -170,7 +170,7 @@ def test_a_server_is_looked_for_only_at_its_own_vendors_domains():
             for url in (server.server_url, server.documentation_url)
             if url
         } | {domain for domain, name in _ALSO_THEIRS.items() if name == entry.mcp_name}
-        assert set(entry.domains) <= theirs, entry.slug
+        assert entry.domains and set(entry.domains) <= theirs, entry.slug
 
 
 def test_a_tool_that_can_be_connected_is_not_counted_as_missing():

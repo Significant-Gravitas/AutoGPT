@@ -483,7 +483,10 @@ def test_a_quickbooks_subject_with_a_long_run_of_spaces_is_classified_quickly():
         # A business's invoice to its customer.
         (
             "Acme Ltd <messaging-service@post.xero.com>",
-            ["Invoice INV-0042 from Acme Ltd for Jo", "Your invoice, sent with Xero"],
+            [
+                "Invoice INV-0042 from Acme Ltd for Jo",
+                "Your invoice from Acme Ltd, sent with Xero",
+            ],
         ),
         # Someone applying for a job, whose account there is MyGreenhouse.
         (
@@ -527,6 +530,8 @@ def test_mail_to_people_outside_a_tool_is_not_their_use_of_it(
         ("no-reply@post.xero.com", "Verify your Xero account", "xero"),
         ("no-reply@msg91.com", "Verify your email - MSG91", "mcp_msg91"),
         ("billing@xero.com", "Your Xero subscription has been renewed", "xero"),
+        ("billing@xero.com", "Your receipt from Xero", "xero"),
+        ("billing@ramp.com", "Invoice from Ramp #1042", "mcp_ramp"),
         ("no-reply@recruitcrm.io", "New login to RecruitCRM", "mcp_recruit_crm"),
     ],
 )

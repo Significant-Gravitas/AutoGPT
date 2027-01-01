@@ -223,12 +223,15 @@ def _name_pattern(display_name: str) -> re.Pattern[str]:
 
 @functools.cache
 def _own_bill_pattern(display_name: str) -> re.Pattern[str]:
-    """Finds what someone owes the tool itself: "Your Shiprocket invoice", but
-    not "Payment received via Cashfree", which a payer gets, or "Invoice from
-    Acme, sent with Harvest", which Acme's customer gets."""
+    """Finds what someone owes the tool itself: "Your Shiprocket invoice" or
+    "Your receipt from Xero", but not "Payment received via Cashfree", which a
+    payer gets, or "Invoice from Acme, sent with Harvest", which Acme's
+    customer gets."""
+    name = _spelling(display_name)
     return re.compile(
-        rf"\byour\s+{_spelling(display_name)}\s+"
-        r"(?:invoice|bill|billing|subscription|plan|trial|renewal)\b",
+        rf"\byour\s+{name}\s+"
+        r"(?:invoice|bill|billing|subscription|plan|trial|renewal)\b"
+        rf"|\b(?:invoice|receipt)\s+from\s+{name}(?!\w)",
         re.IGNORECASE,
     )
 
