@@ -9,7 +9,7 @@ import {
   msUntilSoonestReset,
 } from "@/app/(platform)/experts/helpers";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
-import { CREDITS_PER_USD } from "@/lib/credits";
+import { CREDITS_PER_USD, creditsToUsdLabel } from "@/lib/credits";
 import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
 
 import { formatDay } from "./dates";
@@ -186,7 +186,8 @@ export function describeSpentTile(
   const { weekly } = budgets;
   const isReached = isLimitReached(spent, weekly);
   return {
-    value: formatMoney(spent),
+    // As the cover writes them.
+    value: creditsToUsdLabel(spent),
     // It pauses the expert.
     isWarning: isReached,
     detail:
@@ -194,7 +195,7 @@ export function describeSpentTile(
         ? "No weekly budget"
         : isReached
           ? "The whole weekly budget"
-          : `Of a weekly budget of ${formatMoney(weekly)}`,
+          : `Of a weekly budget of ${creditsToUsdLabel(weekly)}`,
   };
 }
 
