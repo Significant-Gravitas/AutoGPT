@@ -1,3 +1,5 @@
+import { ChatConnectionProvider } from "@/app/(platform)/copilot/ChatConnectionContext";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { whatIsOff } from "@/app/(platform)/components/PlanLine/__tests__/what-is-off";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
@@ -215,6 +217,11 @@ function cardTree(
 /** The tier the card's Keep going would send, once the offers are in. */
 function TierInUse() {
   return <p>Runs at {useChatConnections().tier}</p>;
+}
+
+/** Known once the plan is read. */
+function PlanState() {
+  return <p>Plan: {useOrgWork().stoppedPlan?.state}</p>;
 }
 
 function renderCard(data: Record<string, unknown>, options: CardOptions = {}) {
@@ -535,6 +542,39 @@ describe("TurnPausedCard — Keep going", () => {
       expect(screen.getByRole("button", { name: "Stop here" })).toHaveProperty(
         "disabled",
         false,
+      );
+    });
+
+    it.each([
+      ["none", "picks a task up", []],
+      ["canceled", "picks a task up", []],
+      ["ended", "picks nothing up", ["Keep going"]],
+    ] as const)(
+      "with the plan %s, a chat on the person's own AI connection %s",
+      async (state, _, off) => {
+        backend();
+        servePlan(state);
+        render(
+          <ChatConnectionProvider authProvider="codex" credentialId="cred-1">
+            {cardTree(pause({ reason: "task", resets_at: null }), {}, vi.fn())}
+            <PlanState />
+          </ChatConnectionProvider>,
+        );
+        await screen.findByText(`Plan: ${state}`);
+        expect(whatIsOff()).toEqual(off);
+      },
+    );
+
+    it("waits for no reset without a plan, whatever the chat runs on", async () => {
+      backend();
+      servePlan("none");
+      render(
+        <ChatConnectionProvider authProvider="codex" credentialId="cred-1">
+          {cardTree(pause(), {}, vi.fn())}
+        </ChatConnectionProvider>,
+      );
+      await waitFor(() =>
+        expect(whatIsOff()).toEqual([expect.stringMatching(/^Resume at/)]),
       );
     });
 
