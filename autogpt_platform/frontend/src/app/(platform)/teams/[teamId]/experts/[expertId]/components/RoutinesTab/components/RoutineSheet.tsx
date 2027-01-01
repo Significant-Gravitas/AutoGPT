@@ -127,7 +127,7 @@ function RoutineDetails({
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-1">
         <div className="flex items-center gap-2">
-          {manage && !words.isStopped ? (
+          {manage && words.isSwitchable ? (
             <RoutineSwitch routine={routine} manage={manage} />
           ) : null}
           <Text variant="body" tone="secondary">

@@ -314,6 +314,71 @@ describe("Managing the routines of a team's expert", () => {
     expect(await findDialog("Orphan")).toBeDefined();
   });
 
+  describe("with a single time that has passed", () => {
+    const PASSED = {
+      crons: [],
+      timezone: null,
+      run_at: new Date("2027-06-30T05:00:00Z"),
+    };
+
+    beforeEach(() => {
+      // Past midnight where Lee is, and still the day before by the browser.
+      vi.useFakeTimers({
+        toFake: ["Date"],
+        now: new Date("2027-07-01T23:30:00Z"),
+      });
+      return () => void vi.useRealTimers();
+    });
+
+    it.each([
+      ["switched on", off("Launch", PASSED), "Switch on", "Switch it on"],
+      [
+        "taken over",
+        routine("Launch", {
+          ...PASSED,
+          responsible_user_id: null,
+          stopped_by: "nobody_responsible",
+        }),
+        "Take over",
+        "Take it over",
+      ],
+    ])(
+      "gets a new one when it is %s: tomorrow at its hour, where the reader is",
+      async (_, launch, title, press) => {
+        routines = [launch];
+        renderPage("?tab=routines&routine=Launch");
+        const sheet = await findDialog("Launch");
+        await userEvent.click(
+          launch.stopped_by
+            ? within(sheet).getByRole("button", { name: press })
+            : within(sheet).getByRole("switch"),
+        );
+        const dialog = await findDialog(`${title} “Launch”?`);
+        expect(within(dialog).getByText("New time")).toBeDefined();
+        const go = within(dialog).getByRole("button", { name: press });
+        await waitFor(() => expect(go.hasAttribute("disabled")).toBe(false));
+        await userEvent.click(go);
+        await waitFor(() => expect(sent).toHaveLength(1));
+        expect(sent[0].body).toMatchObject({
+          run_at: "2027-07-03T05:00:00.000Z",
+        });
+      },
+    );
+
+    it("says Done for one that has run, and has no switch for it", async () => {
+      routines = [off("Launch", { ...PASSED, ran_at: PASSED.run_at })];
+      renderPage();
+      expect(await screen.findByText("Done")).toBeDefined();
+      expect(screen.queryByRole("switch")).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: /^Launch/ }));
+      const sheet = await findDialog("Launch");
+      expect(within(sheet).queryByRole("switch")).toBeNull();
+      expect(
+        within(sheet).getByRole("button", { name: "Change" }),
+      ).toBeDefined();
+    });
+  });
+
   it("adds one, which then asks to be switched on", async () => {
     renderPage();
     await userEvent.click(

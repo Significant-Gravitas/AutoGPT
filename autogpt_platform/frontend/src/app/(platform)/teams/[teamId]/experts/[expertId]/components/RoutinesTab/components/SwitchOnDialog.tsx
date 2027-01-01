@@ -1,5 +1,8 @@
+import { useState } from "react";
+
 import type { TeamExpertConnection } from "@/app/api/__generated__/models/teamExpertConnection";
 import { Button } from "@/components/atoms/Button/Button";
+import { DateTimeInput } from "@/components/atoms/DateTimeInput/DateTimeInput";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
@@ -20,6 +23,7 @@ interface Props {
   isConnectionsError: boolean;
   /** Of one that is on with nobody responsible: it keeps what it may use. */
   isTakeOver: boolean;
+  timeZone: string;
   requests: RoutineRequests;
   onClose: () => void;
   /** On, with another choice than the notice here was about. */
@@ -34,16 +38,27 @@ export function SwitchOnDialog({
   connections,
   isConnectionsError,
   isTakeOver,
+  timeZone,
   requests,
   onClose,
   onNewNotice,
 }: Props) {
+  const [isPicking, setIsPicking] = useState(false);
   const { routine, words } = shown;
   const isLoading = !isTakeOver && connections === null && !isConnectionsError;
-  const { ticked, tick, isOtherChoice, refusal, switchOn } = useSwitchOn({
+  const {
+    ticked,
+    tick,
+    isOtherChoice,
+    newTime,
+    canSwitchOn,
+    refusal,
+    switchOn,
+  } = useSwitchOn({
     routine,
     connections,
     isTakeOver,
+    timeZone,
     requests,
     onClose,
     onNewNotice,
@@ -115,6 +130,22 @@ export function SwitchOnDialog({
             ) : null}
             <RoutineNotice notice={routine.notice ?? ""} />
           </Part>
+          {newTime ? (
+            <DateTimeInput
+              id={`new-time-${routine.id}`}
+              label="New time"
+              value={newTime.value}
+              onChange={newTime.setValue}
+              onOpenChange={setIsPicking}
+              // Its outline stands a pixel outside, where a drawer cuts it off.
+              wrapperClassName="mx-px"
+              error={
+                newTime.isTooLate && !isPicking
+                  ? "That time has already passed. Give a future one."
+                  : undefined
+              }
+            />
+          ) : null}
         </div>
         <Dialog.Footer>
           <Button variant="secondary" size="small" onClick={onClose}>
@@ -122,7 +153,7 @@ export function SwitchOnDialog({
           </Button>
           <Button
             size="small"
-            disabled={isLoading}
+            disabled={isLoading || !canSwitchOn}
             loading={requests.isPending}
             onClick={switchOn}
           >

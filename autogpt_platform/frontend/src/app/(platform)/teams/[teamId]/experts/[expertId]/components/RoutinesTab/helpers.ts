@@ -28,6 +28,8 @@ export function describeRoutine({
     times: describeTimes(routine, readerTimezone),
     state: isStopped ? "Not running" : ran_at ? "Done" : enabled ? "On" : "Off",
     isStopped,
+    /** Neither one that needs somebody first nor one that is done. */
+    isSwitchable: !isStopped && !ran_at,
     /** After the times, in the row. */
     note: isStopped
       ? "Needs someone responsible"
