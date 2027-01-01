@@ -1,6 +1,14 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -95,6 +103,17 @@ async function lines(dialog: Awaited<ReturnType<typeof openLeave>>) {
   return dialog.getAllByRole("listitem").map((line) => line.textContent);
 }
 
+/** The server's rule: within a team only its team admins may ask for keys. */
+function serveKeysAsMember(keys: ReturnType<typeof apiKey>[]) {
+  server.use(
+    http.get("/api/proxy/api/api-keys", ({ request }) =>
+      request.headers.has(TEAM_HEADER_NAME)
+        ? HttpResponse.json({ detail: "no" }, { status: 403 })
+        : HttpResponse.json(keys),
+    ),
+  );
+}
+
 beforeEach(() => {
   sent = [];
   route.push.mockClear();
@@ -163,27 +182,26 @@ describe("Leaving a team", () => {
     expect(await screen.findByText("You're not in Design")).toBeDefined();
   });
 
-  it("names the keys of the team that is left, even a suspended one", async () => {
+  it("names the keys of a plain member who made them as a team admin, whatever team is open", async () => {
     useOrgTeamStore.setState({ activeTeamID: GENERAL.id });
     openPage();
-    server.use(
-      http.get("/api/proxy/api/api-keys", ({ request }) =>
-        HttpResponse.json(
-          request.headers.get(TEAM_HEADER_NAME) === DESIGN.id
-            ? [
-                apiKey({
-                  team_id_restriction: DESIGN.id,
-                  status: "SUSPENDED",
-                }),
-              ]
-            : [],
-        ),
-      ),
-    );
+    serveKeysAsMember([
+      apiKey({ team_id_restriction: DESIGN.id, status: "SUSPENDED" }),
+    ]);
 
     expect(await lines(await openLeave())).toContain(
       "API keys you made for DesignAnything built on them stops working.Deleted",
     );
+  });
+
+  it("names no keys to a member who has none", async () => {
+    useOrgTeamStore.setState({ activeTeamID: GENERAL.id });
+    openPage();
+    serveKeysAsMember([apiKey({ team_id_restriction: GENERAL.id })]);
+
+    const dialog = await openLeave();
+    expect(await lines(dialog)).toHaveLength(6);
+    expect(dialog.queryByText(/API keys/)).toBeNull();
   });
 
   it("names experts the person fired, which may have been here", async () => {
@@ -273,6 +291,20 @@ describe("Leaving a team", () => {
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(sent).toEqual([]);
+  });
+
+  it("doesn't wait for who owns the organization when that isn't said", async () => {
+    openPage();
+    const answer = Promise.withResolvers<void>();
+    onTestFinished(() => answer.resolve());
+    server.use(
+      http.get("/api/proxy/api/orgs/:orgId/members", async () => {
+        await answer.promise;
+        return HttpResponse.json([]);
+      }),
+    );
+
+    expect(await lines(await openLeave())).toHaveLength(6);
   });
 
   it("never says there is nothing when it couldn't be read", async () => {

@@ -126,9 +126,11 @@ ProviderLiteral = Literal[
 ]
 
 # OpenAI-compatible providers that need nothing beyond their own base URL.
+XAI_BASE_URL = "https://api.grok.com/v1"
+
 _PLAIN_OPENAI_COMPAT_URLS = {
     "v0": "https://api.v0.dev/v1",
-    "xai": "https://api.grok.com/v1",
+    "xai": XAI_BASE_URL,
 }
 
 # The least ``reasoning_effort`` each direct xAI model takes, asked for on a

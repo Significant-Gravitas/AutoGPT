@@ -296,3 +296,47 @@ async def test_enter_building_mode_baseline_registers_engine_switch(mocker):
     assert switch.organization_id == "org-9"
     assert switch.team_id == "team-9"
     assert engine_switch.pop_switch(session.session_id) is None  # pop-once
+
+
+@pytest.mark.asyncio
+async def test_enter_building_mode_on_an_xai_chat_serves_the_guide(mocker):
+    """An xAI chat stays on its own engine even where the deployment has the
+    other one, so switching would only ask for the switch again each turn."""
+    from unittest.mock import MagicMock
+
+    from backend.copilot.tools.enter_building_mode import EnterAgentBuildingModeTool
+
+    mocker.patch(
+        "backend.copilot.tools.enter_building_mode.chat_config",
+        MagicMock(transport=MagicMock(supports_sdk=True)),
+    )
+    mocker.patch(
+        "backend.copilot.tools.get_agent_building_guide.is_feature_enabled",
+        new=mocker.AsyncMock(return_value=True),
+    )
+    session = _make_session()
+    session.metadata.llm_auth_provider = "xai"
+
+    result = await EnterAgentBuildingModeTool()._execute(
+        user_id="user-1", session=session
+    )
+    assert isinstance(result, BuildingModeResponse)
+
+    assert len(result.content) > 10_000
+
+
+def test_building_tools_open_once_an_xai_chat_has_the_guide(mocker):
+    """No engine switch is coming, so nothing is left to wait for."""
+    from unittest.mock import MagicMock
+
+    from backend.copilot.tools.helpers import require_guide_read
+
+    mocker.patch(
+        "backend.copilot.tools.helpers.chat_config",
+        MagicMock(transport=MagicMock(supports_sdk=True)),
+    )
+    session = _make_session()
+    session.metadata.llm_auth_provider = "xai"
+    session.announce_inflight_tool_call("enter_agent_building_mode")
+
+    assert require_guide_read(session, "create_agent") is None

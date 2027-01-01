@@ -45,7 +45,7 @@ import { OverviewTab } from "../OverviewTab/OverviewTab";
 import { RoutinesTab } from "../RoutinesTab/RoutinesTab";
 import { RunsTab } from "../RunsTab/RunsTab";
 import { TeamExpertHeader } from "../TeamExpertHeader";
-import { WorkflowsTab } from "../WorkflowsTab";
+import { WorkflowsTab } from "../WorkflowsTab/WorkflowsTab";
 import { useTeamExpertView } from "./useTeamExpertView";
 
 const PAGE_CLASS =
@@ -220,7 +220,11 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
               <RunsTab expert={expert} team={team} />
             </TabsLineContent>
             <TabsLineContent value="workflows">
-              <WorkflowsTab expert={expert} />
+              <WorkflowsTab
+                expert={expert}
+                teamName={team.name}
+                canManage={permissions.can_manage}
+              />
             </TabsLineContent>
             <TabsLineContent value="limits">
               <LimitsTab expert={expert} team={team} />
