@@ -151,6 +151,7 @@ function Shown({ orgName, expert, permissions, limitsUsed, team }: ShownProps) {
   const router = useRouter();
   const pathname = usePathname();
   const { tab, openTab } = useTeamExpertTab();
+  const [isTabOpenedHere, setIsTabOpenedHere] = useState(false);
   const isInTeam = permissions.access !== "view";
   const back = getWayBack(team, isInTeam);
   const [isSoulOpen, setIsSoulOpen] = useState(false);
@@ -176,7 +177,14 @@ function Shown({ orgName, expert, permissions, limitsUsed, team }: ShownProps) {
       canManage={permissions.can_manage}
       limitsUsed={limitsUsed}
       onReadSoul={openSoul}
-      onOpenTab={isInTeam ? openTab : undefined}
+      onOpenTab={
+        isInTeam
+          ? (...to) => {
+              setIsTabOpenedHere(true);
+              openTab(...to);
+            }
+          : undefined
+      }
     />
   );
 
@@ -228,7 +236,11 @@ function Shown({ orgName, expert, permissions, limitsUsed, team }: ShownProps) {
               />
             </TabsLineContent>
             <TabsLineContent value="runs">
-              <RunsTab expert={expert} team={team} />
+              <RunsTab
+                expert={expert}
+                team={team}
+                isOpenedHere={isTabOpenedHere}
+              />
             </TabsLineContent>
             <TabsLineContent value="workflows">
               <WorkflowsTab

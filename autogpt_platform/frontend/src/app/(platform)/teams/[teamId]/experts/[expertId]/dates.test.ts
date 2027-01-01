@@ -19,10 +19,11 @@ describe("days on the page", () => {
     expect(sayWhen(new Date(at), LONDON)).toBe(said);
   });
 
-  it("names a day of another year with it", () => {
-    expect(formatDay(new Date("2027-01-07T09:00:00Z"), LONDON)).toBe(
-      "Thu, Jan 7, 2027",
-    );
+  it.each([
+    ["near, so its weekday says enough", "2027-01-07T09:00Z", "Thu, Jan 7"],
+    ["further away", "2027-01-20T09:00Z", "Jan 20, 2027"],
+  ])("names a day of another year that is %s", (_, at, words) => {
+    expect(formatDay(new Date(at), LONDON)).toBe(words);
   });
 
   it.each([

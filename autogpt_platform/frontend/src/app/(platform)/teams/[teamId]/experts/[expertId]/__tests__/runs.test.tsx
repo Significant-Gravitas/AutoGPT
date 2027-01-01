@@ -430,6 +430,30 @@ describe("The Runs tab of a team's expert", () => {
     expect(within(tab).queryByRole("article")).toBeNull();
   });
 
+  it.each([
+    ["moves to the row of tabs for a run opened on the Overview", "", 1],
+    ["stays at the top of the page for a link", "?tab=runs&run=a", 0],
+  ])("%s, on a phone", async (_, search, times) => {
+    setScreenWidth(390);
+    runs = [run("a")];
+    const moved: Element[] = [];
+    HTMLElement.prototype.scrollIntoView = function (this: Element) {
+      moved.push(this);
+    };
+    onTestFinished(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    });
+    renderPage(search);
+    if (!search) {
+      const latest = await screen.findByRole("region", { name: "Latest runs" });
+      await userEvent.click(await within(latest).findByRole("button"));
+    }
+    await screen.findByRole("article", { name: "Posts check" });
+    expect(moved).toEqual(
+      Array.from({ length: times }, () => screen.getByRole("tablist")),
+    );
+  });
+
   it("says why a run failed, and that nothing has run yet", async () => {
     runs = [run("a", { status: "failed", reason: "It ran out of time." })];
     renderPage();
