@@ -216,6 +216,18 @@ describe("a Soul's text, in the order things happen", () => {
       { waits: true },
     ],
     [
+      "no read after them, but a save alone that went through",
+      [...TWO_SAVES, "saved 2", "saved", "read fails", "send", "saved"],
+      "B",
+      {},
+    ],
+    [
+      "the same, and that save was refused",
+      [...TWO_SAVES, "saved 2", "saved", "read fails", "send", "refused"],
+      "B",
+      { waits: true },
+    ],
+    [
       "a save after that is told apart again",
       [...TWO_SAVES, "saved 2", "saved", "read D", "send", "saved"],
       "B",
@@ -241,7 +253,8 @@ describe("a Soul's text, in every order of up to six events", () => {
   // last stands there until the person cancels, or until the server has it and
   // no save is on its way. The server saves it without the spaces around it,
   // which counts as having it once the person has sent it like that or closed
-  // the panel. After two saves at once only a read tells what the server has.
+  // the panel. After two saves at once only a read tells what the server has, or
+  // a save alone.
   const STEPS = [
     "type B",
     "type B ",
@@ -262,7 +275,7 @@ describe("a Soul's text, in every order of up to six events", () => {
     let isSent = false;
     let isUnclear = false;
     let isOpen = true;
-    const sent: string[] = [];
+    let sent: { text: string; isAlone: boolean }[] = [];
     for (const step of story) {
       const [what] = step.split(" ");
       const said = step.slice(what.length + 1);
@@ -276,10 +289,16 @@ describe("a Soul's text, in every order of up to six events", () => {
       }
       if (what === "send") {
         if (sent.length > 0) isUnclear = true;
-        sent.push(typed ?? server);
+        const isAlone = sent.length === 0;
+        sent = sent.map(({ text }) => ({ text, isAlone: false }));
+        sent.push({ text: typed ?? server, isAlone });
         isSent = true;
       }
-      if (what === "saved") server = sent.shift()?.trim() ?? server;
+      if (what === "saved") {
+        const save = sent.shift();
+        server = save?.text.trim() ?? server;
+        if (save?.isAlone) isUnclear = false;
+      }
       if (what === "refused") sent.shift();
       if (what === "cancel") typed = null;
       if (what === "close") isOpen = false;

@@ -22,10 +22,11 @@ export interface SoulState {
   saved: { soul: ExpertSoulUpdate; at: number } | null;
   /** What was typed and isn't saved: only the fields that were changed. */
   typed: Partial<Record<SoulField, TypedField>>;
-  /** The saves on their way, each with what it sent. */
-  sent: { saveID: number; soul: ExpertSoulUpdate }[];
+  /** The saves on their way, each with what it sent, and whether it has been the
+   *  only one all the time. */
+  sent: { saveID: number; soul: ExpertSoulUpdate; isAlone: boolean }[];
   /** Two saves were on their way at once. Their answers don't tell which of them
-   *  the server did last; only a read after both does. */
+   *  the server did last; only a read after both does, or a later save alone. */
   isOrderUnknown: boolean;
   /** How many panels show it. */
   panels: number;
@@ -85,7 +86,14 @@ function apply(state: SoulState, event: SoulEvent): SoulState {
     case "sent":
       return {
         ...state,
-        sent: [...sent, { saveID: event.saveID, soul: event.soul }],
+        sent: [
+          ...sent.map((save) => ({ ...save, isAlone: false })),
+          {
+            saveID: event.saveID,
+            soul: event.soul,
+            isAlone: sent.length === 0,
+          },
+        ],
         isOrderUnknown: state.isOrderUnknown || sent.length > 0,
         typed: mapTyped(typed, (field, kept) => ({
           ...kept,
@@ -93,17 +101,19 @@ function apply(state: SoulState, event: SoulEvent): SoulState {
         })),
       };
     case "refused":
-      return isOnItsWay(state, event.saveID)
+      return sent.some(({ saveID }) => saveID === event.saveID)
         ? { ...state, sent: without(sent, event.saveID) }
         : state;
     case "saved": {
       // One that isn't known any more, forgotten on sign-out, changes nothing.
-      if (!isOnItsWay(state, event.saveID)) return state;
+      const save = sent.find(({ saveID }) => saveID === event.saveID);
+      if (!save) return state;
       const soul = soulOf(event.soul);
       return {
         ...state,
         saved: { soul, at: event.at },
         sent: without(sent, event.saveID),
+        isOrderUnknown: state.isOrderUnknown && !save.isAlone,
         typed: mapTyped(typed, (field, kept) => ({
           ...kept,
           basedOn: soul[field],
@@ -111,10 +121,6 @@ function apply(state: SoulState, event: SoulEvent): SoulState {
       };
     }
   }
-}
-
-function isOnItsWay({ sent }: SoulState, saveID: number) {
-  return sent.some((save) => save.saveID === saveID);
 }
 
 function without(sent: SoulState["sent"], saveID: number) {
