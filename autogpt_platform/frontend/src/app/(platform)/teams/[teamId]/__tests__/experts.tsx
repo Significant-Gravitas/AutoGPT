@@ -53,6 +53,7 @@ export function teamExpert(
     workflows: [],
     budgets: null,
     connected_providers: [],
+    soul_version: "as-read",
     autopilot_mode: null,
     paused_at: null,
     setup_status: "ready",
