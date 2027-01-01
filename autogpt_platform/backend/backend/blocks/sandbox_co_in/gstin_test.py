@@ -116,6 +116,23 @@ async def test_a_gstin_with_no_registration_is_an_answer_not_an_error():
         assert await look_up("07CQZCD1111I4Z7") == {"found": False}
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        envelope({"status_cd": "1"}),
+        {"code": 200, "timestamp": 1, "transaction_id": "t"},
+    ],
+    ids=["no registration in GSTN's reply", "no data in Sandbox's reply"],
+)
+async def test_a_reply_with_nothing_in_it_is_not_read_as_no_registration(
+    answer: dict,
+):
+    with fake_sandbox() as sandbox:
+        sandbox.on(SEARCH, answer)
+        with pytest.raises(Exception, match="could not be read"):
+            await look_up()
+
+
 async def test_another_refusal_from_the_gst_network_is_passed_on():
     gstn_down = {
         "error": {"error_cd": "SWEB_9035", "message": "Try later"},

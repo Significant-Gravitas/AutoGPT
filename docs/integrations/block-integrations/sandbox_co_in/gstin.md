@@ -51,7 +51,7 @@ The PAN and the state code are checked before any request, so a typo costs nothi
 ## Look Up India GSTIN
 
 ### What it is
-Check an Indian GSTIN (GST number) with the GST Network: whether it is registered and active, and the business's legal and trade names, address, taxpayer type and registration date. Use it to verify a supplier or customer.
+Check an Indian GSTIN (GST number) with the GST Network: whether it is registered and active, and the business's legal and trade names, address, taxpayer type and registration date. Use it to verify a supplier before paying them.
 
 ### How it works
 <!-- MANUAL: how_it_works -->

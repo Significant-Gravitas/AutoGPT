@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.blocks._person import PersonUse
 from backend.sdk import (
@@ -128,7 +128,7 @@ class GetIndiaTaxChallanStatusBlock(Block):
 
 
 class _RawStatus(BaseModel):
-    status: str
+    status: str = Field(min_length=1)
     paid_date_epoch: int | None = None
 
     def plain(self) -> ChallanStatus:

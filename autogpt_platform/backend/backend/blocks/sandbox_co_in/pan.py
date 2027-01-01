@@ -1,8 +1,8 @@
 """Verify an Indian PAN against the Income Tax Department's records, through Sandbox."""
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.blocks._person import PersonUse
 from backend.sdk import (
@@ -168,7 +168,8 @@ def _request(input_data: VerifyIndiaPANBlock.Input) -> dict[str, Any]:
 
 
 class _RawVerification(BaseModel):
-    status: Text = ""
+    # Without a status there is no answer, so the reply can't be read.
+    status: Annotated[Text, Field(min_length=1)]
     status_description: Text = ""
     category: Text = ""
     remarks: Text = ""

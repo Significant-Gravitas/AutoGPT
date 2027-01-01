@@ -87,6 +87,13 @@ async def test_no_returns_filed_is_an_empty_list():
     assert (outputs["returns"], outputs["latest"]) == ([], {})
 
 
+async def test_a_reply_with_nothing_in_it_is_not_read_as_no_returns():
+    with fake_sandbox() as sandbox:
+        sandbox.on(TRACK, envelope({"status_cd": "1"}))
+        with pytest.raises(Exception, match="could not be read"):
+            await track(financial_year="2021-22")
+
+
 async def test_a_year_the_gst_network_refuses_is_passed_on():
     bad_year = {
         "error": {

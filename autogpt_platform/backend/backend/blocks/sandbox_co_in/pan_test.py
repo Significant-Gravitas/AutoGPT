@@ -76,6 +76,14 @@ async def test_the_aadhaar_link_is_named(seeding: str | None, linked: str):
     assert outputs["aadhaar_linked"] == linked
 
 
+@pytest.mark.parametrize("answer", [{}, verified(status=""), verified(status=None)])
+async def test_a_reply_without_a_status_is_not_read_as_an_invalid_pan(answer: dict):
+    with fake_sandbox() as sandbox:
+        sandbox.on(VERIFY, envelope(answer))
+        with pytest.raises(Exception, match="could not be read"):
+            await verify()
+
+
 async def test_a_pan_that_is_not_valid_says_so():
     with fake_sandbox() as sandbox:
         sandbox.on(
