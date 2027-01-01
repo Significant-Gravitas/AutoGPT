@@ -4,6 +4,8 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { ScrollArea } from "@/components/molecules/ScrollArea/ScrollArea";
 
+import { useOrgWork } from "@/services/org-team/useOrgWork";
+
 import type { ConnectableProvider } from "../helpers";
 import { PopularProviderTile } from "./PopularProviderTile";
 import { ProviderRow } from "./ProviderRow";
@@ -17,6 +19,9 @@ interface Props {
   popular: ConnectableProvider[];
   onSelect: (id: string) => void;
   description: string;
+  /** Which organization it connects for: the one that is open, when left
+   *  undefined. */
+  orgID: string | undefined;
 }
 
 export function ListView({
@@ -26,7 +31,9 @@ export function ListView({
   popular,
   onSelect,
   description,
+  orgID,
 }: Props) {
+  const { offReason } = useOrgWork(orgID);
   const popularHeadingId = useId();
   const moreHeadingId = useId();
   const showSections = popular.length > 0;
@@ -86,6 +93,7 @@ export function ListView({
                       <li key={provider.id}>
                         <PopularProviderTile
                           provider={provider}
+                          offReason={offReason}
                           onSelect={onSelect}
                         />
                       </li>
@@ -105,13 +113,21 @@ export function ListView({
                     >
                       More services
                     </Text>
-                    <ProviderList providers={providers} onSelect={onSelect} />
+                    <ProviderList
+                      providers={providers}
+                      offReason={offReason}
+                      onSelect={onSelect}
+                    />
                   </section>
                 )}
               </div>
             ) : (
               <div className="pb-4">
-                <ProviderList providers={providers} onSelect={onSelect} />
+                <ProviderList
+                  providers={providers}
+                  offReason={offReason}
+                  onSelect={onSelect}
+                />
               </div>
             )}
           </ScrollArea>
@@ -125,15 +141,20 @@ export function ListView({
   );
 }
 
-function ProviderList({
-  providers,
-  onSelect,
-}: Pick<Props, "providers" | "onSelect">) {
+interface ProviderListProps extends Pick<Props, "providers" | "onSelect"> {
+  offReason: string | null;
+}
+
+function ProviderList({ providers, offReason, onSelect }: ProviderListProps) {
   return (
     <ul className="flex flex-col gap-2">
       {providers.map((provider) => (
         <li key={provider.id}>
-          <ProviderRow provider={provider} onSelect={onSelect} />
+          <ProviderRow
+            provider={provider}
+            offReason={offReason}
+            onSelect={onSelect}
+          />
         </li>
       ))}
     </ul>

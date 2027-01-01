@@ -25,6 +25,7 @@ from backend.api.features.experts.errors import ExpertScheduleCleanupError
 from backend.api.features.experts.models import (
     PROTECTED_SOUL_RULES,
     WEEKLY_BUDGET_MAX_CREDITS,
+    AlreadyThere,
     Expert,
     ExpertActivity,
     ExpertActivityDay,
@@ -36,6 +37,7 @@ from backend.api.features.experts.models import (
     ExpertSoulUpdate,
     ExpertWorkflowRef,
     HireResult,
+    InstalledExpertWorkflow,
     RaiseAttachment,
     RaiseAttachmentFailure,
     RaiseResult,
@@ -141,6 +143,14 @@ def _make_workflow_ref(**overrides) -> ExpertWorkflowRef:
     }
     values.update(overrides)
     return ExpertWorkflowRef(**values)
+
+
+def _make_installed_workflow(
+    already_there: AlreadyThere | None = None, **overrides
+) -> InstalledExpertWorkflow:
+    return InstalledExpertWorkflow(
+        **dict(_make_workflow_ref(**overrides)), already_there=already_there
+    )
 
 
 def _make_raised_expert(
@@ -1834,11 +1844,12 @@ def test_install_workflow_duplicate_returns_same_row_id(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
 ) -> None:
-    ref = _make_workflow_ref()
+    first_answer = _make_installed_workflow()
+    again = _make_installed_workflow(already_there="this_version")
     mock_install = mocker.patch(
         "backend.api.features.experts.routes.experts_db.install_workflow",
         new_callable=AsyncMock,
-        return_value=ref,
+        side_effect=[first_answer, again],
     )
 
     body = {"store_listing_version_id": "listing-version-1"}
@@ -1848,6 +1859,8 @@ def test_install_workflow_duplicate_returns_same_row_id(
     assert first.status_code == 200
     assert second.status_code == 200
     assert first.json()["id"] == second.json()["id"] == "workflow-ref-1"
+    assert first.json()["already_there"] is None
+    assert second.json()["already_there"] == "this_version"
     expected = mocker.call(
         test_user_id,
         "expert-1",
@@ -1926,7 +1939,7 @@ def test_install_workflow_accepts_library_agent_id(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
 ) -> None:
-    ref = _make_workflow_ref()
+    ref = _make_installed_workflow()
     mock_install = mocker.patch(
         "backend.api.features.experts.routes.experts_db.install_workflow",
         new_callable=AsyncMock,

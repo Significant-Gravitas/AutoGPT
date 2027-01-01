@@ -10,6 +10,21 @@ from backend.integrations.providers import ProviderName
 logger = logging.getLogger(__name__)
 
 
+# What the person signing in reads, in the app. Why it went wrong is in the log.
+SIGN_IN_NO_LONGER_VALID = (
+    "This sign-in is no longer valid, so nothing changed. Please try again."
+)
+SIGN_IN_NOT_FINISHED = (
+    "We couldn't finish the sign-in, so nothing changed. Please try again."
+)
+
+
+class SignInAdvice(ValueError):
+    """Why `BaseOAuthHandler.exchange_code_for_tokens` gives no connection, when the
+    person signing in can put it right themselves: the message is shown to them as it
+    is. Any other error's message stays in the log."""
+
+
 class BaseOAuthHandler(ABC):
     PROVIDER_NAME: ClassVar[ProviderName | str]
     DEFAULT_SCOPES: ClassVar[list[str]] = []

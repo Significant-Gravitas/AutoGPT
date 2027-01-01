@@ -10,11 +10,11 @@ import { ProviderLogo } from "./ProviderLogo";
 interface Props {
   provider: ConnectableProvider;
   /** Why it can't be connected, if so. */
-  offReason?: string | null;
+  offReason: string | null;
   onSelect: (id: string) => void;
 }
 
-export function ProviderRow({ provider, offReason = null, onSelect }: Props) {
+export function ProviderRow({ provider, offReason, onSelect }: Props) {
   return (
     <ReadOnlyReasonTooltip reason={offReason}>
       <button
