@@ -1394,7 +1394,9 @@ class TestOAuthCallback:
             )
 
         assert response.status_code == 400
-        assert "Invalid or expired" in response.json()["detail"]
+        assert response.json()["detail"] == (
+            "This sign-in is no longer valid, so nothing changed. Please try again."
+        )
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_oauth_callback_token_exchange_fails(self, client):
@@ -1426,7 +1428,9 @@ class TestOAuthCallback:
             )
 
         assert response.status_code == 400
-        assert "token exchange failed" in response.json()["detail"].lower()
+        assert response.json()["detail"] == (
+            "We couldn't finish the sign-in, so nothing changed. Please try again."
+        )
 
 
 def _probe_client(error: Exception | None = None):

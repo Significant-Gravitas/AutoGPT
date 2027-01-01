@@ -78,8 +78,8 @@ _REFUSALS: dict[PaywallReason, str] = {
 # point at the open one, so they name the one checked.
 _REFUSALS_ELSEWHERE: dict[PaywallReason, str] = {
     "no_plan": (
-        "This is in your personal organization, where a subscription is required "
-        "to {action}. Upgrade to continue."
+        "This is in your personal account, where a subscription is required to "
+        "{action}. Upgrade to continue."
     ),
     "org_plan_required": (
         "{org} needs an active plan to {action}. Ask its owner to contact AutoGPT "

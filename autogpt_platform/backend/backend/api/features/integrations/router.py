@@ -136,6 +136,11 @@ from backend.integrations.oauth import (
     DEVICE_HANDLERS_BY_NAME,
     HANDLERS_BY_NAME,
 )
+from backend.integrations.oauth.base import (
+    SIGN_IN_NO_LONGER_VALID,
+    SIGN_IN_NOT_FINISHED,
+    SignInAdvice,
+)
 from backend.integrations.oauth.device_base import BaseDeviceAuthHandler
 from backend.integrations.oauth.microsoft_identity import (
     MICROSOFT_PROVIDERS,
@@ -730,6 +735,10 @@ async def _upgrade_server(
     return granted
 
 
+# In the log and in analytics, where queries look for these words.
+INVALID_STATE = "Invalid or expired state token"
+
+
 async def _verify_callback_state(
     user_id: str, state_token: str, provider: ProviderName
 ) -> OAuthState:
@@ -741,13 +750,13 @@ async def _verify_callback_state(
             logger,
             CredentialFailure.PROVIDER_REGISTRATION_WRONG,
             "invalid_state_token",
-            "Invalid or expired state token",
+            INVALID_STATE,
             provider=provider.value,
             user_id=user_id,
         )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired state token",
+            detail=SIGN_IN_NO_LONGER_VALID,
         )
     return valid_state
 
@@ -800,13 +809,18 @@ async def _exchange_code_for_credentials(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=e.recovery.model_dump(),
         ) from None
+    except SignInAdvice as e:
+        logger.warning(f"Sign-in to {provider.value} not finished: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+        ) from e
     except Exception as e:
         logger.error(
             f"OAuth2 Code->Token exchange failed for provider {provider.value}: {e}"
         )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"OAuth2 callback failed to exchange code for tokens: {str(e)}",
+            detail=SIGN_IN_NOT_FINISHED,
         ) from e
 
     return credentials
@@ -836,6 +850,8 @@ def _track_oauth_exchange_failed(
             cause = error.__cause__
             if cause is not None:
                 detail = f"{type(cause).__name__}: {cause}"
+            elif failure_class == "invalid_state":
+                detail = INVALID_STATE
             elif isinstance(error.detail, dict):
                 detail = str(error.detail.get("message", ""))
             else:
@@ -1018,8 +1034,8 @@ async def device_auth_initiate(
         )
 
     # Outlive the provider's device code by a minute. If the state token
-    # expired first the poll loop would die with "Invalid or expired state
-    # token" while the user could still legitimately approve; the extra grace
+    # expired first the poll loop would die as no longer valid (400)
+    # while the user could still legitimately approve; the extra grace
     # also lets the final poll consume the token and report `expired` properly.
     try:
         state_token, _ = await creds_manager.store.store_state_token(
@@ -1086,12 +1102,12 @@ async def device_auth_poll(
         logger.error(f"Device auth poll state lookup failed for {provider}: {e}")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired state token",
+            detail=SIGN_IN_NO_LONGER_VALID,
         )
     if not valid_state:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired state token",
+            detail=SIGN_IN_NO_LONGER_VALID,
         )
 
     # Documented in docs/platform/rate-limits.md: update it with any change here.
