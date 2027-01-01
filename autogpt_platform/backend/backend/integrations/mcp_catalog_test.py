@@ -667,6 +667,21 @@ def test_stripe_key_connections_name_the_kind_of_key_to_create():
             ],
         ),
         (
+            "mcp_apicbase",
+            [
+                "https://mcp.apicbase.com/mcp",
+                "https://mcp.au1.apicbase.com/mcp",
+            ],
+        ),
+        (
+            "mcp_vanta",
+            [
+                "https://mcp.vanta.com/mcp",
+                "https://mcp.eu.vanta.com/mcp",
+                "https://mcp.aus.vanta.com/mcp",
+            ],
+        ),
+        (
             "mcp_lawcus",
             [
                 "https://mcp.us.lawcus.com/mcp",
@@ -694,6 +709,51 @@ def test_every_regional_server_address_finds_its_service(name, urls):
     for url in urls:
         found = get_mcp_catalog_entry_for_url(url)
         assert found is not None and found.name == name
+
+
+@pytest.mark.parametrize(
+    "name, regions",
+    [
+        ("mcp_apicbase", ["Europe", "Australia"]),
+        ("mcp_vanta", ["US", "EU", "Australia"]),
+    ],
+)
+def test_a_regional_service_asks_for_its_region(name, regions):
+    entry = next((e for e in get_mcp_catalog() if e.name == name), None)
+    assert entry is not None, f"{name} is missing from the catalog"
+    assert entry.mcp_server.connection_mode == "custom"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+    assert [o.label for o in entry.mcp_server.server_url_options] == regions
+
+
+@pytest.mark.parametrize(
+    "name, url",
+    [
+        ("mcp_bsport", "https://public.production.bsport.io/mcp"),
+        ("mcp_doorloop", "https://app.doorloop.com/mcp"),
+        ("mcp_egnyte", "https://mcp-server.egnyte.com/mcp"),
+        ("mcp_greenhouse", "https://mcp.greenhouse.io/mcp"),
+        ("mcp_properly", "https://platform.getproperly.com/mcp"),
+        # The address TeamViewer's own help page gives.
+        ("mcp_teamviewer", "https://tvone-mcp.azurewebsites.net/mcp"),
+        ("mcp_wheelhouse", "https://mcp.usewheelhouse.com/mcp"),
+    ],
+)
+def test_operations_services_sign_in_at_their_hosted_url(name, url):
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None and entry.name == name
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+
+
+@pytest.mark.parametrize("name", ["mcp_egnyte", "mcp_greenhouse"])
+def test_setup_gives_the_redirect_address_an_admin_must_allow(name):
+    # Both vendors refuse an AI tool until the customer's admin adds this.
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert (
+        "https://platform.agpt.co/auth/integrations/mcp_callback"
+        in entry.mcp_server.setup_instructions
+    )
 
 
 @pytest.mark.parametrize(
@@ -1298,12 +1358,14 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_albi",
     "mcp_basecamp",
     "mcp_billy",
+    "mcp_bsport",
     "mcp_buffer",
     "mcp_cal_com",
     "mcp_databox",
     "mcp_deel",
     "mcp_dial",
     "mcp_drata",
+    "mcp_egnyte",
     "mcp_dubsado",
     "mcp_evernote",
     "mcp_fieldcamp",
@@ -1311,6 +1373,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_found",
     "mcp_givebutter",
     "mcp_godaddy",
+    "mcp_greenhouse",
     "mcp_gorgias",
     "mcp_harvest",
     "mcp_highlevel",
@@ -1334,6 +1397,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_pandadoc",
     "mcp_pipedrive",
     "mcp_planning_center",
+    "mcp_properly",
     "mcp_productive",
     "mcp_proposify",
     "mcp_quo",
@@ -1349,8 +1413,11 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_stack",
     "mcp_syncro",
     "mcp_tax1099",
+    "mcp_teamviewer",
     "mcp_tiktok_ads",
     "mcp_trello",
+    "mcp_vanta",
+    "mcp_wheelhouse",
     "mcp_whitespark",
     "mcp_wisk",
     "mcp_wrike",
@@ -1358,7 +1425,7 @@ SMALL_BUSINESS_SERVERS = [
 ]
 # These publish no tool names, but their vendors document that nothing on the
 # server can create, change or delete data.
-DOCUMENTED_READ_ONLY_SERVERS = {"mcp_dubsado", "mcp_minut", "mcp_wisk"}
+DOCUMENTED_READ_ONLY_SERVERS = {"mcp_dubsado", "mcp_minut", "mcp_properly", "mcp_wisk"}
 SMALL_BUSINESS_EFFECT_MAPS = [
     name for name in SMALL_BUSINESS_SERVERS if name not in DOCUMENTED_READ_ONLY_SERVERS
 ]
@@ -1476,12 +1543,17 @@ def test_every_small_business_server_has_an_effect_map_or_is_read_only(name):
     "name",
     [
         "mcp_basecamp",
+        "mcp_bsport",
+        "mcp_egnyte",
         "mcp_fieldcamp",
+        "mcp_greenhouse",
         "mcp_jibble",
         "mcp_moz_local",
         "mcp_qwilr",
         "mcp_recruit_crm",
         "mcp_stack",
+        "mcp_vanta",
+        "mcp_wheelhouse",
     ],
 )
 def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name):
@@ -1490,8 +1562,9 @@ def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name)
     effects = get_mcp_effect_maps()[name]
     for tool in effects.external + effects.irreversible:
         assert looks_like_write(tool), tool
-    entry = next(e for e in get_mcp_catalog() if e.name == name)
-    url = entry.mcp_server.server_url
+    server = next(e for e in get_mcp_catalog() if e.name == name).mcp_server
+    # A server with an address for each region is found by any of them.
+    url = server.server_url or server.server_url_options[0].url
     assert needs_review("send_renamed_tool", catalog_server=True, server_url=url)
     assert not needs_review("get_renamed_tool", catalog_server=True, server_url=url)
 
@@ -1773,3 +1846,18 @@ def test_a_tool_cannot_carry_two_effects():
 )
 def test_a_tool_takes_its_effect_from_its_servers_map(url, tool, effect):
     assert mcp_tool_effect(url, tool) == effect
+
+
+@pytest.mark.parametrize(
+    "name, tool",
+    [
+        # A catch-all is classed by the worst call it can make: this one can buy
+        # a paid plan and change live prices, so reads through it ask too.
+        ("mcp_wheelhouse", "execute"),
+        # Giving someone their sign-in back grants access, alone or in bulk.
+        ("mcp_greenhouse", "activate_user"),
+        ("mcp_greenhouse", "bulk_activate_users"),
+    ],
+)
+def test_tools_that_can_charge_money_or_grant_access_are_irreversible(name, tool):
+    assert get_mcp_effect_maps()[name].effect_of(tool) == "irreversible"
