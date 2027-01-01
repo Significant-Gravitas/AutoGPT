@@ -1,4 +1,5 @@
 import type { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { serviceLabelFromIcon } from "@/components/contextual/IntegrationsPanel/helpers";
@@ -109,6 +110,8 @@ interface NeedsArgs {
   adminNames: string[];
   canChoose: boolean;
   canConnect: boolean;
+  /** The plan has stopped, so nobody can help for now. */
+  isStopped: boolean;
 }
 
 /** "Needs Google", "Needs Google Calendar", and for one of them who can help
@@ -120,6 +123,7 @@ export function describeNeedsFor({
   adminNames,
   canChoose,
   canConnect,
+  isStopped,
 }: NeedsArgs) {
   const services = neededProviders(expert);
   const gaps = gapsIn(expert.workflows, used ?? []);
@@ -133,6 +137,21 @@ export function describeNeedsFor({
     parts.length > 0
       ? gapsIn(expert.workflows, connected).length === 0
       : connected.some(({ provider }) => provider === services[0]);
-  if (isThere ? canChoose : canConnect) return needs;
+  if (isStopped || (isThere ? canChoose : canConnect)) return needs;
   return `${needs}. ${whoCan(adminNames, isThere ? "turn it on" : "connect it")}`;
+}
+
+/** Why turning one off can't be undone for now: a phone shows no tooltip on the
+ *  switch. */
+export function whenItCanComeBack(
+  plan: OrgPlanResponse["state"],
+  orgName: string,
+) {
+  const until =
+    plan === "ended"
+      ? "the plan is renewed"
+      : plan === "canceled"
+        ? `${orgName} has a plan again`
+        : `${orgName} has a plan`;
+  return `It can't be turned back on until ${until}.`;
 }

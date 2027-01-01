@@ -6,6 +6,8 @@ import {
   type GoogleService,
 } from "@/lib/google-access";
 
+import { isReachedOtherwise } from "./google-reach";
+
 // Google lets people allow Gmail and leave out Calendar. The other services
 // have no such parts: whoever signs in allows all that was asked for.
 
@@ -63,9 +65,15 @@ export function withoutWhat(
   if (!allowed) return "";
   const needed = missingFrom(allowed, scopesNeeded(workflows));
   const without = [
-    ...GOOGLE_SERVICES.filter((part) => allowsNothing(allowed, part)).map(
-      shortName,
-    ),
+    ...GOOGLE_SERVICES.filter(
+      (part) =>
+        allowsNothing(allowed, part) &&
+        // Our steps can't use it then, but the account isn't without it.
+        (!isReachedOtherwise(part.name, allowed) ||
+          needed.some(
+            ({ isWhole, service }) => isWhole && service === part.name,
+          )),
+    ).map(shortName),
     // Last, or "sending in Gmail, Drive" would read as sending in both.
     ...needed.filter(({ isWhole }) => !isWhole).map(({ short }) => short),
   ];

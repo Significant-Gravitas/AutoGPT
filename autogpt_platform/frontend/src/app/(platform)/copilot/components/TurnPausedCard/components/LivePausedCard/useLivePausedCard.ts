@@ -4,6 +4,8 @@ import { useState } from "react";
 
 import { useUsageActions } from "@/services/usageExperience/useUsageActions";
 
+import { useOrgWork } from "@/services/org-team/useOrgWork";
+import { useOpenChatConnection } from "../../../../ChatConnectionContext";
 import { useChatUsageOrganization } from "../../../../ChatUsageOrganizationContext";
 import type { TurnPause } from "../../../../turnPause";
 import { useProviderLimitDialog } from "../../../ProviderLimitDialog/useProviderLimitDialog";
@@ -37,7 +39,14 @@ export function useLivePausedCard({
   assistantName,
   onFollow,
 }: Args) {
-  const usage = useUsageActions(useChatUsageOrganization());
+  const organizationID = useChatUsageOrganization();
+  const usage = useUsageActions(organizationID);
+  // Without a plan the server lets a chat on the person's own AI connection
+  // through, though not once the plan has ended.
+  const { stoppedPlan, offReason } = useOrgWork(organizationID);
+  const { authProvider } = useOpenChatConnection();
+  const isOwn = Boolean(authProvider) && authProvider !== "platform";
+  const ownOffReason = stoppedPlan?.state === "ended" ? offReason : null;
   const { experience } = usage;
   // Set when "Keep going" was refused because the account ran out meanwhile.
   const [refusal, setRefusal] = useState<{ resetsAt: string | null }>();
@@ -96,6 +105,11 @@ export function useLivePausedCard({
     chatGpt,
     upgrade: usage.upgrade,
     isUpgradeDisabled: usage.offer.disabled,
+    // "Keep going" goes as a message would, and so does a chat moved to ChatGPT.
+    keepOffReason: isOwn ? ownOffReason : offReason,
+    chatGptOffReason: ownOffReason,
+    // Waiting for the reset needs the organization's plan, whatever it runs on.
+    resumeOffReason: offReason,
   };
 }
 

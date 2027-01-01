@@ -271,7 +271,7 @@ async def test_resolve_graph_admin_uses_get_graph_as_admin() -> None:
     assert result is mock_graph_model
     assert resolved_slv is mock_slv
     mock_admin.assert_awaited_once_with(
-        graph_id=GRAPH_ID, version=GRAPH_VERSION, user_id=ADMIN_USER_ID, client=None
+        graph_id=GRAPH_ID, version=GRAPH_VERSION, user_id=ADMIN_USER_ID
     )
     mock_regular.assert_not_awaited()
 
