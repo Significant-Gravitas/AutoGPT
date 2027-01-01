@@ -31,7 +31,15 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import ExpertDetailPage from "../page";
 
 vi.mock("framer-motion", async (importActual) => {
@@ -399,6 +407,7 @@ describe("Expert skills — learning", () => {
     async (_, typedSince, left) => {
       let finishSaving = () => {};
       const saving = new Promise<void>((resolve) => (finishSaving = resolve));
+      onTestFinished(() => finishSaving());
       server.use(
         getEditLearnedSkillMockHandler200(async () => {
           await saving;
@@ -462,73 +471,88 @@ describe("Expert skills — learning", () => {
     },
   );
 
-  test("a decision that ends after the drawer was opened again keeps what was typed since", async () => {
-    let finish = () => {};
-    const deciding = new Promise<void>((resolve) => (finish = resolve));
-    const open = version({
-      id: "ver-9",
-      version: 9,
-      state: "needs_decision",
-      state_label: "Needs your decision",
-    });
-    server.use(
-      getGetSkillLearningDetailMockHandler200({
-        ...detail,
-        open_decision: open,
-        versions: [open, v2, v1],
-      }),
-      getDecideSkillLearningProposalMockHandler200(async () => {
-        await deciding;
-        return {
-          status: "applied",
-          status_label: "Applied",
-          reason: "",
-          version: null,
-          pattern_class: null,
-          blocked_step: null,
-        };
-      }),
-    );
-    searchParams.set("tab", "skills");
-    searchParams.set("skill", "csv-import-checks");
-    render(
-      <>
-        <ExpertDetailPage />
-        <Toaster />
-      </>,
-    );
-    const findSkill = async () =>
-      within(
-        await screen.findByRole("complementary", { name: "csv-import-checks" }),
+  test.each([
+    ["Keep current", "keeps what was typed since", " more", "Mine more"],
+    ["Apply change", "keeps what was typed since", " more", "Mine more"],
+    [
+      "Apply edited alternative",
+      "keeps what was typed since",
+      " more",
+      "Mine more",
+    ],
+    ["Keep current", "clears what stood there", "", ""],
+  ])(
+    "%s, ending after the drawer was opened again, %s",
+    async (decision, _, typedSince, left) => {
+      let finish = () => {};
+      const deciding = new Promise<void>((resolve) => (finish = resolve));
+      onTestFinished(() => finish());
+      const open = version({
+        id: "ver-9",
+        version: 9,
+        state: "needs_decision",
+        state_label: "Needs your decision",
+      });
+      server.use(
+        getGetSkillLearningDetailMockHandler200({
+          ...detail,
+          open_decision: open,
+          versions: [open, v2, v1],
+        }),
+        getDecideSkillLearningProposalMockHandler200(async () => {
+          await deciding;
+          return {
+            status: "applied",
+            status_label: "Applied",
+            reason: "",
+            version: null,
+            pattern_class: null,
+            blocked_step: null,
+          };
+        }),
       );
-    const skill = await findSkill();
-    await userEvent.type(
-      await skill.findByLabelText(/^Edited alternative/),
-      "Mine",
-    );
-    await userEvent.click(
-      skill.getByRole("button", { name: "Apply edited alternative" }),
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Edit Soul" }));
-    await screen.findByRole("complementary", { name: "Alex's Soul" });
-    await userEvent.click(
-      screen.getByRole("button", {
-        name: "Learning details for csv-import-checks",
-      }),
-    );
-    const again = await findSkill();
-    await userEvent.type(
-      await again.findByLabelText(/^Edited alternative/),
-      " and more",
-    );
+      searchParams.set("tab", "skills");
+      searchParams.set("skill", "csv-import-checks");
+      render(
+        <>
+          <ExpertDetailPage />
+          <Toaster />
+        </>,
+      );
+      const findSkill = async () =>
+        within(
+          await screen.findByRole("complementary", {
+            name: "csv-import-checks",
+          }),
+        );
+      const skill = await findSkill();
+      await userEvent.type(
+        await skill.findByLabelText(/^Edited alternative/),
+        "Mine",
+      );
+      await userEvent.click(skill.getByRole("button", { name: decision }));
+      await userEvent.click(screen.getByRole("button", { name: "Edit Soul" }));
+      await screen.findByRole("complementary", { name: "Alex's Soul" });
+      await userEvent.click(
+        screen.getByRole("button", {
+          name: "Learning details for csv-import-checks",
+        }),
+      );
+      const again = await findSkill();
+      const draft = await again.findByLabelText(/^Edited alternative/);
+      expect(draft).toHaveProperty("value", "Mine");
+      if (typedSince) await userEvent.type(draft, typedSince);
 
-    finish();
-    await screen.findByText("Decision recorded");
-    expect(again.getByLabelText(/^Edited alternative/)).toHaveProperty(
-      "value",
-      "Mine and more",
-    );
-  });
+      finish();
+      await screen.findByText("Decision recorded");
+      await waitFor(() =>
+        expect(again.getByLabelText(/^Edited alternative/)).toHaveProperty(
+          "value",
+          left,
+        ),
+      );
+    },
+  );
 
   test("keeps the edit draft when the server answers 200 with a domain rejection", async () => {
     server.use(

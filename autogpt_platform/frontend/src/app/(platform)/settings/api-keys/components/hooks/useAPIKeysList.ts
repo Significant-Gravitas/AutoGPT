@@ -16,8 +16,9 @@ export const API_KEYS_QUERY_KEY = getGetV1ListUserApiKeysQueryKey();
 export function useAPIKeysList() {
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
-  // Asked before the workspace opens, the list would be asked for again under
-  // another key once it does, and take a key's open dialog away with its row.
+  // The query's key names the organization and the team, so the list waits
+  // until they are known: a new key loads it again and rebuilds its rows, each
+  // with the dialogs it holds.
   const isReady = useOrgTeamStore(isWorkspaceOpen);
   const query = useGetV1ListUserApiKeys({
     request: getTenantRequestInit(activeOrgID, activeTeamID, isReady),
