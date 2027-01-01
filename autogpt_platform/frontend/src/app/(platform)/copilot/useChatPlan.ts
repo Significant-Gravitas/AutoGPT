@@ -13,18 +13,12 @@ export function useChatPlan({ organizationID, isBlockedWithoutPlan }: Args) {
   const { stoppedPlan, orgName, isLoading } = useOrgWork(organizationID);
   const isOff =
     stoppedPlan !== null &&
-    (stopsEveryChat(stoppedPlan) || isBlockedWithoutPlan);
+    (stoppedPlan.state === "ended" || isBlockedWithoutPlan);
   return {
     isOff,
     hint: isOff ? hintFor(stoppedPlan, orgName) : null,
     isLoading,
   };
-}
-
-// One that has ended, whatever a chat runs on. A missing or canceled plan stops
-// only the chats that need one.
-export function stopsEveryChat(plan: StoppedPlan | null) {
-  return plan?.state === "ended";
 }
 
 // "Again" only where there was a plan before.

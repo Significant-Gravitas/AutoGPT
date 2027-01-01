@@ -64,7 +64,6 @@ import { AutopilotModeSelector } from "../ChatInput/components/AutopilotModeSele
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { useChatPlan } from "../../useChatPlan";
-import { canTakeMessages } from "./helpers";
 import { isHeldCallRow } from "../ChatMessagesContainer/heldCallRows";
 import {
   getKickoffAttemptToken,
@@ -175,6 +174,8 @@ export interface ChatContainerProps {
   isLocalSession?: boolean;
   /** The chat is a run of a team expert's routine, which nobody writes in. */
   isRoutineRun?: boolean;
+  /** Told whether the message box says that the organization's plan stopped. */
+  onPlanLineShownChange?: (isShown: boolean) => void;
 }
 
 const NO_OP_SEND = () => undefined;
@@ -237,6 +238,7 @@ export const ChatContainer = ({
   floatingControls,
   isLocalSession = false,
   isRoutineRun = false,
+  onPlanLineShownChange,
 }: ChatContainerProps) => {
   const isTaskBarEnabled = useGetFlag(Flag.TASK_PROGRESS_BAR);
   useAutoOpenArtifacts({
@@ -635,7 +637,7 @@ export const ChatContainer = ({
                     isResolvingExpertIdentity={isResolvingExpertIdentity}
                     floatingControls={floatingControls}
                   />
-                  {!canTakeMessages({ isRoutineRun, expertIdentity }) ? (
+                  {isRoutineRun || archivedExpertIdentity ? (
                     <>
                       {hasComposerTab && (
                         <div className="mx-auto w-full max-w-3xl px-3">
@@ -727,6 +729,7 @@ export const ChatContainer = ({
                                     place="chat"
                                     isJoined
                                     isFrameless
+                                    onShownChange={onPlanLineShownChange}
                                   />
                                 ) : null
                               }
