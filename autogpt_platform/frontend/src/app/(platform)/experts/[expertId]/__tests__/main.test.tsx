@@ -1334,7 +1334,9 @@ describe("ExpertDetailPage", () => {
     const dialog = await screen.findByRole("dialog");
     const row = await within(dialog).findByTestId("install-workflow-option");
     expect(within(row).getByText("My Private Agent")).toBeDefined();
-    await user.click(within(row).getByRole("button", { name: "Install" }));
+    await user.click(
+      within(row).getByRole("button", { name: "Install My Private Agent" }),
+    );
 
     await waitFor(() =>
       expect(installBody).toEqual({ library_agent_id: "lib-private" }),
