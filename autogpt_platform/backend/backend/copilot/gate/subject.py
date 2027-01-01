@@ -61,6 +61,15 @@ class Subject(BaseModel):
     # without (``deciding.outward_judgement``).
     told: Told | None = None
 
+    def for_one_call(self) -> "Subject":
+        """As a card whose yes is for this call alone shows it: headed by what the call
+        does where that is told, and with no yes for the rest of the chat."""
+        told = self.told
+        preview = told.call_preview if told and told.call_preview else self.preview
+        return self.model_copy(
+            update={"preview": preview, "approve_covers_chat": False}
+        )
+
 
 # A schema lookup, ``validate_only``, a dry run, or a trigger workflow's details:
 # nothing runs, so nothing asks, whatever the mode.

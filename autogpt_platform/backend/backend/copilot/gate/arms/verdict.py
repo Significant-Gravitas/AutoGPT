@@ -50,6 +50,8 @@ class ArmVerdict(BaseModel):
     # judge may make of it.
     told_kind: Kind | None = None
     least_tier: Tier | None = None
+    # The judge was shown a screenshot beside the call, never what it shows.
+    screenshot_shown: bool = False
     # Why Sonnet was asked, in the tuned judge.
     escalated_for: Escalation | None = None
     stage1_outcome: Outcome | None = None

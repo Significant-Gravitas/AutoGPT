@@ -7,8 +7,10 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fakeredis.aioredis import FakeRedis
 
 import backend.copilot.sdk.computer_use_asking as asking
+import backend.copilot.sdk.computer_use_seen as computer_use_seen
 import backend.copilot.sdk.computer_use_tools as tools
 from backend.copilot.model import ChatSession
 from backend.copilot.tools.local_pc_shim import (
@@ -42,6 +44,12 @@ _CATALOG = {
 def _user_in_the_computer_use_rollout(monkeypatch: pytest.MonkeyPatch) -> None:
     """Its rollout flags are off by default; a user in the beta has them on."""
     monkeypatch.setattr(tools, "is_computer_use_enabled", AsyncMock(return_value=True))
+
+
+@pytest.fixture(autouse=True)
+def _what_was_seen_is_kept_in_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    redis = AsyncMock(return_value=FakeRedis())
+    monkeypatch.setattr(computer_use_seen, "get_redis_async", redis)
 
 
 def _shim(*, capabilities: tuple[str, ...] = ("computer_use",)) -> LocalPCShim:

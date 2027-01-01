@@ -203,9 +203,12 @@ def review_payload(
     judge = _judge_of(judgement)
     said = summary.words if summary else None
     folded = names_of_code(args, subject) if said else []
+    one_call = _is_for_one_call(judgement, subject)
+    if one_call and subject is not None:
+        subject = subject.for_one_call()
     offered = (
         _rules_offered(tool_name, subject, spend, reason_kind, judge)
-        if offer_rules and not _is_for_one_call(judgement, subject)
+        if offer_rules and not one_call
         else []
     )
     return GateReviewPayload(
@@ -262,14 +265,24 @@ def _is_for_one_call(
     if judgement is None or judgement.tuned is None:
         return False
     told = subject.told if subject is not None else None
-    in_browser = told is not None and told.kind == "browser"
-    return in_browser or judgement.code in ("ran_often", "used_often")
+    acted_on = told is not None and told.kind in _ONE_CALL_KINDS
+    return acted_on or judgement.code in ("ran_often", "used_often")
+
+
+# What the tuned judge is told of a call of these is of that call alone: a rule from its
+# card would let a browser do anything on every site, or the computer's mouse and
+# keyboard do anything anywhere, unjudged.
+_ONE_CALL_KINDS = frozenset({"browser", "computer"})
 
 
 def _acts_on(subject: "GateSubject | None", reason: str) -> list[str]:
-    """What there is to tell of the thing, but for what the reason says already."""
-    lines = subject.told.on_card if subject is not None and subject.told else ()
+    """What there is to tell of the thing, but for what the reason says already. A card
+    whose yes can cover the rest of the chat is about more than this one call, so it
+    tells nothing of the call."""
+    if subject is None or subject.told is None or subject.approve_covers_chat:
+        return []
     said = reason.casefold()
+    lines = subject.told.on_card
     return [line for line in lines if line.removesuffix(".").casefold() not in said]
 
 

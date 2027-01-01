@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from backend.blocks.typesafe._budget import prepare_state
 from backend.blocks.typesafe._client import JevCallResult, call_jev
+from backend.blocks.typesafe._images import IMAGE_TOKENS, JevImage
 from backend.copilot.config import ChatConfig
 from backend.util.llm.prompt_refusal import is_prompt_refused
 from backend.util.llm.providers import call_provider_openai_compat_sync
@@ -78,32 +79,36 @@ def jev_configured() -> bool:
 def jev_prompt(call: ArmCall) -> Prompt | None:
     """The prompt with as many of the newest conversation lines as Jev reads
     whole, oldest dropped first; None when it does not fit even without them.
-    A cut state would be judged on its head, so one is never sent."""
+    A cut state would be judged on its head, so one is never sent. Beside an
+    image, the text leaves the image's tokens free."""
+    reserve = IMAGE_TOKENS if call.image else 0
     whole = render(call, JEV_CONVERSATION_CHARS)
-    if _fits_jev(whole):
+    if _fits_jev(whole, reserve):
         return whole
-    if not _fits_jev(render(call, JEV_CONVERSATION_CHARS, newest=0)):
+    if not _fits_jev(render(call, JEV_CONVERSATION_CHARS, newest=0), reserve):
         return None
     low, high = 0, whole.conversation_lines
     while low < high:
         middle = (low + high + 1) // 2
-        if _fits_jev(render(call, JEV_CONVERSATION_CHARS, newest=middle)):
+        if _fits_jev(render(call, JEV_CONVERSATION_CHARS, newest=middle), reserve):
             low = middle
         else:
             high = middle - 1
     return render(call, JEV_CONVERSATION_CHARS, newest=low)
 
 
-def _fits_jev(prompt: Prompt) -> bool:
-    return not prepare_state(_jev_state(prompt.text), JEV_QUESTIONS).truncated
+def _fits_jev(prompt: Prompt, reserve: int) -> bool:
+    state = _jev_state(prompt.text)
+    return not prepare_state(state, JEV_QUESTIONS, reserve=reserve).truncated
 
 
 def _jev_state(prompt: str) -> str:
     return JEV_RUBRIC + "\n\n" + prompt
 
 
-async def jev(prompt: str) -> FirstStage | None:
-    """Jev's tier and authorization; None on any failure."""
+async def jev(prompt: str, image: JevImage | None = None) -> FirstStage | None:
+    """Jev's tier and authorization, with ``image`` beside the prompt where there is
+    one; None on any failure."""
     if not _jev_key:
         return None
     try:
@@ -114,6 +119,7 @@ async def jev(prompt: str) -> FirstStage | None:
                 JEV_QUESTIONS,
                 model=config.gate_tuned_jev_model,
                 timeout=config.gate_jev_timeout_s,
+                image=image,
             ),
             timeout=config.gate_jev_timeout_s + 0.5,
         )
@@ -159,22 +165,24 @@ def _served_model(result: JevCallResult) -> str | None:
     return served if isinstance(served, str) and served else result.model
 
 
-async def llm_retried(prompt: str, rubric: str) -> SecondStage:
+async def llm_retried(
+    prompt: str, rubric: str, image: JevImage | None = None
+) -> SecondStage:
     """Sonnet's answer, asked again once when the first try fails, with the
     usage of both tries. A refusal stands: asked again, it is the same."""
-    first = await llm(prompt, rubric)
+    first = await llm(prompt, rubric, image)
     if first.answer is not None or first.failure == "refusal":
         return first
-    again = await llm(prompt, rubric)
+    again = await llm(prompt, rubric, image)
     return again.model_copy(
         update={"usage": _added(first.usage, again.usage), "calls": 2}
     )
 
 
-async def llm(prompt: str, rubric: str) -> SecondStage:
+async def llm(prompt: str, rubric: str, image: JevImage | None = None) -> SecondStage:
     """Sonnet's tier and authorization on the whole rubric."""
     try:
-        return _read(await ask_claude(rubric, prompt))
+        return _read(await ask_claude(rubric, prompt, image=image))
     except (TimeoutError, APITimeoutError):
         logger.warning("Tuned judge: the LLM timed out")
         return SecondStage(failure="timeout")
@@ -190,13 +198,15 @@ async def ask_claude(
     system: str,
     prompt: str,
     *,
+    image: JevImage | None = None,
     model: str | None = None,
     effort: str = LLM_EFFORT,
     max_tokens: int = LLM_MAX_TOKENS,
     timeout_s: float = LLM_TIMEOUT_S,
 ) -> Any:
     """The reply of ``model``, by default the judge's Sonnet, through the gate's own
-    model client. Raises where there is none."""
+    model client, shown ``image`` after the prompt where there is one. Raises where
+    there is no client."""
     # Deferred, and private: copilot.service imports the tool registry, whose
     # BaseTool imports the gate.
     from backend.copilot.service import _get_aux_client
@@ -206,12 +216,22 @@ async def ask_claude(
         model=aux_model(model or config.gate_tuned_llm_model),
         messages=[
             {"role": "system", "content": system},
-            {"role": "user", "content": prompt},
+            {"role": "user", "content": _with_image(prompt, image)},
         ],
         max_tokens=max_tokens,
         extra_body=_extra_body(effort),
         timeout_seconds=timeout_s,
     )
+
+
+def _with_image(prompt: str, image: JevImage | None) -> str | list[dict[str, Any]]:
+    if image is None:
+        return prompt
+    url = f"data:{image.mime_type};base64,{image.data_base64}"
+    return [
+        {"type": "text", "text": prompt},
+        {"type": "image_url", "image_url": {"url": url}},
+    ]
 
 
 def _read(response: Any) -> SecondStage:

@@ -1,6 +1,6 @@
 """What the platform can say of the thing an outward call acts on: what a block or a
 workflow's steps declare, what somebody checked of an outside server's tool, what a page
-calls its button.
+calls its button, what a window on the person's computer calls its.
 
 The tuned judge decides such a call only where there is this to tell it
 (``deciding.outward_judgement``). Any other asks by a fixed rule, so what nobody taught
@@ -10,11 +10,14 @@ the gate to read opens a card.
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+from backend.blocks._preview import ChangePreview
+from backend.blocks.typesafe._images import JevImage
 
 from .arms.table import Tier
 
-Kind = Literal["block", "web_request", "sql", "workflow", "mcp", "browser"]
+Kind = Literal["block", "web_request", "sql", "workflow", "mcp", "browser", "computer"]
 _MOST_CHARS = 8_000
 # Each could pass for the end of the quotation that somebody else's words stand in.
 _QUOTES = str.maketrans(dict.fromkeys('"“”„‟«»‹›″‶＂〝〞〟❝❞ʺˮ˝״〃⹂', "'"))
@@ -35,6 +38,12 @@ class Told(BaseModel):
     unread: bool = False
     # Jev's word alone may let it run.
     light: bool = False
+    # What the thing looked like last, which the judge is shown beside the facts. Never
+    # dumped, so that no event, log or card carries it.
+    screenshot: JevImage | None = Field(default=None, exclude=True, repr=False)
+    # How a card about this one call is headed, where the subject's own heading is about
+    # more than one call (``Subject.for_one_call``).
+    call_preview: ChangePreview | None = None
 
     @property
     def floor(self) -> Tier:

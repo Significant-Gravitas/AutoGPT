@@ -49,7 +49,12 @@ from backend.copilot.model import (
     LocalFolderGrant,
 )
 from backend.copilot.pending_messages import PendingMessage
-from backend.copilot.sdk import computer_use_asking, service, tool_adapter
+from backend.copilot.sdk import (
+    computer_use_asking,
+    computer_use_seen,
+    service,
+    tool_adapter,
+)
 from backend.copilot.tools.local_pc_shim import (
     ComputerUseDriver,
     LocalPCShim,
@@ -62,6 +67,7 @@ from backend.util.json import sanitize_json
 
 _GATE = "backend.copilot.gate"
 _ASKING = computer_use_asking.__name__
+_SEEN = computer_use_seen.__name__
 _ORGANIZATION = organization.__name__
 _REVIEWS = reviews.__name__
 USER = "user-1"
@@ -368,6 +374,7 @@ class Scene:
                 f"{_GATE}.chat_rules.get_redis_async": redis,
                 f"{_GATE}.chat_rules.get_chat_session_metadata": self._chat_info,
                 f"{_GATE}.held.get_redis_async": redis,
+                f"{_SEEN}.get_redis_async": redis,
                 f"{_GATE}.held.review_db": lambda: self.cards,
                 f"{_GATE}.review.review_db": lambda: self.cards,
                 f"{_GATE}.review.resolve_references": AsyncMock(return_value=[]),

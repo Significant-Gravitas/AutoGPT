@@ -7,7 +7,9 @@ of three subjects:
 
 - Computer use: seeing the screen and working the mouse and keyboard,
   whatever driver tool the call names. One subject, and its card's main
-  button approves it for the rest of the chat.
+  button approves it for the rest of the chat. Where Auto serves the tuned
+  judge, that judges each call by what it tells of it (``computer_use_told``),
+  and a card it opens is for that one call.
 - The clipboard (``clipboard_read``, ``clipboard_write``): asked about by
   name, so it never runs on a yes to computer use given before the user
   turned the clipboard on.
@@ -37,6 +39,7 @@ from backend.blocks._preview import ChangePreview
 from backend.copilot.constants import AUTOPILOT_NAME
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import Subject
+from backend.copilot.gate.told import Told
 from backend.copilot.local_pc_name import one_line
 
 _KEY_PREFIX = "local_pc_computer"
@@ -46,7 +49,7 @@ CLIPBOARD_TOOLS = frozenset({"clipboard_read", "clipboard_write"})
 # The arguments of ``local_pc_computer`` itself. The computer-use card leaves
 # them out: they name the driver's tool and its numbers, and its yes covers
 # every one of them.
-_CALL_ARGUMENTS = ["tool", "arguments", "timeout_seconds"]
+CALL_ARGUMENTS = ["tool", "arguments", "timeout_seconds"]
 _THEIR_COMPUTER = "your computer"
 # What the card asks, per tool and argument; another approval argument gets a
 # general ask and the shim's own words in the reason. A call that uses more
@@ -140,16 +143,17 @@ def computer_subject(
     arguments: dict[str, Any],
     spec: dict[str, Any] | None,
     computer: Computer,
+    told: Told | None = None,
 ) -> Subject:
     """The subject of one computer-use call on *computer*: its own when it
     reaches the disk, the clipboard's for a clipboard tool, else computer
-    use."""
+    use, with *told* for the tuned judge."""
     used = used_approval_arguments(spec, arguments)
     if used:
         return _disk_subject(tool, arguments, spec, used, computer)
     if tool in CLIPBOARD_TOOLS:
         return _clipboard_subject(computer)
-    return use_subject(computer)
+    return use_subject(computer, told)
 
 
 def subject_key(tool: str, used: list[str], place: Place) -> str:
@@ -164,8 +168,10 @@ def use_key(place: Place) -> str:
     return place.key("use")
 
 
-def use_subject(computer: Computer) -> Subject:
-    """Seeing the screen of *computer* and working its mouse and keyboard."""
+def use_subject(computer: Computer, told: Told | None = None) -> Subject:
+    """Seeing the screen of *computer* and working its mouse and keyboard. What
+    *told* says of one call goes to the tuned judge where it decides, and heads a
+    card about that one call (``Subject.for_one_call``)."""
     return Subject(
         key=use_key(computer.place),
         name=f"computer use on {computer.where}",
@@ -176,9 +182,10 @@ def use_subject(computer: Computer) -> Subject:
             "asks first."
         ),
         preview=ChangePreview(
-            ask="Use your computer", object=computer.shown, covers=_CALL_ARGUMENTS
+            ask="Use your computer", object=computer.shown, covers=CALL_ARGUMENTS
         ),
         approve_covers_chat=True,
+        told=told,
     )
 
 
