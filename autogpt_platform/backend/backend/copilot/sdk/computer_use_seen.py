@@ -3,9 +3,10 @@ elements, which windows are open, and the newest screenshot.
 
 The driver names an element only by a token from one look at one window ("s1:4"). What the
 token stood for is kept here, as ``gate/seen_page`` keeps a browser's refs, so that the
-judge and a card can be told what a click lands on. It is read from the driver's own list
-of elements where there is one: a window can write lines into its tree's text, but it
-can't add an element to that list.
+judge and a card can be told what a click lands on. It is read only from the driver's own
+list of elements, never from its tree's text, whose labels the window writes. So Otto's
+look at a window asks for the list too (``with_list``), and Otto is handed the tree alone
+(``as_asked``). A look that comes back without the list names nothing.
 """
 
 import asyncio
@@ -37,10 +38,9 @@ _LABEL_CHARS = 200
 # A run of a script calls the driver where nobody sees: its answer can hold the tokens
 # of looks that were never kept.
 _LOOKS_UNSEEN = frozenset({"run_script"})
-# A line of the tree that names an element: `- [4] button "Send"`.
-_TREE_LINE = re.compile(
-    r'^\s*-\s+\[(?:element_index\s+)?(\d+)\]\s+([^"]+?)(?:\s+"(.*)")?\s*$'
-)
+_LOOK_TOOL = "get_window_state"
+# The driver's tree format that sends its list of elements beside the tree Otto reads.
+_BOTH = "both"
 _ROLE = re.compile(r"[A-Za-z][A-Za-z ]{0,39}")
 
 
@@ -93,6 +93,46 @@ class Seen(BaseModel):
 def seen_key(session_id: str, place: Place) -> str:
     """One chat's, on one computer."""
     return f"{session_id}@{use_key(place)}"
+
+
+def with_list(
+    spec: dict[str, Any] | None, tool: str, arguments: dict[str, Any]
+) -> dict[str, Any]:
+    """*arguments*, asking for the driver's list of elements as well where Otto looks at a
+    window without it and the driver can send both. A look at what changed since an
+    earlier one can't carry the list."""
+    if tool != _LOOK_TOOL or "since" in arguments:
+        return arguments
+    if arguments.get("tree_format", "markdown") != "markdown":
+        return arguments
+    if _BOTH not in _choices(spec, "tree_format"):
+        return arguments
+    return {**arguments, "tree_format": _BOTH}
+
+
+def as_asked(
+    result: dict[str, Any], asked: dict[str, Any], sent: dict[str, Any]
+) -> dict[str, Any]:
+    """The driver's answer without the list that only ``with_list`` asked for: Otto reads
+    the tree it asked for, and the list would be about three times its length."""
+    if sent.get("tree_format") == asked.get("tree_format"):
+        return result
+    structured = result.get("structured_content")
+    if not isinstance(structured, dict):
+        return result
+    shown = {key: value for key, value in structured.items() if key != "elements"}
+    if "tree_format" in shown:
+        shown["tree_format"] = asked.get("tree_format", "markdown")
+    return {**result, "structured_content": shown}
+
+
+def _choices(spec: dict[str, Any] | None, argument: str) -> list[Any]:
+    """The values the tool's input schema lists for *argument*."""
+    schema = spec.get("input_schema") if isinstance(spec, dict) else None
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    field = properties.get(argument) if isinstance(properties, dict) else None
+    choices = field.get("enum") if isinstance(field, dict) else None
+    return choices if isinstance(choices, list) else []
 
 
 async def last(key: str) -> Seen | None:
@@ -203,17 +243,12 @@ def _merged(windows: dict[str, Window], listed: dict[str, Window]) -> dict[str, 
 
 
 def _look_of(structured: dict[str, Any], arguments: dict[str, Any]) -> Look | None:
+    """None without the driver's list: the tree's text isn't read (see the module)."""
     snapshot = structured.get("snapshot_id")
-    if not isinstance(snapshot, str) or not snapshot:
-        return None
     listed = structured.get("elements")
-    tree = structured.get("tree_markdown")
-    if isinstance(listed, list):
-        elements = _listed_elements(listed, snapshot)
-    elif isinstance(tree, str):
-        elements = _tree_elements(tree, snapshot)
-    else:
+    if not isinstance(snapshot, str) or not snapshot or not isinstance(listed, list):
         return None
+    elements = _listed_elements(listed, snapshot)
     return Look(
         snapshot=snapshot,
         window_id=_window_id(arguments),
@@ -233,21 +268,6 @@ def _listed_elements(listed: list[Any], snapshot: str) -> dict[str, Control]:
         if token:
             elements[token] = _control(each.get("role"), each.get("label"))
     return elements
-
-
-def _tree_elements(tree: str, snapshot: str) -> dict[str, Control]:
-    """A number that two lines give is left out: a label can hold a line break."""
-    named: dict[str, Control] = {}
-    twice: set[str] = set()
-    for line in tree.splitlines():
-        match = _TREE_LINE.match(line)
-        if match is None:
-            continue
-        token = f"{snapshot}:{match.group(1)}"
-        if token in named:
-            twice.add(token)
-        named[token] = _control(match.group(2).strip(), match.group(3))
-    return {token: each for token, each in named.items() if token not in twice}
 
 
 def _control(role: Any, label: Any) -> Control:

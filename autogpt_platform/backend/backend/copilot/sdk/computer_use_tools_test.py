@@ -313,6 +313,66 @@ class TestCall:
         }
 
     @pytest.mark.asyncio
+    async def test_a_look_is_named_from_the_drivers_list_and_otto_reads_the_tree(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        shim = _shim()
+        look_spec = {
+            **_CATALOG["tools"][0],
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "pid": {},
+                    "tree_format": {"enum": ["markdown", "elements", "both"]},
+                },
+            },
+        }
+        shim.computer.tools = AsyncMock(
+            return_value={**_CATALOG, "tools": [look_spec, _CATALOG["tools"][1]]}
+        )
+        tree = '- [4] button "Send" [actions=[press]]'
+        listed = [
+            {
+                "element_index": 4,
+                "element_token": "s1:4",
+                "role": "button",
+                "label": "Send",
+            }
+        ]
+        shim.computer.call = AsyncMock(
+            return_value={
+                "tool": "get_window_state",
+                "is_error": False,
+                "content": [{"type": "text", "text": tree}],
+                "structured_content": {
+                    "snapshot_id": "s1",
+                    "tree_format": "both",
+                    "tree_markdown": tree,
+                    "elements": listed,
+                },
+            }
+        )
+        kept = AsyncMock()
+        monkeypatch.setattr(tools, "remember", kept)
+        _install(monkeypatch, shim)
+
+        result = await tools._h_computer(
+            {"tool": "get_window_state", "arguments": {"pid": 4821}}
+        )
+
+        sent = {"pid": 4821, "tree_format": "both"}
+        assert shim.computer.call.await_args.args == ("get_window_state", sent)
+        _, tool, arguments, answer = kept.await_args.args
+        assert (tool, arguments) == ("get_window_state", sent)
+        assert answer["structured_content"]["elements"] == listed
+        assert [block["text"] for block in result["content"]] == [
+            tree,
+            json.dumps(
+                {"snapshot_id": "s1", "tree_format": "markdown", "tree_markdown": tree}
+            ),
+        ]
+
+    @pytest.mark.asyncio
     async def test_images_reach_the_model(self, monkeypatch: pytest.MonkeyPatch):
         shim = _shim()
         tree = "- frame\n" + '  - [1] button "Save"\n' * 20

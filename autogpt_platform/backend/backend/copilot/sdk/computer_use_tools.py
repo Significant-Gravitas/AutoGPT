@@ -60,7 +60,13 @@ from backend.copilot.sdk.computer_use_policy import (
     guard_scope,
 )
 from backend.copilot.sdk.computer_use_results import catalog_view, err, mcp_result, ok
-from backend.copilot.sdk.computer_use_seen import last, remember, seen_key
+from backend.copilot.sdk.computer_use_seen import (
+    as_asked,
+    last,
+    remember,
+    seen_key,
+    with_list,
+)
 from backend.copilot.sdk.computer_use_told import computer_told
 from backend.copilot.tools.local_pc_shim import (
     LocalPCShim,
@@ -125,9 +131,11 @@ async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
         refusal = _unapproved(call, used)
         if refusal is not None:
             return refusal
+        # A look asks for the driver's list of elements too, which is what names them.
+        sent = with_list(spec, call.tool, call.arguments)
         result = await computer.call(
             call.tool,
-            call.arguments,
+            sent,
             timeout_seconds=call.timeout,
             approved_arguments=used,
             _guard=guard,
@@ -136,9 +144,9 @@ async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
         return err(exc.code, str(exc), exc.details)
     place = place_of(guard, call.use.session)
     await remember(
-        seen_key(call.use.session.session_id, place), call.tool, call.arguments, result
+        seen_key(call.use.session.session_id, place), call.tool, sent, result
     )
-    return mcp_result(result)
+    return mcp_result(as_asked(result, call.arguments, sent))
 
 
 async def computer_use_subject(args: dict[str, Any]) -> Subject | None:

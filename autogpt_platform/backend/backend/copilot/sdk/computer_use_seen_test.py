@@ -78,36 +78,99 @@ async def test_a_look_names_its_elements_by_their_tokens(redis):
     assert kept.element("s1:5") is None
 
 
-async def test_without_the_list_of_elements_the_tree_names_them(redis):
-    tree = '- frame\n  - [1] button "Save"\n  - [4] text field "To"\n  - [7] link'
-
-    kept = await _looked(_window_state(tree=tree))
-
-    assert [kept.element(f"s1:{n}") for n in (1, 4, 7)] == [
-        (kept.looks[0], Control(role="button", label="Save")),
-        (kept.looks[0], Control(role="text field", label="To")),
-        (kept.looks[0], Control(role="link", label="")),
-    ]
+# The driver's default answer: its tree's text alone, in its own rows.
+_TREE = (
+    '- [0] frame "Checkout - Chromium" [actions=[doDefault,showContextMenu]]\n'
+    '  - [5] button "Back" [actions=[press]]\n'
+    '  - [21] button "Next" [actions=[press]]'
+)
 
 
-async def test_a_line_the_windows_own_text_could_write_names_nothing(redis):
-    """A label can hold a line break: then two lines give the same number."""
-    tree = (
-        '- frame\n  - [4] button "Cancel"\n  - [4] button "Send"\n  - [5] link "Help"'
+async def test_the_trees_text_names_nothing(redis):
+    """The window writes the labels in its tree's text."""
+    plain = '- frame\n  - [1] button "Save"\n  - [4] text field "To"'
+
+    for tree in (plain, _TREE):
+        await remember(
+            _KEY,
+            "get_window_state",
+            _LOOK["arguments"],
+            _window_state(tree=tree, picture=_picture((1280, 720))),
+        )
+        kept = await last(_KEY)
+
+        assert kept is not None and kept.looks == ()
+        assert [kept.element(f"s1:{n}") for n in (1, 4, 5, 21)] == [None] * 4
+
+
+async def test_the_list_names_the_elements_whatever_the_tree_says(redis):
+    elements = [_element(5, "button", "Back"), _element(21, "button", "Continue")]
+
+    kept = await _looked(_window_state(elements=elements, tree=_TREE))
+
+    assert kept.element("s1:21") == (
+        kept.looks[0],
+        Control(role="button", label="Continue"),
     )
 
-    kept = await _looked(_window_state(tree=tree))
 
-    assert kept.element("s1:4") is None
-    assert kept.element("s1:5") is not None
+_SPEC = {
+    "name": "get_window_state",
+    "input_schema": {
+        "properties": {"tree_format": {"enum": ["markdown", "elements", "both"]}}
+    },
+}
 
 
-async def test_the_list_of_elements_wins_over_a_tree_cut_down_by_a_query(redis):
-    elements = [_element(4, "Button", "Send"), _element(9, "Edit", "To")]
+@pytest.mark.parametrize(
+    "arguments", [{"pid": 7}, {"pid": 7, "tree_format": "markdown"}]
+)
+def test_a_look_asks_for_the_list_as_well(arguments):
+    assert seen.with_list(_SPEC, "get_window_state", arguments) == {
+        **arguments,
+        "tree_format": "both",
+    }
 
-    kept = await _looked(_window_state(elements=elements, tree='- [4] button "Send"'))
 
-    assert kept.element("s1:9") == (kept.looks[0], Control(role="Edit", label="To"))
+@pytest.mark.parametrize(
+    "spec, tool, arguments",
+    [
+        (_SPEC, "get_window_state", {"pid": 7, "tree_format": "elements"}),
+        (_SPEC, "get_window_state", {"pid": 7, "tree_format": "both"}),
+        # A look at what changed can't carry the list.
+        (_SPEC, "get_window_state", {"pid": 7, "since": "s1"}),
+        (_SPEC, "click", {"element_token": "s1:4"}),
+        # A driver that can't send both.
+        ({"name": "get_window_state", "input_schema": {}}, "get_window_state", {}),
+        (None, "get_window_state", {"pid": 7}),
+    ],
+)
+def test_other_calls_go_as_they_are(spec, tool, arguments):
+    assert seen.with_list(spec, tool, arguments) is arguments
+
+
+def test_otto_is_handed_the_tree_without_the_list_it_did_not_ask_for():
+    asked = {"pid": 7}
+    sent = seen.with_list(_SPEC, "get_window_state", asked)
+    result = _window_state(elements=[_element(4, "button", "Send")], tree=_TREE)
+    result["structured_content"]["tree_format"] = "both"
+
+    shown = seen.as_asked(result, asked, sent)
+
+    assert shown["structured_content"] == {
+        "snapshot_id": "s1",
+        "tree_markdown": _TREE,
+        "tree_format": "markdown",
+    }
+    assert shown["content"] == result["content"]
+    assert "elements" in result["structured_content"]
+
+
+def test_a_list_otto_asked_for_is_handed_to_otto():
+    asked = {"pid": 7, "tree_format": "elements"}
+    result = _window_state(elements=[_element(4, "button", "Send")])
+
+    assert seen.as_asked(result, asked, asked) is result
 
 
 async def test_a_role_that_is_no_word_is_left_out_and_a_long_label_is_cut(redis):
