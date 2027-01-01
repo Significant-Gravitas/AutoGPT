@@ -48,7 +48,7 @@ export function PausedCardActions({ card, onStop }: Props) {
       )}
       {card.primary === "resume" && (
         <WorkButton
-          offReason={card.offReason}
+          offReason={card.resumeOffReason}
           size="small"
           onClick={() => void resume.resumeAtReset()}
           loading={resume.isScheduling}
@@ -59,7 +59,7 @@ export function PausedCardActions({ card, onStop }: Props) {
       )}
       {card.primary === "keep_going" && (
         <WorkButton
-          offReason={card.offReason}
+          offReason={card.keepOffReason}
           size="small"
           onClick={() => {
             setPickUpVia("keep_going");
@@ -73,7 +73,7 @@ export function PausedCardActions({ card, onStop }: Props) {
       )}
       {card.chatGptName && (
         <WorkButton
-          offReason={card.ownOffReason}
+          offReason={card.chatGptOffReason}
           size="small"
           variant="secondary"
           onClick={() => {

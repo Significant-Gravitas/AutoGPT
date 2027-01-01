@@ -3,7 +3,6 @@
 import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
-import { Button } from "@/components/atoms/Button/Button";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";

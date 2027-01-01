@@ -105,8 +105,11 @@ export function useLivePausedCard({
     chatGpt,
     upgrade: usage.upgrade,
     isUpgradeDisabled: usage.offer.disabled,
-    offReason: isOwn ? ownOffReason : offReason,
-    ownOffReason,
+    // "Keep going" goes as a message would, and so does a chat moved to ChatGPT.
+    keepOffReason: isOwn ? ownOffReason : offReason,
+    chatGptOffReason: ownOffReason,
+    // Waiting for the reset needs the organization's plan, whatever it runs on.
+    resumeOffReason: offReason,
   };
 }
 
