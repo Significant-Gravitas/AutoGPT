@@ -63,7 +63,13 @@ describe("TTSButton", () => {
     const { speak } = stubSpeechSynthesis([
       { name: "Samantha", lang: "en-US" },
     ]);
-    render(<TTSButton text="A local voice reads this." sessionID="s-1" />);
+    render(
+      <TTSButton
+        text="A local voice reads this."
+        sessionID="s-1"
+        organizationID="org-acme"
+      />,
+    );
 
     await userEvent.click(await screen.findByRole("button"));
 
@@ -72,7 +78,13 @@ describe("TTSButton", () => {
   });
 
   it("falls back to our own synthesis when the browser has no voices", async () => {
-    render(<TTSButton text="No local voice reads this." sessionID="s-1" />);
+    render(
+      <TTSButton
+        text="No local voice reads this."
+        sessionID="s-1"
+        organizationID="org-acme"
+      />,
+    );
 
     await userEvent.click(await screen.findByRole("button"));
 
@@ -80,13 +92,15 @@ describe("TTSButton", () => {
     expect(synthesizeSpeech.mock.calls[0]).toEqual([
       "No local voice reads this.",
       "s-1",
-      null,
+      "org-acme",
     ]);
   });
 
   it("splits a reply too long for one request into several", async () => {
     const long = "This sentence is here to be spoken aloud. ".repeat(30);
-    render(<TTSButton text={long} sessionID={null} />);
+    render(
+      <TTSButton text={long} sessionID={null} organizationID="org-acme" />,
+    );
 
     await userEvent.click(await screen.findByRole("button"));
 
@@ -97,7 +111,13 @@ describe("TTSButton", () => {
   });
 
   it("attributes the cost to the session the message belongs to", async () => {
-    render(<TTSButton text="Bill this to the session." sessionID="s-42" />);
+    render(
+      <TTSButton
+        text="Bill this to the session."
+        sessionID="s-42"
+        organizationID="org-acme"
+      />,
+    );
 
     await userEvent.click(await screen.findByRole("button"));
 
@@ -107,7 +127,13 @@ describe("TTSButton", () => {
 
   it("hides itself when it has neither voices nor the flag that lets it synthesise", () => {
     useGetFlag.mockReturnValue(false);
-    render(<TTSButton text="Nothing can speak this." sessionID="s-1" />);
+    render(
+      <TTSButton
+        text="Nothing can speak this."
+        sessionID="s-1"
+        organizationID="org-acme"
+      />,
+    );
 
     expect(screen.queryByRole("button")).toBeNull();
   });
@@ -115,7 +141,11 @@ describe("TTSButton", () => {
   it("says why the server reads nothing where the chat's organization has no plan", async () => {
     render(
       <VoiceOffReasonContext value="Starts when Acme has a plan">
-        <TTSButton text="No local voice reads this." sessionID="s-1" />
+        <TTSButton
+          text="No local voice reads this."
+          sessionID="s-1"
+          organizationID="org-acme"
+        />
       </VoiceOffReasonContext>,
     );
     const button = await screen.findByRole<HTMLButtonElement>("button", {
@@ -131,13 +161,48 @@ describe("TTSButton", () => {
     );
   });
 
+  it("still stops what plays when the plan stops meanwhile", async () => {
+    autoEndPlayback = false;
+    function button(offReason: string | null) {
+      return (
+        <TooltipProvider>
+          <VoiceOffReasonContext value={offReason}>
+            <TTSButton
+              text="No local voice reads this."
+              sessionID="s-1"
+              organizationID="org-acme"
+            />
+          </VoiceOffReasonContext>
+        </TooltipProvider>
+      );
+    }
+    const { rerender } = rtlRender(button(null));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Read aloud" }),
+    );
+    await waitFor(() => expect(synthesizeSpeech).toHaveBeenCalled());
+
+    rerender(button("Starts when Acme has a plan"));
+    audioPause.mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "Stop reading" }));
+
+    expect(audioPause).toHaveBeenCalled();
+    expect(
+      await screen.findByRole("button", { name: "Read aloud" }),
+    ).toHaveProperty("disabled", true);
+  });
+
   it("reads on with a voice of the browser's own, which needs no plan", async () => {
     const { speak } = stubSpeechSynthesis([
       { name: "Samantha", lang: "en-US" },
     ]);
     render(
       <VoiceOffReasonContext value="Starts when Acme has a plan">
-        <TTSButton text="A local voice reads this." sessionID="s-1" />
+        <TTSButton
+          text="A local voice reads this."
+          sessionID="s-1"
+          organizationID="org-acme"
+        />
       </VoiceOffReasonContext>,
     );
 
@@ -152,7 +217,13 @@ describe("TTSButton", () => {
     const { speak } = stubSpeechSynthesis([
       { name: "Samantha", lang: "en-US" },
     ]);
-    render(<TTSButton text="A local voice reads this." sessionID="s-1" />);
+    render(
+      <TTSButton
+        text="A local voice reads this."
+        sessionID="s-1"
+        organizationID="org-acme"
+      />,
+    );
 
     await userEvent.click(await screen.findByRole("button"));
 
@@ -165,7 +236,13 @@ describe("TTSButton", () => {
     // otherwise hand Stop to the browser path and strand our audio playing.
     autoEndPlayback = false;
     const { speak, arriveVoices } = stubSpeechSynthesis([]);
-    render(<TTSButton text="No local voice reads this." sessionID="s-1" />);
+    render(
+      <TTSButton
+        text="No local voice reads this."
+        sessionID="s-1"
+        organizationID="org-acme"
+      />,
+    );
 
     await userEvent.click(await screen.findByRole("button"));
     await waitFor(() => expect(synthesizeSpeech).toHaveBeenCalled());

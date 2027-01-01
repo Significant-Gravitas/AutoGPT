@@ -157,6 +157,8 @@ export function BuilderChatPanel({ className }: Props) {
                         error={error}
                         isLoading={false}
                         sessionID={sessionId}
+                        organizationId={tenantScope.organizationId}
+                        teamId={tenantScope.teamId}
                         queuedMessages={queuedMessages}
                         isTurnSettling={isTurnSettling}
                       />

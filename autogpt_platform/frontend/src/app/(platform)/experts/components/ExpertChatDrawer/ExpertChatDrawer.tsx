@@ -160,6 +160,8 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
               error={error}
               isLoading={false}
               sessionID={sessionId}
+              organizationId={chat.chatScope.organizationId}
+              teamId={chat.chatScope.teamId}
               queuedMessages={queuedMessages}
               pendingSend={pendingSend}
               turnStats={chat.turnStats}
