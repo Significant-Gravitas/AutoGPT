@@ -1,3 +1,4 @@
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
 import { getGetExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
 import { useListExperts } from "@/services/experts/scoped-queries";
@@ -27,6 +28,7 @@ export function useSkillPage(slug: string) {
   const queryClient = useQueryClient();
   const { isLoggedIn, isUserLoading } = useAuth();
   const { toast } = useToast();
+  const { offReason } = useOrgWork();
 
   const [isConnectOpen, setIsConnectOpen] = useState(false);
   // Page state rather than the list's: a relative link in the body opens the
@@ -128,6 +130,8 @@ export function useSkillPage(slug: string) {
       (!isLoggedIn || (!installedSkills.isPending && !expertsQuery.isPending)),
     isAdded,
     isAdding,
+    /** Why nothing can be installed or connected: the plan has stopped. */
+    offReason,
     experts,
     addToAutoPilot: () => install({ slug }),
     addToExpert: (expert: Expert) =>

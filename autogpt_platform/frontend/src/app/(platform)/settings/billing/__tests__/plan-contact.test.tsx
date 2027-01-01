@@ -11,6 +11,7 @@ import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
 import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
+import { planOf } from "@/tests/integrations/org-plan";
 
 import {
   ASK_ABOUT_PLAN_URL,
@@ -30,7 +31,6 @@ import {
   PEOPLE,
   person,
   planForMember,
-  planOf,
   PRIYA,
   SAM,
   TODAY,
