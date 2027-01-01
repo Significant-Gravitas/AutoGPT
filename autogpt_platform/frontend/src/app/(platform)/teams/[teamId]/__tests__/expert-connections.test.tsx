@@ -1,6 +1,14 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { getGetV1ListProvidersMockHandler } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
 import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -8,7 +16,7 @@ import type { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWor
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { server } from "@/mocks/mock-server";
-import { screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL } from "../../__tests__/fixtures";
 import {
@@ -116,7 +124,7 @@ describe("What a team's expert can use", () => {
     // It shows once the connections are read, and with them who could help.
     expect(
       await screen.findByText(
-        "An expert uses only the ones chosen for it. Open an expert to choose.",
+        'An expert uses only the ones chosen for it. Choose them under "Connections" in an expert\'s menu.',
       ),
     ).toBeDefined();
     expect(quinn.queryByText(/can connect it/)).toBeNull();
@@ -268,7 +276,7 @@ describe("What a team's expert can use", () => {
     await userEvent.click(stripe);
     expect(
       await sheet.findByText(
-        "We couldn't check which routines used Stripe. They don't have it any more.",
+        "Any of Quinn's routines that used Stripe can't use it any more. We couldn't check which ones.",
       ),
     ).toBeDefined();
   });
@@ -283,7 +291,7 @@ describe("What a team's expert can use", () => {
     [
       "that can't be read either",
       false,
-      "We couldn't check whether that was saved. Load this page again to see.",
+      "We couldn't check whether the change to Stripe was saved. Load this page again to see.",
       "true",
     ],
   ])(
@@ -335,6 +343,30 @@ describe("What a team's expert can use", () => {
     );
     expect(slack.getAttribute("aria-checked")).toBe("false");
     expect(toastSpy).not.toHaveBeenCalled();
+  });
+
+  it("gives the focus back to the line it opened from, on a phone too", async () => {
+    const width = window.innerWidth;
+    onTestFinished(() => {
+      window.innerWidth = width;
+    });
+    window.innerWidth = 390;
+    openTab();
+    const line = await (
+      await row()
+    ).findByRole("button", { name: /Needs Google$/ });
+    const sheet = await openSheet(/Needs Google$/, "What can Quinn use?");
+    const drawer = document.querySelector("[data-vaul-drawer]");
+    await userEvent.click(sheet.getByRole("button", { name: "Done" }));
+    await waitFor(() =>
+      expect(drawer?.getAttribute("data-state")).toBe("closed"),
+    );
+    // The page behind it is there again once it has slid away, which it
+    // never does here.
+    act(() => {
+      drawer?.dispatchEvent(new AnimationEvent("animationend"));
+    });
+    await waitFor(() => expect(document.activeElement).toBe(line));
   });
 
   it("tells a member who can turn on what is there already", async () => {
