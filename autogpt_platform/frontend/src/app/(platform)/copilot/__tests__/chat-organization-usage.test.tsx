@@ -1001,87 +1001,48 @@ describe("a chat on the person's own connection, without a plan", () => {
   });
 });
 
-describe("the banner over an open chat whose plan has ended", () => {
-  const BANNER = /Workflows and chats are read-only until it's renewed/;
+describe("an open chat whose plan has ended", () => {
   const LINE = /^Acme's plan ended.*This chat is open to read/;
-  const ENDED = { org_id: ACME.id, state: "ended", can_renew: false };
 
-  function openEnded(readPlan = () => HttpResponse.json(ENDED)) {
+  function openEnded(readPlan: () => Response) {
     organizations.on = true;
     onTestFinished(() => {
       organizations.on = false;
     });
     server.use(
-      http.get(`*/api/orgs/${ACME.id}/plan-status`, () =>
-        HttpResponse.json(planStatus({ state: "ended", can_renew: false })),
-      ),
       http.get(`*/api/orgs/${ACME.id}/plan`, readPlan),
+      http.get(`*/api/orgs/${ACME.id}/members`, () => HttpResponse.json([])),
     );
     workIn(ACME);
     return openChat(TEAM_CHAT);
   }
-  it("stays until the line with its button stands on the message box", async () => {
+
+  it("says so once, on its message box", async () => {
     serve({ team: usage("NO_TIER", 100) });
-    let answer = () => {};
-    const members = new Promise<void>((resolve) => {
-      answer = resolve;
-    });
-    onTestFinished(() => answer());
-    server.use(
-      http.get(`*/api/orgs/${ACME.id}/members`, async () => {
-        await members;
-        return HttpResponse.json([]);
-      }),
+    openEnded(() =>
+      HttpResponse.json({ org_id: ACME.id, state: "ended", can_renew: false }),
     );
-    const client = openEnded();
 
-    await whenAnswered(client, getGetV2GetOrganizationPlanQueryKey(ACME.id));
-    expect(await screen.findByText(BANNER)).toBeDefined();
-    expect(screen.queryByText(LINE)).toBeNull();
-
-    answer();
-    expect(await screen.findByText(LINE)).toBeDefined();
-    await waitFor(() => expect(screen.queryByText(BANNER)).toBeNull());
+    expect(await screen.findAllByText(LINE)).toHaveLength(1);
+    expect(screen.getAllByText(/plan ended/)).toHaveLength(1);
   });
 
-  it("stays when the plan can't be read, and the box with it", async () => {
+  it("keeps its message box while the plan can't be read", async () => {
     serve({ team: usage("PRO", 10) });
-    openEnded(() => HttpResponse.json({ detail: "down" }, { status: 503 }));
-
-    expect(await screen.findByText(BANNER)).toBeDefined();
-    await waitForInputReady();
-    expect(screen.getByText(BANNER)).toBeDefined();
-  });
-
-  it("stays over the chat of an expert who was let go, which has no box", async () => {
-    serve({
-      team: usage("NO_TIER", 100),
-      openChatRead: async () =>
-        HttpResponse.json({
-          ...sessionDetail({ expert_id: EXPERT_ID }),
-          id: TEAM_CHAT,
-          organization_id: ACME.id,
-        }),
+    const asked = vi.fn();
+    openEnded(() => {
+      asked();
+      return HttpResponse.json({ detail: "down" }, { status: 503 });
     });
-    server.use(
-      getListExpertIdentitiesMockHandler([
-        {
-          id: EXPERT_ID,
-          name: "Maria",
-          role: "Operations",
-          avatar_url: null,
-          is_archived: true,
-        },
-      ]),
-    );
-    const client = openEnded();
 
-    await whenAnswered(client, getGetV2GetOrganizationPlanQueryKey(ACME.id));
-    expect(await screen.findByText(BANNER)).toBeDefined();
-    await waitFor(() =>
-      expect(screen.queryByLabelText(/chat message input/i)).toBeNull(),
-    );
-    expect(screen.getByText(BANNER)).toBeDefined();
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    await waitForInputReady();
+    await settle();
+    expect(
+      screen.getByLabelText<HTMLTextAreaElement>(/chat message input/i)
+        .disabled,
+    ).toBe(false);
+    expect(screen.queryByText(/plan ended/)).toBeNull();
   });
 });
 

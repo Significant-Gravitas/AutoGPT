@@ -67,7 +67,8 @@ function sayOlder(
     // Something is left to do: it stays until somebody closes it.
     duration: Infinity,
     replaceKey: key,
-    // Whoever may install it on the expert may update it there too.
+    // Whoever gets this may update it: one's own, or, for a team's expert, as
+    // somebody who manages the team's experts, which both ask for.
     action: (
       <Button
         as="NextLink"

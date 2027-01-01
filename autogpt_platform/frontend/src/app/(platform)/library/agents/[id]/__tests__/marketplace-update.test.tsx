@@ -382,30 +382,22 @@ test("a workflow with runs offers the newer Marketplace version too", async () =
   );
 });
 
-test.each([
-  [true, true],
-  [false, false],
-])(
-  "offers the update of one a team keeps to whoever may: %s",
-  async (canUpdate, isOffered) => {
-    serveMarketplaceCopy({ listedVersions: ["1", "2"], canUpdate });
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    renderPage(queryClient);
-    await screen.findByText("Ready to get started?");
-    await waitFor(() =>
-      expect(
-        queryClient.getQueryState(
-          getGetV2GetSpecificAgentQueryKey("creator", "morning-digest", {}),
-        )?.status,
-      ).toBe("success"),
-    );
-    await waitFor(() =>
-      expect(screen.queryByText("Update available") !== null).toBe(isOffered),
-    );
-  },
-);
+test("offers the update of one a team keeps only as long as they may", async () => {
+  serveMarketplaceCopy({ listedVersions: ["1", "2"], canUpdate: true });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  renderPage(queryClient);
+  // By now the page has applied the listing, so only the right is left to matter.
+  await screen.findByText("Update available");
+
+  serveMarketplaceCopy({ listedVersions: ["1", "2"], canUpdate: false });
+  await act(() => queryClient.invalidateQueries());
+  await waitFor(() =>
+    expect(screen.queryByText("Update available")).toBeNull(),
+  );
+  expect(screen.queryByRole("button", { name: "Update workflow" })).toBeNull();
+});
 
 const MAY_NOT =
   "One of the team's experts has this workflow. Only someone who manages the team's experts can change its version.";
