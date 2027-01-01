@@ -195,7 +195,8 @@ class CloverCreateCustomerBlock(Block):
         may_be_duplicate: bool = SchemaField(
             description=(
                 "True when the business has too many customers to compare them "
-                "all, so another one with this email or phone may exist"
+                "all, so another one with this email or phone may exist. False for "
+                "one found by both"
             ),
             default=False,
         )

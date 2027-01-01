@@ -583,12 +583,15 @@ def github_slug(text: str) -> str:
 
 
 def heading_slugs(headings: list) -> list:
-    seen, slugs = Counter(), []
+    # A numbered heading and a duplicate can both claim the same anchor.
+    next_suffix = {}
     for _, text in headings:
-        slug = github_slug(text)
-        slugs.append(f"{slug}-{seen[slug]}" if seen[slug] else slug)
-        seen[slug] += 1
-    return slugs
+        base = slug = github_slug(text)
+        while slug in next_suffix:
+            slug = f"{base}-{next_suffix[base]}"
+            next_suffix[base] += 1
+        next_suffix[slug] = 1
+    return list(next_suffix)
 
 
 # --- Checks --------------------------------------------------------------------

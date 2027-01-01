@@ -10,6 +10,8 @@ interface LinkProps {
   isExternal?: boolean;
   onClick?: React.MouseEventHandler<HTMLAnchorElement>;
   variant?: "primary" | "secondary";
+  /** `small`: for a link inside small text. */
+  size?: "small";
   /** Text colour over the default, from the shared tones. */
   tone?: Tone;
 }
@@ -35,6 +37,7 @@ const Link = forwardRef<HTMLAnchorElement, LinkProps>(function Link(
     className,
     isExternal = false,
     variant = "primary",
+    size,
     tone,
     ...props
   },
@@ -44,6 +47,7 @@ const Link = forwardRef<HTMLAnchorElement, LinkProps>(function Link(
     linkBaseClasses,
     linkVariantClasses[variant],
     linkFocusClasses,
+    size === "small" && "text-caption",
     tone && tones[tone],
     className,
   );

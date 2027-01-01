@@ -18,13 +18,19 @@ class Record(BaseModel):
         return {name: value for name, value in data.items() if value is not None}
 
 
+# A longer number is no lead's worth, and "1e50000000" would be 50 MB written out.
+_MOST_MONEY_DIGITS = 12
+
+
 def _money(value: Any) -> str:
-    """ "$1,250.5" and 1250.5 are "1250.50"; anything but a number is ""."""
+    """ "$1,250.5" and 1250.5 are "1250.50"; anything but an amount is ""."""
     try:
         amount = Decimal(str(value).replace("$", "").replace(",", "").strip())
     except InvalidOperation:
         return ""
-    return f"{amount:.2f}" if amount.is_finite() else ""
+    if not amount.is_finite() or amount.adjusted() >= _MOST_MONEY_DIGITS:
+        return ""
+    return f"{amount:.2f}"
 
 
 def _tag_name(tag: Any) -> Any:

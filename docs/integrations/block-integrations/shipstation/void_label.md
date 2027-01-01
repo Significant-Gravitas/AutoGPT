@@ -10,7 +10,7 @@ layout:
 Cancel a label that won't be used.
 <!-- END MANUAL -->
 
-## Ship Station Void Label
+## ShipStation Void Label
 
 ### What it is
 Void a ShipStation label that won't be used. This can't be undone. For a label already paid for, it also asks the carrier for a refund, which the carrier can refuse.

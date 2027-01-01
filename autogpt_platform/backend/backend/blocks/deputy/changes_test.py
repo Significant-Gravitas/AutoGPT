@@ -185,6 +185,30 @@ async def test_an_unknown_time_zone_is_asked_for_not_guessed(deputy, answer):
     assert deputy.sent(CREATE) == []
 
 
+@pytest.mark.parametrize(
+    "answer, wording",
+    [
+        (refusal("Slow down", 429), "limiting requests"),
+        (refusal("Signed out", 401), "Connect Deputy again"),
+    ],
+)
+async def test_a_time_zone_that_could_not_be_looked_up_says_why(
+    deputy, answer, wording
+):
+    """Filling in time_zone would not help with either."""
+    deputy.on(LOCATION_TIME, answer)
+
+    with pytest.raises(BlockError, match=wording):
+        await create()
+
+    assert deputy.sent(CREATE) == []
+
+
+def test_the_time_zone_an_error_asks_for_is_not_hidden():
+    fields = DeputyCreateShiftBlock().input_schema.jsonschema()["properties"]
+    assert fields["time_zone"]["advanced"] is False
+
+
 async def test_a_given_time_zone_is_used_without_asking_deputy(deputy):
     await create(time_zone="America/New_York")
 
@@ -205,6 +229,14 @@ async def test_an_area_name_in_one_location_is_enough(deputy):
     assert created(deputy)["area"] == 12
 
 
+async def test_an_area_name_is_not_unclear_because_of_an_archived_location(deputy):
+    deputy.on(COMPANIES, [{**HARBOUR, "Active": False}, MAIN_STREET])
+
+    await create(location="")
+
+    assert created(deputy)["area"] == 11
+
+
 async def test_an_area_id_from_another_location_is_refused(deputy):
     with pytest.raises(BlockError, match="no area '21'"):
         await create(area="21")
@@ -217,6 +249,11 @@ async def test_an_area_id_from_another_location_is_refused(deputy):
     [
         (AREAS, [{**KITCHEN, "Active": False}], {}),
         (COMPANIES, [HARBOUR, {**MAIN_STREET, "Active": False}], {}),
+        (
+            COMPANIES,
+            [HARBOUR, {**MAIN_STREET, "Active": False}],
+            {"location": "", "area": "Counter"},
+        ),
         (EMPLOYEES, [{**LINDA, "Active": False}], {"employee": "Linda Park"}),
     ],
 )

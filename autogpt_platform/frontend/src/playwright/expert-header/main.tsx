@@ -2,7 +2,7 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Expert } from "@/app/api/__generated__/models/expert";
-import { ExpertDetailHeader } from "@/app/(platform)/team/[expertId]/components/ExpertDetailHeader";
+import { ExpertDetailHeader } from "@/app/(platform)/experts/[expertId]/components/ExpertDetailHeader";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import "@/app/globals.css";
 
@@ -55,9 +55,10 @@ function Fixture() {
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        {/* The expert page's own column (team/[expertId]/page.tsx). */}
+        {/* The expert page's own column (experts/[expertId]/page.tsx). */}
         <main className="container min-h-screen max-w-[1180px] space-y-5 px-4 pt-6 pb-16 sm:px-8 md:px-12">
           <ExpertDetailHeader
+            isSoulWaiting={false}
             expert={expertFromQuery(new URLSearchParams(location.search))}
             onChat={() => setChats(chats + 1)}
             onEditSoul={() => setSoulEdits(soulEdits + 1)}

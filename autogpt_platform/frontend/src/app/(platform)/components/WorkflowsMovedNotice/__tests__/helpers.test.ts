@@ -41,14 +41,14 @@ describe("safe landing routes", () => {
     ).toBe(false),
   );
 
-  it.each(["/copilot", "/team", "/library", "/team/"])(
+  it.each(["/copilot", "/experts", "/library", "/experts/"])(
     "allows %s",
     (pathname) => expect(isWorkflowsMovedNoticeRoute(pathname)).toBe(true),
   );
 
   it.each([
     "/copilot/session-1",
-    "/team/expert-1",
+    "/experts/expert-1",
     "/library/agents/agent-1",
     "/build",
     "/build/agent-1",

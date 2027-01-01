@@ -18,7 +18,7 @@ from backend.sdk import (
     SchemaField,
 )
 
-from ._api import HousecallProAPI, HousecallProError, path_id
+from ._api import HousecallProAPI, HousecallProError, one_line, path_id
 from ._config import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
@@ -390,9 +390,10 @@ class HousecallProRescheduleJobBlock(Block):
         job_url = f"{JOBS_URL}/{path_id(input_data.job_id)}"
         job = await api.get(JobRecord, job_url)
         if job.work_status not in ("needs scheduling", "scheduled"):
+            status = one_line(job.work_status) or "in an unknown state"
             raise HousecallProError(
-                f"This job is {job.work_status or 'in an unknown state'}, so its "
-                "schedule was left alone. Change it in Housecall Pro.",
+                f"This job is {status}, so its schedule was left alone. Change it in "
+                "Housecall Pro.",
                 422,
             )
         visits = (await api.get(_Appointments, f"{job_url}/appointments")).appointments

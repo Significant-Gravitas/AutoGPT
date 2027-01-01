@@ -37,7 +37,11 @@ def iso_utc(moment: datetime) -> str:
 
 
 def local_time(moment: datetime | None, zone: ZoneInfo) -> str:
-    return moment.astimezone(zone).isoformat(timespec="seconds") if moment else ""
+    try:
+        return moment.astimezone(zone).isoformat(timespec="seconds") if moment else ""
+    except OverflowError:
+        # A date at the very end of the calendar, which stands for none.
+        return ""
 
 
 def plain_day(moment: datetime | None) -> str:

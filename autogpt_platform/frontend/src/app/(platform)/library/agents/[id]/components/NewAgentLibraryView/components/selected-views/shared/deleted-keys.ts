@@ -2,6 +2,7 @@ import { getV1ListCredentials } from "@/app/api/__generated__/endpoints/integrat
 import type { GraphExecution } from "@/app/api/__generated__/models/graphExecution";
 import { okData } from "@/app/api/helpers";
 import { getCredentialDisplayName } from "@/components/contextual/CredentialsInput/helpers";
+import type { RunPlace } from "@/components/contextual/CredentialsInput/run-place/helpers";
 import type { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
 import { toDisplayName } from "@/providers/agent-credentials/helper";
 
@@ -44,6 +45,8 @@ export function getDeletedKeys(
     if (!Object.hasOwn(allProviders, credential.provider)) return [];
     const saved = allProviders[credential.provider]?.savedCredentials;
     if (!saved || saved.some(({ id }) => id === credential.id)) return [];
+    // It may be the team's, whose list couldn't be read.
+    if (allProviders[credential.provider]?.hasUnreadShared) return [];
     return [toDeletedKey(field, credential)];
   });
 }
@@ -64,10 +67,18 @@ export function checkDeletedKeys(
   });
 }
 
-/** The user's keys as the server has them now; none when the read fails. */
-export async function readSavedKeys(request?: RequestInit) {
+/** The user's keys as the server has them now, and what their team and
+ *  organization have where the workflow runs in one; none when a read fails. */
+export async function readSavedKeys(
+  request?: RequestInit,
+  place?: RunPlace | null,
+) {
   try {
-    return okData(await getV1ListCredentials(request)) ?? null;
+    const [own, shared] = await Promise.all([
+      getV1ListCredentials(request).then(okData),
+      place ? place.readSharedAgain() : [],
+    ]);
+    return own && shared ? [...own, ...shared] : null;
   } catch {
     return null;
   }

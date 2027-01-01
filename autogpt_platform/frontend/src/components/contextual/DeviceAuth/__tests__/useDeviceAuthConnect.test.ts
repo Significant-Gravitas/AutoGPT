@@ -2,12 +2,22 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import {
   postV1InitiateDeviceCodeOauthFlow,
   postV1PollDeviceCodeOauthFlowForCompletion,
 } from "@/app/api/__generated__/endpoints/integrations/integrations";
+
+import { toast } from "@/components/molecules/Toast/use-toast";
 
 import { useDeviceAuthConnect } from "../useDeviceAuthConnect";
 
@@ -20,6 +30,18 @@ vi.mock("@/app/api/__generated__/endpoints/integrations/integrations", () => ({
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
   toast: vi.fn(),
 }));
+
+const connecting = vi.hoisted(() => ({
+  isForOthers: false,
+  scopesToAsk: (): Promise<string[] | undefined> =>
+    Promise.resolve(["wallet", "profile"]),
+  hold: () => () => {},
+  readyToMake: () => Promise.resolve(),
+}));
+vi.mock(
+  "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner",
+  () => ({ useConnectingFor: () => connecting, useHoldWhile: () => {} }),
+);
 
 const initiate = vi.mocked(postV1InitiateDeviceCodeOauthFlow);
 const poll = vi.mocked(postV1PollDeviceCodeOauthFlowForCompletion);
@@ -58,9 +80,9 @@ function makeWrapper() {
   };
 }
 
-function render(onSuccess = vi.fn()) {
+function render(onSuccess = vi.fn(), scopes?: string[]) {
   return renderHook(
-    () => useDeviceAuthConnect({ provider: "stripe_link", onSuccess }),
+    () => useDeviceAuthConnect({ provider: "stripe_link", onSuccess, scopes }),
     { wrapper: makeWrapper() },
   );
 }
@@ -214,6 +236,23 @@ describe("useDeviceAuthConnect", () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
     expect(poll.mock.calls.length).toBe(callsAfterTerminal);
+  });
+
+  it.each([
+    ["denied", "The Stripe Link sign-in wasn't finished"],
+    ["expired", "The Stripe Link sign-in wasn't finished in time"],
+  ])("says so in plain words when it was %s", async (status, title) => {
+    initiate.mockResolvedValue(initiated());
+    poll.mockResolvedValue({ status: 200, data: { status } } as never);
+    const { result } = render();
+    await act(async () => {
+      await result.current.connect();
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title })),
+    );
+    expect(toast).toHaveBeenCalledTimes(1);
   });
 
   it("works again after a remount", async () => {
@@ -395,6 +434,68 @@ describe("useDeviceAuthConnect", () => {
         "stripe_link",
         expect.objectContaining({ id: "cred-new" }),
       ),
+    );
+  });
+
+  it("keeps a connection made for others out of the person's own store, and leaves the message to whoever gives it on", async () => {
+    connecting.isForOthers = true;
+    onTestFinished(() => {
+      connecting.isForOthers = false;
+    });
+    upsertSpy.mockClear();
+    vi.mocked(toast).mockClear();
+    initiate.mockResolvedValue(initiated());
+    poll.mockResolvedValue({
+      status: 200,
+      data: {
+        status: "approved",
+        credentials: {
+          id: "cred-new",
+          provider: "stripe_link",
+          type: "oauth2",
+        },
+      },
+    } as never);
+    const onSuccess = vi.fn();
+    const { result } = render(onSuccess);
+    await act(async () => {
+      await result.current.connect();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    await waitFor(() =>
+      expect(onSuccess).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "cred-new" }),
+      ),
+    );
+    // All of it at once: it can't be widened later.
+    expect(initiate).toHaveBeenLastCalledWith(
+      expect.anything(),
+      { scopes: "wallet,profile" },
+      expect.anything(),
+    );
+    expect(upsertSpy).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("asks for what its caller needs when nothing is known of the service for others", async () => {
+    connecting.isForOthers = true;
+    const { scopesToAsk } = connecting;
+    connecting.scopesToAsk = () => Promise.resolve(undefined);
+    onTestFinished(() => {
+      connecting.isForOthers = false;
+      connecting.scopesToAsk = scopesToAsk;
+    });
+    initiate.mockResolvedValue(initiated());
+    const { result } = render(vi.fn(), ["wallet"]);
+    await act(async () => {
+      await result.current.connect();
+    });
+    expect(initiate).toHaveBeenLastCalledWith(
+      "stripe_link",
+      { scopes: "wallet" },
+      expect.anything(),
     );
   });
 });

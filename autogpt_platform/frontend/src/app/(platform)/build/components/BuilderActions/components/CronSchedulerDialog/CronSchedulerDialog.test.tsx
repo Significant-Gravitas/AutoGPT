@@ -1,4 +1,6 @@
 import { getPostV1CreateExecutionScheduleResponseMock } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
+import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
+import { useGraphStore } from "@/app/(platform)/build/stores/graphStore";
 import { server } from "@/mocks/mock-server";
 import {
   ORG_HEADER_NAME,
@@ -94,6 +96,7 @@ describe("CronSchedulerDialog team picker", () => {
   afterEach(() => {
     delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
     window.localStorage.clear();
+    useGraphStore.setState({ loadedGraph: null });
   });
 
   it("schedules a saved workflow in its own team, with no team choice", async () => {
@@ -114,22 +117,70 @@ describe("CronSchedulerDialog team picker", () => {
     );
 
     expect(screen.getByRole("dialog")).toBeDefined();
-    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Change the team" }),
+    ).toBeNull();
+    expect(
+      screen.getByText(
+        "Your own schedule, kept with the workflows in Research.",
+      ),
+    ).toBeDefined();
 
     fireEvent.change(screen.getByLabelText("Schedule Name"), {
       target: { value: "Morning run" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Schedule in Research" }),
+    );
 
     await waitFor(() => {
       expect(sent).toEqual([{ org: "org-1", team: "team-b" }]);
     });
   });
 
-  it("offers the team choice for a workflow that isn't saved yet", () => {
-    renderDialog("");
+  it("names the workflow's own team, and sends to it, whatever the address says", async () => {
+    const sent: (string | null)[] = [];
+    server.use(
+      http.post("/api/proxy/api/graphs/:graphId/schedules", ({ request }) => {
+        sent.push(request.headers.get(TEAM_HEADER_NAME));
+        return HttpResponse.json(
+          getPostV1CreateExecutionScheduleResponseMock(),
+        );
+      }),
+    );
+    useGraphStore.setState({
+      loadedGraph: { id: "graph-xyz", team_id: "team-b" } as GraphModel,
+    });
+    renderDialog("?flowID=graph-xyz&organizationId=org-1&teamId=__org_home__");
 
-    expect(screen.getByRole("combobox", { name: "Team" })).toBeDefined();
+    fireEvent.change(screen.getByLabelText("Schedule Name"), {
+      target: { value: "Morning run" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Schedule in Research" }),
+    );
+    await waitFor(() => expect(sent).toEqual(["team-b"]));
+  });
+
+  it("names the company for a company-wide workflow", () => {
+    renderDialog("?flowID=graph-xyz&organizationId=org-1&teamId=__org_home__");
+
+    expect(
+      screen.getByRole("button", { name: "Schedule in Acme" }),
+    ).toBeDefined();
+    expect(
+      screen.getByText("Your own schedule, kept with the workflows in Acme."),
+    ).toBeDefined();
+  });
+
+  it("names no place in the person's own organization", () => {
+    useOrgTeamStore.setState((state) => ({
+      orgs: state.orgs.map((org) => ({ ...org, isPersonal: true })),
+    }));
+    renderDialog("?flowID=graph-xyz&organizationId=org-1&teamId=team-home");
+
+    expect(screen.getByRole("button", { name: "Schedule" })).toBeDefined();
+    expect(screen.queryByText(/^Your own schedule/)).toBeNull();
   });
 });
 
@@ -155,7 +206,7 @@ describe("CronSchedulerDialog interval", () => {
     const user = userEvent.setup();
     const sent = captureSentCrons();
     renderDialog("?flowID=graph-xyz&flowVersion=2");
-    const done = () => screen.getByRole("button", { name: "Done" });
+    const done = () => screen.getByRole("button", { name: "Schedule" });
 
     await waitFor(() => expect(done()).toHaveProperty("disabled", false));
     await user.click(screen.getByRole("combobox", { name: "Repeats" }));

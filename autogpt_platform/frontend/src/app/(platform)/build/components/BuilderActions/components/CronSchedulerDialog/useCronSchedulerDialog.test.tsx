@@ -61,6 +61,7 @@ vi.mock("@/components/contextual/TeamPicker/useCreateTeamSelection", () => ({
   useCreateTeamSelection: () => ({
     teamId: null,
     setTeamId: vi.fn(),
+    forgetCompanyWide: vi.fn(),
     hasTeams: false,
     teamRequestInit: undefined,
     isReady: true,

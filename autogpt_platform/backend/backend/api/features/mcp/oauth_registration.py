@@ -1,10 +1,10 @@
 from typing import Any
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, SecretStr, model_validator
 
 from backend.blocks.mcp.oauth import MCPTokenEndpointAuthMethod
 from backend.integrations.mcp_catalog import MCPServerMetadata
+from backend.util.request import parse_url
 from backend.util.settings import Secrets
 
 
@@ -15,6 +15,10 @@ class PreregisteredApp(BaseModel):
     # Hosts the discovered authorize and token endpoints must be on. The secret
     # is posted to the token endpoint, which comes from the server's metadata.
     endpoint_hosts: frozenset[str]
+    # Whether disconnecting revokes the tokens at the provider. Off for an app
+    # the blocks also sign in with when revoking there would end their
+    # connections too; disconnecting then only forgets the tokens.
+    revokes_tokens: bool = True
 
 
 # MCP servers that refuse Dynamic Client Registration and only accept an OAuth
@@ -29,6 +33,20 @@ PREREGISTERED_APPS: dict[str, PreregisteredApp] = {
         client_id_field="hubspot_mcp_client_id",
         client_secret_field="hubspot_mcp_client_secret",
         endpoint_hosts=frozenset({"mcp.hubspot.com"}),
+    ),
+    "mcp.asana.com": PreregisteredApp(
+        client_id_field="asana_mcp_client_id",
+        client_secret_field="asana_mcp_client_secret",
+        endpoint_hosts=frozenset({"app.asana.com"}),
+    ),
+    # Xero's MCP server takes the same app as the Xero blocks. Revoking a token
+    # at Xero disconnects every organisation the same Xero user connected to
+    # the app, the blocks' included.
+    "api.xero.com": PreregisteredApp(
+        client_id_field="xero_client_id",
+        client_secret_field="xero_client_secret",
+        endpoint_hosts=frozenset({"login.xero.com", "identity.xero.com"}),
+        revokes_tokens=False,
     ),
 }
 
@@ -114,7 +132,7 @@ def check_preregistered_endpoints(server_url: str, metadata: dict[str, object]):
     for key in ("authorization_endpoint", "token_endpoint"):
         if not _is_https_on(metadata.get(key), app.endpoint_hosts):
             raise ValueError(
-                f"The {key} advertised by {urlsplit(server_url).hostname} is not "
+                f"The {key} advertised by {parse_url(server_url).hostname} is not "
                 f"an HTTPS URL on {', '.join(sorted(app.endpoint_hosts))}"
             )
 
@@ -131,9 +149,17 @@ def preregistered_revocation_endpoint(
     return None
 
 
+def preregistered_app_revokes_tokens(server_url: str) -> bool:
+    """Whether disconnecting from ``server_url`` revokes the tokens at the
+    provider: not for a pre-registered app the blocks share, where revoking
+    would also end the blocks' connections."""
+    app = _preregistered_app(server_url)
+    return app is None or app.revokes_tokens
+
+
 def _preregistered_app(server_url: str) -> PreregisteredApp | None:
     try:
-        parts = urlsplit(server_url)
+        parts = parse_url(server_url)
         host = parts.hostname
     except ValueError:
         return None
@@ -147,7 +173,7 @@ def _is_https_on(url: object, hosts: frozenset[str]) -> bool:
     if not isinstance(url, str):
         return False
     try:
-        parts = urlsplit(url)
+        parts = parse_url(url)
         host = parts.hostname
     except ValueError:
         return False

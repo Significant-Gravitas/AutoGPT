@@ -2,16 +2,15 @@ import { LinkSquare02Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { Text, View } from "react-native";
 
 import { Button } from "@/components/Button";
-import { PanelEmptyState } from "@/components/PanelEmptyState";
 import { ActivitySection } from "@/features/expertPanel/components/ActivitySection";
 import { RetryNotice } from "@/features/files/components/RetryNotice";
 import { createStyles, spacing, type } from "@/lib/theme";
 
 import { AddConnectionSheet } from "../AddConnectionSheet/AddConnectionSheet";
 import { ConnectionRow } from "../ConnectionRow";
+import { ConnectionsEmptyState } from "../ConnectionsEmptyState";
 import { CredentialSheet } from "../CredentialSheet/CredentialSheet";
 import { DeviceCodeSheet } from "../DeviceCodeSheet/DeviceCodeSheet";
-import { ProviderTile } from "../ProviderTile";
 import { useExpertConnections } from "./useExpertConnections";
 
 interface Props {
@@ -35,19 +34,7 @@ export function ExpertConnections({ sessionID, expertID, expertName, isOpen }: P
       return <ActivitySection title={`${expertName} can use`} isLoading>{null}</ActivitySection>;
     }
     if (tab.isEmpty) {
-      return (
-        <PanelEmptyState
-          tiles={[
-            <ProviderTile key="slack" name="Slack" logoID="slack" size={36} />,
-            <ProviderTile key="notion" name="Notion" logoID="notion" size={36} />,
-            <ProviderTile key="google" name="Google" logoID="google" size={36} />,
-          ]}
-          title="No connections yet"
-          description={`Connect a service and ${expertName} can use it for you.`}
-        >
-          <Button label="Add connection" onPress={tab.openAdd} size="small" leadingIcon={PlusSignIcon} />
-        </PanelEmptyState>
-      );
+      return <ConnectionsEmptyState name={expertName} onAdd={tab.openAdd} />;
     }
     return (
       <>
@@ -98,7 +85,6 @@ export function ExpertConnections({ sessionID, expertID, expertName, isOpen }: P
         <Button
           label="Add connection"
           onPress={tab.openAdd}
-          variant="outline"
           leadingIcon={PlusSignIcon}
           fullWidth
           disabled={tab.isBusy}

@@ -33,6 +33,8 @@ function parseISODateTimeString(s?: string): Date | undefined {
 export interface DateTimeInputProps {
   value?: string;
   onChange?: (value?: string) => void;
+  /** The calendar opened or closed: until it closes, the time isn't final. */
+  onOpenChange?: (isOpen: boolean) => void;
   disabled?: boolean;
   readonly?: boolean;
   placeholder?: string;
@@ -53,6 +55,7 @@ export interface DateTimeInputProps {
 export const DateTimeInput = ({
   value,
   onChange,
+  onOpenChange,
   disabled = false,
   readonly = false,
   placeholder,
@@ -70,9 +73,14 @@ export const DateTimeInput = ({
   "aria-describedby": ariaDescribedBy,
 }: DateTimeInputProps) => {
   const selected = React.useMemo(() => parseISODateTimeString(value), [value]);
-  const [open, setOpen] = React.useState(false);
+  const [isOpen, setIsOpen] = React.useState(false);
+  const handleOpenChange = (willBeOpen: boolean) => {
+    setIsOpen(willBeOpen);
+    onOpenChange?.(willBeOpen);
+  };
   const [timeValue, setTimeValue] = React.useState("");
   const timeInputId = React.useId();
+  const errorId = React.useId();
 
   // Update time value when selected date changes
   React.useEffect(() => {
@@ -88,7 +96,7 @@ export const DateTimeInput = ({
   const setDate = (d?: Date) => {
     if (!d) {
       onChange?.(undefined);
-      setOpen(false);
+      handleOpenChange(false);
       return;
     }
 
@@ -101,7 +109,7 @@ export const DateTimeInput = ({
     }
 
     onChange?.(toLocalISODateTimeString(d));
-    setOpen(false);
+    handleOpenChange(false);
   };
 
   const handleTimeChange = (time: string) => {
@@ -125,7 +133,7 @@ export const DateTimeInput = ({
       }) +
       " " +
       selected.toLocaleTimeString(undefined, {
-        hour: "2-digit",
+        hour: "numeric",
         minute: "2-digit",
       })
     : placeholder || "Pick date and time";
@@ -183,7 +191,7 @@ export const DateTimeInput = ({
       data-slot="date-time-input-field"
       className={cn("relative", error ? "mb-6" : "", wrapperClassName)}
     >
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={isOpen} onOpenChange={handleOpenChange}>
         <PopoverTrigger asChild>
           <button
             data-slot="date-time-input-trigger"
@@ -194,7 +202,11 @@ export const DateTimeInput = ({
             id={id}
             aria-label={ariaLabel ?? (hideLabel && label ? label : undefined)}
             aria-labelledby={ariaLabelledBy}
-            aria-describedby={ariaDescribedBy}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={
+              [ariaDescribedBy, error && errorId].filter(Boolean).join(" ") ||
+              undefined
+            }
           >
             <Icon
               aria-hidden
@@ -221,6 +233,7 @@ export const DateTimeInput = ({
               data-slot="date-time-input-calendar"
               mode="single"
               selected={selected}
+              defaultMonth={selected}
               onSelect={setDate}
               showOutsideDays
               modifiersClassNames={{
@@ -254,6 +267,7 @@ export const DateTimeInput = ({
       </Popover>
       {error && (
         <span
+          id={errorId}
           className={cn(
             "absolute top-full left-0 mt-1 transition-opacity duration-200",
             error ? "opacity-100" : "opacity-0",

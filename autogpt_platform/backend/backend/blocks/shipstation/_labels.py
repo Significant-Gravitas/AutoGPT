@@ -64,7 +64,7 @@ class LabelRecord(DatedRecord):
     tracking_url: str = ""
     shipment_cost: Money | None = None
     insurance_cost: Money | None = None
-    ship_date: Moment | None = None
+    ship_date: Moment = None
     is_return_label: bool = False
     voided: bool = False
     label_download: _Download = Field(default_factory=_Download)

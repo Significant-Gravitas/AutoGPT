@@ -32,6 +32,7 @@ class PeriodInput(AccountInput):
             "Days to cover. recent is the past week with today; last_7_days and "
             "last_30_days leave today out. Not used when start_date is given"
         ),
+        advanced=False,
     )
     start_date: date | None = SchemaField(
         default=None,
@@ -57,9 +58,9 @@ class PeriodInput(AccountInput):
         zone = self.time_zone.strip()
         if zone and zone not in _TIME_ZONES:
             raise ValueError(
-                f"CallRail has no time zone {zone!r}. Use one such as "
-                "America/New_York or Europe/London, or leave it empty for the one "
-                "set in CallRail."
+                f"CallRail has no time zone {zone!r}. Use the name of a bigger city "
+                "with the same time, such as America/New_York for Toronto, or leave "
+                "it empty for the one set in CallRail."
             )
         return self._days() + ([("time_zone", zone)] if zone else [])
 

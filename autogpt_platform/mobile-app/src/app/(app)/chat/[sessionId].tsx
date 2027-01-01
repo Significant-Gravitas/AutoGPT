@@ -12,7 +12,7 @@ import { ChatIdentity } from "@/features/chat/components/ChatIdentity";
 import { ChatThread } from "@/features/chat/components/ChatThread";
 import { useChatScreen } from "@/features/chat/useChatScreen";
 import { ExpertPanel } from "@/features/expertPanel/components/ExpertPanel";
-import { FilesPanel } from "@/features/files/components/FilesPanel";
+import { OttoPanel } from "@/features/expertPanel/components/OttoPanel";
 import { setForegroundPathname } from "@/features/push/pushSetup";
 import { createStyles, spacing, type, useColors } from "@/lib/theme";
 
@@ -110,7 +110,7 @@ export default function ChatScreen() {
           avatar={identity.avatar}
           tint={identity.tint}
           onPress={hasFiles ? openFiles : undefined}
-          actionLabel={expertID ? "open details" : "open files"}
+          actionLabel="open details"
         />
       );
     }
@@ -146,7 +146,7 @@ export default function ChatScreen() {
       );
     }
     return (
-      <FilesPanel
+      <OttoPanel
         sessionID={sessionID}
         isOpen={isFilesOpen}
         onClose={closeFiles}
@@ -167,7 +167,7 @@ export default function ChatScreen() {
       // open, it covers the chat, and a swipe right closes it.
       swipeEnabled={isFilesOpen}
       configureGestureHandler={onlyDragRight}
-      overlayAccessibilityLabel={expertID ? "Close details" : "Close files"}
+      overlayAccessibilityLabel="Close details"
       // PageFrame draws the wash; this overlay only takes the closing tap.
       overlayStyle={styles.overlay}
       drawerStyle={styles.panel}

@@ -55,7 +55,7 @@ jest.mock("@/components/FloatingHeader", () => ({
 jest.mock("@/components/IconButton", () => ({ IconButton: () => null }));
 jest.mock("@/components/Toast", () => ({ Toast: () => null }));
 jest.mock("@/features/chat/components/ChatIdentity", () => ({ ChatIdentity: () => null }));
-jest.mock("@/features/files/components/FilesPanel", () => ({ FilesPanel: () => null }));
+jest.mock("@/features/expertPanel/components/OttoPanel", () => ({ OttoPanel: () => null }));
 // Stands in for the panel's "Add routine", which hands the composer its text.
 jest.mock("@/features/expertPanel/components/ExpertPanel", () => {
   const { Pressable, Text } = jest.requireActual<typeof import("react-native")>("react-native");

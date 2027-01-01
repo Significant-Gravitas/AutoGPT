@@ -76,6 +76,8 @@ class DeputyListEmployeesBlock(Block):
             location = await find_location(api, input_data.main_location)
             where.append(("Company", "eq", location.id))
         status = input_data.status
+        if status != "any":
+            where.append(("Active", "eq", status == "active"))
         return await read_page(
             lambda start: query_employees(api, where, start),
             input_data.limit,

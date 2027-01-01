@@ -17,7 +17,7 @@ Add a customer to Housecall Pro, with a service address. It first looks for a cu
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Looks for a customer with the same email or phone number first, by searching and by reading the newest customers, and returns the one that matches with `created` false. If the service address given isn't on that customer yet, it is added; their other details stay as they are. If several customers match, the block stops and says so instead of picking one.
+Looks for a customer with the same email or phone number first, by searching and by reading the newest customers, and returns the one that matches with `created` false. If the service address given isn't on that customer yet, it is added; their other details stay as they are. If several customers match, or the search takes over two minutes, the block stops and says so instead of picking one. `do_not_service` says whether they are marked that way in Housecall Pro.
 
 Each change is sent once: if Housecall Pro's reply is lost, the error says to check there before trying again.
 <!-- END MANUAL -->
@@ -46,6 +46,7 @@ Each change is sent once: if Housecall Pro's reply is lost, the error says to ch
 | customer_id | ID of the customer | str |
 | created | False when a customer with this email or phone was already there, and was returned instead of adding a duplicate | bool |
 | address_id | ID of the service address given, for Create Housecall Pro Job. Left out when no address is given or Housecall Pro returns none | str |
+| do_not_service | True when they are marked in Housecall Pro as do not service. Check it before creating a job for them | bool |
 | customer | The customer as Housecall Pro has them | HousecallProCustomer |
 
 ### Possible use case

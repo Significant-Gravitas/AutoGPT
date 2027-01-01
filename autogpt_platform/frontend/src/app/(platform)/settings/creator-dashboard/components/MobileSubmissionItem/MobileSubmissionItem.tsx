@@ -1,5 +1,7 @@
 "use client";
 
+import { OffMenuItem } from "@/app/(platform)/components/PlanLine/OffMenuItem";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import Image from "next/image";
 import { shouldBypassImageOptimization } from "@/lib/utils/image";
 import Link from "next/link";
@@ -18,6 +20,7 @@ import {
 
 import type { EditPayload } from "../../helpers";
 import { formatRuns, formatSubmittedAt, getStatusVisual } from "../../helpers";
+import { pluralize } from "@/lib/pluralize";
 import { useSubmissionItem } from "../SubmissionItem/useSubmissionItem";
 import {
   Delete02Icon,
@@ -52,6 +55,7 @@ export function MobileSubmissionItem({
   onDelete,
   creatorUsername,
 }: Props) {
+  const { offReason } = useOrgWork();
   const reduceMotion = useReducedMotion();
   const {
     canModify,
@@ -189,7 +193,13 @@ export function MobileSubmissionItem({
             sideOffset={6}
             className="min-w-[160px]"
           >
-            {canModify ? (
+            {canModify && offReason ? (
+              <OffMenuItem
+                label="Edit details"
+                reason={offReason}
+                icon={PencilIcon}
+              />
+            ) : canModify ? (
               <DropdownMenuItem onSelect={handleEdit}>
                 <span className="flex items-center gap-2">
                   <UIIcon icon={PencilIcon} size={14} />
@@ -251,7 +261,8 @@ export function MobileSubmissionItem({
           ·
         </span>
         <span className="text-caption whitespace-nowrap text-foreground-tertiary tabular-nums">
-          {formatRuns(submission.run_count ?? 0)} runs
+          {formatRuns(submission.run_count ?? 0)}{" "}
+          {pluralize(submission.run_count ?? 0, "run")}
         </span>
         {hasRating ? (
           <>

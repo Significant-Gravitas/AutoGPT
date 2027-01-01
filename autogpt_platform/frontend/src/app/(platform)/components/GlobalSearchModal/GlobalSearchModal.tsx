@@ -19,7 +19,7 @@ export function GlobalSearchModal({ isOpen, onClose, onSelectItem }: Props) {
   const pathname = usePathname();
   const { toast } = useToast();
   const { user } = useAuth();
-  const { query, setQuery, buckets, itemsById, isFetching, isError } =
+  const { query, setQuery, buckets, itemsById, isFetching, isError, offNote } =
     useGlobalSearch(isOpen);
   // Id of the row whose select is in-flight. The modal stays open with a
   // trailing spinner on that row while the work runs — a navigation
@@ -85,6 +85,7 @@ export function GlobalSearchModal({ isOpen, onClose, onSelectItem }: Props) {
       buckets={buckets}
       isLoading={isFetching}
       isError={isError}
+      note={offNote}
       placeholder="Search workflows, files, chats..."
       inputAriaLabel="Global search"
       idleEmptyLabel="No recent items"

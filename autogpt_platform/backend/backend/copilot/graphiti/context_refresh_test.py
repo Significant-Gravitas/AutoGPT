@@ -234,7 +234,9 @@ class TestRefreshWarmContext:
             )
 
         expert_scope = MemoryScope.for_expert("user-abc", "expert-1")
-        mock_get_client.assert_awaited_once_with(expert_scope.group_id)
+        mock_get_client.assert_awaited_once_with(
+            expert_scope.group_id, scope=expert_scope
+        )
         search = mock_client.search_.await_args
         assert search is not None
         assert search.kwargs["group_ids"] == [expert_scope.group_id]

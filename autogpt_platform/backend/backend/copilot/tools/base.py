@@ -446,9 +446,11 @@ class BaseTool:
     # GATE_APPROVED.
     has_gate_subject: bool = False
     # True where a call can create, change or delete a file another call in
-    # the same message may read (the sandbox or the workspace).  Both engines
+    # the same message may read (the sandbox or the workspace), or where such
+    # calls have to keep their order, as those of a browser do.  Both engines
     # run such a call on its own, in the order the model wrote it, so a copy
-    # made beside the command building the file never stores half of it.
+    # made beside the command building the file never stores half of it. (In the
+    # SDK engine one dispatched by ``run_capability`` waits only for others that are.)
     writes_files: bool = False
     # True where the tool's text echoes values the caller chose that can read
     # as a page in the app (workspace paths, folder names, a docs path): an

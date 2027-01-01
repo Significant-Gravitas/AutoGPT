@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { SkillVersionSummary } from "@/app/api/__generated__/models/skillVersionSummary";
 import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
@@ -27,6 +29,7 @@ export function EditSkillForm({
   onSave,
   onCancel,
 }: Props) {
+  const { offReason } = useOrgWork();
   const hasNewerVersion = draft.baseVersionId !== (currentVersion?.id ?? null);
   return (
     <form
@@ -145,7 +148,8 @@ export function EditSkillForm({
         >
           Cancel
         </Button>
-        <Button
+        <WorkButton
+          offReason={offReason}
           type="submit"
           variant="primary"
           size="small"
@@ -153,7 +157,7 @@ export function EditSkillForm({
           disabled={hasNewerVersion}
         >
           Save edit
-        </Button>
+        </WorkButton>
       </div>
     </form>
   );

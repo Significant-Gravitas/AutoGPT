@@ -1,7 +1,9 @@
 "use client";
 
-import { ExpertSidePanel } from "@/app/(platform)/team/components/ExpertSidePanel/ExpertSidePanel";
-import { Button } from "@/components/atoms/Button/Button";
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
+import { ExpertSidePanel } from "@/app/(platform)/experts/components/ExpertSidePanel/ExpertSidePanel";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import {
@@ -61,35 +63,39 @@ export function SkillLearningSheet({
     initialVersionId,
   );
   return (
-    <ExpertSidePanel
-      identity={
-        skillName
-          ? {
-              name: scope.name,
-              avatarUrl: scope.avatarUrl,
-              color: scope.color,
-              isAutopilot: scope.expertId === null,
-            }
-          : null
-      }
-      title={skillName ?? ""}
-      panelId="skill-learning"
-      closeLabel="Close skill learning panel"
-      onClose={onClose}
-    >
-      {skillName ? (
-        <SheetBody
-          key={`${scope.expertId ?? "personal"}:${skillName}:${initialVersionId ?? ""}`}
-          expertId={scope.expertId}
-          skillName={skillName}
-          state={review.state}
-          update={review.update}
-          restoreScroll={review.restoreScroll}
-          rememberScroll={review.rememberScroll}
-          onChanged={onChanged}
-        />
-      ) : null}
-    </ExpertSidePanel>
+    // The pages open it from inside their own column, where the panel would stand
+    // below everything else. As wide as the window: the resize handle measures it.
+    <div className="pointer-events-none fixed inset-0 z-overlay flex justify-end *:pointer-events-auto">
+      <ExpertSidePanel
+        identity={
+          skillName
+            ? {
+                name: scope.name,
+                avatarUrl: scope.avatarUrl,
+                color: scope.color,
+                isAutopilot: scope.expertId === null,
+              }
+            : null
+        }
+        title={skillName ?? ""}
+        panelId="skill-learning"
+        closeLabel="Close skill learning panel"
+        onClose={onClose}
+      >
+        {skillName ? (
+          <SheetBody
+            key={`${scope.expertId ?? "personal"}:${skillName}:${initialVersionId ?? ""}`}
+            expertId={scope.expertId}
+            skillName={skillName}
+            state={review.state}
+            update={review.update}
+            restoreScroll={review.restoreScroll}
+            rememberScroll={review.rememberScroll}
+            onChanged={onChanged}
+          />
+        ) : null}
+      </ExpertSidePanel>
+    </div>
   );
 }
 
@@ -120,6 +126,7 @@ function SheetBody({
     onChanged,
   });
   const editing = sheet.editor !== null;
+  const { offReason } = useOrgWork();
 
   if (sheet.isLoading) {
     return (
@@ -153,6 +160,7 @@ function SheetBody({
       data-slot="skill-learning-sheet-body"
       className="flex min-h-0 flex-1 flex-col"
     >
+      <PlanLine place="skills" className="px-5 pt-4" />
       <div
         data-slot="skill-learning-sheet-scroll"
         className="min-h-0 flex-1 overflow-y-auto px-5 py-4"
@@ -260,14 +268,15 @@ function SheetBody({
           data-slot="skill-learning-sheet-footer"
           className="flex shrink-0 justify-end gap-2 border-t border-t-border-base px-5 py-3"
         >
-          <Button
+          <WorkButton
+            offReason={offReason}
             variant="primary"
             size="small"
             disabled={sheet.isBusy || !restorable}
             onClick={() => sheet.restoreVersion(version.id)}
           >
             Restore v{version.version}
-          </Button>
+          </WorkButton>
         </div>
       ) : null}
     </div>

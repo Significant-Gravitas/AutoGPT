@@ -10,7 +10,7 @@ layout:
 Find the website forms people filled in, with the marketing behind each.
 <!-- END MANUAL -->
 
-## Call Rail Find Form Submissions
+## CallRail Find Form Submissions
 
 ### What it is
 Find the website forms people sent in a period, with their answers, marketing source, lead status and value. Needs form tracking in CallRail.

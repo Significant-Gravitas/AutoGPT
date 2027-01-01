@@ -17,7 +17,7 @@ Add a shift to a Deputy schedule as an unpublished draft. Staff are not told unt
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Finds the area by name or ID; if several locations have an area with that name, it asks for the location instead of picking one. The times are read as the clock at the location, in the time zone Deputy has for it. An end time earlier than the start means the next day. Leave the employee out to make an open shift.
+Finds the area by name or ID; if several locations have an area with that name, it asks for the location instead of picking one. The times are read as the clock at the location, in the time zone Deputy has for it, or the one in `time_zone`. An end time earlier than the start means the next day. Leave the employee out to make an open shift.
 
 The shift is always saved as an unpublished draft, so staff don't see it and aren't told. Deputy's own checks on leave and availability stay on, and any warning it gives is in `warning`. The change is sent once: if Deputy's reply is lost, the error says to check the schedule before trying again.
 <!-- END MANUAL -->

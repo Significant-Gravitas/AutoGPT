@@ -62,7 +62,7 @@ def test_without_a_frontend_address_there_is_no_link(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_it_emails_the_link_to_the_invitations_address_once(mailer):
-    sent = await invitation_email.send_invitation_email(_invitation(), JOIN_URL, 7)
+    sent = await invitation_email.send_invitation_email(_invitation(), JOIN_URL)
 
     assert sent is True
     mailer.assert_called_once()
@@ -90,7 +90,7 @@ async def test_a_failed_send_is_reported_not_raised_and_the_address_not_logged(
     mailer.side_effect = failure
 
     with caplog.at_level(logging.INFO):
-        sent = await invitation_email.send_invitation_email(_invitation(), JOIN_URL, 7)
+        sent = await invitation_email.send_invitation_email(_invitation(), JOIN_URL)
 
     assert sent is False
     assert "inv-1" in caplog.text
@@ -99,7 +99,7 @@ async def test_a_failed_send_is_reported_not_raised_and_the_address_not_logged(
 
 @pytest.mark.asyncio
 async def test_without_a_link_nothing_is_sent(mailer):
-    assert await invitation_email.send_invitation_email(_invitation(), None, 7) is False
+    assert await invitation_email.send_invitation_email(_invitation(), None) is False
     mailer.assert_not_called()
 
 

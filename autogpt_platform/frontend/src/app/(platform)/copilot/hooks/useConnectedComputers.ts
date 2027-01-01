@@ -11,7 +11,7 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { useCopilotTenantScope } from "../CopilotTenantScopeContext";
 
-const POLL_INTERVAL_MS = 3_000;
+export const POLL_INTERVAL_MS = 3_000;
 const NO_MACHINES: ExecutorMachine[] = [];
 
 interface Args {

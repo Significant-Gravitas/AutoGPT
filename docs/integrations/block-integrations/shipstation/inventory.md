@@ -10,7 +10,7 @@ layout:
 See the stock levels a shop keeps in ShipStation.
 <!-- END MANUAL -->
 
-## Ship Station List Inventory
+## ShipStation List Inventory
 
 ### What it is
 List how many of each product are on hand, promised to orders and available, for products whose stock is kept in ShipStation.

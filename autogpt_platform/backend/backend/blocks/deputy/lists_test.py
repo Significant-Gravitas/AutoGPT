@@ -423,21 +423,22 @@ async def test_leave_is_searched_by_location_and_person(deputy):
 
 
 @pytest.mark.parametrize(
-    "status, expected",
+    "status, expected, asked",
     [
-        ("any", [0, 1, 2, 3, 4, 5, 6, 7]),
-        ("awaiting_approval", [0]),
-        ("approved", [1, 4]),
-        ("declined", [2]),
-        ("cancelled", [3]),
+        ("any", [0, 1, 2, 3, 4, 5, 6, 7], []),
+        ("awaiting_approval", [0], [("Status", "in", [0])]),
+        ("approved", [1, 4], [("Status", "in", [1, 4])]),
+        ("declined", [2], [("Status", "in", [2])]),
+        ("cancelled", [3], [("Status", "in", [3])]),
     ],
 )
-async def test_leave_is_filtered_by_what_was_decided(deputy, status, expected):
+async def test_leave_is_filtered_by_what_was_decided(deputy, status, expected, asked):
     deputy.on(LEAVE, [*(leave(n, Status=n) for n in range(7)), leave(7, Status=None)])
 
     outputs = await list_leave(status=status)
 
     assert ids(outputs["leave_requests"]) == expected
+    assert deputy.searched(LEAVE)[2:] == asked
 
 
 async def test_a_leave_status_deputy_never_described_is_not_guessed(deputy):
@@ -468,18 +469,27 @@ async def test_people_are_searched_by_name_and_main_location(deputy):
     assert deputy.searched(EMPLOYEES) == [
         ("DisplayName", "lk", r"%lin\_100\%%"),
         ("Company", "eq", 1),
+        ("Active", "eq", True),
     ]
 
 
 @pytest.mark.parametrize(
-    "status, expected", [("active", [2]), ("archived", [9]), ("any", [2, 9])]
+    "status, expected, asked",
+    [
+        ("active", [2], [("Active", "eq", True)]),
+        ("archived", [9], [("Active", "eq", False)]),
+        ("any", [2, 9], []),
+    ],
 )
-async def test_people_who_left_are_listed_only_when_asked(deputy, status, expected):
+async def test_people_who_left_are_listed_only_when_asked(
+    deputy, status, expected, asked
+):
     deputy.on(EMPLOYEES, [LINDA, {**LINDA, "Id": 9, "Active": False}])
 
     outputs = await run(DeputyListEmployeesBlock(), status=status)
 
     assert ids(outputs["employees"]) == expected
+    assert deputy.searched(EMPLOYEES) == asked
 
 
 async def test_locations_come_with_their_areas(deputy):

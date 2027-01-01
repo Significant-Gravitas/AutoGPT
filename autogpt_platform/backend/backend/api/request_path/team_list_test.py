@@ -129,6 +129,16 @@ async def _teams(
     return {team["id"]: team for team in response.json()}
 
 
+async def _team(
+    api: httpx.AsyncClient, company: Company, person: Account, team_id: str
+) -> dict:
+    response = await api.get(
+        f"{company.teams_url()}/{team_id}", headers=company.as_(person)
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
 async def _use(team_id: str, person: Account) -> datetime | None:
     row = await prisma.teammemberuse.find_unique(
         where={"teamId_userId": {"teamId": team_id, "userId": person.user_id}}
@@ -226,15 +236,25 @@ async def test_a_count_follows_the_row_rule_for_someone_looking_from_outside(
     yet, refusing them the team's ``X-Team-Id``, until view-only team
     contexts land."""
     person, team_id = getattr(company, who), getattr(company, place)
-    await accounts.workflow(getattr(company, maker), company.org_id, team_id)
+    kept, _ = [
+        await accounts.workflow(getattr(company, maker), company.org_id, team_id)
+        for _ in range(2)
+    ]
+    # One the team keeps, and one its member added for themselves, which isn't counted.
+    await prisma.libraryagent.update(
+        where={"id": kept.library_agent_id},
+        data={"userId": None, "ownerType": "TEAM"},
+    )
 
     teams = await _teams(api, company, person, detail=True)
+    one = await _team(api, company, person, team_id)
     library = await api.get(
         "/api/library/agents", headers=person.headers(company.org_id, team_id)
     )
 
     assert teams[team_id]["is_member"] is False
     assert teams[team_id]["workflow_count"] == 1
+    assert one["workflow_count"] == 1
     assert library.status_code == 403, library.text
 
 
@@ -255,6 +275,7 @@ async def test_a_teams_workflow_count_is_the_length_of_its_library_list(
         )
 
     teams = await _teams(api, company, company.member, detail=True)
+    one = await _team(api, company, company.member, company.design)
     listed = await api.get(
         "/api/library/agents",
         params={"is_hidden": "false", "page_size": 50},
@@ -266,6 +287,54 @@ async def test_a_teams_workflow_count_is_the_length_of_its_library_list(
     assert [agent["id"] for agent in library["agents"]] == [kept.library_agent_id]
     assert library["pagination"]["total_items"] == 1
     assert teams[company.design]["workflow_count"] == 1
+    assert one["workflow_count"] == 1
+
+
+async def test_a_single_team_says_what_the_list_says_of_it(
+    api: httpx.AsyncClient, accounts: Accounts, company: Company
+) -> None:
+    """Its admins stay the list's to say, and a team out of sight isn't found."""
+    has = {company.general: 0, company.design: 1, company.ops: 2, company.secret: 3}
+    makers = {company.design: company.member, company.secret: company.team_admin}
+    for team_id, workflows in has.items():
+        for _ in range(workflows):
+            maker = makers.get(team_id, company.owner)
+            made = await accounts.workflow(maker, company.org_id, team_id)
+            # One that the team keeps, which everybody who sees the team counts.
+            await prisma.libraryagent.update(
+                where={"id": made.library_agent_id},
+                data={"userId": None, "ownerType": "TEAM"},
+            )
+    for person in (company.owner, company.admin, company.member, company.team_admin):
+        teams = await _teams(api, company, person, detail=True)
+        for team_id in (company.general, company.design, company.ops, company.secret):
+            if team_id in teams:
+                one = await _team(api, company, person, team_id)
+                assert one == {**teams[team_id], "admins": None}
+                assert one["workflow_count"] == has[team_id]
+            else:
+                answer = await api.get(
+                    f"{company.teams_url()}/{team_id}", headers=company.as_(person)
+                )
+                assert answer.status_code == 404, answer.text
+
+
+async def test_no_count_where_the_caller_may_not_view_the_workflows(
+    api: httpx.AsyncClient, accounts: Accounts, company: Company
+) -> None:
+    """A workspace of one's personal organization, once one has left it."""
+    me = company.member
+    workspace = await accounts.team(me.org_id, me)
+    await prisma.teammember.delete_many(where={"teamId": workspace})
+    url, headers = f"/api/orgs/{me.org_id}/workspaces", me.headers()
+
+    listed = await api.get(url, params={"detail": "full"}, headers=headers)
+    one = await api.get(f"{url}/{workspace}", headers=headers)
+
+    assert one.status_code == 200, one.text
+    assert one.json()["workflow_count"] is None
+    [same] = [team for team in listed.json() if team["id"] == workspace]
+    assert same["workflow_count"] is None
 
 
 # --- Recording a use --------------------------------------------------------

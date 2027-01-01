@@ -17,7 +17,7 @@ Find Xero bills from suppliers that are unpaid, overdue, paid or still drafts, f
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Asks Xero for bills filtered by status, supplier and due date, soonest due first. With no `status` set it finds unpaid bills. A bill number replaces the status filter but still combines with the supplier and dates, and can match several bills if suppliers use the same number; one containing a comma is refused. It returns at most `limit` (100 by default, up to 1,000), so `total_due`, converted to the organisation's base currency at each bill's exchange rate, counts only the bills returned, including any drafts among them.
+Asks Xero for bills filtered by status, supplier and due date, soonest due first. With no `status` set it finds unpaid bills. For `overdue` it first asks Xero for the organisation's time zone, and fails if that lookup fails, because it can't tell what day it is there. A bill number replaces the status filter but still combines with the supplier and dates, and can match several bills if suppliers use the same number; one containing a comma is refused. It returns at most `limit` (100 by default, up to 1,000), so `total_due`, converted to the organisation's base currency at each bill's exchange rate, counts only the bills returned, including any drafts among them.
 <!-- END MANUAL -->
 
 ### Inputs

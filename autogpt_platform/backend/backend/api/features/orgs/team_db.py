@@ -33,13 +33,18 @@ from backend.data.tenancy import (
     lock_live_org_scope,
     lock_live_team_scope,
 )
-from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
+from backend.util.exceptions import (
+    CodedError,
+    ConflictError,
+    NotAuthorizedError,
+    NotFoundError,
+)
 from backend.util.json import SafeJson
 from backend.util.text_limits import MAX_NAME_LENGTH
 
 from . import general_team, team_details, team_use
 from .db import assert_no_owned_resources, lock_org_membership
-from .team_model import TeamMemberResponse, TeamResponse
+from .team_model import TeamMemberResponse, TeamNameTaken, TeamResponse
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +77,16 @@ async def _lock_team_manager(
         raise NotAuthorizedError("Workspace management access was revoked")
 
 
+class TeamNameTakenError(CodedError, ValueError):
+    """Another team of the organization, archived or not, has the name."""
+
+    def __init__(self, name: str) -> None:
+        code: TeamNameTaken = "team_name_taken"
+        super().__init__(
+            f"Another team in this organization is already called {name}.", code
+        )
+
+
 async def create_team(
     org_id: str,
     name: str,
@@ -98,15 +113,18 @@ async def create_team(
             raise NotAuthorizedError("Team creation access was revoked")
         if general_team.is_reserved_name(name):
             raise ValueError(general_team.RESERVED_NAME_REFUSAL)
-        ws = await tx.team.create(
-            data={
-                "name": name,
-                "orgId": org_id,
-                "description": description,
-                "joinPolicy": TeamJoinPolicy(join_policy),
-                "createdByUserId": user_id,
-            }
-        )
+        try:
+            ws = await tx.team.create(
+                data={
+                    "name": name,
+                    "orgId": org_id,
+                    "description": description,
+                    "joinPolicy": TeamJoinPolicy(join_policy),
+                    "createdByUserId": user_id,
+                }
+            )
+        except UniqueViolationError as e:
+            raise TeamNameTakenError(name) from e
         membership = await tx.teammember.create(
             data={
                 "teamId": ws.id,
@@ -264,7 +282,7 @@ async def list_teams(
         if team_details.may_view_workflows(detail_for, ws, mine.get(ws.id))
     }
     return await team_details.add_details(
-        org_id, teams, viewable, include_admins=can_manage_workspaces
+        org_id, teams, viewable, user_id, include_admins=can_manage_workspaces
     )
 
 
@@ -283,8 +301,10 @@ async def get_team_for_viewer(
     org_id: str,
     user_id: str,
     can_manage_workspaces: bool = False,
+    detail_for: RequestContext | None = None,
 ) -> TeamResponse:
-    """Get workspace details with the same visibility rules as list_teams.
+    """Get workspace details with the same visibility rules as list_teams, and with
+    ``detail_for``, the caller's live context, the workflow count by its rules too.
 
     OPEN workspaces and workspaces the caller belongs to are returned in full.
     Org admins (can_manage_workspaces) may view a PRIVATE workspace they are not
@@ -304,11 +324,18 @@ async def get_team_for_viewer(
     if not is_open and membership is None and not can_manage_workspaces:
         raise NotFoundError(f"Workspace {ws_id} not found")
 
-    return _team_response(
+    team = _team_response(
         ws,
         membership,
         count_by_team.get(ws_id, 0),
         redact_description=not is_open and membership is None,
+    )
+    if detail_for is None:
+        return team
+    return await team_details.with_workflow_count(
+        team,
+        user_id,
+        viewable=team_details.may_view_workflows(detail_for, ws, membership),
     )
 
 
@@ -367,9 +394,7 @@ async def update_team(
         except UniqueViolationError as e:
             if new_name is None:
                 raise
-            raise ValueError(
-                f"Another team in this organization is already called {new_name}."
-            ) from e
+            raise TeamNameTakenError(new_name) from e
         if updated is None:
             raise NotFoundError(f"Workspace {ws_id} not found")
         if actor_user_id and updated.expertManagers != current.expertManagers:

@@ -103,11 +103,7 @@ it.each([401, 403, 429, 500, 502, 503, 504])(
     expect(reads["/api/credits/trial"]).toBe(2);
     expect(reads["/api/credits/subscription"]).toBe(2);
     expect(reads["/api/chat/usage"]).toBe(1);
-    expect(
-      screen.getByText(
-        "We had the following error when retrieving trial information:",
-      ),
-    ).toBeDefined();
+    expect(screen.getByText("Couldn't load trial information.")).toBeDefined();
     expect(screen.getByRole("heading", { name: "Pro" })).toBeDefined();
     expect(screen.getByRole("region", { name: "Usage" })).toBeDefined();
   },

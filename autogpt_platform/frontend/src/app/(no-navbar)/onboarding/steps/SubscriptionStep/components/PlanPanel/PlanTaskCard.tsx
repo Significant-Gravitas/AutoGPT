@@ -6,7 +6,7 @@ import { AutopilotAvatar } from "@/components/molecules/AutopilotAvatar/Autopilo
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpers";
 import { cn } from "@/lib/utils";
-import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
+import { getExpertTitle } from "@/services/experts/expert-role-label";
 import { useExpertsLabels } from "@/services/experts/experts-label";
 import Image from "next/image";
 import { useState } from "react";
@@ -125,7 +125,7 @@ function OwnerLine({ owner }: { owner: RecommendedExpert | null }) {
   return (
     <Text variant="small" as="span" tone="secondary" className="mt-1.5">
       <span className="font-medium text-foreground-strong">{owner.name}</span>,{" "}
-      {getExpertRoleLabel(owner.role)}{" "}
+      {getExpertTitle(owner.job_title, owner.role)}{" "}
       <span className="text-foreground-subtle">
         · {expertsLabels.joins.one}
       </span>

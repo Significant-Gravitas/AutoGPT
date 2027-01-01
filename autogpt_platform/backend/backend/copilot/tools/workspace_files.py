@@ -44,7 +44,10 @@ from backend.copilot.tools.workdir import (
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_folder import WorkspaceFolder
-from backend.data.workspace_scope import WorkspaceAccessDeniedError
+from backend.data.workspace_scope import (
+    WorkspaceAccessDeniedError,
+    skills_folder_relative_path,
+)
 from backend.util.sandbox_output import read_sandbox_file
 from backend.util.settings import Config
 from backend.util.workspace import WorkspaceManager
@@ -1061,8 +1064,6 @@ def _inline(raw: bytes, max_escaped: int) -> tuple[str | None, str | None]:
 # there would bypass all of that and let the model accidentally (or
 # maliciously) corrupt the registry. Reads stay open so the model can still
 # inspect sibling references inside a skill bundle.
-_SKILLS_REGISTRY_PREFIX = "skills/"
-_EXPERTS_PREFIX = "experts/"
 _SKILLS_REGISTRY_ERROR = (
     "Path is managed by the skills registry; use tool:store_skill / "
     "tool:delete_skill instead. (read_workspace_file can still read "
@@ -1078,18 +1079,7 @@ def _path_under_skills_registry(path: str | None) -> bool:
         return False
     # Strip leading slashes + whitespace, lower-case so case variants
     # (``Skills/foo``) cannot bypass the check.
-    normalised = path.strip().lstrip("/").lower()
-    if normalised.startswith(_SKILLS_REGISTRY_PREFIX) or normalised == "skills":
-        return True
-    if not normalised.startswith(_EXPERTS_PREFIX):
-        return False
-    # ``experts/<id>/skills`` and anything below it; the id is any single
-    # segment, so a deeper path under another expert folder is not caught
-    # here — nothing else lives under ``/experts/`` in the workspace.
-    rest = normalised[len(_EXPERTS_PREFIX) :].split("/", 1)
-    return len(rest) == 2 and (
-        rest[1].startswith(_SKILLS_REGISTRY_PREFIX) or rest[1] == "skills"
-    )
+    return skills_folder_relative_path(path.strip().lower()) is not None
 
 
 class WriteWorkspaceFileTool(BaseTool):

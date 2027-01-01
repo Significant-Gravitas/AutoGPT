@@ -10,7 +10,6 @@ from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
 
 from backend.api.features.orgs import invitation_email, invitation_routes
-from backend.api.features.orgs.invitation_routes import INVITATION_TTL_DAYS
 from backend.api.features.orgs.model import CreateInvitationRequest
 
 ORG_ID = "org-aaa"
@@ -116,7 +115,7 @@ async def test_creating_an_invitation_emails_its_link_once(db, send):
 
     response = await _create()
 
-    send.assert_awaited_once_with(created, _link("tok-new"), INVITATION_TTL_DAYS)
+    send.assert_awaited_once_with(created, _link("tok-new"))
     assert (response.token, response.email_sent) == ("tok-new", True)
     assert response.join_url == _link("tok-new")
 
@@ -144,7 +143,7 @@ async def test_without_a_frontend_address_there_is_no_link_to_send(
 
     response = await _create()
 
-    send.assert_awaited_once_with(created, None, INVITATION_TTL_DAYS)
+    send.assert_awaited_once_with(created, None)
     assert (response.join_url, response.email_sent) == (None, False)
 
 
@@ -180,7 +179,7 @@ async def test_resending_emails_the_new_link_once(db, send):
 
     response = await _resend()
 
-    send.assert_awaited_once_with(refreshed, _link("tok-rotated"), INVITATION_TTL_DAYS)
+    send.assert_awaited_once_with(refreshed, _link("tok-rotated"))
     assert (response.token, response.email_sent) == ("tok-rotated", True)
     assert response.join_url == _link("tok-rotated")
 

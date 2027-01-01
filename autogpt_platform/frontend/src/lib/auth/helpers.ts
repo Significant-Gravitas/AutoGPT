@@ -7,6 +7,7 @@ export const PROTECTED_PAGES = [
   "/auth/authorize",
   "/auth/integrations",
   "/copilot",
+  "/experts",
   "/home",
   "/monitor",
   "/build",

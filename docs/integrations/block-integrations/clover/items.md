@@ -17,7 +17,7 @@ Find the items a Clover business sells, with price and how many are in stock, or
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Lists items with their price, unit and stock, by part of a name, SKU or product code, or only those running low. An item whose price is typed in at the till has no price here, and one Clover keeps no count for has no stock. When exactly one item fits, its ID is in `item_id`.
+Lists items with their price, unit and stock, by part of a name, SKU or product code, or only those at or below the low-stock level set for each in Clover. An item whose price is typed in at the till has no price here, and one Clover keeps no count for has no stock. When exactly one item fits, its ID is in `item_id`.
 <!-- END MANUAL -->
 
 ### Inputs

@@ -1,5 +1,6 @@
+import { getExpertsLabels } from "@/services/experts/experts-label";
 import { describe, expect, it } from "vitest";
-import { getCatalogLabel } from "../toolCatalog";
+import { getCatalogLabel } from "./withTeamLabels";
 
 describe("getCatalogLabel", () => {
   it("returns null for tools missing from the catalog", () => {
@@ -21,6 +22,23 @@ describe("getCatalogLabel", () => {
       category: "web",
       text: 'Failed while searching the web for "copilot news"',
     });
+  });
+
+  it("calls a person's experts what the menu calls them", () => {
+    const labels = getExpertsLabels(true);
+
+    expect(getCatalogLabel("list_team", {}, "running")?.text).toBe(
+      "Checking your team…",
+    );
+    expect(getCatalogLabel("list_team", {}, "running", { labels })?.text).toBe(
+      "Checking your experts…",
+    );
+    expect(getCatalogLabel("list_team", {}, "error", { labels })?.text).toBe(
+      "Failed while checking your experts",
+    );
+    expect(
+      getCatalogLabel("confirm_expert_change", {}, "done", { labels })?.text,
+    ).toBe("Added to your experts");
   });
 
   it("omits the subject when input is not an object", () => {
