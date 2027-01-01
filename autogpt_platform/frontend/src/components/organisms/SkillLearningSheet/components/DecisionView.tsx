@@ -108,15 +108,14 @@ export function DecisionView({
         data-slot="skill-learning-sheet-decision-actions"
         className="flex flex-wrap gap-2"
       >
-        <WorkButton
-          offReason={offReason}
+        <Button
           variant="secondary"
           size="small"
           disabled={isBusy}
           onClick={() => onDecide(proposal.id, "keep_current")}
         >
           Keep current
-        </WorkButton>
+        </Button>
         <WorkButton
           offReason={offReason}
           variant="primary"
