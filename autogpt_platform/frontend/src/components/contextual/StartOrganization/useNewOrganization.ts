@@ -154,7 +154,7 @@ export function useNewOrganization({
     lockedName,
     planBefore,
     /** Why nothing was created, where the plan is what matters. */
-    notice: notice && (plan?.terms ? notice : "no-terms"),
+    notice: notice && (plan?.terms ? notice : ("no-terms" as const)),
     isPrefilled: Boolean(about),
     isCreating,
     handleChange,
