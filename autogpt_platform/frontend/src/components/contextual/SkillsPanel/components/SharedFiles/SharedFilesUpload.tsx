@@ -2,7 +2,6 @@
 
 import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
-import { Button } from "@/components/atoms/Button/Button";
 import { Folder01Icon, Upload03Icon } from "@hugeicons/core-free-icons";
 import { useRef } from "react";
 import { useSharedFileUpload } from "./useSharedFileUpload";
