@@ -64,6 +64,7 @@ export function RoutineDialogs({ tab, managing, expertName }: Props) {
       connections={tab.connections}
       isConnectionsError={tab.isConnectionsError}
       isTakeOver={dialog.kind === "take-over"}
+      timeZone={tab.timeZone}
       requests={requests}
       onClose={closeDialog}
       onNewNotice={(notice) => managing.showNewNotice(dialog.id, notice)}

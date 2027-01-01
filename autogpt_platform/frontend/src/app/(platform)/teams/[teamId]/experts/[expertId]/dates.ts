@@ -57,11 +57,16 @@ function nameNearDay(date: Date, { timeZone, now }: ReaderClock) {
 export function getWeekStart({ timeZone, now }: ReaderClock = {}) {
   const today = new Date(`${dayKey(now ?? new Date(), timeZone)}T00:00:00Z`);
   const monday = today.getTime() - ((today.getUTCDay() + 6) % 7) * DAY_MS;
-  // Its midnight as if it were UTC, less how far the clock there is ahead. The
-  // second time it is read off on the right side of a change to summer time.
-  let start = monday;
-  for (let i = 0; i < 2; i++) start = monday - getAhead(start, timeZone);
-  return new Date(start);
+  return readClock(monday, timeZone);
+}
+
+// The moment a clock there shows what `asUTC` shows in UTC: less how far it is
+// ahead. The second time that is read off on the right side of a change to summer
+// time.
+function readClock(asUTC: number, timeZone?: string) {
+  let at = asUTC;
+  for (let i = 0; i < 2; i++) at = asUTC - getAhead(at, timeZone);
+  return new Date(at);
 }
 
 function getAhead(at: number, timeZone?: string) {
@@ -78,14 +83,5 @@ function dayKey(date: Date, timeZone?: string) {
  *  browser's. Null for what isn't a time. */
 export function readZoned(local: string, timeZone: string) {
   const asUTC = Date.parse(`${local}Z`);
-  if (Number.isNaN(asUTC)) return null;
-  // Twice, since the zone's distance can change between the two moments.
-  const first = asUTC - distanceOf(new Date(asUTC), timeZone);
-  return new Date(asUTC - distanceOf(new Date(first), timeZone));
-}
-
-// How far the zone's clock is ahead of UTC at a moment.
-function distanceOf(at: Date, timeZone: string) {
-  const clock = at.toLocaleString("sv-SE", { timeZone }).replace(" ", "T");
-  return Date.parse(`${clock}Z`) - Math.floor(at.getTime() / 1000) * 1000;
+  return Number.isNaN(asUTC) ? null : readClock(asUTC, timeZone);
 }

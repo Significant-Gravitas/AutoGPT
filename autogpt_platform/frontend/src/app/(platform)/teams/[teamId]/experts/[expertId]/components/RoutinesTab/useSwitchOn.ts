@@ -3,13 +3,16 @@ import { useState } from "react";
 import type { TeamExpertConnection } from "@/app/api/__generated__/models/teamExpertConnection";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { hasPassed, proposeNewTime } from "@/services/experts/routine-once";
 
+import { readZoned } from "../../dates";
 import type { RoutineRequests } from "./useRoutineRequests";
 
 interface Args {
   routine: TeamExpertRoutine;
   connections: TeamExpertConnection[] | null;
   isTakeOver: boolean;
+  timeZone: string;
   requests: RoutineRequests;
   onClose: () => void;
   onNewNotice: (notice: string) => void;
@@ -19,10 +22,20 @@ export function useSwitchOn({
   routine,
   connections,
   isTakeOver,
+  timeZone,
   requests,
   onClose,
   onNewNotice,
 }: Args) {
+  const [picked, setPicked] = useState<string | null>(null);
+  // One that runs once, whose time has passed, runs only with another.
+  const runAt = routine.run_at ? new Date(routine.run_at) : null;
+  const needsNewTime = runAt !== null && hasPassed(runAt);
+  const wanted = needsNewTime
+    ? (picked ?? proposeNewTime(runAt, new Date(), timeZone))
+    : "";
+  const newTime = readZoned(wanted, timeZone);
+  const isTooLate = newTime !== null && hasPassed(newTime);
   // Null until they tick something: until then it is what the routine has.
   const [choice, setChoice] = useState<string[] | null>(null);
   const [refused, setRefused] = useState<{
@@ -48,6 +61,7 @@ export function useSwitchOn({
       {
         version: routine.version,
         ...(isKept ? {} : { connection_ids: ticked }),
+        ...(newTime ? { run_at: newTime } : {}),
       },
       (reason) => setRefused({ version: routine.version, reason }),
     );
@@ -65,6 +79,15 @@ export function useSwitchOn({
     ticked,
     tick,
     isOtherChoice,
+    /** The field for it, or null when it needs none. */
+    newTime: needsNewTime
+      ? {
+          value: wanted,
+          setValue: (value: string | undefined) => setPicked(value ?? ""),
+          isTooLate,
+        }
+      : null,
+    canSwitchOn: !needsNewTime || (newTime !== null && !isTooLate),
     refusal: refused && explainRefusal(refused, routine),
     switchOn,
   };

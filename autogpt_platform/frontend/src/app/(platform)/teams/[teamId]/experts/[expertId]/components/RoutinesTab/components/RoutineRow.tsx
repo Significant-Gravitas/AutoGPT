@@ -20,8 +20,9 @@ interface Props {
 /** One routine: a press anywhere opens it. */
 export function RoutineRow({ shown, expertName, manage, onOpen }: Props) {
   const { routine, words, uses } = shown;
-  // One that is on and doesn't run says so in the switch's place.
-  const hasSwitch = manage !== null && !words.isStopped;
+  // One that is on and doesn't run says so in the switch's place, and so does one
+  // that has run its single time.
+  const hasSwitch = manage !== null && words.isSwitchable;
   return (
     <li className="flex items-center">
       <button
