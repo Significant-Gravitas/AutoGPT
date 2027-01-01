@@ -53,10 +53,16 @@ vi.mock(
   }),
 );
 
+import { postV2InitiateOauthLoginForAnMcpServer } from "@/app/api/__generated__/endpoints/mcp/mcp";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import useCredentials from "@/hooks/useCredentials";
 import { useBackendAPI } from "@/lib/autogpt-server-api/context";
-import { openOAuthPopup, preOpenOAuthPopup } from "@/lib/oauth-popup";
+import { NOT_APPROVED_YET } from "@/lib/mcp-oauth";
+import {
+  OAUTH_ERROR_WINDOW_CLOSED,
+  openOAuthPopup,
+  preOpenOAuthPopup,
+} from "@/lib/oauth-popup";
 
 const mockUseCredentials = useCredentials as unknown as ReturnType<
   typeof vi.fn
@@ -382,6 +388,57 @@ describe("CredentialsInput – OAuth flow", () => {
     // flow still owns the dangling about:blank window and must close it.
     await waitFor(() => expect(fakeWindow.close).toHaveBeenCalled());
     expect(mockOpenOAuthPopup).not.toHaveBeenCalled();
+  });
+
+  it("says an MCP server may not have approved AutoGPT when its sign-in is abandoned", async () => {
+    const mcpSchema: BlockIOCredentialsSubSchema = {
+      type: "object",
+      properties: {},
+      credentials_provider: ["mcp"],
+      credentials_types: ["oauth2"],
+    };
+    mockUseCredentials.mockReturnValue(
+      makeCredentialsReturn({
+        provider: "mcp",
+        providerName: "MCP",
+        schema: mcpSchema,
+        discriminatorValue: "https://mcp.vendor.example/mcp",
+      }),
+    );
+    vi.mocked(postV2InitiateOauthLoginForAnMcpServer).mockResolvedValue({
+      status: 200,
+      data: {
+        login_url: "https://auth.vendor.example/authorize",
+        state_token: "state-mcp",
+        uses_client_metadata_document: true,
+      },
+      headers: new Headers(),
+    });
+    // The server turned AutoGPT away on its own page, and the window was shut.
+    mockOpenOAuthPopup.mockImplementation(() => ({
+      promise: Promise.reject(new Error(OAUTH_ERROR_WINDOW_CLOSED)),
+      cleanup: { abort: vi.fn() },
+      popupBlocked: false,
+      fallbackBlocked: false,
+    }));
+
+    render(
+      <CredentialsInput
+        schema={mcpSchema}
+        onSelectCredentials={vi.fn()}
+        showTitle={false}
+        variant="node"
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /add account/i }),
+    );
+
+    expect(
+      await screen.findByText(
+        `The mcp.vendor.example sign-in didn't work. ${NOT_APPROVED_YET}`,
+      ),
+    ).toBeDefined();
   });
 
   it("closes the pre-opened window and skips adoption when unmounted mid-initiation", async () => {

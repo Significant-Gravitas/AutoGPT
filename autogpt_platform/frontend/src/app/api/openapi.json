@@ -40336,7 +40336,13 @@
       "MCPOAuthLoginResponse": {
         "properties": {
           "login_url": { "type": "string", "title": "Login Url" },
-          "state_token": { "type": "string", "title": "State Token" }
+          "state_token": { "type": "string", "title": "State Token" },
+          "uses_client_metadata_document": {
+            "type": "boolean",
+            "title": "Uses Client Metadata Document",
+            "description": "Whether the sign-in names AutoGPT by its client metadata document, which a server may turn away until it has approved AutoGPT",
+            "default": false
+          }
         },
         "type": "object",
         "required": ["login_url", "state_token"],

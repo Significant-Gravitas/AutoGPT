@@ -8,7 +8,9 @@ import {
   getErrorMessage,
   getErrorStatus,
 } from "@/lib/mcp-errors";
+import { OAuthCallbackError } from "@/lib/oauth-callback";
 import {
+  OAUTH_ERROR_FLOW_TIMED_OUT,
   OAUTH_ERROR_WINDOW_CLOSED,
   openOAuthPopup,
   preOpenOAuthPopup,
@@ -35,6 +37,27 @@ interface Args {
 
 /** Mirrors `NO_OAUTH_CODE` in `backend/api/features/mcp/routes.py`. */
 export const NO_OAUTH_CODE = "no_oauth";
+
+export const NOT_APPROVED_YET =
+  "The service may not have approved AutoGPT yet: some only let in apps they've approved. Nothing changed.";
+
+const WINDOW_LEFT: ReadonlySet<string> = new Set([
+  OAUTH_ERROR_WINDOW_CLOSED,
+  OAUTH_ERROR_FLOW_TIMED_OUT,
+]);
+
+/** A sign-in that named AutoGPT by its client metadata document and came back
+ *  without a code. Most servers that keep a list of approved apps turn others
+ *  away on their own page, so a closed or abandoned window says as much as an
+ *  error sent back. A cancel stays a cancel. */
+export function asNotApprovedYet(error: unknown) {
+  if (error instanceof OAuthCallbackError && error.reason === "canceled")
+    return error;
+  const ended =
+    error instanceof OAuthCallbackError ||
+    (error instanceof Error && WINDOW_LEFT.has(error.message));
+  return ended ? new OAuthCallbackError("failed", NOT_APPROVED_YET) : error;
+}
 
 export async function connectMCPOAuth({
   serverURL,
@@ -88,7 +111,8 @@ export async function connectMCPOAuth({
       throw error;
     }
     signal.throwIfAborted();
-    const { login_url, state_token } = login.data;
+    const { login_url, state_token, uses_client_metadata_document } =
+      login.data;
     if (preOpenedWindow?.closed) throw new Error(OAUTH_ERROR_WINDOW_CLOSED);
     const { promise, cleanup } = openOAuthPopup(login_url, {
       stateToken: state_token,
@@ -100,7 +124,9 @@ export async function connectMCPOAuth({
     };
     if (signal.aborted) cancel();
     signal.throwIfAborted();
-    const result = await promise;
+    const result = await promise.catch((error: unknown) => {
+      throw uses_client_metadata_document ? asNotApprovedYet(error) : error;
+    });
     signal.throwIfAborted();
     await beforeExchange?.();
     signal.throwIfAborted();

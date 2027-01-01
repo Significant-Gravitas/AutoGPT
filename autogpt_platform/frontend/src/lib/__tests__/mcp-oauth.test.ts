@@ -1,8 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { connectMCPOAuth } from "../mcp-oauth";
+import { NOT_APPROVED_YET, connectMCPOAuth } from "../mcp-oauth";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
-import { openOAuthPopup, preOpenOAuthPopup } from "../oauth-popup";
+import { OAuthCallbackError } from "../oauth-callback";
+import {
+  OAUTH_ERROR_FLOW_CANCELED,
+  OAUTH_ERROR_FLOW_TIMED_OUT,
+  OAUTH_ERROR_WINDOW_CLOSED,
+  openOAuthPopup,
+  preOpenOAuthPopup,
+} from "../oauth-popup";
+import { signInFailure } from "../sign-in-failure";
 import {
   postV2InitiateOauthLoginForAnMcpServer,
   postV2ExchangeOauthCodeForMcpTokens,
@@ -153,4 +161,57 @@ it("pins OAuth exchange to the initiating organization after a switch", async ()
     .calls[0][1];
   expect(new Headers(request?.headers).get("X-Org-Id")).toBe("org-a");
   useOrgTeamStore.setState({ activeOrgID: null });
+});
+
+describe("a sign-in that names AutoGPT by its client metadata document", () => {
+  function signInEndingWith(error: unknown, usesDocument = true) {
+    vi.resetAllMocks();
+    vi.mocked(preOpenOAuthPopup).mockReturnValue(null);
+    vi.mocked(postV2InitiateOauthLoginForAnMcpServer).mockResolvedValue({
+      ...login,
+      data: { ...login.data, uses_client_metadata_document: usesDocument },
+    });
+    vi.mocked(openOAuthPopup).mockImplementation(() => ({
+      promise: Promise.reject(error),
+      cleanup: { abort: vi.fn(), signal: new AbortController().signal },
+      popupBlocked: false,
+      fallbackBlocked: false,
+    }));
+    return connectMCPOAuth({
+      serverURL: "https://mcp.vendor.example/mcp",
+      signal: new AbortController().signal,
+    });
+  }
+
+  it.each([
+    ["a window closed on the server's refusal", new Error(OAUTH_ERROR_WINDOW_CLOSED)],
+    ["a window left open", new Error(OAUTH_ERROR_FLOW_TIMED_OUT)],
+    ["an error sent back", new OAuthCallbackError("failed", null)],
+  ])("explains %s as the server not having approved AutoGPT", async (_, error) => {
+    const failure = await signInEndingWith(error).catch((e: unknown) => e);
+
+    expect(failure).toBeInstanceOf(OAuthCallbackError);
+    expect(signInFailure(failure, "mcp.vendor.example")).toMatchObject({
+      title: "The mcp.vendor.example sign-in didn't work",
+      description: NOT_APPROVED_YET,
+    });
+  });
+
+  it("leaves a cancel as a cancel", async () => {
+    const canceled = new OAuthCallbackError("canceled", null);
+
+    await expect(signInEndingWith(canceled)).rejects.toBe(canceled);
+  });
+
+  it("leaves failures that say nothing about the server as they were", async () => {
+    const aborted = new Error(OAUTH_ERROR_FLOW_CANCELED);
+
+    await expect(signInEndingWith(aborted)).rejects.toBe(aborted);
+  });
+
+  it("says nothing of approval for any other sign-in", async () => {
+    const closed = new Error(OAUTH_ERROR_WINDOW_CLOSED);
+
+    await expect(signInEndingWith(closed, false)).rejects.toBe(closed);
+  });
 });
