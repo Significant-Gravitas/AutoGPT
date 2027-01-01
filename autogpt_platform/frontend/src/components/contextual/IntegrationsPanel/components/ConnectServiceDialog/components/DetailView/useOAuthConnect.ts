@@ -26,7 +26,7 @@ import { useOAuthServer } from "@/components/contextual/OAuthServerField/useOAut
 
 import { pinnedOrgOf, pinToOpenOrg } from "@/services/org-team/headers";
 
-import { signInNameOf } from "../../../../helpers";
+import { signInNameOf } from "@/components/contextual/IntegrationsPanel/helpers";
 import { useConnectingFor } from "../../owner/ConnectOwner";
 import { saidNotBegun } from "../../owner/sign-in-not-begun";
 
@@ -40,6 +40,8 @@ interface Args {
    *  requested ones, so a re-auth cannot narrow what the user already had. */
   credentialID?: string;
   request?: RequestInit;
+  /** Takes the place of the words here, except where a plan is missing or the
+   *  server's answer got lost: that is always said. */
   onError?: (error: unknown) => void;
   /** For a page with a place for what went wrong. Null takes it away again.
    *  Without one it is a message. */

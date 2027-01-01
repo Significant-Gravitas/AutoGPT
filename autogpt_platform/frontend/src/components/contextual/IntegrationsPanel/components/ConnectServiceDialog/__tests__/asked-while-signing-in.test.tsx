@@ -89,7 +89,7 @@ it("keeps a sign-in that began before anybody asked whose it is the person's own
   const { rerender } = render(dialogOf());
   const dialog = within(await screen.findByRole("dialog"));
   await userEvent.click(
-    await dialog.findByRole("button", { name: /Google|Sign in|Continue/ }),
+    await dialog.findByRole("button", { name: "Continue with Google" }),
   );
 
   rerender(dialogOf({ orgID: ORG_ID, preset: null }));

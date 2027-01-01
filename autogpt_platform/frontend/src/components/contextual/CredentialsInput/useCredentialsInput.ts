@@ -318,7 +318,8 @@ export function useCredentialsInput({
   }
 
   async function executeOAuthFlow(credentialID?: string) {
-    const askedOrgID = pinnedOrgOf(pinToOpenOrg());
+    // Each request goes to the organization that is open as it is sent.
+    let askedOrgID = pinnedOrgOf(pinToOpenOrg());
     setOAuthError(null);
     clearSignInFailure();
 
@@ -409,6 +410,7 @@ export function useCredentialsInput({
       oauthAbortRef.current = cleanup.abort;
 
       const result = await promise;
+      askedOrgID = pinnedOrgOf(pinToOpenOrg());
 
       // Exchange code for tokens via the provider (updates credential cache)
       const credentialResult = isMCP

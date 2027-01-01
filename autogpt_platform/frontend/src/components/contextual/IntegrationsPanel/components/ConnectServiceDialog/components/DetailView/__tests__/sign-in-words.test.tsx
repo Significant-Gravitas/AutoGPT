@@ -3,6 +3,7 @@ import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Toaster } from "@/components/molecules/Toast/toaster";
+import { toast } from "@/components/molecules/Toast/use-toast";
 import { OAuthCallbackError } from "@/lib/oauth-callback";
 import {
   OAUTH_ERROR_FLOW_CANCELED,
@@ -31,12 +32,21 @@ vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
   }),
 }));
 
+vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/components/molecules/Toast/use-toast")
+    >();
+  return { ...actual, toast: vi.fn(actual.toast) };
+});
+
 const fails = (error: Error) => () => Promise.reject(error);
 const TIMED_OUT = fails(new Error(OAUTH_ERROR_FLOW_TIMED_OUT));
 const WINDOW = { login_url: "https://service.test", state_token: "a-state" };
 
 beforeEach(() => {
   popup.outcomes = [];
+  vi.mocked(toast).mockClear();
   server.use(
     http.get("*/api/integrations/:provider/login", () =>
       HttpResponse.json(WINDOW),
@@ -95,7 +105,7 @@ describe("A sign-in from the connect dialog that came to nothing", () => {
         false,
       ),
     );
-    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it("says what went wrong beside the button, and takes it away with the next try", async () => {
@@ -132,7 +142,7 @@ describe("A sign-in from the connect dialog that came to nothing", () => {
     );
     await press();
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
+    expect(toast).not.toHaveBeenCalled();
   });
 
   const openPanel = (serviceName?: string) =>
@@ -170,7 +180,7 @@ describe("A sign-in from the connect dialog that came to nothing", () => {
         "Linear refused the sign-in. Nothing changed. Try again, or sign in with another account.",
       ),
     ).toBeDefined();
-    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
+    expect(toast).not.toHaveBeenCalled();
   });
 
   const SIGNED_IN = () => Promise.resolve({ code: "a-code", state: "a-state" });

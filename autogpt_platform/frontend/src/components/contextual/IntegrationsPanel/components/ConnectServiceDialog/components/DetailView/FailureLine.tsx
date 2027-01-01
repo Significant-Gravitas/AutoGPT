@@ -10,7 +10,6 @@ export function FailureLine({ line }: Props) {
   return (
     <div
       role="alert"
-      aria-live="polite"
       className="rounded-lg border border-error/20 bg-error-surface px-3 py-2 text-body text-error-foreground"
     >
       {line}
