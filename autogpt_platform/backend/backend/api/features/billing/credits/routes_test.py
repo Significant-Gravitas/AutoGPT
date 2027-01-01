@@ -30,6 +30,7 @@ from backend.data.credit import (
     UserCredit,
     UserCreditBase,
 )
+from backend.data.credit_history.charge_filter import EVERY_CHARGE
 from backend.data.model import TransactionHistory
 from backend.data.org_credit import OrgCreditModel
 from backend.data.spend_view import SpendView
@@ -1077,5 +1078,6 @@ async def test_history_route_forwards_cursor_and_org_context(monkeypatch):
         cursor="cursor",
         viewer_organization_id="org",
         spend_view=view,
+        charges=EVERY_CHARGE,
     )
     assert result.transactions == []

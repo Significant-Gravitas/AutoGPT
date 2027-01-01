@@ -20,6 +20,7 @@ from backend.data.credit_history.service import (
     get_credit_history,
 )
 from backend.data.model import CreditHistoryCharge, CreditTransactionItem
+from backend.data.org_people import NamedPerson, NamedTeam
 from backend.data.spend_view import SpendView
 
 
@@ -212,12 +213,17 @@ async def test_a_charge_without_details_keeps_its_money_and_nothing_it_was_for(
         "backend.data.credit_history.service.enrich_credit_history", enrichment
     )
     monkeypatch.setattr(
-        "backend.data.org_people.person_names",
-        AsyncMock(return_value={"colleague": "Alex", "viewer": "Sam"}),
+        "backend.data.org_people.named_people",
+        AsyncMock(
+            return_value={
+                "colleague": NamedPerson(name="Alex", is_member=True),
+                "viewer": NamedPerson(name="Sam", is_member=True),
+            }
+        ),
     )
     monkeypatch.setattr(
-        "backend.data.org_people.team_names",
-        AsyncMock(return_value={"team-a": "Alpha"}),
+        "backend.data.org_people.named_teams",
+        AsyncMock(return_value={"team-a": NamedTeam(name="Alpha", is_private=True)}),
     )
 
     page = await get_credit_history(
@@ -232,6 +238,7 @@ async def test_a_charge_without_details_keeps_its_money_and_nothing_it_was_for(
     assert (mine.initiated_by_name, mine.initiated_by_you) == ("Sam", True)
     assert withheld.details_hidden
     assert (withheld.initiated_by_name, withheld.team_name) == ("Alex", "Alpha")
+    assert withheld.team_is_private
     assert not withheld.initiated_by_you
     assert (withheld.amount, withheld.usage_charge_amount) == (-50, -100)
     assert withheld.description == "Workflow run"

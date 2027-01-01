@@ -7,6 +7,7 @@ what it records — the announce, the emitted events, the persisted row, the
 failure count — names the tool that ran, never the dispatcher.
 """
 
+import asyncio
 import json
 from unittest.mock import patch
 
@@ -292,6 +293,70 @@ async def test_sdk_dispatch_failure_counts_against_the_inner_tool(_sdk_context):
     assert _check_circuit_breaker("run_capability", {"id": f"tool:{INNER}"}) is None
     stop = _check_circuit_breaker(INNER, ARGS)
     assert stop is not None and f"Tool '{INNER}'" in stop
+
+
+class _Timed(_StubTool):
+    """Keeps when each of its calls began and ended."""
+
+    def __init__(self, writes_files: bool) -> None:
+        super().__init__(INNER)
+        self.writes_files = writes_files
+        self.log: list[str] = []
+        self.both_run = asyncio.Barrier(2)
+
+    async def _execute(self, user_id, session, **kwargs):
+        self.log.append(f"{kwargs['x']} began")
+        if self.writes_files:
+            for _ in range(50):
+                await asyncio.sleep(0)
+        else:
+            async with asyncio.timeout(10):
+                await self.both_run.wait()
+        self.log.append(f"{kwargs['x']} ended")
+        return await super()._execute(user_id, session, **kwargs)
+
+
+async def _side_by_side(tool: _Timed, *calls: str) -> None:
+    """As the CLI runs the calls of one message to the dispatcher."""
+    wrapper = _make_truncating_wrapper(_never, "run_capability", required_args=["id"])
+    with _dispatch_of(tool):
+        await asyncio.gather(
+            *(wrapper({"id": f"tool:{INNER}", "input": {"x": x}}) for x in calls)
+        )
+
+
+@pytest.mark.asyncio
+async def test_sdk_dispatches_of_a_tool_that_writes_files_take_turns(_sdk_context):
+    tool = _Timed(writes_files=True)
+    await _side_by_side(tool, "1", "2", "3")
+
+    in_turn = [f"{call} {what}" for call in "123" for what in ("began", "ended")]
+    assert tool.log == in_turn
+
+
+@pytest.mark.asyncio
+async def test_sdk_dispatches_of_any_other_tool_do_not_wait(_sdk_context):
+    tool = _Timed(writes_files=False)
+    await _side_by_side(tool, "1", "2")
+
+    assert sorted(tool.log[:2]) == ["1 began", "2 began"]
+    # Neither gave up on the other, which ``execute`` would answer with an error.
+    assert sorted(tool.log[2:]) == ["1 ended", "2 ended"]
+
+
+@pytest.mark.asyncio
+async def test_nor_do_the_blocks_that_the_same_tool_runs(_sdk_context):
+    both_run = asyncio.Barrier(2)
+
+    async def handler(args):
+        async with asyncio.timeout(10):
+            await both_run.wait()
+        return {"content": [{"type": "text", "text": "ok"}], "isError": False}
+
+    wrapper = _make_truncating_wrapper(handler, "run_capability")
+    calls = [wrapper({"id": f"block:{n}", "input": {}}) for n in range(2)]
+
+    assert [r.get("isError") for r in await asyncio.gather(*calls)] == [False, False]
 
 
 @pytest.mark.asyncio

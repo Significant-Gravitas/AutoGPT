@@ -9,12 +9,14 @@ type Props = {
   transaction: Transaction;
   loadedTransactions: Transaction[];
   onSelectRelated: (executionID: string) => void;
+  unnamedWorkflow: string;
 };
 
 export function ReceiptRelations({
   transaction,
   loadedTransactions,
   onSelectRelated,
+  unnamedWorkflow,
 }: Props) {
   const related = transaction.related_executions ?? [];
   if (
@@ -41,6 +43,7 @@ export function ReceiptRelations({
           loadedTransactions={loadedTransactions}
           receiptAsOf={transaction.receipt_as_of}
           onSelectRelated={onSelectRelated}
+          unnamedWorkflow={unnamedWorkflow}
         />
       )}
       {(related.length > 0 || transaction.related_executions_has_more) && (
@@ -55,6 +58,7 @@ export function ReceiptRelations({
           loadedTransactions={loadedTransactions}
           receiptAsOf={transaction.receipt_as_of}
           onSelectRelated={onSelectRelated}
+          unnamedWorkflow={unnamedWorkflow}
         />
       ))}
       <Text variant="small" tone="secondary">
@@ -77,13 +81,15 @@ function RelatedExecution({
   loadedTransactions,
   receiptAsOf,
   onSelectRelated,
+  unnamedWorkflow,
 }: {
   execution: CreditHistoryRelatedExecution;
   loadedTransactions: Transaction[];
   receiptAsOf: Transaction["receipt_as_of"];
   onSelectRelated: (executionID: string) => void;
+  unnamedWorkflow: string;
 }) {
-  const name = execution.agent_name || "Workflow unavailable";
+  const name = execution.agent_name || unnamedWorkflow;
   const loaded = loadedTransactions.find(
     (item) => item.usage_execution_id === execution.execution_id,
   );

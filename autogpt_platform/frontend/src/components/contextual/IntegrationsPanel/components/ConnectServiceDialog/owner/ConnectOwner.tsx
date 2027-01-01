@@ -1,0 +1,166 @@
+"use client";
+
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
+
+import { teamInSentence } from "@/app/(platform)/teams/helpers";
+
+import { useConnectOwners } from "./useConnectOwners";
+
+/** Whose a new connection will be: the person's, a team's, or the whole
+ *  organization's. */
+export interface ConnectOwner {
+  kind: "you" | "team" | "organization";
+  id: string;
+  name: string;
+  memberCount: number | null;
+}
+
+export const JUST_YOU: ConnectOwner = {
+  kind: "you",
+  id: "you",
+  name: "Just you",
+  memberCount: null,
+};
+
+interface ConnectOwnerChoice extends ReturnType<typeof useConnectOwners> {
+  owner: ConnectOwner;
+  setOwner: (owner: ConnectOwner) => void;
+  /** The choices are open, rather than one row that says what was chosen. */
+  isAsking: boolean;
+  setIsAsking: (isAsking: boolean) => void;
+  /** Something is being connected, for whoever was chosen when it began. */
+  isSettled: boolean;
+  setRunning: Dispatch<SetStateAction<number>>;
+  ownListRead: () => Promise<void>;
+  /** "Just you" is no answer. */
+  isForOthers: boolean;
+}
+
+/** Has a dialog ask whose a new connection is going to be. */
+export interface AskWhose {
+  orgID: string;
+  /** Answers the question before it is asked, for a team's own page. */
+  preset: ConnectOwner | null;
+  /** It is for a team's expert, which never uses anybody's own. */
+  isForOthers?: boolean;
+}
+
+const ConnectOwnerContext = createContext<ConnectOwnerChoice | null>(null);
+
+interface Props {
+  orgID: string;
+  owner: ConnectOwner;
+  setOwner: (owner: ConnectOwner) => void;
+  /** Nothing is chosen yet, as on a page that is about no team. */
+  isAskedFirst: boolean;
+  isForOthers: boolean;
+  /** How many connections are being made. The dialog counts them, because a
+   *  form can be gone before what it sent is answered. */
+  running: number;
+  setRunning: Dispatch<SetStateAction<number>>;
+  ownListRead: () => Promise<void>;
+  children: ReactNode;
+}
+
+/** Asks whose a new connection is going to be, in every form inside. */
+export function ConnectOwnerProvider({
+  orgID,
+  owner,
+  setOwner,
+  isAskedFirst,
+  isForOthers,
+  running,
+  setRunning,
+  ownListRead,
+  children,
+}: Props) {
+  const owners = useConnectOwners(orgID);
+  const [isAsking, setIsAsking] = useState(isAskedFirst);
+
+  return (
+    <ConnectOwnerContext.Provider
+      value={{
+        ...owners,
+        owner,
+        setOwner,
+        isAsking,
+        setIsAsking,
+        isForOthers,
+        isSettled: running > 0,
+        setRunning,
+        ownListRead,
+      }}
+    >
+      {children}
+    </ConnectOwnerContext.Provider>
+  );
+}
+
+/** Null where nobody asks: a connection is the person's own then. */
+export function useConnectOwner() {
+  return useContext(ConnectOwnerContext);
+}
+
+/** Its name, or "the team" or "this organization" for a long one. */
+export function ownerInSentence(owner: ConnectOwner, article: "the" | "this") {
+  return teamInSentence(
+    owner.name,
+    `${article} ${owner.kind === "team" ? "team" : "organization"}`,
+  );
+}
+
+/** Whether somebody other than the person will use the connection. */
+export function useIsForOthers() {
+  const choice = useConnectOwner();
+  return choice !== null && choice.owner.kind !== "you";
+}
+
+/** For whatever connects a service: says whether it is for others, and keeps
+ *  the choice as it is from `hold()` until what that returns is called, also
+ *  when the form is gone by then. */
+export function useConnectingFor() {
+  const choice = useConnectOwner();
+  const isForOthers = useIsForOthers();
+  return {
+    isForOthers,
+    hold: () => holdChoice(choice?.setRunning),
+    /** To wait for before the server makes the connection. */
+    readyToMake: async () => {
+      if (isForOthers) await choice?.ownListRead();
+    },
+  };
+}
+
+/** The same, for a wait that ends with the form. */
+export function useHoldWhile(isWaiting: boolean) {
+  const setRunning = useConnectOwner()?.setRunning;
+  useEffect(() => {
+    if (isWaiting) return holdChoice(setRunning);
+  }, [isWaiting, setRunning]);
+}
+
+function holdChoice(setRunning?: Dispatch<SetStateAction<number>>) {
+  let isHeld = true;
+  setRunning?.((count) => count + 1);
+  return function release() {
+    if (!isHeld) return;
+    isHeld = false;
+    setRunning?.((count) => count - 1);
+  };
+}
+
+/** What the button of a form says: "Sign in for Finance", or its own words. */
+export function useConnectLabel(action: "Connect" | "Sign in", own: string) {
+  const choice = useConnectOwner();
+  return choice && choice.owner.kind !== "you"
+    ? `${action} for ${ownerInSentence(choice.owner, "this")}`
+    : own;
+}

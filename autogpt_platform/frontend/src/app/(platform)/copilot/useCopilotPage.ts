@@ -63,7 +63,6 @@ import { useSessionTitlePoll } from "./useSessionTitlePoll";
 import { useSettleGate } from "./useSettleGate";
 import { useWorkflowImportAutoSubmit } from "./useWorkflowImportAutoSubmit";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
-import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { canPickCreateTeam } from "./helpers/createTeamPicker";
 
@@ -115,7 +114,8 @@ function useCopilotPageSession() {
   );
   const [expertIdParam] = useQueryState("expertId", parseAsString);
   const [newThreadParam] = useQueryState("new", parseAsString);
-  const expertId = expertIdParam;
+  // An empty one names no expert, and the request would leave it out.
+  const expertId = expertIdParam || null;
   const [kickoffParam, setKickoffParam] = useQueryState(
     "kickoff",
     parseAsString,
@@ -132,7 +132,8 @@ function useCopilotPageSession() {
     setTeamId: setCreateTeamId,
     hasTeams: hasCreateTeams,
     isReady: isSelectedTeamContextReady,
-  } = useCreateTeamSelection(CreateSurface.Copilot);
+    teamsFailed: createTeamsFailed,
+  } = useCreateTeamSelection();
   const searchParams = useSearchParams();
   const explicitCreateScope = decodeBuilderTenantScope(
     searchParams.get("organizationId"),
@@ -151,8 +152,12 @@ function useCopilotPageSession() {
     : explicitCreateScope
       ? explicitCreateScope.teamId
       : selectedCreateTeamId;
+  // The server puts an expert's chat in the expert's own team, so that one
+  // starts without the teams too.
   const isTeamContextReady =
-    explicitCreateScope !== null || isSelectedTeamContextReady;
+    explicitCreateScope !== null ||
+    isSelectedTeamContextReady ||
+    (createTeamsFailed && expertId !== null);
   const teamRequestInit = getTenantRequestInit(
     createOrganizationId,
     createTeamId,
@@ -371,6 +376,7 @@ function useCopilotPageSession() {
     hasCreateTeams,
     createLinkScope: explicitCreateScope,
     isTeamContextReady,
+    createTeamsFailed,
     isChatTransportPending,
   };
 }
@@ -436,6 +442,7 @@ function useCopilotPageChat(
     hasCreateTeams,
     createLinkScope,
     isTeamContextReady,
+    createTeamsFailed,
     isChatTransportPending,
   } = session;
   const runtimeStream = "appendLocalUserRows" in stream ? stream : null;
@@ -808,6 +815,8 @@ function useCopilotPageChat(
     setPendingFileParts,
     isSendLocked:
       isExpertSendLocked || isChatTransportPending || !isTeamContextReady,
+    isPrefillLocked:
+      isExpertSendLocked || (!isTeamContextReady && !createTeamsFailed),
   });
 
   const { isKickoffStarting } = useExpertKickoff({

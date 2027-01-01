@@ -145,6 +145,14 @@ describe("MainAgentPage", () => {
       ],
       teams: [
         {
+          id: "team-general",
+          name: "General",
+          slug: "general",
+          isDefault: true,
+          joinPolicy: "open",
+          orgId: "org-1",
+        },
+        {
           id: "team-a",
           name: "Growth",
           slug: "growth",
@@ -187,7 +195,7 @@ describe("MainAgentPage", () => {
       getGetV2ListLibraryAgentsMockHandler(
         getGetV2ListLibraryAgentsResponseMock({
           agents: [
-            { ...libraryAgent, id: "lib-home", team_id: null },
+            { ...libraryAgent, id: "lib-home", team_id: "team-general" },
             libraryAgent,
           ],
         }),

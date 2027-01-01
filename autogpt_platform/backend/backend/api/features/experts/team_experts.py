@@ -11,19 +11,34 @@ Every write raises NotFoundError for a team or an expert the caller may not
 see, and NotAuthorizedError when they may see it and their role refuses.
 """
 
+import asyncio
+from datetime import datetime
+
 import prisma.models
 from prisma.types import ExpertUpdateManyMutationInput
 
 from backend.api.features.experts.experts_db import WORKFLOW_INCLUDE
 from backend.api.features.experts.models import ExpertSoulUpdate
-from backend.api.features.experts.spend_approval import approval_needed_by_team
+from backend.api.features.experts.routine_responsibility import (
+    STILL_ON,
+    Managers,
+    why_nobody,
+)
+from backend.api.features.experts.spend_approval import (
+    approval_needed_by_team,
+    approval_window,
+)
 from backend.api.features.experts.team_expert_models import (
+    PauseOfTeamExpert,
     TeamExpert,
     TeamExpertBudgetUpdate,
     TeamExpertDetail,
+    TeamExpertLimitsUsed,
     TeamExpertList,
     TeamExpertPermissions,
+    UsedOfALimit,
 )
+from backend.api.features.experts.team_expert_pause import pauses_of
 from backend.api.features.experts.team_expert_writes import (
     EXPERT_NOT_FOUND,
     TEAM_NOT_FOUND,
@@ -35,6 +50,7 @@ from backend.api.features.orgs.rollout import (
 )
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.copilot.scheduled_chats.forget import forget_failures
+from backend.data import expert_spend
 from backend.data.expert_access import (
     ROUTINES_WHEN_ARCHIVED,
     TeamExpertStanding,
@@ -63,9 +79,18 @@ async def list_team_experts(
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
     services = await _connected_services(standing, rows)
+    pauses = await _pauses_for(standing, rows)
+    waiting = await _need_someone_responsible(standing, rows)
     return TeamExpertList(
         experts=[
-            TeamExpert.of(row, standing, services.get(row.id, [])) for row in rows
+            TeamExpert.of(
+                row,
+                standing,
+                services.get(row.id, []),
+                needs_someone_responsible=row.id in waiting,
+                pause=pauses.get(row.id),
+            )
+            for row in rows
         ],
         permissions=await permissions_of(user_id, standing),
     )
@@ -87,14 +112,31 @@ async def get_team_expert(
     if row is None:
         raise NotFoundError(EXPERT_NOT_FOUND)
     services = await _connected_services(standing, [row])
-    expert = TeamExpert.of(row, standing, services.get(row.id, []))
+    expert = TeamExpert.of(
+        row,
+        standing,
+        services.get(row.id, []),
+        needs_someone_responsible=bool(
+            await _need_someone_responsible(standing, [row])
+        ),
+        pause=(await _pauses_for(standing, [row])).get(row.id),
+    )
+    # What is used and whether it waits for approval are of the same moment.
+    now = expert_spend.spend_now()
+    limits_used = (
+        await _limits_used(expert_id, now) if expert.budgets is not None else None
+    )
     return TeamExpertDetail(
         expert=expert,
+        limits_used=limits_used,
         permissions=await permissions_of(user_id, standing),
         # Said to those who see its limits.
         waits_for_spend_approval=(
-            expert.budgets is not None
-            and await approval_needed_by_team(row) is not None
+            limits_used is not None
+            and await approval_needed_by_team(
+                row, now, spent=_in_the_approval_window(limits_used) or 0
+            )
+            is not None
         ),
     )
 
@@ -286,6 +328,30 @@ async def _chat_refusal(user_id: str, expert_id: str, *, chats: bool) -> str | N
     )
 
 
+async def _pauses_for(
+    standing: TeamExpertStanding, rows: list[prisma.models.Expert]
+) -> dict[str, PauseOfTeamExpert]:
+    """Not read for somebody who isn't told."""
+    return {} if standing.only_looks else await pauses_of(rows)
+
+
+async def _limits_used(expert_id: str, now: datetime) -> TeamExpertLimitsUsed:
+    async def used(window: expert_spend.SpendWindow) -> UsedOfALimit:
+        return UsedOfALimit(
+            used=await expert_spend.read_spend(expert_id, window, now),
+            from_zero_at=expert_spend.window_end(window, now),
+        )
+
+    weekly, daily, five_hour = await asyncio.gather(
+        used("week"), used("day"), used("fivehour")
+    )
+    return TeamExpertLimitsUsed(weekly=weekly, daily=daily, five_hour=five_hour)
+
+
+def _in_the_approval_window(limits: TeamExpertLimitsUsed) -> int | None:
+    return (limits.weekly if approval_window() == "week" else limits.daily).used
+
+
 async def _connected_services(
     standing: TeamExpertStanding, experts: list[prisma.models.Expert]
 ) -> dict[str, list[str]]:
@@ -310,6 +376,26 @@ async def _connected_services(
         if provider is not None and provider not in named:
             named.append(provider)
     return services
+
+
+async def _need_someone_responsible(
+    standing: TeamExpertStanding, experts: list[prisma.models.Expert]
+) -> set[str]:
+    """The experts with a routine that waits for somebody to take it over, as Home
+    asks those who manage them to."""
+    routines = await prisma.models.ExpertRoutine.prisma().find_many(
+        where={"expertId": {"in": [expert.id for expert in experts]}, **STILL_ON}
+    )
+    managers = Managers(standing.organization_id)
+    await managers.ask_of_responsible(
+        (routine, standing.team_id) for routine in routines
+    )
+    return {
+        routine.expertId
+        for routine in routines
+        if routine.expertId is not None
+        and await why_nobody(routine, standing.team_id, managers)
+    }
 
 
 async def team_standing(

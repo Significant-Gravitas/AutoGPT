@@ -1,4 +1,4 @@
-import { LockIcon } from "@hugeicons/core-free-icons";
+import { SquareLock01Icon } from "@hugeicons/core-free-icons";
 
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Badge } from "@/components/atoms/Badge/Badge";
@@ -58,7 +58,7 @@ export function TeamRow({ team, showAdmins, isJoining, onJoin }: Props) {
           "Open"
         ) : (
           <span className="inline-flex items-center gap-1">
-            <Icon icon={LockIcon} size={12} />
+            <Icon icon={SquareLock01Icon} size={12} />
             Private
           </span>
         )}

@@ -54,7 +54,7 @@ describe("WorkflowsMovedDialog", () => {
     render(<WorkflowsMovedDialog isOpen onDismiss={onDismiss} />);
 
     const link = screen.getByRole("link", { name: "Go to my workflows" });
-    expect(link.getAttribute("href")).toBe("/team/autopilot?tab=workflows");
+    expect(link.getAttribute("href")).toBe("/experts/autopilot?tab=workflows");
     await user.click(link);
 
     expect(onDismiss).toHaveBeenCalledTimes(1);

@@ -2,6 +2,7 @@
 
 import { useState, useCallback } from "react";
 import { useQueryState } from "nuqs";
+import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { AgentsTabIntro } from "./components/AgentsTabIntro/AgentsTabIntro";
 import { LibraryActionHeader } from "./components/LibraryActionHeader/LibraryActionHeader";
 import { LibraryAgentList } from "./components/LibraryAgentList/LibraryAgentList";
@@ -43,6 +44,7 @@ export default function LibraryPage() {
     <FavoriteAnimationProvider
       onAnimationComplete={handleFavoriteAnimationComplete}
     >
+      <OrganizationTabTitle page="Workflows" otherwise="Library" />
       <main className="group/library container min-h-screen space-y-4 px-6 pb-20 sm:px-8 md:px-12 md:pt-16">
         <LibraryActionHeader
           setSearchTerm={setSearchTerm}

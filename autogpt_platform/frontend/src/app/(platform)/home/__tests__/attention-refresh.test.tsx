@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { getGetHomeDashboardMockHandler200 } from "@/app/api/__generated__/endpoints/home/home.msw";
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
-import { ExpertNeedsYouSection } from "@/app/(platform)/team/[expertId]/components/ExpertNeedsYouSection/ExpertNeedsYouSection";
+import { ExpertNeedsYouSection } from "@/app/(platform)/experts/[expertId]/components/ExpertNeedsYouSection/ExpertNeedsYouSection";
 import { server } from "@/mocks/mock-server";
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { HomeRecap } from "../components/HomeRecap/HomeRecap";

@@ -1,6 +1,7 @@
 import type { UIMessage } from "ai";
 
 import { TURN_PAUSED_PART_TYPE, type TurnPause } from "../../turnPause";
+import { formatCount } from "@/lib/pluralize";
 
 /**
  * The pause the chat is sitting on: the last thing in it, with nothing drawn
@@ -93,7 +94,7 @@ export function pauseBody({
 function stepsBody(pause: TurnPause, name: string): string {
   const done =
     pause.steps !== null
-      ? `has taken ${pause.steps.toLocaleString()} steps on this`
+      ? `has taken ${formatCount(pause.steps, "step")} on this`
       : "has been at this a while";
   return pause.checkpoint_saved
     ? `${name} ${done} and summarized its progress above.`

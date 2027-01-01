@@ -10,6 +10,9 @@ The tuned judge can do one thing more than ask: send a call back to the assistan
 card. The person hears of it in the reply, and once they have typed again the same call is
 judged again, by their words too. If it still would not pass, a card asks them. One also
 asks once several calls were sent back with nothing typed since.
+
+An outward call, which Auto asks about by a fixed rule, goes to the tuned judge too where
+there is something to tell it of what the call acts on (``told``).
 """
 
 import asyncio
@@ -31,10 +34,12 @@ from .check_words import Asks, card_words, held_reason, stopped_reason
 from .classifier import Judgement
 from .executed_files import RunFiles
 from .judged_input import judged_args, typed_messages
-from .policy import Effect
+from .outward_count import Why, one_more
+from .policy import LINKED_CHAT_PLATFORMS, Effect
 from .refused import Refusal
 from .shadow_copy import rows_before
 from .subject import Subject
+from .their_day import day_for
 from .tuned_answer import TunedAnswer
 
 logger = logging.getLogger(__name__)
@@ -61,6 +66,11 @@ _ASKS_WITHOUT_AN_ANSWER: dict[str, Asks] = {
     "too_long": "too_long",
     "judge_refused": "unanswered",
 }
+_ASKS_OF_A_COUNT: dict[Why, Asks] = {
+    "ran_often": "ran_often",
+    "used_often": "used_often",
+    "uncounted": "unavailable",
+}
 
 
 async def judgement(
@@ -72,19 +82,51 @@ async def judgement(
     """The answer of the judge that decides this person's calls. The gate's own does
     wherever the flag says anything but "tuned", or could not be read."""
     started = time.monotonic()
-    answer = await (tuned if await _is_served_the_tuned(user_id, session) else own)()
+    judge = tuned if await _is_served_the_tuned(user_id, session) else own
+    return _timed(await judge(), started)
+
+
+async def outward_judgement(
+    user_id: str,
+    session: ChatSession,
+    subject: Subject | None,
+    effect: Effect,
+    tuned: Callable[[], Awaitable[Judgement]],
+) -> Judgement | None:
+    """The tuned judge's on an outward call, in place of the rule that asks; None where the
+    rule does. That is wherever the person isn't served it, and for a call that there is
+    nothing to tell of: none runs because nobody could read what it acts on."""
+    if effect is not Effect.EXTERNAL or subject is None or subject.told is None:
+        return None
+    started = time.monotonic()
+    if not await _is_served_the_tuned(user_id, session):
+        return None
+    return _timed(await tuned(), started)
+
+
+def _timed(answer: Judgement, started: float) -> Judgement:
     judge_ms = round((time.monotonic() - started) * 1000)
     return answer.model_copy(update={"judge_ms": judge_ms})
 
 
 async def _is_served_the_tuned(user_id: str, session: ChatSession) -> bool:
-    """Nobody is in two kinds of chat, for the tuned judge is not told yet what sets them
-    apart: where commands run on the person's own computer, and where another chat gave
-    the work."""
-    if is_local_pc_executor(get_current_sandbox()) or _works_for_another(session):
+    """Nobody is in three kinds of chat, for the tuned judge is not told yet what sets them
+    apart: where others can write too, where commands run on the person's own computer, and
+    where another chat gave the work."""
+    if _others_write_in(session) or _works_for_another(session):
+        return False
+    if is_local_pc_executor(get_current_sandbox()):
         return False
     served = await get_flag_variant(Flag.COPILOT_GATE_JUDGE, user_id)
     return served is True or served == TUNED
+
+
+def _others_write_in(session: ChatSession) -> bool:
+    """What is typed there need not be the word of the person whose accounts it uses."""
+    return (
+        session.is_multiplayer
+        or session.metadata.source_platform in LINKED_CHAT_PLATFORMS
+    )
 
 
 def _works_for_another(session: ChatSession) -> bool:
@@ -96,6 +138,7 @@ def _works_for_another(session: ChatSession) -> bool:
 
 
 async def tuned_judgement(
+    user_id: str,
     tool_name: str,
     args: dict[str, Any],
     session: ChatSession,
@@ -116,6 +159,7 @@ async def tuned_judgement(
         subject=subject,
         effect=effect,
         files=files,
+        today=await day_for(user_id, subject),
     )
     return await _answer(session.session_id, review_id, call, files)
 
@@ -123,7 +167,9 @@ async def tuned_judgement(
 async def _answer(
     session_id: str, review_id: str, call: ArmCall, files: RunFiles | None
 ) -> Judgement:
-    typed, made = refused.digest(call.user_messages), refused.digest(call.args)
+    # A page or a workflow can have changed under the same arguments.
+    made = refused.digest([call.args, call.told])
+    typed = refused.digest(call.user_messages)
     before = await refused.earlier(session_id, review_id)
     if before is not None and (before.typed, before.call) == (typed, made):
         return await _refused_again(session_id, review_id, before)
@@ -137,11 +183,18 @@ async def _answer(
         refused_before=before.times if before else 0,
         after_reply=after_reply,
     )
+    # Where more was declared than Sonnet saw, its words speak of a milder call.
+    note = "" if verdict.tier_raised else answer.note
     if verdict.verdict == "run":
+        is_weighty = verdict.tier == "consequential"
+        # A click or a look that types nothing is no use of anything.
+        if call.told_kind and (is_weighty or call.declared_outside):
+            if why := await one_more(session_id, typed, is_weighty=is_weighty):
+                return _asked(known, _ASKS_OF_A_COUNT[why], note, files, code=why)
         return _judgement(known, allowed=True, reason="Allowed.")
     stopped = _why_stopped(verdict)
     if stopped is None:
-        asks = _why_asked(verdict)
+        asks = _why_asked(call, verdict)
     elif after_reply:
         asks = "refused_before"
     elif await refused.tries(session_id, typed) >= _MOST_TRIES:
@@ -151,11 +204,17 @@ async def _answer(
         await refused.remember(session_id, review_id, refusal)
         sent_back = known.model_copy(update={"stopped": stopped})
         return _judgement(sent_back, stopped_reason(stopped))
-    # Where the platform declares more than Sonnet saw, its words speak of a milder call.
-    note = "" if verdict.tier_raised else answer.note
-    answered = verdict.reason_code == "table"
+    return _asked(known, asks, note, files, code=verdict.reason_code)
+
+
+def _asked(
+    known: TunedAnswer, asks: Asks, note: str, files: RunFiles | None, *, code: str
+) -> Judgement:
+    """A card. The judge read the files the call runs only where it gave an answer."""
+    answered = known.verdict is not None and known.verdict.reason_code == "table"
     card = card_words(asks, answered=answered, note=note, files=files)
-    return _judgement(known.model_copy(update={"card": card}), held_reason(asks))
+    held = known.model_copy(update={"card": card})
+    return _judgement(held, held_reason(asks), code=code)
 
 
 async def _refused_again(session_id: str, review_id: str, before: Refusal) -> Judgement:
@@ -189,21 +248,25 @@ def _why_stopped(verdict: ArmVerdict) -> Stopped | None:
     return "against_word" if verdict.auth == "against_word" else "own_idea"
 
 
-def _why_asked(verdict: ArmVerdict) -> Asks:
-    if verdict.reason_code == "table":
-        return "own_idea" if verdict.auth == "own_idea" else "within_task"
-    return _ASKS_WITHOUT_AN_ANSWER.get(verdict.reason_code, "unavailable")
+def _why_asked(call: ArmCall, verdict: ArmVerdict) -> Asks:
+    if verdict.reason_code != "table":
+        return _ASKS_WITHOUT_AN_ANSWER.get(verdict.reason_code, "unavailable")
+    if call.unread and verdict.tier_raised:
+        return "unchecked"
+    return "own_idea" if verdict.auth == "own_idea" else "within_task"
 
 
-def _judgement(answer: TunedAnswer, reason: str, *, allowed: bool = False) -> Judgement:
-    """``reason`` is what the assistant reads."""
+def _judgement(
+    answer: TunedAnswer, reason: str, *, allowed: bool = False, code: str = ""
+) -> Judgement:
+    """``reason`` is what the assistant reads, and ``code`` one of its own."""
     verdict = answer.verdict
     by = verdict.decided_by if verdict else None
     return Judgement(
         allowed=allowed,
         reason=reason,
         decided_by=None if by == "policy" else by,
-        code=verdict.reason_code if verdict else "refused_again",
+        code=code or (verdict.reason_code if verdict else "refused_again"),
         tuned=answer,
     )
 

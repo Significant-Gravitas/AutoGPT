@@ -767,6 +767,7 @@ export const ChatContainer = ({
                           disabled:
                             isInputDisabled ||
                             isSendLocked ||
+                            !isTeamContextReady ||
                             isCreatingSession,
                         }
                       : undefined
@@ -778,6 +779,12 @@ export const ChatContainer = ({
                     isTurnLocked || !!isAdoptingExpertSession
                   }
                   isSendPaused={isLimitReached && !composer.atReset}
+                  needsTeamPlan={
+                    isLimitReached && usage?.experience.needsTeamPlan === true
+                  }
+                  isUsageLoading={
+                    isUsageOrganizationPending || usage?.isLoading
+                  }
                   atReset={composer.atReset}
                   usageNotice={
                     isLimitReached ? (

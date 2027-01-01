@@ -1,6 +1,5 @@
 import {
   BrainIcon,
-  BuildingIcon,
   ChartIncreaseIcon,
   CreditCardIcon,
   Folder01Icon,
@@ -9,18 +8,44 @@ import {
   PlugSocketIcon,
   SlidersHorizontalIcon,
   UserIcon,
+  UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
-import { Flag } from "@/services/feature-flags/use-get-flag";
 
-export interface SettingsNavItem {
+interface SettingsNavItem {
   label: string;
   href: string;
   Icon: IconSvgElement;
-  flag?: Flag;
 }
 
-export const settingsNavItems: SettingsNavItem[] = [
+export const BILLING: SettingsNavItem = {
+  label: "Billing",
+  href: "/settings/billing",
+  Icon: CreditCardIcon,
+};
+
+// Where a team organization has no Billing, as payments are off.
+export const SPEND: SettingsNavItem = {
+  label: "Spend",
+  href: "/settings/spend",
+  Icon: CreditCardIcon,
+};
+
+export const MEMBERS: SettingsNavItem = {
+  label: "Members",
+  href: "/settings/organization",
+  Icon: UserMultiple02Icon,
+};
+
+// Only with Local PC on.
+export const PROJECTS: SettingsNavItem = {
+  label: "Projects",
+  href: "/settings/projects",
+  Icon: Folder01Icon,
+};
+
+// In an organization, Billing is the organization's instead.
+export const yourNavItems: SettingsNavItem[] = [
   { label: "Profile", href: "/settings/profile", Icon: UserIcon },
   {
     label: "Account",
@@ -32,24 +57,13 @@ export const settingsNavItems: SettingsNavItem[] = [
     href: "/settings/memory",
     Icon: BrainIcon,
   },
-  { label: "Billing", href: "/settings/billing", Icon: CreditCardIcon },
-  {
-    label: "Organization",
-    href: "/settings/organization",
-    Icon: BuildingIcon,
-    flag: Flag.SHOW_ORG_SETTINGS,
-  },
+  BILLING,
   {
     label: "Integrations",
     href: "/settings/integrations",
     Icon: PlugSocketIcon,
   },
-  {
-    label: "Projects",
-    href: "/settings/projects",
-    Icon: Folder01Icon,
-    flag: Flag.LOCAL_PC_EXECUTOR,
-  },
+  PROJECTS,
   { label: "Bots", href: "/settings/bots", Icon: MessageMultiple01Icon },
   { label: "AutoGPT API Keys", href: "/settings/api-keys", Icon: Key01Icon },
   {

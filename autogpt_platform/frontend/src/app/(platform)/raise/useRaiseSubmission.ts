@@ -1,3 +1,4 @@
+import { getExpertLimitCode } from "@/services/experts/expert-limit";
 import { useCreateRaisedExpert } from "@/services/experts/scoped-mutations";
 import type { RaiseResult } from "@/app/api/__generated__/models/raiseResult";
 import { toast } from "@/components/molecules/Toast/use-toast";
@@ -10,12 +11,15 @@ import { useRef, useState } from "react";
 import { getCopilotExpertHref } from "@/services/org-team/builder";
 import { roleFor } from "./components/CategoryStep/helpers";
 import {
+  type ExpertsLabels,
+  useExpertsLabels,
+} from "@/services/experts/experts-label";
+import {
   failedAttachmentMessage,
   toRaiseAttachments,
 } from "./components/KitStep/helpers";
 import {
   clearDraft,
-  getExpertLimitCode,
   readDraftSnapshot,
   type RaiseDraft,
   type RaiseKit,
@@ -30,6 +34,7 @@ export function useRaiseSubmission(userId: string) {
   // before `isPending` has flipped; it is released again on failure so the
   // user can retry.
   const submitLatch = useRef(false);
+  const labels = useExpertsLabels();
   const [isLocked, setIsLocked] = useState(false);
 
   async function finish(draft: RaiseDraft, kit: RaiseKit) {
@@ -87,7 +92,7 @@ export function useRaiseSubmission(userId: string) {
     } catch (error) {
       submitLatch.current = false;
       setIsLocked(false);
-      if (!accountChanged) reportFailure(error, draft.name);
+      if (!accountChanged) reportFailure(error, draft.name, labels);
     } finally {
       stopWatchingAccount();
       if (accountChanged) {
@@ -100,7 +105,7 @@ export function useRaiseSubmission(userId: string) {
   return { finish, isSubmitting: isPending || isLocked };
 }
 
-function reportFailure(error: unknown, name: string) {
+function reportFailure(error: unknown, name: string, labels: ExpertsLabels) {
   if (error instanceof ApiError && error.status === 409) {
     if (getExpertLimitCode(error.response) === "raised_expert_lifetime_limit") {
       toast({
@@ -112,9 +117,8 @@ function reportFailure(error: unknown, name: string) {
       return;
     }
     toast({
-      title: "Your team is full",
-      description:
-        "You've reached the limit of active experts. Archive one from your team page to create another.",
+      title: labels.limitTitle,
+      description: labels.limitDetail,
       variant: "destructive",
     });
     return;

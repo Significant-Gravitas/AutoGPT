@@ -46,6 +46,13 @@ vi.mock(
                 available: true,
                 default: false,
               },
+              {
+                auth_provider: "xai",
+                credential_id: "credential-xai",
+                label: "Grok",
+                available: true,
+                default: false,
+              },
             ],
           },
         },
@@ -356,5 +363,91 @@ describe("useChatSession execution target", () => {
     await waitFor(() =>
       expect(requestBody).toEqual({ session_id: expect.any(String) }),
     );
+  });
+});
+
+describe("Grok picked for a Local PC chat", () => {
+  it("leaves the connection to the server instead of naming Grok", async () => {
+    useCopilotUIStore.setState({
+      copilotLlmAuth: {
+        authProvider: "xai",
+        credentialId: "credential-xai",
+      },
+    });
+    let requestBody: Record<string, unknown> = {};
+    mockCreatedSession();
+    server.use(
+      http.post(SESSIONS_URL, async ({ request }) => {
+        requestBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json(createdSession());
+      }),
+    );
+
+    const session = renderChatSession({
+      kind: "local",
+      machineID: "machine-1",
+      machineLabel: "Workstation",
+      connectionID: "connection-1",
+      browseID: "browse-1",
+      directoryRef: "directory-1",
+      displayPath: "C:\\Projects",
+    });
+    await act(async () => {
+      await session.result.current.createSession();
+    });
+    useCopilotUIStore.setState({ copilotLlmAuth: null });
+
+    expect(requestBody.execution_target).toBeDefined();
+    expect(requestBody).not.toHaveProperty("llm_auth_provider");
+    expect(requestBody).not.toHaveProperty("llm_credential_id");
+  });
+
+  it("follows the budget of the connection the chat will really use", async () => {
+    useCopilotUIStore.setState({
+      copilotLlmAuth: {
+        authProvider: "xai",
+        credentialId: "credential-xai",
+      },
+    });
+
+    const session = renderChatSession({
+      kind: "local",
+      machineID: "machine-1",
+      machineLabel: "Workstation",
+      connectionID: "connection-1",
+      browseID: "browse-1",
+      directoryRef: "directory-1",
+      displayPath: "C:\\Projects",
+    });
+
+    expect(session.result.current.chatLlmAuthProvider).toBe("platform");
+    useCopilotUIStore.setState({ copilotLlmAuth: null });
+  });
+
+  it("says in words that Grok can't run there", async () => {
+    server.use(
+      http.post(SESSIONS_URL, () =>
+        HttpResponse.json(
+          { detail: "xai_local_pc_unsupported" },
+          { status: 422 },
+        ),
+      ),
+    );
+
+    const session = renderChatSession({
+      kind: "local",
+      machineID: "machine-1",
+      machineLabel: "Workstation",
+      connectionID: "connection-1",
+      browseID: "browse-1",
+      directoryRef: "directory-1",
+      displayPath: "C:\\Projects",
+    });
+
+    await act(async () => {
+      await expect(session.result.current.createSession()).rejects.toThrow(
+        /Grok can't run on your computer/,
+      );
+    });
   });
 });

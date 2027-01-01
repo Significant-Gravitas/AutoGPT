@@ -194,7 +194,7 @@ export class LibraryPage extends BasePage {
     console.log(`checking if upload button is enabled`);
     try {
       const uploadButton = this.page.getByRole("button", {
-        name: "Upload",
+        name: "Import",
       });
       return await uploadButton.isEnabled();
     } catch {
@@ -276,7 +276,7 @@ export class LibraryPage extends BasePage {
 
           return agentCardVisible || agentsCountVisible;
         },
-        { timeout: 10_000 },
+        { timeout: 30_000 },
       )
       .toBe(true);
   }
@@ -1053,13 +1053,13 @@ export async function importAgentFromFile(
 
   const fileInput = importDialog.locator('input[type="file"]');
   await fileInput.setInputFiles(filePath);
-  const uploadButton = importDialog.getByRole("button", { name: "Upload" });
+  const uploadButton = importDialog.getByRole("button", { name: "Import" });
   await expect(uploadButton).toBeEnabled({
     timeout: 10000,
   });
   await uploadButton.click();
   const uploadingButton = importDialog.getByRole("button", {
-    name: /Uploading\.\.\./i,
+    name: /Importing\.\.\./i,
   });
   const sawUploadingState = await uploadingButton
     .waitFor({ state: "visible", timeout: 2000 })

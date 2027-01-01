@@ -11,6 +11,7 @@ import {
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { NEW_SKILL_PROMPT } from "../guidedPrompts";
 import { EmptySkills } from "./components/EmptySkills/EmptySkills";
+import { SharedFiles } from "./components/SharedFiles/SharedFiles";
 import { SkillListItem } from "./components/SkillListItem/SkillListItem";
 import { UploadSkillButton } from "./components/UploadSkillButton/UploadSkillButton";
 import { useSkillsPanel } from "./useSkillsPanel";
@@ -90,6 +91,8 @@ export function SkillsPanel({ onGuidedPrompt, withHeading = true }: Props) {
           ))}
         </ul>
       )}
+
+      <SharedFiles />
     </section>
   );
 }

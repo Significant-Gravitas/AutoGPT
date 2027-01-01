@@ -11,6 +11,8 @@ import {
   mcpAuthTokenLabel,
   mcpAuthTokenPlaceholder,
 } from "@/components/contextual/MCPAuthSchemeField/helpers";
+import { useConnectLabel } from "../../owner/ConnectOwner";
+import { ConnectOwnerField } from "../../owner/ConnectOwnerField";
 import { useMCPConnectPanel } from "./useMCPConnectPanel";
 import type { MCPAuthScheme } from "@/lib/mcp-auth";
 import { MCPServerURLField } from "./MCPServerURLField";
@@ -46,14 +48,12 @@ export function McpConnectPanel({
     oauthScopes,
     oauthWriteScopes,
   });
+  const isSignIn = state.phase === "form";
+  const connectLabel = useConnectLabel("Sign in", "Connect");
+  const tokenLabel = useConnectLabel("Connect", "Save token");
 
   return (
     <div className="flex flex-col gap-4">
-      {!lockServerURL && (
-        <Text variant="body" tone="secondary">
-          Enter the server URL from the service&apos;s setup instructions.
-        </Text>
-      )}
       <MCPServerURLField
         serverURL={state.serverURL}
         onChange={state.handleServerURLChange}
@@ -119,6 +119,7 @@ export function McpConnectPanel({
           {state.error}
         </div>
       )}
+      <ConnectOwnerField isSignIn={isSignIn} />
       <div className="flex items-center justify-end gap-2">
         {actions}
         {state.phase === "form" && state.manualSchemes.length > 0 && (
@@ -153,7 +154,7 @@ export function McpConnectPanel({
           }
           loading={state.isSubmitting}
         >
-          {state.phase === "form" ? "Connect" : "Save token"}
+          {isSignIn ? connectLabel : tokenLabel}
         </Button>
       </div>
     </div>
