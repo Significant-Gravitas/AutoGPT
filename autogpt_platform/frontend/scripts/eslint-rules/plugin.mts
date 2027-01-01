@@ -321,6 +321,68 @@ const noIsVisibleTimeout: Rule.RuleModule = {
   },
 };
 
+function endsByLeaving(statements: { type: string }[]) {
+  const last = statements.at(-1)?.type;
+  return last === "ReturnStatement" || last === "ThrowStatement";
+}
+
+/** Whether `declaration` stands in a case that can end without leaving its
+ *  function. Only the nearest switch counts: what follows it doesn't help. */
+function isInCaseThatGoesOn(declaration: Node) {
+  let current: Node | null = declaration;
+  while (current && !FUNCTION_TYPES.has(current.type)) {
+    if (current.type === "SwitchCase")
+      return !endsByLeaving(current.consequent);
+    if (current.type === "BlockStatement" && endsByLeaving(current.body))
+      return false;
+    current = current.parent;
+  }
+  return false;
+}
+
+/**
+ * The minifier of Next 15.5.28 (SWC) drops a switch's last case, with all it
+ * does, when a `const` or `let` in it refers to itself from its own value:
+ * `const message = toast({ onClick: () => message.dismiss() })`. Tests run the
+ * code unminified and pass. Every case is checked, since a later one may go or
+ * become empty. Drop this rule once the minifier keeps such a case.
+ */
+const noSelfReferenceInCase: Rule.RuleModule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description:
+        "Disallow a variable that refers to itself in a switch case that doesn't return",
+    },
+    schema: [],
+  },
+  create(context) {
+    return {
+      VariableDeclaration(node) {
+        if (node.kind === "var" || !isInCaseThatGoesOn(node)) return;
+        for (const { id, init } of node.declarations) {
+          // A function may call itself: it is kept as long as it is used.
+          if (!init || FUNCTION_TYPES.has(init.type)) continue;
+          const [from, to] = init.range ?? [0, 0];
+          const itself = context.sourceCode
+            .getDeclaredVariables(node)
+            .find((variable) =>
+              variable.references.some(({ identifier }) => {
+                const at = identifier.range?.[0] ?? -1;
+                return at >= from && at < to;
+              }),
+            );
+          if (!itself) continue;
+          context.report({
+            node: id,
+            message: `\`${itself.name}\` refers to itself in a switch case, which the production build can drop without a word. End the case with \`return\`, or do without the reference (close a toast by its \`replaceKey\`). \`break\` doesn't help.`,
+          });
+        }
+      },
+    };
+  },
+};
+
 const plugin = {
   meta: { name: "autogpt" },
   rules: {
@@ -328,6 +390,7 @@ const plugin = {
     "no-is-visible-timeout": noIsVisibleTimeout,
     "no-manual-memo": noManualMemo,
     "no-networkidle": noNetworkIdle,
+    "no-self-reference-in-case": noSelfReferenceInCase,
   },
 };
 

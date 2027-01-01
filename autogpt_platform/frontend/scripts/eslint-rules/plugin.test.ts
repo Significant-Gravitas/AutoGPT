@@ -245,3 +245,53 @@ tester.run(
     ],
   },
 );
+
+const MESSAGE = "const message = toast({ onClick: () => message.dismiss() });";
+
+function inCase(last: string) {
+  return `async function say(kind, x) { switch (kind) { case "a": go(); return; case "b": ${last} } }`;
+}
+
+tester.run(
+  "no-self-reference-in-case",
+  plugin.rules["no-self-reference-in-case"] as unknown as TesterRule,
+  {
+    valid: [
+      inCase(`{ ${MESSAGE} return; }`),
+      inCase(`{ ${MESSAGE} return message; }`),
+      inCase(`{ ${MESSAGE} throw new Error(); }`),
+      inCase(`{ ${MESSAGE} } return;`),
+      inCase(`if (x) { ${MESSAGE} return; }`),
+      // No reference to itself.
+      inCase(`{ toast({ id: "key", onClick: () => dismiss("key") }); }`),
+      inCase("{ const message = go(); later(() => message.dismiss()); }"),
+      inCase("{ const call = calls.find((call) => call.id === x); go(call); }"),
+      inCase("{ const message = { message: go() }; later(message); }"),
+      // A function that calls itself, and one that the minifier leaves alone.
+      inCase("{ const tick = () => later(tick); tick(); }"),
+      inCase("{ var message = toast(() => message.dismiss()); }"),
+      // In no case, or in a function of its own there.
+      `function say() { ${MESSAGE} }`,
+      `function say(kind) { if (kind === "b") { ${MESSAGE} } }`,
+      inCase(`later(() => { ${MESSAGE} });`),
+    ],
+    invalid: [
+      `{ ${MESSAGE} }`,
+      `{ ${MESSAGE} break; }`,
+      `{ ${MESSAGE} } break;`,
+      MESSAGE,
+      `if (x) { ${MESSAGE} }`,
+      "{ let message = await toast(() => message.dismiss()); }",
+      "{ const { message } = toast(() => message.dismiss()); }",
+      "{ const other = go(), message = new Toast(() => message.dismiss()); }",
+      // Not the last one, as long as the next does something.
+      `{ ${MESSAGE} break; } default: break;`,
+      `{ ${MESSAGE} break; } case "c": go();`,
+      // The return belongs to the case around the inner switch.
+      `switch (x) { case 1: go(); break; case 2: { ${MESSAGE} } } return;`,
+    ].map((last) => ({
+      code: inCase(last),
+      errors: [{ message: /`message` refers to itself.*`return`.*`break`/ }],
+    })),
+  },
+);
