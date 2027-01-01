@@ -10,11 +10,12 @@ import {
 import { Alert02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpers";
-import { useState } from "react";
+import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
+import { useContext, useState } from "react";
 import { AyrshareConnectButton } from "../AyrshareConnectButton/AyrshareConnectButton";
 import { getCredentialDisplayName } from "../../helpers";
 import { ConnectionPicker } from "../../run-place/ConnectionPicker";
-import { isUnreadFor, whoseIs, whoseLabel } from "../../run-place/helpers";
+import { whoseIs, whoseLabel } from "../../run-place/helpers";
 import { useRunPlace } from "../../run-place/RunPlaceProvider";
 import { CredentialRow } from "../CredentialRow/CredentialRow";
 import { CredentialsSelect } from "../CredentialsSelect/CredentialsSelect";
@@ -131,12 +132,14 @@ export function CredentialsFlatView({
   onDeleteCredential,
 }: Props) {
   const place = useRunPlace();
+  const allProviders = useContext(CredentialsProvidersContext);
   // A run's read-only view shows the credential it used, or a deleted marker,
   // never the other keys saved for the provider.
   const used = [...credentials, ...allProviderCredentials].find(
     ({ id }) => id === selectedCredential?.id,
   );
-  const isDeleted = !used && !(place && isUnreadFor(provider, place));
+  // It may be a team's, whose list couldn't be read.
+  const isDeleted = !used && !allProviders?.[provider]?.hasUnreadShared;
   const shownCredentials: Credential[] =
     readOnly && selectedCredential
       ? [

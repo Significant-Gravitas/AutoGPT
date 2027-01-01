@@ -646,12 +646,14 @@ describe("Whose connection a run uses", () => {
 
   it("connects nothing new once the plan has stopped", async () => {
     servePlanStopped("none");
-    await openRunForm({
+    // No new run starts then, but a template can still be changed.
+    openWorkflow({
       needs: {
         webflow: field("webflow", "api_key"),
         google: field("google", "oauth2"),
       },
       mine: [MY_GOOGLE],
+      template: {},
     });
     const webflow = within(
       await screen.findByRole("region", { name: "Webflow" }),
@@ -849,7 +851,7 @@ describe("Whose connection a run uses", () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "Your input" }),
     );
-    await screen.findByText(/Acme payments/);
+    expect(await screen.findByText("Acme payments")).toBeDefined();
     await clickWhenOn("Rerun task");
     await waitFor(() => expect(started).toHaveLength(1));
     expect(started[0].credentials_inputs?.stripe.id).toBe(STRIPE.id);
