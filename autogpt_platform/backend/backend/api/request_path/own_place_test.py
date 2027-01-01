@@ -29,6 +29,11 @@ from backend.copilot.model import (
     create_chat_session,
     update_session_title,
 )
+from backend.copilot.scheduled_chats.outcomes import RunFailure, RunOutcome
+from backend.copilot.scheduled_chats.service import (
+    ScheduledRun,
+    record_scheduled_run,
+)
 from backend.data.activity_event import (
     ActivityEventCategory,
     ActivityEventDraft,
@@ -96,6 +101,43 @@ async def test_a_routines_run_is_no_recent_chat_of_whoever_is_responsible(
             f"/api/chat/sessions/{run.session_id}", headers=scene.headers(person)
         )
         assert theirs.status_code in (403, 404), theirs.text
+
+
+@pytest.mark.usefixtures("chats_on")
+@pytest.mark.parametrize("stops", [True, False], ids=["it pauses", "it goes on"])
+async def test_a_failing_routine_tells_whoever_is_responsible_in_their_chats(
+    api: httpx.AsyncClient, scene: Scene, stops: bool
+) -> None:
+    """Once, beside the note in the run, which isn't among their chats."""
+    routine = await _on(api, scene)
+    lead, headers = scene.lead.user_id, scene.lead.headers(scene.org_id, scene.squad)
+    failure = RunFailure(key="tool:fetch", kind="error")
+    for _ in range(4 if not stops else 3):
+        run = await _run_chat(scene, routine)
+        await record_scheduled_run(
+            ScheduledRun(
+                user_id=lead,
+                schedule_key=routine.id,
+                routine_id=routine.id,
+                session_id=run.session_id,
+                title="Digest",
+                outcome=RunOutcome(failure=failure, whole_run=stops),
+            )
+        )
+
+    [chat] = (await api.get("/api/chat/sessions", headers=headers)).json()["sessions"]
+    assert chat["title"] == "Digest"
+    opened = await api.get(f"/api/chat/sessions/{chat['id']}", headers=headers)
+    [note] = opened.json()["messages"]
+    assert "“Digest” keeps failing" in note["content"]
+    actions = {each["label"]: each for each in note["metadata"]["actions"]}
+    assert ("Resume" in actions) is stops
+    error = await api.get(
+        "/api/chat/sessions/" + actions["Open the chat"]["href"].split("=")[1],
+        headers=headers,
+    )
+    [beside] = error.json()["messages"]
+    assert beside["content"] == note["content"]
 
 
 async def test_home_in_ones_own_place_lists_only_what_was_made_there(
