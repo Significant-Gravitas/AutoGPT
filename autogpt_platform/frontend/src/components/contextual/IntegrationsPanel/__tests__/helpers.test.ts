@@ -74,7 +74,10 @@ describe("formatProviderName", () => {
   });
 
   test("keeps the brand's own spelling for MCP servers whose names don't title-case", () => {
+    expect(formatProviderName("mcp_avalara_avatax")).toBe("Avalara AvaTax");
+    expect(formatProviderName("mcp_bigcommerce")).toBe("BigCommerce");
     expect(formatProviderName("mcp_cal_com")).toBe("Cal.com");
+    expect(formatProviderName("mcp_dsers")).toBe("DSers");
     expect(formatProviderName("mcp_bsport")).toBe("bsport");
     expect(formatProviderName("mcp_doorloop")).toBe("DoorLoop");
     expect(formatProviderName("mcp_godaddy")).toBe("GoDaddy");
