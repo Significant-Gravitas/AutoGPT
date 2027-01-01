@@ -321,15 +321,36 @@ const noIsVisibleTimeout: Rule.RuleModule = {
   },
 };
 
-const NOT_COUNTED_AT_THE_END = new Set([
-  "BreakStatement",
-  "EmptyStatement",
-  "FunctionDeclaration",
+const DOES_SOMETHING = new Set([
+  "AssignmentExpression",
+  "AwaitExpression",
+  "CallExpression",
+  "ContinueStatement",
+  "ImportExpression",
+  "NewExpression",
+  "ReturnStatement",
+  "TaggedTemplateExpression",
+  "ThrowStatement",
+  "UpdateExpression",
+  "YieldExpression",
 ]);
 
+/** Whether `node` has any effect, or leaves the case for good: `break`, an empty
+ *  block or a function that is only declared don't. */
+function doesSomething(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(doesSomething);
+  if (typeof node !== "object" || node === null || !("type" in node))
+    return false;
+  if (FUNCTION_TYPES.has(String(node.type))) return false;
+  if (DOES_SOMETHING.has(String(node.type))) return true;
+  return Object.entries(node).some(
+    ([key, child]) => key !== "parent" && doesSomething(child),
+  );
+}
+
 /** The `const` or `let` that `statement` ends with, if it does. */
-function finalDeclaration(statement: Node | undefined): Node | null {
-  switch (statement?.type) {
+function finalDeclaration(statement: Node): Node | null {
+  switch (statement.type) {
     case "VariableDeclaration":
       return statement.kind === "var" ? null : statement;
     case "BlockStatement":
@@ -339,17 +360,23 @@ function finalDeclaration(statement: Node | undefined): Node | null {
     case "IfStatement":
       return (
         finalDeclaration(statement.consequent as Node) ??
-        finalDeclaration((statement.alternate ?? undefined) as Node | undefined)
+        (statement.alternate
+          ? finalDeclaration(statement.alternate as Node)
+          : null)
       );
     default:
       return null;
   }
 }
 
-function finalDeclarationOf(statements: Node[]) {
-  return finalDeclaration(
-    statements.findLast(({ type }) => !NOT_COUNTED_AT_THE_END.has(type)),
-  );
+/** What follows it and does nothing is passed over, as the minifier does. */
+function finalDeclarationOf(statements: Node[]): Node | null {
+  for (const statement of [...statements].reverse()) {
+    const declaration = finalDeclaration(statement);
+    if (declaration) return declaration;
+    if (doesSomething(statement)) return null;
+  }
+  return null;
 }
 
 /**

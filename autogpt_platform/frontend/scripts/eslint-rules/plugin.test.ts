@@ -263,6 +263,9 @@ tester.run(
       `{ ${MESSAGE} continue; }`,
       `if (x) { ${MESSAGE} return; }`,
       "{ const a = go(), b = use(a); later(b); }",
+      `{ ${MESSAGE} if (x) return; }`,
+      `{ ${MESSAGE} if (go()) break; }`,
+      `{ ${MESSAGE} kind = null; }`,
       `toast({ id: "key", onClick: () => dismiss("key") });`,
       // The minifier keeps these.
       "{ var message = toast(() => message.dismiss()); }",
@@ -282,6 +285,11 @@ tester.run(
       "{ const a = go(); const { b } = use(a, a); }",
       "{ const { a, b = use(a) } = go(); }",
       "{ const timer = later(stop); function stop() { clear(timer); } }",
+      // What follows it does nothing.
+      `{ ${MESSAGE} { break; } }`,
+      `{ ${MESSAGE} if (x) break; }`,
+      `{ ${MESSAGE} {} }`,
+      `{ ${MESSAGE} var seen = true; }`,
       // Followed by a case that does nothing.
       `{ ${MESSAGE} break; } default: break;`,
       // The return belongs to the case around the inner switch.
