@@ -26,12 +26,17 @@ it("says that it is saved, also when it can't be read again", async () => {
     useSoulForm({
       expert: MARIA,
       read: { expert: MARIA, at: 1 },
-      send: () => Promise.resolve(),
+      // The server takes the spaces off, and this one can't be read after that.
+      send: (soul) =>
+        Promise.resolve({
+          ...soul,
+          voice_preferences: soul.voice_preferences.trim(),
+        }),
       readAgain: () => Promise.reject(new Error("Down")),
       onClose,
     }),
   );
-  act(() => result.current.updateField("voice_preferences", "Crisp."));
+  act(() => result.current.updateField("voice_preferences", "Crisp. "));
   await act(() =>
     result.current.save({
       preventDefault: () => {},
@@ -41,4 +46,5 @@ it("says that it is saved, also when it can't be read again", async () => {
     [{ title: "Soul saved", variant: "success" }],
   ]);
   expect(onClose).toHaveBeenCalledTimes(1);
+  expect(result.current.soul.voice_preferences).toBe("Crisp.");
 });

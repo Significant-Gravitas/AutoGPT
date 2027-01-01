@@ -22,7 +22,11 @@ export function useSoulDrawer({ expert, onClose }: Args) {
     expert,
     read: { expert: atOpening.data, at: atOpening.dataUpdatedAt },
     onClose,
-    send: (soul) => updateSoul({ expertId: expert.id, data: soul }),
+    send: async (soul) => {
+      const response = await updateSoul({ expertId: expert.id, data: soul });
+      if (response.status !== 200) throw new Error("The Soul wasn't saved");
+      return response.data;
+    },
     readAgain: () =>
       Promise.all([
         invalidateExpertRosterQueries(queryClient),

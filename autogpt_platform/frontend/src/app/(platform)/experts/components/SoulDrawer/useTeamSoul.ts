@@ -28,13 +28,16 @@ export function useTeamSoul({ expert, onClose }: Args) {
     expert,
     read: { expert: atOpening.data?.expert, at: atOpening.dataUpdatedAt },
     onClose,
-    send: (soul) =>
-      mutateAsync({
+    send: async (soul) => {
+      const response = await mutateAsync({
         orgId: expert.organization_id,
         wsId: expert.team_id,
         expertId: expert.id,
         data: soul,
-      }),
+      });
+      if (response.status !== 200) throw new Error("The Soul wasn't saved");
+      return response.data.expert;
+    },
     readAgain: () => invalidateTeamExpert(queryClient, expert),
   });
   return { ...form, isPending };

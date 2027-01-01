@@ -20,7 +20,8 @@ interface Args {
   /** As it was read for this panel: it may have been saved elsewhere since the
    *  page read it. */
   read: { expert: Expert | undefined; at: number };
-  send: (soul: ExpertSoulUpdate) => Promise<unknown>;
+  /** Answers with the Soul as the server has it then. */
+  send: (soul: ExpertSoulUpdate) => Promise<ExpertSoulUpdate>;
   /** Has everything that shows the expert read it anew, after a save. */
   readAgain: () => Promise<unknown>;
   onClose: () => void;
@@ -51,7 +52,13 @@ export function useSoulForm({ expert, read, send, readAgain, onClose }: Args) {
     event.preventDefault();
     tellSoul(key, { type: "sent", soul });
     try {
-      await send(soul);
+      const answer = await send(soul);
+      tellSoul(key, {
+        type: "saved",
+        sent: soul,
+        soul: answer,
+        at: Date.now(),
+      });
     } catch {
       tellSoul(key, { type: "refused", soul });
       toast({
@@ -61,7 +68,6 @@ export function useSoulForm({ expert, read, send, readAgain, onClose }: Args) {
       });
       return;
     }
-    tellSoul(key, { type: "saved", soul, at: Date.now() });
     // It is saved, also when it can't be read again.
     await readAgain().catch(() => undefined);
     toast({ title: "Soul saved", variant: "success" });

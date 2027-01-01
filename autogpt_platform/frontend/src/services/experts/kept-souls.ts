@@ -7,12 +7,15 @@ interface TypedField {
   text: string;
   /** What was saved when it was begun, or what the person saved last. */
   basedOn: string;
+  /** It was sent just like this, so no word follows a space at its end. */
+  isSent?: boolean;
 }
 
 /** What is known of one expert's Soul.
  *
  *  There is one answer to what the server has, the newest: of every read and
- *  every save that went through. A read that failed says nothing. And there is
+ *  every save that went through, as the server gave it. What was sent only tells
+ *  one save from another. A read that failed says nothing. And there is
  *  one rule for when typed text goes: no save is on its way, and the server has
  *  it. Otherwise only the person throws it away. */
 export interface SoulState {
@@ -30,7 +33,13 @@ export type SoulEvent =
   | { type: "read"; soul: ExpertSoulUpdate; at: number }
   | { type: "typed"; field: SoulField; text: string }
   | { type: "sent" | "refused"; soul: ExpertSoulUpdate }
-  | { type: "saved"; soul: ExpertSoulUpdate; at: number };
+  | {
+      type: "saved";
+      sent: ExpertSoulUpdate;
+      /** The server's answer: it saves a field without the spaces around it. */
+      soul: ExpertSoulUpdate;
+      at: number;
+    };
 
 export const UNKNOWN_SOUL: SoulState = {
   saved: null,
@@ -64,21 +73,28 @@ function apply(state: SoulState, event: SoulEvent): SoulState {
       return { ...state, typed: { ...typed, [field]: { text, basedOn } } };
     }
     case "sent":
-      return { ...state, sent: [...sent, event.soul] };
+      return {
+        ...state,
+        sent: [...sent, event.soul],
+        typed: mapTyped(typed, (field, kept) => ({
+          ...kept,
+          isSent: kept.text === event.soul[field],
+        })),
+      };
     case "refused":
       return sent.includes(event.soul)
         ? { ...state, sent: sent.filter((soul) => soul !== event.soul) }
         : state;
     case "saved": {
       // Signed out meanwhile, say.
-      if (!sent.includes(event.soul)) return state;
+      if (!sent.includes(event.sent)) return state;
       const soul = soulOf(event.soul);
       return {
         ...state,
         saved: { soul, at: event.at },
-        sent: sent.filter((other) => other !== event.soul),
-        typed: mapTyped(typed, (field, { text }) => ({
-          text,
+        sent: sent.filter((other) => other !== event.sent),
+        typed: mapTyped(typed, (field, kept) => ({
+          ...kept,
           basedOn: soul[field],
         })),
       };
@@ -86,8 +102,8 @@ function apply(state: SoulState, event: SoulEvent): SoulState {
   }
 }
 
-// The server saves a field without the spaces around it. In an open panel the
-// one just typed stays, since a word may follow.
+// The server has a text without the spaces around it. In an open panel the one
+// just typed stays, since a word may follow.
 function settle(state: SoulState): SoulState {
   const { saved, typed, sent, panels } = state;
   if (!saved || sent.length > 0) return state;
@@ -95,7 +111,7 @@ function settle(state: SoulState): SoulState {
     ...state,
     typed: mapTyped(typed, (field, kept) => {
       const isSaved =
-        panels > 0
+        panels > 0 && !kept.isSent
           ? kept.text === saved.soul[field]
           : kept.text.trim() === saved.soul[field].trim();
       return isSaved ? null : kept;

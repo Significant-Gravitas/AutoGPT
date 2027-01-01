@@ -51,9 +51,10 @@ function run(story: string[]) {
     } else if (what === "send") {
       tell({ type: "sent", soul: soulToShow(state) ?? OLD });
     } else if (what === "saved") {
-      const soul = state.sent[said ? Number(said) - 1 : 0];
-      server = soul;
-      tell({ type: "saved", soul, at });
+      const sent = state.sent[said ? Number(said) - 1 : 0];
+      // As the server does.
+      server = { ...sent, voice_preferences: sent.voice_preferences.trim() };
+      tell({ type: "saved", sent, soul: server, at });
     } else if (what === "refused") {
       tell({ type: "refused", soul: state.sent[0] });
     } else if (what === "open") {
@@ -132,7 +133,31 @@ describe("a Soul's text, in the order things happen", () => {
       "C",
       {},
     ],
-    ["saved with a space at its end", ["type B ", "send", "saved"], "B ", {}],
+    ["saved with a space at its end", ["type B ", "send", "saved"], "B", {}],
+    [
+      "the same, and it can't be read again",
+      ["type B ", "send", "saved", "read fails"],
+      "B",
+      {},
+    ],
+    [
+      "a space typed after that save",
+      ["type B", "send", "saved", "type B "],
+      "B ",
+      { waits: true },
+    ],
+    [
+      "sent with a space, and somebody else saved later",
+      ["type B ", "send", "saved", "close", "read C", "open"],
+      "C",
+      {},
+    ],
+    [
+      "sent with a space, then more typed",
+      ["type B ", "send", "type B  D", "saved"],
+      "B  D",
+      { waits: true },
+    ],
     // 4. A failed save compares with what the server has by then.
     [
       "typed back to the start, while somebody else saved and the save failed",
@@ -183,9 +208,11 @@ describe("a Soul's text, in the order things happen", () => {
 describe("a Soul's text, in every order of up to six events", () => {
   // The promise in plain words, without the store's own state: what was typed
   // last stands there until the person cancels, or until the server has it and
-  // no save is on its way.
+  // no save is on its way. The server saves it without the spaces around it,
+  // which counts as having it once the person has sent it like that.
   const STEPS = [
     "type B",
+    "type B ",
     "type A",
     "read C",
     "read B",
@@ -198,16 +225,25 @@ describe("a Soul's text, in every order of up to six events", () => {
   function promise(story: string[]) {
     let server = "A";
     let typed: string | null = null;
+    let isSent = false;
     const sent: string[] = [];
     for (const step of story) {
-      const [what, said] = step.split(" ");
-      if (what === "type") typed = said;
+      const [what] = step.split(" ");
+      const said = step.slice(what.length + 1);
+      if (what === "type") {
+        typed = said;
+        isSent = false;
+      }
       if (what === "read") server = said;
-      if (what === "send") sent.push(typed ?? server);
-      if (what === "saved") server = sent.shift() ?? server;
+      if (what === "send") {
+        sent.push(typed ?? server);
+        isSent = true;
+      }
+      if (what === "saved") server = sent.shift()?.trim() ?? server;
       if (what === "refused") sent.shift();
       if (what === "cancel") typed = null;
-      if (sent.length === 0 && typed === server) typed = null;
+      const isThere = typed === server || (isSent && typed?.trim() === server);
+      if (sent.length === 0 && isThere) typed = null;
     }
     return { shows: typed ?? server, waits: typed !== null };
   }
