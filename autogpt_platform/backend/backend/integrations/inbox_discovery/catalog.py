@@ -1010,7 +1010,8 @@ UNSUPPORTED_SAAS_CATALOG: tuple[UnsupportedToolEntry, ...] = (
     UnsupportedToolEntry("hootsuite", "Hootsuite", ("hootsuite.com",), "social"),
     UnsupportedToolEntry("ahrefs", "Ahrefs", ("ahrefs.com",), "seo"),
     UnsupportedToolEntry("semrush", "Semrush", ("semrush.com",), "seo"),
-    # Finance, HR & Recruiting
+    # Finance, HR & Recruiting. Gusto and Deel can be connected, but the people
+    # their users employ sign in to them too, so neither list has them.
     UnsupportedToolEntry("wise", "Wise", ("wise.com",), "finance"),
     UnsupportedToolEntry("bill_com", "BILL", ("bill.com",), "finance"),
     UnsupportedToolEntry("expensify", "Expensify", ("expensify.com",), "finance"),

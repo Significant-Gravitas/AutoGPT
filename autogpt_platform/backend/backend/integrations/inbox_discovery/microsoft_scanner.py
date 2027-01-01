@@ -8,7 +8,7 @@ second metadata pass is required.
 Exchange Online enforces a hard limit of 4 concurrent requests per mailbox, and
 Graph executes independent ``$batch`` items in parallel. Each ``$batch`` call is
 therefore capped at 4 sub-requests and executed sequentially so a scan stays
-under throttling limits while completing in ~1-1.5 seconds.
+under throttling limits.
 
 Works with both Microsoft 365 work/school mailboxes and personal Outlook.com
 accounts granted ``Mail.Read`` or ``Mail.ReadWrite``.
@@ -44,7 +44,7 @@ MICROSOFT_MAIL_READ_SCOPES: frozenset[str] = frozenset(
 )
 
 DEFAULT_LOOKBACK_DAYS = 60
-DEFAULT_SCAN_TIMEOUT_S = 10.0
+DEFAULT_SCAN_TIMEOUT_S = 15.0
 DEDICATED_TOP = 3
 BUCKET_TOP = 12
 BUCKET_DOMAIN_SIZE = 8

@@ -564,14 +564,16 @@ async def test_a_failed_batch_after_a_rate_limited_one_leaves_the_scan_partial()
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("still_clock")
 async def test_the_metadata_cap_reads_every_search_s_first_hit_before_any_second():
-    buckets = [q.query_id for q in build_gmail_queries() if q.query_id[:2] == "b_"]
+    searches = [q for q in build_gmail_queries() if q.query_id != "wide_discovery"]
     # Together more than the cap, and with ids that sort against the order the
     # searches return them in.
-    per_bucket = MAX_METADATA_MESSAGES // len(buckets) + 2
     hits = {
-        bucket: [f"{99 - place}-{bucket}" for place in range(per_bucket)]
-        for bucket in buckets
+        search.query_id: [
+            f"{99 - place}-{search.query_id}" for place in range(search.max_results)
+        ]
+        for search in searches
     }
+    assert sum(len(found) for found in hits.values()) > MAX_METADATA_MESSAGES
     read: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -585,7 +587,16 @@ async def test_the_metadata_cap_reads_every_search_s_first_hit_before_any_second
         await scan_gmail_inbox("test-token", client=client, quota_window_s=0.0)
 
     assert len(read) == MAX_METADATA_MESSAGES
-    assert set(read[: len(buckets)]) == {found[0] for found in hits.values()}
+    first, rest = read[: len(searches)], read[len(searches) :]
+    assert set(first) == {found[0] for found in hits.values()}
+    # Then the tools with a search of their own, before the shared ones.
+    dedicated = {
+        msg_id
+        for search in searches
+        if search.priority == 0
+        for msg_id in hits[search.query_id][1:]
+    }
+    assert set(rest[: len(dedicated)]) == dedicated
 
 
 @pytest.mark.asyncio

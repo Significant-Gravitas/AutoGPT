@@ -471,12 +471,19 @@ def test_a_quickbooks_subject_with_a_long_run_of_spaces_is_classified_quickly():
             ],
         ),
         # A payer, and someone a payment was made to.
-        ("Cashfree <no-reply@cashfree.com>", ["Payment received by Acme Store"]),
+        (
+            "Cashfree <no-reply@cashfree.com>",
+            [
+                "Payment received by Acme Store",
+                "Payment received via Cashfree for order 123",
+                "Your Cashfree payment to Acme Store",
+            ],
+        ),
         ("Mercury <hello@mercury.com>", ["Acme sent you a payment"]),
         # A business's invoice to its customer.
         (
             "Acme Ltd <messaging-service@post.xero.com>",
-            ["Invoice INV-0042 from Acme Ltd for Jo"],
+            ["Invoice INV-0042 from Acme Ltd for Jo", "Your invoice, sent with Xero"],
         ),
         # Someone applying for a job, whose account there is MyGreenhouse.
         (

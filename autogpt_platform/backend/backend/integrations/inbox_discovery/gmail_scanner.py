@@ -531,16 +531,16 @@ async def scan_gmail_inbox(
 
 
 def _select_for_metadata(discovered_ids: dict[str, tuple[int, int]]) -> list[str]:
-    """The messages Pass 2 reads: at most ``MAX_METADATA_MESSAGES``, dedicated
-    catalog hits before bucket hits, with up to
-    ``WIDE_DISCOVERY_RESERVED_MESSAGES`` of the cap kept for messages only the
-    wide query found. Within a priority, every search's first hit comes before
-    any search's second, so the cap never leaves one bucket unread while
-    another is read to the end."""
+    """The messages Pass 2 reads: at most ``MAX_METADATA_MESSAGES``, with up to
+    ``WIDE_DISCOVERY_RESERVED_MESSAGES`` of them kept for messages only the
+    wide query found. Every catalog search's first hit comes first, so the cap
+    never leaves one search unread while another is read to the end; then the
+    rest of the dedicated searches' hits, and then of the buckets'."""
     ranked = [
         msg_id
         for msg_id, _ in sorted(
-            discovered_ids.items(), key=lambda pair: (pair[1], pair[0])
+            discovered_ids.items(),
+            key=lambda pair: (pair[1][1] > 0, pair[1], pair[0]),
         )
     ]
     wide = [m for m in ranked if discovered_ids[m][0] == WIDE_DISCOVERY_PRIORITY]

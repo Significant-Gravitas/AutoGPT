@@ -111,6 +111,28 @@ def test_supported_mcp_names_match_mcp_catalog():
             ), f"{entry.slug} references unknown MCP catalog name {entry.mcp_name}"
 
 
+# Domains a vendor mails from that the catalog's links to it don't show.
+_ALSO_THEIRS = {
+    "makenotion.com": "mcp_notion",
+    "notion.so": "mcp_notion",
+    "hubspotemail.net": "mcp_hubspot",
+    "atlassian.net": "mcp_atlassian",
+    "sentry.io": "mcp_sentry",
+    "getsentry.com": "mcp_sentry",
+    "supabase.io": "mcp_supabase",
+    "intercom.io": "mcp_intercom",
+    "granola.so": "mcp_granola",
+    "opsera.io": "mcp_opsera",
+    "shiprocket.com": "mcp_shiprocket",
+    "rechargepayments.com": "mcp_recharge",
+    # Names they went by before.
+    "sendinblue.com": "mcp_brevo",
+    "messagebird.com": "mcp_bird",
+    "openphone.com": "mcp_quo",
+    "convertkit.com": "mcp_kit",
+}
+
+
 def _connectable_servers() -> list[MCPCatalogEntry]:
     """The servers anyone can connect as they stand: at one public address,
     with a sign-in."""
@@ -134,22 +156,21 @@ def test_every_server_is_found_in_an_inbox_or_left_out_for_a_reason():
     assert set(_LEFT_OUT) <= connectable - found
 
 
-def test_a_server_is_looked_for_at_an_address_of_its_own_vendor():
+def test_a_server_is_looked_for_only_at_its_own_vendors_domains():
     """A wrong domain would put another company's mail down to this tool, so
-    one of them has to be the domain the catalog's own links are on."""
+    each has to be one the catalog's own links to the vendor are on, or be
+    listed as another of theirs."""
     servers = {entry.name: entry.mcp_server for entry in get_mcp_catalog()}
-    # Sentry keeps its server and docs on sentry.dev and mails from elsewhere.
-    elsewhere = {"mcp_sentry"}
     for entry in SUPPORTED_TOOL_CATALOG:
-        if entry.slug != entry.mcp_name or entry.slug in elsewhere:
+        if entry.mcp_name is None:
             continue
         server = servers[entry.mcp_name]
-        linked = {
+        theirs = {
             extract_registrable_domain(urlsplit(url).hostname or "")
             for url in (server.server_url, server.documentation_url)
             if url
-        }
-        assert linked & set(entry.domains), (entry.slug, linked)
+        } | {domain for domain, name in _ALSO_THEIRS.items() if name == entry.mcp_name}
+        assert set(entry.domains) <= theirs, entry.slug
 
 
 def test_a_tool_that_can_be_connected_is_not_counted_as_missing():
