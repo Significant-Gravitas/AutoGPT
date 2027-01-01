@@ -10,12 +10,19 @@ import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers
 import {
   CredentialsOfOrganization,
   CredentialsProvidersContext,
+  type CredentialsProvidersContextType,
 } from "@/providers/agent-credentials/credentials-provider";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
-import { withShared, withoutShared, type RunPlace } from "./helpers";
+import { withShared, type RunPlace } from "./helpers";
 
 const RunPlaceContext = createContext<RunPlace | null>(null);
+
+// The person's own, without the others'. Undefined outside of any place, and
+// null while they are on their way.
+const OwnConnectionsContext = createContext<
+  CredentialsProvidersContextType | null | undefined
+>(undefined);
 
 /** Null for work on one's own, where every connection is one's own. */
 export function useRunPlace() {
@@ -48,6 +55,7 @@ function WithShared({ organizationID, teamID, trigger, children }: Props) {
   );
   const outer = useRunPlace();
   const own = useContext(CredentialsProvidersContext);
+  const outerOwn = useContext(OwnConnectionsContext);
   // One inside another has nothing to add.
   const company = !outer && org && !org.isPersonal ? org : null;
   const orgID = company?.id ?? "";
@@ -107,21 +115,28 @@ function WithShared({ organizationID, teamID, trigger, children }: Props) {
 
   return (
     <RunPlaceContext.Provider value={outer ?? place}>
-      <CredentialsProvidersContext.Provider value={providers}>
-        {children}
-      </CredentialsProvidersContext.Provider>
+      <OwnConnectionsContext.Provider
+        value={outerOwn === undefined ? own : outerOwn}
+      >
+        <CredentialsProvidersContext.Provider value={providers}>
+          {children}
+        </CredentialsProvidersContext.Provider>
+      </OwnConnectionsContext.Provider>
     </RunPlaceContext.Provider>
   );
 }
 
 /** Around what the server does with the person's own connection only: inside,
- *  there are no others. */
+ *  there are no others and no place a run is in, and nothing waits for them.
+ *  A `RunPlaceProvider` in there would bring them back. */
 export function OwnConnectionsOnly({ children }: { children: ReactNode }) {
-  const providers = useContext(CredentialsProvidersContext);
-  const own = useMemo(() => providers && withoutShared(providers), [providers]);
+  const all = useContext(CredentialsProvidersContext);
+  const own = useContext(OwnConnectionsContext);
   return (
     <RunPlaceContext.Provider value={null}>
-      <CredentialsProvidersContext.Provider value={own}>
+      <CredentialsProvidersContext.Provider
+        value={own === undefined ? all : own}
+      >
         {children}
       </CredentialsProvidersContext.Provider>
     </RunPlaceContext.Provider>

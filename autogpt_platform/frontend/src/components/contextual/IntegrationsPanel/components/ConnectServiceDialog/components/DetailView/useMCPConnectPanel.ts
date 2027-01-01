@@ -8,15 +8,14 @@ import { getErrorMessage } from "@/lib/mcp-errors";
 import { normalizeMcpUrl } from "@/lib/mcp-url";
 import {
   clearSignInFailure,
-  inOneLine,
-  isAnswerLost,
-  signInUnknown,
   serverNameOf,
+  showHandedOverFailure,
   showSignInFailure,
 } from "@/lib/sign-in-failure";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { connectMCPOAuth } from "@/lib/mcp-oauth";
 import { usePinToConnectionsOrg } from "@/providers/agent-credentials/connections-org";
+import { useReadConnectionsAgain } from "@/providers/agent-credentials/useReadConnectionsAgain";
 import { storeMCPToken } from "./storeMCPToken";
 import { useMCPManualAuth } from "./useMCPManualAuth";
 import { useConnectingFor } from "../../owner/ConnectOwner";
@@ -41,6 +40,7 @@ export function useMCPConnectPanel({
 }: Args) {
   const queryClient = useQueryClient();
   const pin = usePinToConnectionsOrg();
+  const readConnectionsAgain = useReadConnectionsAgain();
   const [serverURL, setServerURL] = useState(initialServerURL);
   const initialPhase =
     allowedAuthMethods[0] === "oauth" ? "form" : "manual-token";
@@ -124,10 +124,9 @@ export function useMCPConnectPanel({
     } catch (error) {
       if (signal.aborted) return;
       const service = serviceName ?? serverNameOf(trimmedURL);
-      if (isHandedOver && isAnswerLost(error)) {
-        void invalidateConnectionQueries(queryClient);
-        setError(inOneLine(signInUnknown(service)));
-      } else showSignInFailure(error, service, setError);
+      if (!isHandedOver) showSignInFailure(error, service, setError);
+      else if (showHandedOverFailure(error, service, setError))
+        readConnectionsAgain();
     } finally {
       release();
       if (activeRequest.current?.signal === signal) {
