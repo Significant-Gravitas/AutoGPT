@@ -5,7 +5,10 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
-from backend.api.features.mcp.oauth_registration import PREREGISTERED_APPS
+from backend.api.features.mcp.oauth_registration import (
+    PREREGISTERED_APPS,
+    requested_scopes,
+)
 from backend.copilot.capabilities.mcp_review import looks_like_write, needs_review
 from backend.integrations.mcp_catalog import (
     MCPCatalogEntry,
@@ -560,6 +563,29 @@ def test_dial_is_connected_through_oauth_at_its_hosted_url():
     assert entry.mcp_server.auth_methods == ["oauth"]
 
 
+def test_fathom_finance_sign_in_asks_for_a_token_that_can_be_refreshed():
+    # The resource lists only connect-mcp, and offline_access is what makes the
+    # sign-in return a refresh token.
+    entry = get_mcp_catalog_entry_for_url("https://api.fathom.dev/mcp")
+    assert entry is not None and entry.name == "mcp_fathom_finance"
+    assert entry.mcp_server.oauth_scopes == ["connect-mcp", "offline_access"]
+
+
+def test_gleantap_sign_in_asks_for_the_scopes_its_resource_leaves_out():
+    entry = get_mcp_catalog_entry_for_url("https://mcp.gleantap.com/mcp")
+    assert entry is not None and entry.name == "mcp_gleantap"
+    resource = {"scopes_supported": ["contacts:read", "tasks:manage"]}
+    server = {"scopes_supported": ["contacts:read", "tasks:manage", "tasks:read"]}
+    assert "tasks:read" in requested_scopes(entry.mcp_server, resource, server)
+
+
+def test_tutorcruncher_defaults_to_the_usual_address_and_takes_another():
+    entry = get_mcp_catalog_entry_for_url("https://app.tutorcruncher.com/mcp")
+    assert entry is not None and entry.name == "mcp_tutorcruncher"
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.allow_custom_url
+
+
 @pytest.mark.parametrize(
     "name, url",
     [
@@ -710,10 +736,39 @@ def test_stripe_key_connections_name_the_kind_of_key_to_create():
             ],
         ),
         (
+            "mcp_apicbase",
+            [
+                "https://mcp.apicbase.com/mcp",
+                "https://mcp.au1.apicbase.com/mcp",
+            ],
+        ),
+        (
+            "mcp_vanta",
+            [
+                "https://mcp.vanta.com/mcp",
+                "https://mcp.eu.vanta.com/mcp",
+                "https://mcp.aus.vanta.com/mcp",
+            ],
+        ),
+        (
+            "mcp_lawcus",
+            [
+                "https://mcp.us.lawcus.com/mcp",
+                "https://mcp.eu.lawcus.com/mcp",
+            ],
+        ),
+        (
             "mcp_pandadoc",
             [
                 "https://mcp.pandadoc.com/v1/mcp",
                 "https://mcp.pandadoc.eu/v1/mcp",
+            ],
+        ),
+        (
+            "mcp_duda",
+            [
+                "https://mcp.duda.co/mcp",
+                "https://mcp.eu.duda.co/mcp",
             ],
         ),
         (
@@ -737,6 +792,51 @@ def test_every_regional_server_address_finds_its_service(name, urls):
     for url in urls:
         found = get_mcp_catalog_entry_for_url(url)
         assert found is not None and found.name == name
+
+
+@pytest.mark.parametrize(
+    "name, regions",
+    [
+        ("mcp_apicbase", ["Europe", "Australia"]),
+        ("mcp_vanta", ["US", "EU", "Australia"]),
+    ],
+)
+def test_a_regional_service_asks_for_its_region(name, regions):
+    entry = next((e for e in get_mcp_catalog() if e.name == name), None)
+    assert entry is not None, f"{name} is missing from the catalog"
+    assert entry.mcp_server.connection_mode == "custom"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+    assert [o.label for o in entry.mcp_server.server_url_options] == regions
+
+
+@pytest.mark.parametrize(
+    "name, url",
+    [
+        ("mcp_bsport", "https://public.production.bsport.io/mcp"),
+        ("mcp_doorloop", "https://app.doorloop.com/mcp"),
+        ("mcp_egnyte", "https://mcp-server.egnyte.com/mcp"),
+        ("mcp_greenhouse", "https://mcp.greenhouse.io/mcp"),
+        ("mcp_properly", "https://platform.getproperly.com/mcp"),
+        # The address TeamViewer's own help page gives.
+        ("mcp_teamviewer", "https://tvone-mcp.azurewebsites.net/mcp"),
+        ("mcp_wheelhouse", "https://mcp.usewheelhouse.com/mcp"),
+    ],
+)
+def test_operations_services_sign_in_at_their_hosted_url(name, url):
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None and entry.name == name
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+
+
+@pytest.mark.parametrize("name", ["mcp_egnyte", "mcp_greenhouse"])
+def test_setup_gives_the_redirect_address_an_admin_must_allow(name):
+    # Both vendors refuse an AI tool until the customer's admin adds this.
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert (
+        "https://platform.agpt.co/auth/integrations/mcp_callback"
+        in entry.mcp_server.setup_instructions
+    )
 
 
 @pytest.mark.parametrize(
@@ -875,6 +975,28 @@ def test_read_only_sign_ins_request_no_write_scope():
     # offline_access is requested.
     marginedge = next(e for e in get_mcp_catalog() if e.name == "mcp_marginedge")
     assert marginedge.mcp_server.oauth_scopes == ["openid", "offline_access"]
+
+
+def test_basecamp_sign_in_requests_full_access_and_asks_to_stay_connected():
+    # Its resource lists mcp, read and full, and only its authorization server
+    # lists offline_access. The consent page lets the person pick read-only.
+    entry = get_mcp_catalog_entry_for_url("https://mcp.basecamp.com/mcp")
+    assert entry is not None and entry.name == "mcp_basecamp"
+    assert entry.mcp_server.oauth_scopes == ["mcp", "read", "full", "offline_access"]
+
+
+def test_lawcus_asks_which_region_hosts_the_firm():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_lawcus")
+    assert entry.mcp_server.connection_mode == "custom"
+    assert [option.label for option in entry.mcp_server.server_url_options] == [
+        "US",
+        "EU",
+    ]
+
+
+def test_moz_local_offers_sign_in_before_its_api_key():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_moz_local")
+    assert entry.mcp_server.auth_methods == ["oauth", "bearer"]
 
 
 def test_planning_center_requests_every_read_scope_and_no_write_scope():
@@ -1320,7 +1442,9 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_avalara_avatax",
     "mcp_avalara_exemption_certificates",
     "mcp_bigcommerce",
+    "mcp_basecamp",
     "mcp_billy",
+    "mcp_bsport",
     "mcp_buffer",
     "mcp_cal_com",
     "mcp_databox",
@@ -1329,16 +1453,27 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_dial",
     "mcp_drata",
     "mcp_dsers",
+    "mcp_duda",
+    "mcp_egnyte",
+    "mcp_dubsado",
     "mcp_evernote",
+    "mcp_fathom_finance",
     "mcp_fieldcamp",
     "mcp_flexport",
+    "mcp_follow_up_boss",
     "mcp_found",
     "mcp_givebutter",
     "mcp_godaddy",
+    "mcp_gorilladesk",
+    "mcp_greenhouse",
+    "mcp_gorgias",
     "mcp_harvest",
+    "mcp_helium_10",
     "mcp_highlevel",
+    "mcp_honeybook",
     "mcp_hospitable",
     "mcp_ignition",
+    "mcp_imanage",
     "mcp_jibble",
     "mcp_jotform",
     "mcp_katana",
@@ -1352,11 +1487,16 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_meta_ads",
     "mcp_minut",
     "mcp_ottimate",
+    "mcp_moz_local",
     "mcp_pandadoc",
     "mcp_pipedrive",
     "mcp_planning_center",
+    "mcp_properly",
+    "mcp_productive",
     "mcp_proposify",
     "mcp_quo",
+    "mcp_recharge",
+    "mcp_qwilr",
     "mcp_recruit_crm",
     "mcp_samsara",
     "mcp_scalepad",
@@ -1371,8 +1511,13 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_synder",
     "mcp_tabs",
     "mcp_tax1099",
+    "mcp_teamviewer",
     "mcp_tiktok_ads",
+    "mcp_togal_ai",
     "mcp_trello",
+    "mcp_tutorcruncher",
+    "mcp_vanta",
+    "mcp_wheelhouse",
     "mcp_whitespark",
     "mcp_wisk",
     "mcp_wrike",
@@ -1381,7 +1526,7 @@ SMALL_BUSINESS_SERVERS = [
 ]
 # These publish no tool names, but their vendors document that nothing on the
 # server can create, change or delete data.
-DOCUMENTED_READ_ONLY_SERVERS = {"mcp_minut", "mcp_ottimate", "mcp_wisk"}
+DOCUMENTED_READ_ONLY_SERVERS = {"mcp_dubsado", "mcp_minut", "mcp_ottimate", "mcp_properly", "mcp_wisk"}
 SMALL_BUSINESS_EFFECT_MAPS = [
     name for name in SMALL_BUSINESS_SERVERS if name not in DOCUMENTED_READ_ONLY_SERVERS
 ]
@@ -1439,7 +1584,24 @@ RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_dsers", "update_pre_publish_product_content"),
     ("mcp_dsers", "update_pre_publish_product_organization"),
     ("mcp_dsers", "update_pre_publish_product_price"),
+    ("mcp_duda", "conversation_cancel"),
+    ("mcp_duda", "conversation_send_message"),
+    ("mcp_duda", "marketing_create_email_tmpl"),
+    ("mcp_duda", "marketing_email_recipe"),
+    ("mcp_duda", "marketing_email_tmpl_library"),
+    ("mcp_duda", "marketing_find_email_tmpls"),
+    ("mcp_duda", "marketing_update_email_tmpl"),
+    ("mcp_duda", "restore_aeo_prompts"),
     ("mcp_evernote", "restore_note"),
+    ("mcp_follow_up_boss", "bulk_update_people"),
+    ("mcp_follow_up_boss", "review_delete_record"),
+    ("mcp_follow_up_boss", "submit_fub_feedback"),
+    ("mcp_gorgias", "cancel_simulation_run"),
+    ("mcp_gorgias", "create_support_email_integration"),
+    ("mcp_gorgias", "restore_gaia_skill_version"),
+    ("mcp_gorgias", "restore_macros"),
+    ("mcp_gorgias", "sign_in_ai_agent_preview_shopper"),
+    ("mcp_gorgias", "submit_feature_request"),
     ("mcp_ignition", "bulk_attach_project_template"),
     ("mcp_ignition", "bulk_create_projects_from_template"),
     ("mcp_ignition", "bulk_update_billing_group_schedule"),
@@ -1498,12 +1660,21 @@ def test_every_small_business_server_has_an_effect_map_or_is_read_only(name):
 @pytest.mark.parametrize(
     "name",
     [
+        "mcp_basecamp",
+        "mcp_bsport",
         "mcp_dext",
+        "mcp_egnyte",
         "mcp_fieldcamp",
+        "mcp_greenhouse",
         "mcp_jibble",
+        "mcp_moz_local",
+        "mcp_qwilr",
+        "mcp_recharge",
         "mcp_recruit_crm",
         "mcp_stack",
         "mcp_synder",
+        "mcp_vanta",
+        "mcp_wheelhouse",
         "mcp_zeffy",
     ],
 )
@@ -1513,10 +1684,20 @@ def test_a_write_dropped_from_a_map_built_on_a_copied_listing_still_pauses(name)
     effects = get_mcp_effect_maps()[name]
     for tool in effects.external + effects.irreversible:
         assert looks_like_write(tool), tool
-    entry = next(e for e in get_mcp_catalog() if e.name == name)
-    url = entry.mcp_server.server_url
+    server = next(e for e in get_mcp_catalog() if e.name == name).mcp_server
+    # A server with an address for each region is found by any of them.
+    url = server.server_url or server.server_url_options[0].url
     assert needs_review("send_renamed_tool", catalog_server=True, server_url=url)
     assert not needs_review("get_renamed_tool", catalog_server=True, server_url=url)
+
+
+@pytest.mark.parametrize("tool", ["vibe_edit_rows", "vibe_edit_tables"])
+def test_duda_vibe_edits_that_can_delete_ask_first(tool):
+    # Duda's reference says they insert, update and delete.
+    server = next(e for e in get_mcp_catalog() if e.name == "mcp_duda").mcp_server
+    for option in server.server_url_options:
+        assert mcp_tool_effect(option.url, tool) == "irreversible"
+        assert needs_review(tool, catalog_server=True, server_url=option.url)
 
 
 def test_no_catalogued_server_is_limited_to_read_access():
@@ -1796,3 +1977,18 @@ def test_a_tool_cannot_carry_two_effects():
 )
 def test_a_tool_takes_its_effect_from_its_servers_map(url, tool, effect):
     assert mcp_tool_effect(url, tool) == effect
+
+
+@pytest.mark.parametrize(
+    "name, tool",
+    [
+        # A catch-all is classed by the worst call it can make: this one can buy
+        # a paid plan and change live prices, so reads through it ask too.
+        ("mcp_wheelhouse", "execute"),
+        # Giving someone their sign-in back grants access, alone or in bulk.
+        ("mcp_greenhouse", "activate_user"),
+        ("mcp_greenhouse", "bulk_activate_users"),
+    ],
+)
+def test_tools_that_can_charge_money_or_grant_access_are_irreversible(name, tool):
+    assert get_mcp_effect_maps()[name].effect_of(tool) == "irreversible"

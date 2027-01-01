@@ -29,7 +29,7 @@ from backend.api.features.experts.avatar_catalog import (
     DEFAULT_AVATAR_URL,
     IDENTITIES_BY_NAME,
 )
-from backend.api.features.experts.errors import ACTIVE_EXPERT_LIMIT
+from backend.api.features.experts.errors import TEAM_EXPERT_LIMITS
 from backend.api.features.experts.tenancy import require_expert_request_scope
 from backend.api.features.library import db as library_db
 from backend.api.features.library import shared_entries
@@ -811,7 +811,10 @@ async def test_two_raises_at_once_take_one_last_place(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await prisma.expert.create_many(
-        data=[_team_row(scene, f"Expert {n}") for n in range(ACTIVE_EXPERT_LIMIT - 1)]
+        data=[
+            _team_row(scene, f"Expert {n}")
+            for n in range(TEAM_EXPERT_LIMITS["at_work"] - 1)
+        ]
     )
     _meet_at_the_room_check(monkeypatch)
 
@@ -830,12 +833,17 @@ async def test_two_raises_at_once_take_one_last_place(
     refused = next(answer for answer in answers if answer.status_code == 409)
     assert refused.json()["detail"] == {
         "code": "active_expert_limit",
-        "limit": ACTIVE_EXPERT_LIMIT,
+        "limit": TEAM_EXPERT_LIMITS["at_work"],
     }
-    # The team's cap, not the person's: the lead may still hire for themselves.
     assert (
-        await prisma.expert.count(where={"teamId": scene.squad}) == ACTIVE_EXPERT_LIMIT
+        await prisma.expert.count(where={"teamId": scene.squad})
+        == TEAM_EXPERT_LIMITS["at_work"]
     )
+    # The team's cap, not the person's: the lead may still make their own.
+    own = await api.post(
+        "/api/experts/raise", json={"name": "Cy"}, headers=scene.headers(scene.lead)
+    )
+    assert own.status_code == 200, own.text
 
 
 async def test_hiring_again_brings_the_archived_expert_back_at_work(

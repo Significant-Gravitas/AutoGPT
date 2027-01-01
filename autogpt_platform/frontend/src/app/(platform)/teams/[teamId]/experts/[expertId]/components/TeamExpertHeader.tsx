@@ -1,6 +1,7 @@
 import { SquareLock01Icon } from "@hugeicons/core-free-icons";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { ExpertCover } from "@/app/(platform)/experts/components/ExpertTeamCard/components/ExpertCover";
@@ -27,6 +28,9 @@ interface Props {
   expert: TeamExpert;
   team: TeamResponse;
   permissions: TeamExpertPermissions;
+  /** Null when it isn't known. */
+  limitsUsed: TeamExpertLimitsUsed | null;
+  isSoulWaiting: boolean;
   onEditSoul: () => void;
   onFired: () => void;
 }
@@ -36,6 +40,8 @@ export function TeamExpertHeader({
   expert,
   team,
   permissions,
+  limitsUsed,
+  isSoulWaiting,
   onEditSoul,
   onFired,
 }: Props) {
@@ -86,6 +92,7 @@ export function TeamExpertHeader({
           expert={expert}
           team={team}
           permissions={permissions}
+          isSoulWaiting={isSoulWaiting}
           onEditSoul={onEditSoul}
           onFired={onFired}
         />
@@ -94,6 +101,7 @@ export function TeamExpertHeader({
         <TeamBudgetCard
           name={expert.name}
           weekly={expert.budgets.weekly}
+          used={limitsUsed?.weekly.used ?? null}
           color={cover.color}
         />
       ) : null}

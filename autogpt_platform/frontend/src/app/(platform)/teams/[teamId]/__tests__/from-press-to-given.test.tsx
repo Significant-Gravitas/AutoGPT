@@ -6,14 +6,16 @@ import { getGetV1ListProvidersMockHandler } from "@/app/api/__generated__/endpoi
 import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { ProviderMetadataSupportedAuthTypesItem } from "@/app/api/__generated__/models/providerMetadataSupportedAuthTypesItem";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   cleanup,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
 
-import { DESIGN, GENERAL } from "../../__tests__/fixtures";
+import { DESIGN, GENERAL, ORG_ID } from "../../__tests__/fixtures";
 import { STRIPE, renderExpertsTab, serveTeamExperts } from "./experts";
 import { NADIA, serveTeam, signInAs, signOut } from "./place";
 
@@ -41,14 +43,24 @@ const RUN_BY_ME = { ...DESIGN, is_team_admin: true };
 
 /** A connection that is only made once `answer()` is called. */
 function serveSlowly(id: string) {
-  const made = { id, provider: id, service: id, type: "api_key", title: "New" };
+  const made = {
+    id,
+    provider: id,
+    service: id,
+    type: "api_key",
+    title: "New",
+    made_new: true,
+  };
   let isMade = false;
   const given: unknown[] = [];
+  // The organization of each request that makes one.
+  const madeIn: (string | null)[] = [];
   let answer = () => {};
   const answered = new Promise<void>((resolve) => {
     answer = resolve;
   });
-  async function make() {
+  async function make({ request }: { request: Request }) {
+    madeIn.push(request.headers.get("X-Org-Id"));
     await answered;
     isMade = true;
     return HttpResponse.json(made);
@@ -75,8 +87,8 @@ function serveSlowly(id: string) {
         interval: 1,
       }),
     ),
-    http.post("*/api/integrations/:provider/device-auth/poll", async () => {
-      await make();
+    http.post("*/api/integrations/:provider/device-auth/poll", async (info) => {
+      await make(info);
       return HttpResponse.json({ status: "approved", credentials: made });
     }),
     http.post("*/api/integrations/credentials/:id/give", ({ params }) => {
@@ -84,7 +96,34 @@ function serveSlowly(id: string) {
       return HttpResponse.json({ given: true, credential: STRIPE });
     }),
   );
-  return { answer: () => answer(), given };
+  return { answer: () => answer(), given, made, madeIn };
+}
+
+/** Holds back the person's own list until it is answered. */
+function holdOwnList(read: () => unknown[]) {
+  let answer = () => {};
+  const answered = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  server.use(
+    http.get("*/api/integrations/credentials", async () => {
+      await answered;
+      return HttpResponse.json(read());
+    }),
+  );
+  return {
+    answer: () => answer(),
+    /** Long enough after it for a form that went on to ask the server. */
+    settled: () => new Promise((resolve) => setTimeout(resolve, 1500)),
+  };
+}
+
+function openAnotherOrganization() {
+  useOrgTeamStore.setState(({ orgs }) => ({
+    orgs: [...orgs, { ...orgs[0], id: "org-elsewhere", name: "Elsewhere" }],
+    activeOrgID: "org-elsewhere",
+    activeTeamID: null,
+  }));
 }
 
 async function openService(id: string, ways: Way[]) {
@@ -111,15 +150,13 @@ async function reopen(id: string) {
   return dialog;
 }
 
-async function saveKey(form: Form) {
+async function saveKey(form: Form, button = "Connect for Design") {
   await userEvent.type(await form.findByLabelText("Name"), "New");
   await userEvent.type(
     form.getByLabelText("API key", { selector: "input" }),
     "a-key-to-test-with",
   );
-  await userEvent.click(
-    form.getByRole("button", { name: "Connect for Design" }),
-  );
+  await userEvent.click(form.getByRole("button", { name: button }));
 }
 
 async function saveLogin(form: Form) {
@@ -245,6 +282,76 @@ describe("From pressing Connect to the team having it", () => {
     expect(given).toEqual([]);
     expect(screen.getByRole("dialog")).toBeDefined();
   });
+
+  it("leaves a dialog open that was opened again after connecting for oneself", async () => {
+    const { answer, given } = serveSlowly("hubspot");
+    const form = await openService("hubspot", ["api_key"]);
+    await userEvent.click(await form.findByRole("button", { name: "Change" }));
+    await userEvent.click(form.getByRole("radio", { name: /^Just you/ }));
+    await saveKey(form, "Save API key");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await reopen("hubspot");
+    answer();
+    await waitFor(() => expect(said()).toEqual(["API key saved"]));
+    expect(given).toEqual([]);
+    expect(screen.getByRole("dialog")).toBeDefined();
+  });
+
+  it("doesn't take a new key for an old one when their list comes late", async () => {
+    const { answer, given, made, madeIn } = serveSlowly("hubspot");
+    const list = holdOwnList(() => (madeIn.length > 0 ? [made] : []));
+    answer();
+    try {
+      const form = await openService("hubspot", ["api_key"]);
+      await saveKey(form);
+      await waitFor(() =>
+        expect(isOff(form.getByRole("button", { name: "Change" }))).toBe(true),
+      );
+      expect(madeIn).toEqual([]);
+    } finally {
+      list.answer();
+    }
+    await waitFor(() => expect(given).toEqual(["hubspot"]));
+  });
+
+  // The last two stop with the dialog, so they make nothing at all.
+  it.each<[string, string, Way[], (form: Form) => Promise<void>, string[]]>([
+    ["a key", "hubspot", ["api_key"], saveKey, [ORG_ID]],
+    [
+      "a username and password",
+      "postmark",
+      ["user_password"],
+      saveLogin,
+      [ORG_ID],
+    ],
+    ["a token for an MCP server", "mcp", ["api_key"], saveMCPToken, []],
+    ["a sign-in with a code", "codely", ["device_code"], signInWithCode, []],
+  ])(
+    "keeps %s in the organization it was sent from, and gives it to nobody, when another is opened meanwhile",
+    async (_, id, ways, connect, organizations) => {
+      const { answer, given, made, madeIn } = serveSlowly(id);
+      const list = holdOwnList(() => (madeIn.length > 0 ? [made] : []));
+      answer();
+      try {
+        await connect(await openService(id, ways));
+        await userEvent.keyboard("{Escape}");
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        act(openAnotherOrganization);
+      } finally {
+        list.answer();
+      }
+      if (organizations.length === 0) await list.settled();
+      await waitFor(() => expect(madeIn).toEqual(organizations));
+      if (organizations.length > 0)
+        await waitFor(() =>
+          expect(toastSpy).toHaveBeenCalledWith(
+            expect.objectContaining(STILL_YOURS),
+          ),
+        );
+      expect(given).toEqual([]);
+    },
+  );
 
   it("gives nothing once the page was left", async () => {
     const { answer, given } = serveSlowly("hubspot");

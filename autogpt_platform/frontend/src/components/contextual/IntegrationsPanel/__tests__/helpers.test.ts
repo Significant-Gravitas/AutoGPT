@@ -78,7 +78,10 @@ describe("formatProviderName", () => {
     expect(formatProviderName("mcp_bigcommerce")).toBe("BigCommerce");
     expect(formatProviderName("mcp_cal_com")).toBe("Cal.com");
     expect(formatProviderName("mcp_dsers")).toBe("DSers");
+    expect(formatProviderName("mcp_bsport")).toBe("bsport");
+    expect(formatProviderName("mcp_doorloop")).toBe("DoorLoop");
     expect(formatProviderName("mcp_godaddy")).toBe("GoDaddy");
+    expect(formatProviderName("mcp_teamviewer")).toBe("TeamViewer");
     expect(formatProviderName("mcp_highlevel")).toBe("HighLevel");
     expect(formatProviderName("mcp_recruit_crm")).toBe("Recruit CRM");
     expect(formatProviderName("mcp_stack")).toBe("STACK IQ");

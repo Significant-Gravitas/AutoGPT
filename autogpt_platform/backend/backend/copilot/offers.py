@@ -29,6 +29,7 @@ from backend.copilot.transports import (
     is_deployment_chat_available,
     settings,
 )
+from backend.copilot.xai import XAI_CHAT_MODELS
 from backend.data.entitlement import org_whose_plan_decides
 from backend.integrations.codex.access import CODEX_MINIMUM_PLAN_ERROR, has_codex_access
 from backend.util.entitlements import (
@@ -109,15 +110,17 @@ async def get_connection_offers(
         get_chat_transports(user_id),
     )
     codex_models = codex_tier_models(mode)
-    own_lock = advanced_lock
-    if any(transport.auth_provider == "codex" for transport in transports):
-        own_lock = await advanced_tier_lock(user_id, org_id, "codex")
+    # Each connection of the user's own has its own wording for the lock.
+    locks: dict[CopilotLlmAuthProvider, str | None] = {"platform": advanced_lock}
+    for route in OWN_CONNECTION_ADVANCED_TIER_LOCK_REASONS:
+        if any(transport.auth_provider == route for transport in transports):
+            locks[route] = await advanced_tier_lock(user_id, org_id, route)
     offers = [
         _offer(
             transport,
             models,
             codex_models,
-            advanced_lock if transport.auth_provider == "platform" else own_lock,
+            locks.get(transport.auth_provider, advanced_lock),
         )
         for transport in transports
     ]
@@ -228,6 +231,10 @@ NO_ORG_ACCESS_LOCK_REASON = "You can no longer work in this organization."
 OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON = (
     "Advanced on your own ChatGPT connection needs a personal Max plan or higher."
 )
+OWN_CONNECTION_ADVANCED_TIER_LOCK_REASONS: dict[CopilotLlmAuthProvider, str] = {
+    "codex": OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON,
+    "xai": "Advanced on your own xAI key needs a personal Max plan or higher.",
+}
 
 
 class EntitlementUnavailable(Exception):
@@ -302,7 +309,9 @@ async def advanced_tier_lock(
         )
         return None
     if in_a_team:
-        return OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON
+        return OWN_CONNECTION_ADVANCED_TIER_LOCK_REASONS.get(
+            route, OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON
+        )
     return ADVANCED_TIER_LOCK_REASON
 
 
@@ -342,7 +351,11 @@ def _tiers_for(
 ) -> list[ConnectionTier]:
     if transport.auth_provider == "microsoft_365_copilot":
         return []
-    models = platform_models if transport.auth_provider == "platform" else codex_models
+    models: dict[CopilotLLMModel, str | None] = {
+        "platform": platform_models,
+        "codex": codex_models,
+        "xai": {**XAI_CHAT_MODELS},
+    }[transport.auth_provider]
     return [
         ConnectionTier(
             tier=tier,
@@ -364,6 +377,8 @@ def _provider_family(auth_provider: CopilotLlmAuthProvider) -> str:
         return "openai"
     if auth_provider == "microsoft_365_copilot":
         return "microsoft"
+    if auth_provider == "xai":
+        return "xai"
     return "autogpt"
 
 
@@ -372,6 +387,8 @@ def _auth_method(auth_provider: CopilotLlmAuthProvider) -> str:
         return "chatgpt_oauth"
     if auth_provider == "microsoft_365_copilot":
         return "device_code"
+    if auth_provider == "xai":
+        return "api_key"
     return "deployment"
 
 
@@ -384,6 +401,8 @@ def _backed_by_label(transport: ChatTransportResponse) -> str:
         return "Your ChatGPT plan"
     if transport.auth_provider == "microsoft_365_copilot":
         return "Your Microsoft 365 Copilot plan"
+    if transport.auth_provider == "xai":
+        return "Your xAI API key"
     return "Your AutoGPT plan" if _is_hosted() else "This server's chat provider"
 
 
@@ -403,6 +422,11 @@ def _description(transport: ChatTransportResponse) -> str:
             "New chats are backed by your work or school Microsoft 365 "
             "Copilot plan, and spend no AutoGPT credits."
         )
+    if transport.auth_provider == "xai":
+        return (
+            "New chats run on Grok with your own xAI API key. xAI bills that "
+            "usage to you, and the replies spend no AutoGPT credits."
+        )
     if _is_hosted():
         return "New chats are backed by your AutoGPT plan, and spend AutoGPT credits."
     return "New chats are backed by the chat provider configured on this server."
@@ -410,9 +434,9 @@ def _description(transport: ChatTransportResponse) -> str:
 
 def _limitations(transport: ChatTransportResponse) -> list[str]:
     limitations: list[str] = []
-    if transport.auth_provider in {"codex", "microsoft_365_copilot"}:
+    if transport.auth_provider in {"codex", "microsoft_365_copilot", "xai"}:
         # Stated because it is a real edge a user can hit, not a policy note:
-        # the builder panel rejects a codex route outright.
+        # the builder panel accepts only the platform route.
         limitations.append("The workflow builder's chat panel always runs on AutoGPT.")
     if transport.auth_provider == "microsoft_365_copilot":
         limitations.extend(
@@ -421,6 +445,8 @@ def _limitations(transport: ChatTransportResponse) -> list[str]:
                 "Local files are unsupported; use OneDrive or SharePoint links.",
             ]
         )
+    if transport.auth_provider == "xai":
+        limitations.append("Chats on your Local PC are unsupported.")
     if transport.auth_provider == "platform" and not is_deployment_chat_available():
         limitations.append("No chat provider is configured on this server yet.")
     return limitations

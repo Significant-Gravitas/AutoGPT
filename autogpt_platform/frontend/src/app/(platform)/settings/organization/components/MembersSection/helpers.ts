@@ -2,7 +2,11 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 
-import { daysStillOpen } from "@/services/org-team/invitation-words";
+import {
+  endsShortly,
+  openDaysLeft,
+  openTimeLeft,
+} from "@/services/org-team/invitation-words";
 
 import { flagsToRole, roleLabel, type OrgRole } from "../../roleAccess";
 
@@ -132,16 +136,15 @@ export function isExpired(invitation: InvitationResponse, now = new Date()) {
 }
 
 export function endsSoon(invitation: InvitationResponse) {
-  return !isExpired(invitation) && daysStillOpen(invitation.expires_at) <= 1;
+  if (isExpired(invitation)) return false;
+  const isLastDayOver = openDaysLeft(invitation.expires_at) === null;
+  return isLastDayOver || endsShortly(invitation.expires_at) !== null;
 }
 
 export function timeLeft(invitation: InvitationResponse) {
-  if (isExpired(invitation))
-    return `Expired ${formatDay(invitation.expires_at)}`;
-  const days = daysStillOpen(invitation.expires_at);
-  if (days <= 0) return "Ends today";
-  if (days === 1) return "Ends tomorrow";
-  return `${days} days left`;
+  return isExpired(invitation)
+    ? `Expired ${formatDay(invitation.expires_at)}`
+    : openTimeLeft(invitation.expires_at);
 }
 
 function byExpiry(a: InvitationResponse, b: InvitationResponse) {

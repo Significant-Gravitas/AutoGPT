@@ -1,16 +1,23 @@
 import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
 import { getGetV2ListSessionsQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
+import { getGetV2GetOrganizationPlanQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import { Toaster } from "@/components/molecules/Toast/toaster";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
+import { PlanReturnNotice } from "@/services/org-team/PlanReturnNotice";
 import {
   ACME,
   PERSONAL,
   PlanStateProbe,
   planStatus,
-  workInAcme,
+  workInAcme as openAcme,
 } from "@/tests/integrations/org-plan-status";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -18,9 +25,19 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
-import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { delay, http, HttpResponse } from "msw";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
+import { CopilotTenantScopeProvider } from "../../../CopilotTenantScopeContext";
+import { usePlanCardStore } from "../components/HomePlan/planCardStore";
 import { EmptySession } from "../EmptySession";
 
 // What Home says of the organization's plan: Acme's last day is Fri, Jan 15,
@@ -76,26 +93,52 @@ afterEach(() => {
 function openHome({
   needsTeamPlan = false,
   queryClient,
-}: { needsTeamPlan?: boolean; queryClient?: QueryClient } = {}) {
+  chatOrganizationId,
+}: {
+  needsTeamPlan?: boolean;
+  queryClient?: QueryClient;
+  /** Where the chat runs, when that isn't said to be the open organization. */
+  chatOrganizationId?: string;
+} = {}) {
+  const home = (
+    <EmptySession
+      createTeamId={null}
+      onCreateTeamChange={() => {}}
+      isTeamContextReady
+      canSelectCreateTeam={false}
+      isCreatingSession={false}
+      onCreateSession={() => {}}
+      onSend={vi.fn()}
+      isSendPaused={needsTeamPlan}
+      needsTeamPlan={needsTeamPlan}
+      usageNotice={needsTeamPlan ? USAGE_NOTICE : undefined}
+    />
+  );
   return render(
     <>
-      <EmptySession
-        createTeamId={null}
-        onCreateTeamChange={() => {}}
-        isTeamContextReady
-        canSelectCreateTeam={false}
-        isCreatingSession={false}
-        onCreateSession={() => {}}
-        onSend={vi.fn()}
-        isSendPaused={needsTeamPlan}
-        needsTeamPlan={needsTeamPlan}
-        usageNotice={needsTeamPlan ? USAGE_NOTICE : undefined}
-      />
+      {chatOrganizationId ? (
+        <CopilotTenantScopeProvider
+          organizationId={chatOrganizationId}
+          teamId={null}
+        >
+          {home}
+        </CopilotTenantScopeProvider>
+      ) : (
+        home
+      )}
       <PlanStateProbe />
+      <PlanReturnNotice />
       <Toaster />
     </>,
     { queryClient },
   );
+}
+
+function openHomeAndWatch() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return { queryClient, ...openHome({ queryClient }) };
 }
 
 async function planStateIs(state: string) {
@@ -126,15 +169,79 @@ function chat(
   };
 }
 
-/** Staff's answer to `GET /api/orgs/{id}/plan`. */
-function answerPlan(state: string) {
+function person(id: string, name: string | null, isOwner = false) {
+  return {
+    id: `m-${id}`,
+    user_id: id,
+    email: `${id}@acme.test`,
+    name,
+    is_owner: isOwner,
+    is_you: id === "sam",
+    is_admin: false,
+    is_billing_manager: false,
+    joined_at: new Date("2026-01-01T00:00:00Z"),
+  } satisfies OrgMemberResponse;
+}
+
+/** Acme with *status*, and with the plan that goes with it. */
+function workInAcme(
+  status: OrgPlanStatus | (() => OrgPlanStatus),
+  options?: Parameters<typeof openAcme>[1],
+) {
+  openAcme(status, options);
+  useAuthStore.setState({ user: { id: "sam" } as User });
+  const { state, ...facts } = typeof status === "function" ? status() : status;
+  answerPlan(state === "ending" ? "active" : state, facts);
+  answerMembers("Dana");
+}
+
+function answerMembers(ownerName: string | null) {
+  server.use(
+    http.get(`*/api/orgs/${ACME.id}/members`, () =>
+      HttpResponse.json([
+        person("dana", ownerName, true),
+        person("sam", "Sam"),
+      ]),
+    ),
+  );
+}
+
+/** The members, or an error while *isUp* says no. */
+function answerMembersWhen(isUp: () => boolean) {
+  const asked = vi.fn();
+  server.use(
+    http.get(`*/api/orgs/${ACME.id}/members`, () => {
+      asked();
+      return isUp()
+        ? HttpResponse.json([
+            person("dana", "Dana", true),
+            person("sam", "Sam"),
+          ])
+        : HttpResponse.json({ detail: "down" }, { status: 503 });
+    }),
+  );
+  return { asked };
+}
+
+/** Time enough for a few more rounds of asking, if there were any. */
+async function settle() {
+  await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+}
+
+/** The answer to `GET /api/orgs/{id}/plan`. */
+function answerPlan(
+  state: OrgPlanResponse["state"],
+  facts: Partial<OrgPlanStatus> = {},
+) {
   server.use(
     http.get(`*/api/orgs/${ACME.id}/plan`, () =>
       HttpResponse.json({
         org_id: ACME.id,
         state,
-        owner_name: "Dana",
-        can_renew: true,
+        owner_name: facts.owner_name ?? "Dana",
+        can_renew: facts.can_renew ?? true,
+        ends_at: facts.ends_at ?? null,
+        full_access_until: facts.full_access_until ?? null,
       }),
     ),
   );
@@ -171,10 +278,8 @@ describe("a plan that ends within two weeks", () => {
 
       expect(await screen.findByText(message)).toBeDefined();
       expect(
-        screen
-          .getByRole("link", { name: "Email AutoGPT to renew" })
-          .getAttribute("href"),
-      ).toBe("/settings/billing?email=time");
+        await screen.findByRole("button", { name: "Email AutoGPT to renew" }),
+      ).toBeDefined();
       expect(
         screen.queryByRole("button", { name: "Hide until tomorrow" }) !== null,
       ).toBe(canBeHidden);
@@ -272,7 +377,7 @@ describe("a plan that ends within two weeks", () => {
     const { unmount } = openHome();
     expect(await screen.findByText(message)).toBeDefined();
     expect(
-      screen.queryByRole("link", { name: "Email AutoGPT to renew" }),
+      screen.queryByRole("button", { name: "Email AutoGPT to renew" }),
     ).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Got it" }));
     expect(screen.queryByText(message)).toBeNull();
@@ -339,16 +444,118 @@ describe("a plan that has ended", () => {
         "Acme is read-only for now. Everyone's chats, workflows and results are saved. AutoGPT renews plans by email, and Acme switches back on by itself.",
       ),
     ).toBeDefined();
-    expect(
-      within(card)
-        .getByRole("link", { name: "Email AutoGPT to renew" })
-        .getAttribute("href"),
-    ).toBe("/settings/billing?email=time");
+    fireEvent.click(
+      await within(card).findByRole("button", {
+        name: "Email AutoGPT to renew",
+      }),
+    );
+    expect(await screen.findByRole("dialog")).toBeDefined();
     expect(messageBox().disabled).toBe(true);
     expect(messageBox().placeholder).toBe(
       "New chats start again when the plan is renewed",
     );
     expect(screen.queryByText(/Only you see this chat/)).toBeNull();
+  });
+
+  it("doesn't say that it has no card before it knows whether the plan ended", async () => {
+    const said: (boolean | null)[] = [];
+    onTestFinished(
+      usePlanCardStore.subscribe(({ isShown }) => said.push(isShown)),
+    );
+    workInAcme(planStatus({ state: "ended" }));
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan-status`, async () => {
+        await delay(200);
+        return HttpResponse.json(planStatus({ state: "ended" }));
+      }),
+    );
+    openHome();
+
+    await screen.findByRole("region", { name: "Acme's plan ended on Jan 15" });
+    await waitFor(() => expect(said.at(-1)).toBe(true));
+    expect(said).not.toContain(false);
+  });
+
+  it.each([
+    { can_renew: true, name: "Email AutoGPT to renew" },
+    { can_renew: false, name: "Ask Dana to renew" },
+  ])("keeps the place of $name while it loads", async ({ can_renew, name }) => {
+    workInAcme(planStatus({ state: "ended", can_renew }));
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    onTestFinished(() => answer());
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/:what`, async ({ params }) => {
+        if (params.what !== "plan-status") await held;
+      }),
+    );
+    openHome();
+
+    const card = await screen.findByRole("region", { name: /plan ended/ });
+    expect(within(card).getByTestId("plan-button-loading")).toBeDefined();
+    expect(within(card).queryByRole("button", { name })).toBeNull();
+    answer();
+    expect(await within(card).findByRole("button", { name })).toBeDefined();
+    expect(within(card).queryByTestId("plan-button-loading")).toBeNull();
+  });
+
+  it("asks once for members that can't be read, and keeps its button", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    const { asked } = answerMembersWhen(() => false);
+    openHome();
+    const card = await screen.findByRole("region", { name: /plan ended/ });
+    const button = await within(card).findByRole("button", {
+      name: "Ask Dana to renew",
+    });
+
+    await settle();
+
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(button.isConnected).toBe(true);
+    expect(within(card).queryByTestId("plan-button-loading")).toBeNull();
+  });
+
+  it("stops asking for a plan that can't be read", async () => {
+    workInAcme(planStatus({ state: "ended", can_renew: true }));
+    const asked = vi.fn();
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan`, () => {
+        asked();
+        return HttpResponse.json({ detail: "down" }, { status: 503 });
+      }),
+    );
+    openHome();
+    const card = await screen.findByRole("region", { name: /plan ended/ });
+    await waitFor(() =>
+      expect(within(card).queryByTestId("plan-button-loading")).toBeNull(),
+    );
+
+    await settle();
+    const { length } = asked.mock.calls;
+    await settle();
+
+    expect(asked).toHaveBeenCalledTimes(length);
+    expect(within(card).queryByTestId("plan-button-loading")).toBeNull();
+  });
+
+  it("opens the message once the members can be read again", async () => {
+    let isUp = false;
+    workInAcme(planStatus({ state: "ended" }));
+    answerMembersWhen(() => isUp);
+    openHome();
+    const button = await screen.findByRole("button", {
+      name: "Ask Dana to renew",
+    });
+
+    isUp = true;
+    fireEvent.click(button);
+
+    expect(
+      await screen.findByRole("dialog", { name: "Ask Dana to renew" }),
+    ).toBeDefined();
+    expect(button.isConnected).toBe(true);
   });
 
   it("tells a member whom to ask", async () => {
@@ -363,11 +570,12 @@ describe("a plan that has ended", () => {
         "Acme is read-only for now. Your chats, workflows and results are saved. Dana, its owner, can renew the plan.",
       ),
     ).toBeDefined();
+    fireEvent.click(
+      await within(card).findByRole("button", { name: "Ask Dana to renew" }),
+    );
     expect(
-      within(card)
-        .getByRole("link", { name: "Ask Dana to renew" })
-        .getAttribute("href"),
-    ).toBe("/settings/billing");
+      await screen.findByRole("dialog", { name: "Ask Dana to renew" }),
+    ).toBeDefined();
     expect(
       within(card).queryByRole("button", { name: "Check again" }),
     ).toBeNull();
@@ -392,14 +600,39 @@ describe("a plan that has ended", () => {
     expect(messageBox().disabled).toBe(false);
   });
 
-  it("says that the plan is back though the first read of it fails", async () => {
+  it.each([
+    { open: "their own place", active: PERSONAL },
+    { open: "Acme", active: ACME },
+  ])(
+    "tells once that the plan is back, with $open open",
+    async ({ active }) => {
+      let status: OrgPlanStatus = planStatus({
+        state: "ended",
+        can_renew: true,
+      });
+      workInAcme(() => status, { active });
+      openHome({ chatOrganizationId: ACME.id });
+      const checkAgain = await screen.findByRole("button", {
+        name: "Check again",
+      });
+
+      status = planStatus({ state: "none", can_renew: true, ends_at: null });
+      answerPlan("active");
+      fireEvent.click(checkAgain);
+
+      expect(
+        await screen.findAllByText("Acme's plan was renewed"),
+      ).toHaveLength(1);
+    },
+  );
+
+  it("says that the plan is back once it can be read again", async () => {
     let status: OrgPlanStatus = planStatus({ state: "ended", can_renew: true });
     workInAcme(() => status);
-    openHome({
-      queryClient: new QueryClient({
-        defaultOptions: { queries: { retry: false, retryDelay: 0 } },
-      }),
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
     });
+    openHome({ queryClient });
     const checkAgain = await screen.findByRole("button", {
       name: "Check again",
     });
@@ -414,7 +647,12 @@ describe("a plan that has ended", () => {
       ),
     );
     fireEvent.click(checkAgain);
+    expect(await screen.findByText("Couldn't check the plan")).toBeDefined();
+    expect(screen.queryByText("Acme's plan was renewed")).toBeNull();
 
+    await queryClient.invalidateQueries({
+      queryKey: getGetV2GetOrganizationPlanQueryKey(ACME.id),
+    });
     expect(await screen.findByText("Acme's plan was renewed")).toBeDefined();
   });
 
@@ -495,10 +733,10 @@ describe("an organization without a plan", () => {
       ),
     ).toBeDefined();
     expect(
-      within(card)
-        .getByRole("link", { name: "Email AutoGPT to set one up" })
-        .getAttribute("href"),
-    ).toBe("/settings/billing?email=time");
+      await within(card).findByRole("button", {
+        name: "Email AutoGPT to set one up",
+      }),
+    ).toBeDefined();
     expect(messageBox().placeholder).toBe(
       "Chats start here when Acme has a plan",
     );
@@ -516,22 +754,207 @@ describe("an organization without a plan", () => {
     expect(screen.getByText("Chats and workflows are on.")).toBeDefined();
   });
 
-  it.each([
-    { who: "a member", canRenew: false, plan: "none" },
-    {
-      who: "the owner of one whose plan was canceled",
-      canRenew: true,
-      plan: "canceled",
-    },
-  ])("keeps the usage notice for $who", async ({ canRenew, plan }) => {
-    workInAcme(
-      planStatus({ state: "none", can_renew: canRenew, ends_at: null }),
-    );
-    answerPlan(plan);
+  const none = planStatus({ state: "none", ends_at: null, owner_name: null });
+
+  it("tells a member whom to ask", async () => {
+    workInAcme(none);
     openHome({ needsTeamPlan: true });
 
-    expect(await screen.findByText(USAGE_NOTICE)).toBeDefined();
-    expect(screen.queryByText("Acme has no plan yet")).toBeNull();
+    const card = await screen.findByRole("region", {
+      name: "Acme has no plan yet",
+    });
+    expect(
+      within(card).getByText(
+        "Chats and workflows start when Acme has a plan. Your chats, workflows and results are saved. Dana, its owner, can ask AutoGPT for one.",
+      ),
+    ).toBeDefined();
+    fireEvent.click(
+      await within(card).findByRole("button", { name: "Ask Dana" }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "Ask Dana about Acme's plan" }),
+    ).toBeDefined();
+    expect(within(card).queryByText("Check again")).toBeNull();
+    expect(messageBox().disabled).toBe(true);
+    expect(messageBox().placeholder).toBe(
+      "Chats start here when Acme has a plan",
+    );
+    expect(screen.queryByText(USAGE_NOTICE)).toBeNull();
+  });
+
+  it.each([
+    [
+      planStatus({ state: "ended", owner_name: "dana@acme.test" }),
+      /are saved\. Its owner can renew the plan\.$/,
+    ],
+    [
+      planStatus({ state: "grace", owner_name: "dana@acme.test" }),
+      /Its owner can renew it\.$/,
+    ],
+  ])(
+    "asks the owner to renew, not an address, when the owner has no name",
+    async (status, sentence) => {
+      workInAcme(status);
+      answerMembers(null);
+      openHome({ needsTeamPlan: status.state === "ended" });
+
+      expect(await screen.findByText(sentence)).toBeDefined();
+      expect(
+        await screen.findByRole("button", { name: "Ask the owner to renew" }),
+      ).toBeDefined();
+      expect(screen.queryByText(/dana@acme\.test/)).toBeNull();
+    },
+  );
+
+  it("asks the owner, not an address, when the owner has no name", async () => {
+    workInAcme(none);
+    answerPlan("none", { can_renew: false, owner_name: "dana@acme.test" });
+    answerMembers(null);
+    openHome({ needsTeamPlan: true });
+
+    expect(
+      await screen.findByText(
+        /are saved\. Its owner can ask AutoGPT for one\.$/,
+      ),
+    ).toBeDefined();
+    expect(
+      await screen.findByRole("button", { name: "Ask the owner" }),
+    ).toBeDefined();
+  });
+
+  it("tells those who can renew a canceled plan how to start a new one", async () => {
+    workInAcme({ ...none, can_renew: true });
+    answerPlan("canceled");
+    openHome({ needsTeamPlan: true });
+
+    const card = await screen.findByRole("region", {
+      name: "Acme's plan was canceled",
+    });
+    expect(
+      within(card).getByText(
+        "Chats and workflows start again with a new plan. Everyone's chats, workflows and results are saved. AutoGPT sets plans up by email.",
+      ),
+    ).toBeDefined();
+    expect(
+      await within(card).findByRole("button", {
+        name: "Email AutoGPT to start a new one",
+      }),
+    ).toBeDefined();
+    fireEvent.click(within(card).getByRole("button", { name: "Check again" }));
+    expect(
+      await screen.findByText("Checked just now. No new plan yet."),
+    ).toBeDefined();
+
+    answerPlan("active");
+    fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
+    expect(await screen.findByText("Acme has a plan")).toBeDefined();
+  });
+
+  it("tells a member of a canceled plan", async () => {
+    workInAcme(none);
+    answerPlan("canceled", { can_renew: false });
+    openHome({ needsTeamPlan: true });
+
+    const card = await screen.findByRole("region", {
+      name: "Acme's plan was canceled",
+    });
+    expect(
+      within(card).getByText(
+        "Chats and workflows start again when Acme has a plan. Your chats, workflows and results are saved. Dana, its owner, can ask AutoGPT for one.",
+      ),
+    ).toBeDefined();
+    expect(
+      await within(card).findByRole("button", { name: "Ask Dana" }),
+    ).toBeDefined();
+  });
+
+  it.each(["none", "canceled"] as const)(
+    "leaves a chat on the person's own AI connection alone, with the plan %s",
+    async (state) => {
+      workInAcme(none);
+      answerPlan(state, { can_renew: false });
+      const { queryClient } = openHomeAndWatch();
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryData(
+            getGetV2GetOrganizationPlanQueryKey(ACME.id),
+          ),
+        ).toBeDefined(),
+      );
+
+      expect(screen.queryByText(/no plan yet|was canceled/)).toBeNull();
+      expect(messageBox().disabled).toBe(false);
+    },
+  );
+});
+
+describe("the grace days of a plan that has ended", () => {
+  const grace = planStatus({
+    state: "grace",
+    full_access_until: new Date("2027-01-26T00:00:00Z"),
+  });
+
+  it("tells those who can renew it until when everything works", async () => {
+    workInAcme({ ...grace, can_renew: true });
+    vi.setSystemTime(new Date("2027-01-18T12:00:00Z"));
+    const { unmount } = openHome();
+
+    expect(
+      await screen.findByText(
+        "Acme's plan ended on Jan 15. Everything works until Mon, Jan 25. After that it's read-only until renewed.",
+      ),
+    ).toBeDefined();
+    expect(
+      await screen.findByRole("button", { name: "Email AutoGPT to renew" }),
+    ).toBeDefined();
+    expect(messageBox().disabled).toBe(false);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Hide until tomorrow" }),
+    );
+    expect(screen.queryByText(/Everything works until/)).toBeNull();
+    unmount();
+
+    vi.setSystemTime(new Date("2027-01-22T12:00:00Z"));
+    openHome();
+    expect(await screen.findByText(/Everything works until/)).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: "Hide until tomorrow" }),
+    ).toBeNull();
+  });
+
+  it("names a day after the turn of the year by its weekday alone", async () => {
+    workInAcme({
+      ...grace,
+      ends_at: new Date("2026-12-21T00:00:00Z"),
+      full_access_until: new Date("2027-01-08T00:00:00Z"),
+    });
+    vi.setSystemTime(new Date("2026-12-28T15:00:00Z"));
+    openHome();
+
+    expect(
+      await screen.findByText(
+        "Acme's plan ended on Dec 20. Everything works until Thu, Jan 7. Dana, its owner, can renew it.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("tells a member whom to ask, and stays", async () => {
+    workInAcme(grace);
+    vi.setSystemTime(new Date("2027-01-18T12:00:00Z"));
+    openHome();
+
+    expect(
+      await screen.findByText(
+        "Acme's plan ended on Jan 15. Everything works until Mon, Jan 25. Dana, its owner, can renew it.",
+      ),
+    ).toBeDefined();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Ask Dana to renew" }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "Ask Dana to renew" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: /Hide|Got it/ })).toBeNull();
     expect(messageBox().disabled).toBe(false);
   });
 });

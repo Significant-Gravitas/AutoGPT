@@ -10,10 +10,14 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 
 import {
-  daysStillOpen,
+  endsShortly,
   formatOpenUntil,
   INVITATION_DAYS,
 } from "@/services/org-team/invitation-words";
+import {
+  theOwner,
+  theOwnerAtStart,
+} from "@/components/contextual/PlanContact/message";
 
 import { flagsToRole, getRole } from "../../../../roleAccess";
 import { endsSoon, formatDay, isExpired, joinNames } from "../../helpers";
@@ -38,11 +42,8 @@ function endText(invitation: InvitationResponse) {
   if (isExpired(invitation))
     return `Expired ${formatDay(invitation.expires_at)}, after ${INVITATION_DAYS} days with no answer`;
   const day = formatOpenUntil(invitation.expires_at);
-  const days = daysStillOpen(invitation.expires_at);
-  if (days <= 0) return `Ends today, ${day}`;
-  return days === 1
-    ? `Ends tomorrow, ${day}`
-    : `${days} days left, until ${day}`;
+  const shortly = endsShortly(invitation.expires_at);
+  return shortly ? `${shortly}, ${day}` : `Open until ${day}`;
 }
 
 export function isPlanGone(plan: OrgPlanResponse | undefined) {
@@ -107,20 +108,21 @@ export function canSendAgain(
 
 interface WhoManagesArgs {
   invitation: InvitationResponse;
-  ownerName: string;
-  whoInvites: string;
+  ownerName: string | null;
+  hasAdmins: boolean;
 }
 
 // For somebody who may only read it. One that gives a role is the owner's.
 export function whoManagesLine({
   invitation,
   ownerName,
-  whoInvites,
+  hasAdmins,
 }: WhoManagesArgs) {
   const orTakeBack = isExpired(invitation) ? "" : " or take it back";
+  const orAdmins = hasAdmins ? " and the admins" : "";
   return flagsToRole(invitation) === "member"
-    ? `${whoInvites} can send it again${orTakeBack}.`
-    : `Only ${ownerName} can send this again${orTakeBack}, because it gives a role.`;
+    ? `${theOwnerAtStart(ownerName)}${orAdmins} can send it again${orTakeBack}.`
+    : `Only ${theOwner(ownerName)} can send this again${orTakeBack}, because it gives a role.`;
 }
 
 export function sendAgainLine(

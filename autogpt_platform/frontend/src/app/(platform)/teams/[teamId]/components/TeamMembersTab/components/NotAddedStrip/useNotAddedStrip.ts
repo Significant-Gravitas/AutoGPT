@@ -19,7 +19,7 @@ interface Args {
 export function useNotAddedStrip({ orgID, teamID, members }: Args) {
   const refreshTeams = useRefreshTeams(orgID);
   const entry = useNotAddedStore((state) => state.notAdded[teamID]);
-  const setNotAdded = useNotAddedStore((state) => state.setNotAdded);
+  const keepNotAdded = useNotAddedStore((state) => state.keepNotAdded);
   const [isTrying, setIsTrying] = useState(false);
   const [hasFailedAgain, setHasFailedAgain] = useState(false);
   const { data: everyone } = useGetV2ListOrganizationMembers(orgID, {
@@ -34,32 +34,34 @@ export function useNotAddedStrip({ orgID, teamID, members }: Args) {
   const missing = picked.filter(
     (person) => !inTeam.includes(person) && !gone.includes(person),
   );
-  // Whoever left the organization can't be one of the team's members.
-  const total = (entry?.total ?? 0) - gone.length;
   const isOutdated = missing.length < picked.length;
 
   // Kept, so that nobody who got in another way is missing again once they
   // are removed.
   useEffect(() => {
-    if (isOutdated) setNotAdded(teamID, { people: missing, total });
+    if (isOutdated) keepNotAdded(teamID, missing);
   });
 
   async function tryAgain() {
     setIsTrying(true);
     const left = await addPeople({ orgID, teamID, people: missing });
     await refreshTeams(teamID);
-    setNotAdded(teamID, { people: left, total });
-    setHasFailedAgain(left.length > 0);
+    // Meanwhile the note may have been put away, on this page or a later visit.
+    const noted = useNotAddedStore.getState().notAdded[teamID]?.people ?? [];
+    const still = left.filter((person) => isAmong(noted, person.user_id));
+    keepNotAdded(teamID, still);
+    setHasFailedAgain(still.length > 0);
     setIsTrying(false);
   }
 
   return {
     missing,
-    total,
+    added: entry?.added ?? 0,
+    total: entry?.total ?? 0,
     isTrying,
     hasFailedAgain,
     tryAgain,
-    dismiss: () => setNotAdded(teamID, { people: [], total }),
+    dismiss: () => keepNotAdded(teamID, []),
   };
 }
 

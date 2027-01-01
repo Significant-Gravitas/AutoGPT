@@ -6,6 +6,7 @@ themselves, so everyone who manages them finds it, also somebody who does so onl
 and it is gone for all of them once one has seen to it.
 """
 
+import asyncio
 from datetime import datetime
 from typing import Literal
 
@@ -21,8 +22,10 @@ from backend.api.features.experts.routine_responsibility import (
     time_has_passed,
     why_nobody,
 )
-from backend.api.features.experts.spend_approval import approval_needed_by_team
-from backend.api.features.experts.team_expert_pause import pause_of
+from backend.api.features.experts.spend_approval import approvals_needed_by_teams
+from backend.api.features.experts.team_expert_models import PauseOfTeamExpert
+from backend.api.features.experts.team_expert_pause import pauses_of
+from backend.data import expert_spend
 from backend.data.expert_access import all_team_experts_where
 from backend.data.tenancy import get_user_team_ids
 
@@ -76,24 +79,37 @@ async def list_team_expert_needs(
         },
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
+    now = expert_spend.spend_now()
+    pauses, approvals, _ = await asyncio.gather(
+        pauses_of(rows, now),
+        approvals_needed_by_teams(rows, now),
+        managers.ask_of_responsible(
+            (routine, str(row.teamId)) for row in rows for routine in row.Routines or []
+        ),
+    )
     needs: list[TeamExpertNeed] = []
     for row in rows:
-        if spending := await _spending(row, organization_id):
+        pause, past = pauses.get(row.id), approvals.get(row.id)
+        if spending := _spending(row, organization_id, pause, past):
             needs.append(spending)
         needs += await _nobodys_routines(row, organization_id, managers)
     return needs
 
 
-async def _spending(
-    row: prisma.models.Expert, organization_id: str
+def _spending(
+    row: prisma.models.Expert,
+    organization_id: str,
+    pause: PauseOfTeamExpert | None,
+    past: tuple[int, int] | None,
 ) -> TeamExpertNeed | None:
-    """That it is paused or, if it isn't, waits for approval to spend more."""
+    """That it is paused or, if it isn't, waits for approval to spend more: *past* its
+    threshold."""
     place = {
         "organization_id": organization_id,
         "team_id": str(row.teamId),
         "expert": to_model(row),
     }
-    if pause := await pause_of(row):
+    if pause is not None:
         by_hand = pause.why == "by_hand"
         return TeamExpertNeed(
             action="resume",
@@ -104,7 +120,6 @@ async def _spending(
             from_outside=pause.from_outside_the_team,
             **place,
         )
-    past = await approval_needed_by_team(row)
     if past is None:
         return None
     spent, threshold = past

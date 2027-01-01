@@ -7,6 +7,8 @@ import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { retryUnless } from "@/lib/react-query/retry-unless";
 
+import { msUntilCountsAnew } from "../../helpers";
+
 interface Args {
   orgID: string;
   teamID: string;
@@ -24,19 +26,32 @@ function isHidden(error: unknown) {
 export function useTeamExpertView({ orgID, teamID, expertID }: Args) {
   const retry = retryUnless(useQueryClient(), isHidden);
   const expertQuery = useGetTeamExpert(orgID, teamID, expertID, {
-    query: { select: okData, retry },
+    query: {
+      select: okData,
+      retry,
+      // What is used starts from zero when its time ends.
+      refetchInterval: (query) =>
+        msUntilCountsAnew(okData(query.state.data) ?? null),
+    },
     request: getTenantRequestInit(orgID, null),
   });
   const teamQuery = useGetV2GetWorkspaceDetails(orgID, teamID, {
     query: { select: okData, retry },
   });
+  const isTeamHidden = isHidden(teamQuery.error);
+  // Its team says where to look for it, so that has to be read first.
+  const isExpertHidden = isHidden(expertQuery.error) && teamQuery.isSuccess;
 
   return {
     expert: expertQuery.data?.expert ?? null,
     permissions: expertQuery.data?.permissions ?? null,
+    limitsUsed: expertQuery.data?.limits_used ?? null,
     team: teamQuery.data ?? null,
-    isHidden: isHidden(expertQuery.error) || isHidden(teamQuery.error),
-    isError: expertQuery.isError || teamQuery.isError,
+    isTeamHidden,
+    isHidden: isExpertHidden,
+    isError:
+      teamQuery.isError ||
+      (expertQuery.isError && !isHidden(expertQuery.error)),
     refetch: () =>
       void Promise.all([expertQuery.refetch(), teamQuery.refetch()]),
   };

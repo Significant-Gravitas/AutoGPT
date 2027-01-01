@@ -1,6 +1,8 @@
 """What a team's expert needs from those who manage it, on the Home page of each of them,
 and how it is gone for all once one has seen to it. Through the real app."""
 
+import asyncio
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -9,11 +11,13 @@ import httpx
 import pytest
 
 from backend.api.features.experts import (
+    routine_responsibility,
     spend_approval,
     team_expert_routines,
     team_experts,
 )
 from backend.api.features.experts.scheduling import WEEKLY_PAUSE_REASON_PREFIX
+from backend.api.features.experts.team_expert_attention import list_team_expert_needs
 from backend.api.features.experts.team_expert_models import (
     ChangeTeamExpertRoutineRequest,
     TeamExpertRoutine,
@@ -30,6 +34,7 @@ from backend.api.features.experts.team_routine_runs import (
 from backend.api.request_path.conftest import Account
 from backend.api.request_path.team_expert_routines_test import _add
 from backend.api.request_path.team_expert_runs_test import clock_mid_window
+from backend.api.request_path.team_experts_test import _team_row
 from backend.api.request_path.team_routine_turns_test import (
     Scene,
     _due,
@@ -38,8 +43,10 @@ from backend.api.request_path.team_routine_turns_test import (
     organizations_on,
     scene,
 )
+from backend.data import expert_spend
 from backend.data.db import prisma as db
 from backend.data.expert_spend import add_weekly_spend
+from backend.data.redis_client import get_redis_async
 
 __all__ = ["chats_on", "clock_mid_window", "organizations_on", "scene"]
 
@@ -560,16 +567,341 @@ async def test_a_pause_is_read_only_for_who_is_told(
         scene.experts(f"/{expert_id}/pause"), headers=scene.headers(scene.lead)
     )
     assert paused.status_code == 200, paused.text
-    read = AsyncMock(side_effect=team_experts.pause_of)
-    monkeypatch.setattr(team_experts, "pause_of", read)
+    read = AsyncMock(side_effect=team_experts.pauses_of)
+    monkeypatch.setattr(team_experts, "pauses_of", read)
 
     told = await _pauses(api, scene, expert_id)
 
     assert told["outsider"] is None and told["owner"] is not None
-    # The page and the list, for the three others. The list reads the team's other
-    # experts too.
-    rows = [call.args[0].id for call in read.await_args_list]
-    assert rows.count(expert_id) == 6
+    # The page and the list, for the three others.
+    assert read.await_count == 6
+    for call in read.await_args_list:
+        assert expert_id in [row.id for row in call.args[0]]
+
+
+async def test_of_several_open_pauses_the_newest_is_told(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """And of several records since it began, the newest too."""
+    expert_id = str((await _on(api, scene)).expertId)
+    began = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+    await db.expert.update(
+        where={"id": expert_id}, data={"schedulesPausedAt": began, "weeklyBudget": 40}
+    )
+    for minutes, reason in ((0, WEEKLY_PAUSE_REASON_PREFIX), (1, "Paused by hand")):
+        await db.expertpauseevent.create(
+            data={
+                "expertId": expert_id,
+                "reason": reason,
+                "createdAt": began + timedelta(minutes=minutes),
+            }
+        )
+    for minutes, person in ((2, scene.lead), (3, scene.owner)):
+        name = {"name": f"Person {minutes}"}
+        await db.user.update(where={"id": person.user_id}, data={**name})
+        await db.auditlog.create(
+            data={
+                "organizationId": scene.org_id,
+                "actorUserId": person.user_id,
+                "entityType": "Expert",
+                "entityId": expert_id,
+                "action": "TEAM_EXPERT_PAUSED",
+                "createdAt": began + timedelta(minutes=minutes),
+            }
+        )
+
+    [item] = await _needs(api, scene, scene.lead)
+
+    assert item["description"] == "Person 3 paused it."
+
+
+async def test_with_credits_off_nothing_waits_for_approval(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await add_weekly_spend(str((await _on(api, scene)).expertId), 60)
+    assert len(await _needs(api, scene, scene.lead)) == 1
+
+    monkeypatch.setattr(spend_approval.settings.config, "enable_credit", False)
+
+    assert await _needs(api, scene, scene.lead) == []
+
+
+async def test_many_experts_take_no_more_reads_than_a_few(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    round_trips: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """For Home and for the team's list, each expert with its own spend, and its own
+    pause by whoever began it."""
+    redis = await get_redis_async()
+    kept = AsyncMock(side_effect=redis.mget_nonatomic)
+    one = AsyncMock(side_effect=redis.get)
+    monkeypatch.setattr(redis, "mget_nonatomic", kept)
+    monkeypatch.setattr(redis, "get", one)
+    managers = [(scene.lead, "Lee"), (scene.owner, "Olu")]
+    for person, name in managers:
+        await db.user.update(where={"id": person.user_id}, data={"name": name})
+
+    async def of_each(count: int) -> tuple[dict[str, str], tuple[int, int, int]]:
+        """What Home says of each expert, and the reads of the database, and of the
+        spend kept in Redis, that it took."""
+        expected = {}
+        for n in range(count):
+            person, name = managers[n % 2]
+            expected |= await _one_of_each(scene, person, name)
+        kept.reset_mock()
+        one.reset_mock()
+        with round_trips() as counted:
+            needs = await list_team_expert_needs(scene.lead.user_id, scene.org_id)
+            listed = await team_experts.list_team_experts(
+                scene.lead.user_id, scene.org_id, scene.squad
+            )
+        said = {
+            need.expert.id: f"{need.action} {need.paused_by} {need.spent}/{need.limit}"
+            for need in needs
+        }
+        assert expected.items() <= said.items()
+        # The list says the same of each that is paused, and nothing of the others.
+        assert {
+            expert.id: f"resume {expert.pause.paused_by_name} "
+            f"{expert.pause.used}/{expert.pause.weekly_budget}"
+            for expert in listed.experts
+            if expert.pause is not None
+        } == {id: what for id, what in said.items() if what.startswith("resume")}
+        spends = [
+            call for call in one.await_args_list if "expert-spend" in str(call.args[0])
+        ]
+        return said, (counted.total, kept.await_count, len(spends))
+
+    few, reads = await of_each(1)
+    many, more_reads = await of_each(4)
+
+    assert len(many) == len(few) + 4 * 3
+    assert more_reads == reads
+    assert reads[2] == 0
+
+
+async def test_what_cannot_be_read_of_one_expert_costs_the_others_nothing(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The part of Redis with one expert's spend is down, so reading them at once fails."""
+    expected = await _one_of_each(scene, scene.lead, "Lee")
+    await db.user.update(where={"id": scene.lead.user_id}, data={"name": "Lee"})
+    lost = await _one_of_each(scene, scene.lead, "Lee")
+    [lost_id] = [id for id, said in lost.items() if said.startswith("approve_more")]
+    redis = await get_redis_async()
+    get = redis.get
+
+    async def unless_it_is_lost(key: str) -> Any:
+        if lost_id in key:
+            raise ConnectionError("down")
+        return await get(key)
+
+    monkeypatch.setattr(
+        redis, "mget_nonatomic", AsyncMock(side_effect=ConnectionError("down"))
+    )
+    monkeypatch.setattr(redis, "get", unless_it_is_lost)
+
+    needs = await list_team_expert_needs(scene.lead.user_id, scene.org_id)
+
+    said = {
+        need.expert.id: f"{need.action} {need.paused_by} {need.spent}/{need.limit}"
+        for need in needs
+    }
+    del lost[lost_id]
+    assert said == expected | lost
+
+
+async def test_those_responsible_are_asked_about_at_once(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Home and in the team's list, each once, however many routines they have."""
+    second = await _second_manager(scene)
+    people = {scene.member.user_id: "not_a_manager", second.user_id: None}
+    waits: dict[str, str | None] = {}
+    for person, why in people.items():
+        for _ in range(2):
+            routine = await _on(api, scene)
+            await db.expertroutine.update(
+                where={"id": routine.id}, data={"responsibleUserId": person}
+            )
+            waits[routine.id] = why
+    manages = routine_responsibility.manages_team_experts
+    asked: list[str] = []
+    both = asyncio.Barrier(2)
+
+    async def asked_together(user_id: str, *place: str) -> bool:
+        if user_id in people:
+            asked.append(user_id)
+            await asyncio.wait_for(both.wait(), 30)
+        return await manages(user_id, *place)
+
+    monkeypatch.setattr(routine_responsibility, "manages_team_experts", asked_together)
+
+    needs = await list_team_expert_needs(scene.lead.user_id, scene.org_id)
+    said = {need.routine_id: need.why for need in needs}
+    assert said == {id: why for id, why in waits.items() if why}
+    assert sorted(asked) == sorted(people)
+
+    await team_experts.list_team_experts(scene.lead.user_id, scene.org_id, scene.squad)
+    assert sorted(asked) == sorted([*people, *people])
+
+
+async def test_with_all_of_redis_down_nobody_waits_for_each_expert(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Nothing answers, the reads one by one either: they are given up together."""
+    for _ in range(3):
+        expected = await _one_of_each(scene, scene.lead, "Lee")
+    redis = await get_redis_async()
+    get = redis.get
+    waiting: set[str] = set()
+    most_at_once = 0
+
+    async def never(key: str) -> Any:
+        nonlocal most_at_once
+        if "expert-spend" not in key:
+            return await get(key)
+        waiting.add(key)
+        most_at_once = max(most_at_once, len(waiting))
+        try:
+            await asyncio.Event().wait()
+        finally:
+            waiting.discard(key)
+
+    monkeypatch.setattr(
+        redis, "mget_nonatomic", AsyncMock(side_effect=ConnectionError("down"))
+    )
+    monkeypatch.setattr(redis, "get", never)
+    monkeypatch.setattr(expert_spend, "READ_ALONE_SECONDS", 0.05)
+    caplog.set_level("WARNING", logger=expert_spend.__name__)
+
+    needs = await asyncio.wait_for(
+        list_team_expert_needs(scene.lead.user_id, scene.org_id), 30
+    )
+
+    # Both that are paused are told, with nothing spent, and nobody waits for approval.
+    assert {need.expert.id for need in needs if need.action == "resume"} >= {
+        id for id, what in expected.items() if what.startswith("resume")
+    }
+    assert not [need for need in needs if need.action == "approve_more"]
+    # The spend and the approval of each that has a threshold, together.
+    experts = await db.expert.count(where={"teamId": scene.squad, "isArchived": False})
+    assert most_at_once >= 2 * experts and not waiting
+    # Two lines for the weekly spend of those over their budget, and two for approvals.
+    said = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == expert_spend.__name__
+    ]
+    assert len(said) == 4
+    assert f"Read alone, {2 * experts} of {2 * experts} gave no answer" in said
+
+
+async def test_a_counter_that_is_no_number_costs_only_its_expert(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """On Home and in the team's list, whether it waits for approval or is paused."""
+    expected = await _one_of_each(scene, scene.lead, "Lee")
+    broken = await _one_of_each(scene, scene.lead, "Lee")
+    await db.user.update(where={"id": scene.lead.user_id}, data={"name": "Lee"})
+    redis = await get_redis_async()
+    for id in broken:
+        key = expert_spend.spend_key(id, "week")
+        await redis.set(key, "torn", ex=600)
+
+    needs = await list_team_expert_needs(scene.lead.user_id, scene.org_id)
+    listed = await team_experts.list_team_experts(
+        scene.lead.user_id, scene.org_id, scene.squad
+    )
+
+    said = {
+        need.expert.id: f"{need.action} {need.paused_by} {need.spent}/{need.limit}"
+        for need in needs
+    }
+    assert said == expected | {
+        id: what if "Lee" in what else "resume None 0/40"
+        for id, what in broken.items()
+        if what.startswith("resume")
+    }
+    assert {*expected, *broken} <= {expert.id for expert in listed.experts}
+
+
+async def test_a_record_between_two_pauses_names_nobody_for_the_later(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """It is later than another expert's pause, so it is read along with that one's."""
+    began = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+    names = {}
+    for name, minutes in (("earlier", 0), ("later", 10)):
+        expert = await db.expert.create(
+            data=cast(Any, _team_row(scene, f"Expert {uuid.uuid4().hex[:6]}"))
+            | {"schedulesPausedAt": began + timedelta(minutes=minutes)}
+        )
+        await db.expertpauseevent.create(
+            data={
+                "expertId": expert.id,
+                "reason": "Paused by hand",
+                "createdAt": began + timedelta(minutes=minutes),
+            }
+        )
+        await db.auditlog.create(
+            data={
+                "organizationId": scene.org_id,
+                "actorUserId": scene.lead.user_id,
+                "entityType": "Expert",
+                "entityId": expert.id,
+                "action": "TEAM_EXPERT_PAUSED",
+                "createdAt": began + timedelta(minutes=5),
+            }
+        )
+        names[expert.id] = name
+    await db.user.update(where={"id": scene.lead.user_id}, data={"name": "Lee"})
+
+    needs = await list_team_expert_needs(scene.lead.user_id, scene.org_id)
+
+    assert {names[need.expert.id]: need.paused_by for need in needs} == {
+        "earlier": "Lee",
+        "later": "Someone",
+    }
+
+
+async def _one_of_each(scene: Scene, person: Account, name: str) -> dict[str, str]:
+    """An expert paused by *person*, one paused for its weekly budget, one that waits
+    for approval, and one that needs nothing, each with a spend of its own; what each
+    needs, by its id."""
+    said = {}
+    for state in ("by hand", "over budget", "past approval", "fine"):
+        expert = await db.expert.create(
+            data=cast(Any, _team_row(scene, f"Expert {uuid.uuid4().hex[:6]}"))
+            | {"weeklyBudget": 40}
+        )
+        spent = 1 + uuid.uuid4().int % 40
+        if state == "by hand":
+            await team_experts.pause(
+                person.user_id, scene.org_id, scene.squad, expert.id
+            )
+            said[expert.id] = f"resume {name} None/None"
+        elif state == "over budget":
+            await db.expert.update(
+                where={"id": expert.id},
+                data={"schedulesPausedAt": expert.createdAt},
+            )
+            reason = f"{WEEKLY_PAUSE_REASON_PREFIX} (60/40)"
+            await db.expertpauseevent.create(
+                data={"expertId": expert.id, "reason": reason}
+            )
+            spent += 100
+            said[expert.id] = f"resume None {spent}/40"
+        elif state == "past approval":
+            spent += 200
+            said[expert.id] = f"approve_more None {spent}/50"
+        await add_weekly_spend(expert.id, spent)
+    return said
 
 
 async def _pauses(

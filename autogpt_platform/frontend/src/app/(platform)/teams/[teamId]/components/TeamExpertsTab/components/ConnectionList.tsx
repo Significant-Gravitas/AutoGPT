@@ -90,8 +90,10 @@ export function ConnectionList({
                         tone="error-strong"
                         onSelect={() => onRemove(connection)}
                       >
-                        <Icon icon={Delete02Icon} size={16} />
-                        {removeLabel}
+                        <span className="flex items-center gap-2">
+                          <Icon icon={Delete02Icon} size={14} />
+                          {removeLabel}
+                        </span>
                       </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>

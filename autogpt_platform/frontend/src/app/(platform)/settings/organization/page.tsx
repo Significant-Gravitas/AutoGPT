@@ -7,7 +7,7 @@ import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { MembersSkeleton } from "./components/MembersSection/components/MembersSkeleton";
 import { TeamOrgSettings } from "./components/TeamOrgSettings/TeamOrgSettings";
-import { resolveTab } from "./components/TeamOrgSettings/helpers";
+import { resolveTab, SPEND_TAB } from "./components/TeamOrgSettings/helpers";
 import { useLeaveInOwnPlace } from "./useLeaveInOwnPlace";
 import { useOrganizationSettingsPage } from "./useOrganizationSettingsPage";
 
@@ -37,10 +37,12 @@ function OrganizationSettingsGate() {
 }
 
 function OrganizationSettingsSkeleton() {
-  const tab = resolveTab(useSearchParams().get("tab"), true);
+  const address = useSearchParams().get("tab");
+  // An old link to Spend goes on to its own page, past Members.
+  const isMembers = address !== SPEND_TAB && resolveTab(address) === "members";
   const { activeOrgID, orgs } = useOrgTeamStore();
   const org = orgs.find((org) => org.id === activeOrgID);
-  if (org && !org.isPersonal && tab === "members")
+  if (org && !org.isPersonal && isMembers)
     return (
       <div className="flex flex-col gap-8 py-6">
         <div className="flex flex-col gap-3">

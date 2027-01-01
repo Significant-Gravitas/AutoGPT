@@ -2,6 +2,8 @@ import type { AIConnectionOffer } from "@/app/api/__generated__/models/aIConnect
 import { describe, expect, it } from "vitest";
 
 import type { ProviderFailure } from "../../../providerFailure";
+import { canContinueTask } from "../../TurnPausedCard/components/LivePausedCard/helpers";
+import { spendsPlatformBudget } from "../../usageHelpers";
 import { alternativeConnection, formatResetHint } from "../helpers";
 
 function offer(over: Partial<AIConnectionOffer> = {}): AIConnectionOffer {
@@ -200,5 +202,59 @@ describe("formatResetHint", () => {
     expect(formatResetHint(now + 3 * 60 * 60)).toBe(
       "It resets in about 3 hours.",
     );
+  });
+});
+
+function grok(): AIConnectionOffer {
+  return offer({
+    offer_id: "xai:cred-x",
+    provider_family: "xai",
+    auth_provider: "xai",
+    display_name: "Grok",
+    auth_method: "api_key",
+    credential_id: "cred-x",
+    is_default: false,
+  });
+}
+
+describe("a chat on the user's own xAI key", () => {
+  it("can take over when the platform's limit runs out", () => {
+    const found = alternativeConnection([offer(), grok()], limitOn("platform"));
+
+    expect(found?.auth_provider).toBe("xai");
+    expect(found?.credential_id).toBe("cred-x");
+  });
+
+  it("can continue a paused task, since it runs tools", () => {
+    expect(canContinueTask(grok())).toBe(true);
+  });
+
+  it("does not spend the AutoPilot budget", () => {
+    expect(spendsPlatformBudget("xai")).toBe(false);
+    expect(spendsPlatformBudget("platform")).toBe(true);
+  });
+});
+
+describe("a Local PC chat", () => {
+  it("is not offered Grok, which can't reach the computer", () => {
+    const found = alternativeConnection(
+      [offer(), grok()],
+      limitOn("platform"),
+      { onLocalPC: true },
+    );
+
+    expect(found).toBeNull();
+  });
+});
+
+describe("a builder chat", () => {
+  it("is not offered Grok, which the builder doesn't run on", () => {
+    const found = alternativeConnection(
+      [offer(), grok()],
+      limitOn("platform"),
+      { inBuilder: true },
+    );
+
+    expect(found).toBeNull();
   });
 });

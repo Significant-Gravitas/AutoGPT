@@ -2,6 +2,11 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 
+import {
+  formatOpenEnd,
+  openDaysLeft,
+} from "@/services/org-team/invitation-words";
+
 import { formatDay } from "../../../helpers";
 import { firstName, joinNames, personName } from "../../../people";
 
@@ -11,7 +16,8 @@ export const ROWS_SHOWN = 20;
 export const GENERAL_ROWS_SHOWN = 5;
 
 const MINUTE = 60_000;
-const DAY_MINUTES = 24 * 60;
+// The most between a team being made and its maker being in it.
+const MAKING = 1_000;
 
 /** You first, then the team admins, then by name. */
 export function sortMembers(
@@ -35,17 +41,21 @@ interface MemberLine {
   ownerOf: string | null;
   // The team was made in the last minutes.
   isNewTeam: boolean;
-  // They were in it first, so they made it.
+  // They joined as the server made the team.
   isMaker: boolean;
   now: number;
 }
 
-/** Who made the team: whoever has been in it longest. */
-export function findMaker(members: TeamMemberResponse[]) {
+/** Who made the team: the server puts them in it as it makes it. Null once
+ *  they have left. */
+export function findMaker(members: TeamMemberResponse[], createdAt: Date) {
   const [first] = [...members].sort(
     (a, b) => new Date(a.joined_at).getTime() - new Date(b.joined_at).getTime(),
   );
-  return first?.user_id ?? null;
+  if (!first) return null;
+  const wait =
+    new Date(first.joined_at).getTime() - new Date(createdAt).getTime();
+  return wait < MAKING ? first.user_id : null;
 }
 
 /** Whether a team was made just now. `now` is up to a minute behind; further
@@ -101,13 +111,12 @@ export function describeInvitation(
   teamName: string,
   now: number,
 ) {
-  // Whole minutes, as `now` is up to one behind: a new one has 7 days, not 8.
-  const minutes = Math.floor(
-    (new Date(invitation.expires_at).getTime() - now) / MINUTE,
-  );
-  const left = Math.max(1, Math.ceil(minutes / DAY_MINUTES));
-  const days = `${left} ${left === 1 ? "day" : "days"}`;
-  return `${invitation.email} is invited, with ${days} left. They join ${teamName} when they accept.`;
+  const days = openDaysLeft(invitation.expires_at, new Date(now));
+  const stands =
+    days === null
+      ? `is invited until ${formatOpenEnd(invitation.expires_at)}`
+      : `is invited, with ${days} ${days === 1 ? "day" : "days"} left`;
+  return `${invitation.email} ${stands}. They join ${teamName} when they accept.`;
 }
 
 export function orgRole(member: OrgMemberResponse) {

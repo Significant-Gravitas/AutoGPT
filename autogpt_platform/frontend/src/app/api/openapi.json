@@ -12878,6 +12878,56 @@
         }
       }
     },
+    "/api/integrations/shared-credentials/sign-in-scopes": {
+      "get": {
+        "tags": ["v1", "integrations"],
+        "summary": "List Shared Sign In Scopes",
+        "description": "What a sign-in made for a team, or for the organization, should ask each\nservice for. Only for people who may add connections there.",
+        "operationId": "getV1List shared sign in scopes",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 128 },
+                { "type": "null" }
+              ],
+              "description": "The team the sign-in is for; left out for the organization",
+              "title": "Team Id"
+            },
+            "description": "The team the sign-in is for; left out for the organization"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/SignInScopes" },
+                  "title": "Response Getv1List Shared Sign In Scopes"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/integrations/shared-credentials/{cred_id}": {
       "delete": {
         "tags": ["v1", "integrations"],
@@ -13021,9 +13071,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -13134,9 +13182,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -15224,9 +15270,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -15304,9 +15348,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CredentialsMetaResponse"
-                }
+                "schema": { "$ref": "#/components/schemas/ConnectedResponse" }
               }
             }
           },
@@ -17632,6 +17674,14 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "description": "Nothing was created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamPlanRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -26315,7 +26365,7 @@
           "offer_id": { "type": "string", "title": "Offer Id" },
           "auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Auth Provider"
           },
           "provider_family": { "type": "string", "title": "Provider Family" },
@@ -29243,7 +29293,7 @@
         "properties": {
           "llm_auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Llm Auth Provider"
           },
           "llm_credential_id": {
@@ -29600,7 +29650,7 @@
         "properties": {
           "auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Auth Provider"
           },
           "credential_id": {
@@ -30376,6 +30426,97 @@
         "type": "object",
         "title": "ConfirmedProfile",
         "description": "The profile's five rows as the person confirmed them on the ending\nscreen, each cut to :data:`MAX_PROFILE_ROW_CHARS`: shown back to them,\nand read by the plan's jobs as the person's checked word\n(``plan_context.confirmed_rows``). A row not sent is left out, and a\nkey that names no row is dropped."
+      },
+      "ConnectedResponse": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "provider": { "type": "string", "title": "Provider" },
+          "type": {
+            "type": "string",
+            "enum": [
+              "api_key",
+              "oauth2",
+              "user_password",
+              "host_scoped",
+              "device_code"
+            ],
+            "title": "Type"
+          },
+          "title": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Title"
+          },
+          "scopes": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Scopes"
+          },
+          "username": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Username"
+          },
+          "host": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Host",
+            "description": "Host pattern for host-scoped or MCP server URL for MCP credentials"
+          },
+          "scope": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Scope",
+            "description": "What a user/password login may be used for, e.g. smtp://host[:port]; null for a login saved before scopes existed"
+          },
+          "mcp_auth_scheme": {
+            "anyOf": [
+              { "type": "string", "enum": ["basic", "bearer"] },
+              { "type": "null" }
+            ],
+            "title": "Mcp Auth Scheme",
+            "description": "Manual authorization scheme for MCP credentials"
+          },
+          "is_managed": {
+            "type": "boolean",
+            "title": "Is Managed",
+            "default": false
+          },
+          "is_system": {
+            "type": "boolean",
+            "title": "Is System",
+            "description": "One of the platform's own keys, billed in credits, rather than a credential the user connected",
+            "default": false
+          },
+          "service": { "type": "string", "title": "Service", "default": "" },
+          "service_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Name"
+          },
+          "service_icon": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Icon"
+          },
+          "mcp_catalog_entry": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Mcp Catalog Entry",
+            "description": "The MCP catalog entry (e.g. mcp_linear) whose server this sign-in connects; null for other credentials and uncatalogued servers"
+          },
+          "microsoft_identity": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/MicrosoftIdentity" },
+              { "type": "null" }
+            ]
+          },
+          "made_new": {
+            "type": "boolean",
+            "title": "Made New",
+            "description": "True only when this created a new connection, rather than renewing or replacing one the person had. False when that isn't known; left out, it means false.",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": ["id", "provider", "type", "title", "scopes", "username"],
+        "title": "ConnectedResponse",
+        "description": "Returned when connecting an account is done."
       },
       "ConnectionTier": {
         "properties": {
@@ -31221,6 +31362,14 @@
             "title": "For Team Plan",
             "description": "Create it only together with the team plan AutoGPT set up for the caller (`team_plan_waiting`); refused (409) when that can't start.",
             "default": false
+          },
+          "team_plan_version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Team Plan Version",
+            "description": "The `version` of the `team_plan_terms` the caller was shown. When the plan that would start has other terms by now, nothing is created (409)."
           }
         },
         "type": "object",
@@ -31345,7 +31494,7 @@
           },
           "llm_auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Llm Auth Provider",
             "default": "platform"
           },
@@ -32474,7 +32623,7 @@
           },
           "credentials": {
             "anyOf": [
-              { "$ref": "#/components/schemas/CredentialsMetaResponse" },
+              { "$ref": "#/components/schemas/ConnectedResponse" },
               { "type": "null" }
             ]
           }
@@ -35467,6 +35616,20 @@
             "items": { "type": "string" },
             "type": "array",
             "title": "Integration Providers"
+          },
+          "integration_scopes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": { "type": "string" },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              { "type": "null" }
+            ],
+            "title": "Integration Scopes",
+            "description": "By provider, what a sign-in there has to allow for every step of the workflow and of the workflows it runs. A provider is left out when any connection to it will do. Null when it wasn't read, which says nothing about what is needed: only a team's experts have it."
           }
         },
         "type": "object",
@@ -42157,6 +42320,11 @@
             "type": "boolean",
             "title": "Is Billing Manager"
           },
+          "is_you": {
+            "type": "boolean",
+            "title": "Is You",
+            "description": "Whether this is the person asking, or the one staff act as."
+          },
           "joined_at": {
             "type": "string",
             "format": "date-time",
@@ -42172,6 +42340,7 @@
           "is_owner",
           "is_admin",
           "is_billing_manager",
+          "is_you",
           "joined_at"
         ],
         "title": "OrgMemberResponse"
@@ -44281,7 +44450,7 @@
           },
           "llm_auth_provider": {
             "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "enum": ["platform", "codex", "microsoft_365_copilot", "xai"],
             "title": "Llm Auth Provider",
             "default": "platform"
           },
@@ -46733,7 +46902,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": ["platform", "codex", "microsoft_365_copilot"]
+                "enum": ["platform", "codex", "microsoft_365_copilot", "xai"]
               },
               { "type": "null" }
             ],
@@ -47259,6 +47428,24 @@
         "type": "object",
         "required": ["result"],
         "title": "SignInConnectionResponse"
+      },
+      "SignInScopes": {
+        "properties": {
+          "provider": { "type": "string", "title": "Provider" },
+          "scopes": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Scopes",
+            "description": "What to ask the service for, its default scopes included."
+          },
+          "work_there": {
+            "$ref": "#/components/schemas/WorkThere",
+            "description": "`needs_these`: `scopes` is what the workflows that may use the connection need. Otherwise it is everything our steps can use: none of them uses the service (`uses_none`), or what they need couldn't all be read, and may be any of it (`not_all_read`)."
+          }
+        },
+        "type": "object",
+        "required": ["provider", "scopes", "work_there"],
+        "title": "SignInScopes"
       },
       "SkillLearningDetail": {
         "properties": {
@@ -50002,6 +50189,26 @@
         "required": ["detail"],
         "title": "TeamNotLeft",
         "description": "The body when somebody can't leave a team, or be removed from it, as nobody could\ntake over what others use of theirs there."
+      },
+      "TeamPlanRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["team_plan_changed", "team_plan_not_ready"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Absent or null when it isn't about the team plan."
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "TeamPlanRefusal",
+        "description": "Why no organization was created."
       },
       "TeamRefusal": {
         "properties": {
@@ -53398,10 +53605,16 @@
             "type": "integer",
             "title": "Credits",
             "description": "Credits the organization starts with, 100 to a dollar."
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Changes with any of these terms, and only with them. Sent back as `team_plan_version` to start the plan as it was shown.",
+            "readOnly": true
           }
         },
         "type": "object",
-        "required": ["tier", "seats", "ends_at", "credits"],
+        "required": ["tier", "seats", "ends_at", "credits", "version"],
         "title": "WaitingPlanTerms",
         "description": "What the team plan set up for someone gives, as they may read it: not\nAutoGPT's own note, nor its payment reference."
       },
@@ -53465,6 +53678,12 @@
         ],
         "title": "WebhookWithoutSecrets",
         "description": "Webhook variant that excludes the signing secret and the provider's webhook\nid from serialization (GHSA-4m2w-qfr5-9f3v).\n\nUsed where a webhook leaves the backend: API responses and the\ndatabase-manager RPC. The defaults let the payload validate back on the\nother side, so a preset survives the trip instead of arriving as a dict."
+      },
+      "WorkThere": {
+        "type": "string",
+        "enum": ["needs_these", "uses_none", "not_all_read"],
+        "title": "WorkThere",
+        "description": "What the work that may use a sign-in needs of a service."
       },
       "WorkflowDiagramBlock": {
         "properties": {

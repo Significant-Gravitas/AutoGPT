@@ -3,6 +3,7 @@
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { Button } from "@/components/atoms/Button/Button";
 import { useState } from "react";
+import { ReadOnlyReasonTooltip } from "../../ReadOnlyReasonTooltip";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { ModalScheduleSection } from "./components/ModalScheduleSection/ModalScheduleSection";
 import { ScheduleKeysNotice } from "./components/ScheduleKeysNotice/ScheduleKeysNotice";
@@ -19,6 +20,8 @@ interface Props {
   /** The keys the run form shows, where the schedule can start on others. */
   formCredentials?: Record<string, any>;
   onScheduleCreated?: (schedule: GraphExecutionJobInfo) => void;
+  /** Why nothing can be scheduled now; the button is then off. */
+  offReason?: string | null;
 }
 
 export function ScheduleAgentModal({
@@ -29,6 +32,7 @@ export function ScheduleAgentModal({
   inputCredentials,
   formCredentials,
   onScheduleCreated,
+  offReason = null,
 }: Props) {
   const [isScheduleFormValid, setIsScheduleFormValid] = useState(true);
   const {
@@ -112,14 +116,16 @@ export function ScheduleAgentModal({
             >
               Cancel
             </Button>
-            <Button
-              variant="primary"
-              onClick={handleScheduleClick}
-              loading={isCreatingSchedule}
-              disabled={!canSchedule}
-            >
-              Schedule
-            </Button>
+            <ReadOnlyReasonTooltip reason={offReason}>
+              <Button
+                variant="primary"
+                onClick={handleScheduleClick}
+                loading={isCreatingSchedule}
+                disabled={!canSchedule || offReason !== null}
+              >
+                Schedule
+              </Button>
+            </ReadOnlyReasonTooltip>
           </div>
         </div>
       </Dialog.Content>

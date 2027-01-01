@@ -59,6 +59,7 @@ def app(mocker):
                 is_owner=False,
                 is_admin=False,
                 is_billing_manager=True,
+                is_you=False,
                 joined_at=NOW,
             )
         ),
