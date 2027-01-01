@@ -4,9 +4,13 @@ import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/cre
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useState } from "react";
 
+import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
+import { useCompany } from "@/services/org-team/useCompany";
+import { ViewOffSlashIcon } from "@hugeicons/core-free-icons";
 
 import { AIConnectionsSection } from "./components/AIConnectionsSection/AIConnectionsSection";
+import { CompanyConnections } from "./components/CompanyConnections/CompanyConnections";
 import { ConnectServiceDialog } from "./components/ConnectServiceDialog/ConnectServiceDialog";
 import { IntegrationsHeader } from "./components/IntegrationsHeader/IntegrationsHeader";
 import { IntegrationsList } from "./components/IntegrationsList/IntegrationsList";
@@ -36,6 +40,9 @@ export function IntegrationsPanel({
     null,
   );
   const [query, setQuery] = useState("");
+  const openedCompany = useCompany();
+  // Only the page has room for what others connected.
+  const company = surface === "page" ? openedCompany : null;
   // For the organization that is open: the server refuses a connection there.
   const { offReason } = useOrgWork();
 
@@ -65,13 +72,29 @@ export function IntegrationsPanel({
           >
             Tools your experts and workflows use
           </Text>
+          {company ? (
+            <div className="flex items-start gap-2 pt-1">
+              <Icon
+                icon={ViewOffSlashIcon}
+                size={16}
+                tone="secondary"
+                className="mt-0.5 shrink-0"
+              />
+              <Text variant="small" tone="secondary">
+                Only you can use these, and your own experts. A team&apos;s
+                experts never do.
+              </Text>
+            </div>
+          ) : null}
         </div>
         <IntegrationsList
           query={query}
           onQueryChange={setQuery}
           stickyClassName={SURFACE_BACKGROUND[surface]}
+          company={company}
         />
       </section>
+      {company ? <CompanyConnections company={company} /> : null}
       <AvailableIntegrations
         query={query}
         offReason={offReason}
@@ -83,6 +106,7 @@ export function IntegrationsPanel({
         initialProviderId={selectedProviderId}
         preferMcp={preferMcp}
         onConnected={onConnected}
+        askWhose={company ? { orgID: company.id, preset: null } : undefined}
       />
     </>
   );

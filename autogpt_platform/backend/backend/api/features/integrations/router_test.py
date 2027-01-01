@@ -251,6 +251,50 @@ class TestGetCredentialReturnsMetaOnly:
         assert "ghp_secret_token" not in raw
         assert "ghp_refresh_secret" not in raw
 
+    @pytest.mark.parametrize(
+        "metadata, refresh_token, scheme",
+        [
+            ({"mcp_auth_scheme": "basic"}, None, "basic"),
+            # Pasted before the scheme was recorded.
+            ({}, None, "bearer"),
+            # Real sign-ins, with and without a refresh token.
+            (
+                {"mcp_token_url": "https://a.example/token", "mcp_client_id": "a"},
+                SecretStr("refresh-secret"),
+                None,
+            ),
+            (
+                {"mcp_token_url": "https://a.example/token", "mcp_client_id": "a"},
+                None,
+                None,
+            ),
+        ],
+    )
+    def test_a_pasted_mcp_key_is_told_from_a_sign_in(
+        self, metadata: dict, refresh_token: SecretStr | None, scheme: str | None
+    ):
+        cred = OAuth2Credentials(
+            id="cred-mcp",
+            provider="mcp",
+            title="MCP: a.example",
+            access_token=SecretStr("pasted-secret"),
+            refresh_token=refresh_token,
+            scopes=[],
+            metadata={"mcp_server_url": "https://a.example/mcp", **metadata},
+        )
+        with patch(
+            "backend.api.features.integrations.router.creds_manager"
+        ) as mock_mgr:
+            mock_mgr.store.get_all_creds = AsyncMock(return_value=[cred])
+            mock_mgr.get = AsyncMock(return_value=cred)
+            listed = client.get("/credentials")
+            alone = client.get("/mcp/credentials/cred-mcp")
+
+        assert (listed.status_code, alone.status_code) == (200, 200)
+        assert listed.json()[0]["mcp_auth_scheme"] == scheme
+        assert alone.json()["mcp_auth_scheme"] == scheme
+        assert "secret" not in listed.text + alone.text
+
 
 class TestSdkDefaultCredentialsNotAccessible:
     """A refused SDK default credential stays hidden.

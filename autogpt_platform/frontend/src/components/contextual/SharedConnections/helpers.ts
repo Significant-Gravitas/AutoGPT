@@ -4,8 +4,10 @@ import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import {
   formatCredentialName,
   serviceName,
+  type ServiceRef,
 } from "@/components/contextual/IntegrationsPanel/helpers";
 
+import { kindOf } from "./connection-kind";
 import { withoutWhat } from "./google-parts";
 
 type Account = Pick<
@@ -20,6 +22,7 @@ type Account = Pick<
   | "host"
   | "is_managed"
   | "scopes"
+  | "mcp_auth_scheme"
 >;
 
 /** Which account or key a connection is: "Signs in as design@acme.com",
@@ -34,11 +37,12 @@ export function accountLine(
     ? formatCredentialName(connection.title, connection.provider)
     : null;
   const account = connection.username || title;
-  switch (connection.type) {
-    case "oauth2":
-    case "device_code":
+  switch (kindOf(connection)) {
+    case "untold":
+      return account ?? serviceName(connection);
+    case "sign-in":
       return `${account ? `Signs in as ${account}` : "A sign-in"}${withoutWhat(connection, workflows)}`;
-    case "user_password":
+    case "login":
       return [title ?? connection.username, "a username and password"]
         .filter(Boolean)
         .join(" · ");
@@ -99,4 +103,29 @@ export function whatOneIsFor(inSentence: string, canChoose: boolean) {
  *  "can connect one". */
 export function whoConnects(teamName: string, orgName: string) {
   return `${teamInSentence(teamName, "The team")}'s team admins, and ${orgName}'s owner and admins in this team`;
+}
+
+const NAMES = new Intl.ListFormat("en-GB", { type: "conjunction" });
+// More than these are counted, not named.
+const NAMED = 3;
+
+interface KeptArgs {
+  own: ServiceRef[];
+  shared: ServiceRef[];
+  orgName: string;
+}
+
+/** What stays connected when one is removed: "Stripe, and Acme's Slack". */
+export function whatIsKept({ own, shared, orgName }: KeptArgs) {
+  const count = own.length + shared.length;
+  if (count === 0) return null;
+  if (count > NAMED) return `The other ${count} connections`;
+  return [
+    NAMES.format(own.map(serviceName)),
+    shared.length > 0
+      ? `${orgName}'s ${NAMES.format(shared.map(serviceName))}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(", and ");
 }

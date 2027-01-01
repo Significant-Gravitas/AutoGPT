@@ -13,7 +13,10 @@ interface Props {
     SharedCredentialMeta,
     "provider" | "service" | "service_name" | "service_icon"
   >;
-  detail: string;
+  /** In place of the service's name. */
+  title?: string;
+  /** Which account it is. Null where there is nothing to say. */
+  detail: string | null;
   /** A second grey line, such as which routines use it. */
   note?: string | null;
   /** Beside the name, such as "Quinn needs it". */
@@ -26,12 +29,13 @@ interface Props {
  *  account it is and who uses it. */
 export function ConnectionRow({
   connection,
+  title,
   detail,
   note,
   mark,
   children,
 }: Props) {
-  const name = serviceName(connection);
+  const name = title ?? serviceName(connection);
   return (
     <li aria-label={name} className="flex items-center gap-3 p-3">
       <span
@@ -53,24 +57,17 @@ export function ConnectionRow({
           </Text>
           {mark}
         </span>
-        <Text
-          as="span"
-          variant="small"
-          tone="secondary"
-          className="break-words"
-        >
-          {detail}
-        </Text>
-        {note ? (
+        {[detail, note].filter(Boolean).map((line) => (
           <Text
+            key={line}
             as="span"
             variant="small"
             tone="secondary"
             className="break-words"
           >
-            {note}
+            {line}
           </Text>
-        ) : null}
+        ))}
       </span>
       {children}
     </li>
