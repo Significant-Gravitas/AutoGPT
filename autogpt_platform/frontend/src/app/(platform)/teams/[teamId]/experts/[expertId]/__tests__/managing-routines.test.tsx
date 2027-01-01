@@ -1704,6 +1704,24 @@ describe("Managing the routines of a team's expert", () => {
       return within(await findDialog(`${what} “Links”${END[what]}`));
     }
     const END: Record<string, string> = { Change: "", Remove: "?" };
+    let readAgain: () => Promise<void>;
+    async function openSwitchOn() {
+      routines = [off("Report", { connection_ids: ["c1"] })];
+      readAgain = renderPage();
+      await userEvent.click(await findSwitch("Report"));
+      const dialog = within(await findDialog("Switch on “Report”?"));
+      await dialog.findByRole("checkbox", { name: "GitHub, Acme site" });
+      return {
+        dialog,
+        press: async (name: string) => {
+          const button = dialog.getByRole("button", { name });
+          await waitFor(() =>
+            expect(button.hasAttribute("disabled")).toBe(false),
+          );
+          await userEvent.click(button);
+        },
+      };
+    }
     /** Today only the list tells; the other server refuses too. */
     const learn = (readAgain: () => Promise<void>) =>
       isInVersion ? Promise.resolve() : readAgain();
@@ -1759,19 +1777,62 @@ describe("Managing the routines of a team's expert", () => {
       expect(sent).toEqual([{ what: "remove", body: { version: v1("off") } }]);
     });
 
-    it("says before switching it on that a colleague has done so", async () => {
-      routines = [off("Report")];
-      const readAgain = renderPage();
-      await userEvent.click(await findSwitch("Report"));
-      const dialog = within(await findDialog("Switch on “Report”?"));
-      const button = dialog.getByRole("button", { name: "Switch it on" });
-      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+    it("takes it over from a colleague who was faster", async () => {
+      const shownLines: (string | null)[] = [];
+      HTMLElement.prototype.scrollIntoView = function (this: Element) {
+        shownLines.push(this.textContent);
+      };
+      onTestFinished(() => {
+        Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      });
+      const { dialog, press } = await openSwitchOn();
+      await userEvent.click(
+        dialog.getByRole("checkbox", { name: "GitHub, Acme site" }),
+      );
       put("Report", { enabled: true, responsible_user_id: "nadia" });
-      if (isInVersion) await userEvent.click(button);
+      if (isInVersion) await press("Switch it on");
       else await readAgain();
+      expect(await findDialog("Take over “Report”?")).toBeDefined();
       expect(await dialog.findByText(LINE)).toBeDefined();
+      // The press was at the foot, and the line is at the top.
+      await waitFor(() =>
+        expect(shownLines).toEqual(isInVersion ? [LINE] : []),
+      );
       expect(dialog.getByText("On")).toBeDefined();
       expect(dialog.getByText(/is responsible$/)).toBeDefined();
+      expect(dialog.queryByRole("button", { name: "Switch it on" })).toBeNull();
+      expect(sent).toEqual([]);
+
+      await press("Take it over");
+      await waitFor(() =>
+        expect(sent).toEqual([
+          {
+            what: "on",
+            body: { version: v1("on"), connection_ids: ["c1", "c2"] },
+          },
+        ]),
+      );
+    });
+
+    it("leaves nothing to do once they have switched it on elsewhere", async () => {
+      const { dialog, press } = await openSwitchOn();
+      put("Report", { enabled: true, responsible_user_id: "user-lee" });
+      if (isInVersion) await press("Switch it on");
+      else await readAgain();
+      expect(
+        await dialog.findByText("You're responsible", { exact: false }),
+      ).toBeDefined();
+      await waitFor(() =>
+        expect(dialog.queryByText("What you take on")).toBeNull(),
+      );
+      for (const name of ["Switch it on", "Take it over", "Not now"]) {
+        expect(dialog.queryByRole("button", { name })).toBeNull();
+      }
+      const [close] = dialog
+        .getAllByRole("button", { name: "Close" })
+        .toReversed();
+      await userEvent.click(close);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(sent).toEqual([]);
     });
 

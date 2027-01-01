@@ -137,12 +137,12 @@ export function useRoutineRequests(expert: TeamExpert) {
     sayGone,
     /** They have read it where they had the routine open. */
     knowGone: (id: string) => void known.current.add(id),
-    /** `onConflict`: it isn't the routine they agreed to any more, or it still
-     *  asks something. It says whether anybody was told. */
+    /** `onConflict`: it still asks something, or it isn't the routine they agreed to
+     *  any more, for which it gets no reason. It says whether anybody was told. */
     switchOn: async (
       routine: TeamExpertRoutine,
       wanted: SwitchTeamExpertRoutineOnRequest,
-      onConflict: (reason: string) => boolean,
+      onConflict: (reason: string | null) => boolean,
     ) => {
       const on = await ask(
         routine.id,
@@ -155,10 +155,10 @@ export function useRoutineRequests(expert: TeamExpert) {
               request,
             ),
           ),
-        (error) =>
+        (error, changed) =>
           error instanceof ApiError &&
           error.status === 409 &&
-          onConflict(error.message),
+          onConflict(changed ? null : error.message),
       );
       if (isGone(on)) sayGone(routine, true);
       const answer = answerOf(on);

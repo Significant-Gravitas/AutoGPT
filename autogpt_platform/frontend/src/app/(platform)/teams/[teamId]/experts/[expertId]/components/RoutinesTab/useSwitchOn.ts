@@ -60,6 +60,8 @@ export function useSwitchOn({
     version: string;
     reason: string;
   } | null>(null);
+  const [stops, setStops] = useState(0);
+
   const used = listThere(routine.connection_ids, connections);
   const ticked = choice ? listThere(choice, connections) : used;
   // Also when one went off the list under them: the note they read named it.
@@ -84,14 +86,17 @@ export function useSwitchOn({
         ...(time.newTime ? { run_at: time.newTime } : {}),
       },
       (reason) => {
-        setRefused({ version: routine.version, reason });
+        setRefused(
+          reason === null ? null : { version: routine.version, reason },
+        );
+        setStops((count) => count + 1);
         return isOpen.current;
       },
     );
     if (!on) return;
     if (isOtherChoice) return onNewNotice(on.routine, on.notice);
     toast({
-      title: isTakeOver ? "It's yours now" : `“${routine.title}” is on`,
+      title: routine.enabled ? "It's yours now" : `“${routine.title}” is on`,
       description: "You're responsible for it.",
       variant: "success",
     });
@@ -112,6 +117,8 @@ export function useSwitchOn({
         : tellApart(routine) !== tellApart(seen)
           ? "It has changed since you opened this. Here is how it is now."
           : null,
+    /** How often a press led to that line. */
+    stops,
     /** What the dialog itself doesn't say. */
     isStandingOther: tellStanding(routine) !== tellStanding(seen),
     switchOn,
