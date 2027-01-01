@@ -518,6 +518,22 @@ async def test_a_routine_that_cant_work_isnt_added(
     assert len(await _rows(expert_id)) == (status == 200)
 
 
+@pytest.mark.parametrize(
+    "times", [{"crons": ["every monday"]}, {"run_at": "2020-01-01T09:00:00Z"}]
+)
+async def test_it_isnt_changed_to_times_that_dont_work(
+    api: httpx.AsyncClient, scene: Scene, times: dict[str, Any]
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    routine_id = (await _add(api, scene, expert_id)).json()["id"]
+    before = await _rows(expert_id)
+
+    changed = await _change(api, scene, expert_id, routine_id, {"title": "New"} | times)
+
+    assert changed.status_code == 400, changed.text
+    assert await _rows(expert_id) == before
+
+
 async def test_one_whose_only_time_has_passed_needs_a_new_one(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
@@ -697,7 +713,8 @@ async def test_a_new_name_or_a_single_time_sent_again_finds_itself_saved_too(
     expert_id = (await _hire(api, scene)).json()["expert"]["id"]
     opened = (await _add(api, scene, expert_id)).json()
     routine_id = opened["id"]
-    when = datetime.now(UTC).replace(microsecond=0) + timedelta(days=2)
+    # Finer than the column keeps.
+    when = datetime.now(UTC).replace(microsecond=123456) + timedelta(days=2)
 
     once = {"run_at": when.isoformat(), "version": opened["version"]}
     first = await _change(api, scene, expert_id, routine_id, once)
@@ -713,6 +730,57 @@ async def test_a_new_name_or_a_single_time_sent_again_finds_itself_saved_too(
     await _switch(api, scene, expert_id, routine_id, "enable", scene.member)
     again = await _change(api, scene, expert_id, routine_id, name)
     assert again.status_code == 200, again.text
+
+
+async def test_a_new_single_time_decided_on_an_older_routine_is_refused(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """A new time for one that runs once goes through switching it on."""
+    await _every_member_manages(scene)
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    at = datetime.now(UTC).replace(microsecond=0) + timedelta(days=2)
+    once = {"crons": None, "run_at": at.isoformat()}
+    opened = (await _add(api, scene, expert_id, DIGEST | once)).json()
+    await _change(
+        api, scene, expert_id, opened["id"], {"prompt": "Theirs."}, scene.member
+    )
+    [before] = await _rows(expert_id)
+
+    async def anew(version: str) -> httpx.Response:
+        later = (at + timedelta(hours=1)).isoformat()
+        return await api.post(
+            _path(scene, expert_id, f"/{opened['id']}/enable"),
+            json={"version": version, "run_at": later},
+            headers=scene.headers(scene.lead),
+        )
+
+    late = await anew(opened["version"])
+    assert (late.status_code, late.json()["code"]) == (409, "routine_changed")
+    assert await _rows(expert_id) == [before]
+
+    assert (await anew(late.json()["routine"]["version"])).status_code == 200
+    [row] = await _rows(expert_id)
+    assert (row.prompt, row.runAt) == ("Theirs.", at + timedelta(hours=1))
+
+
+@pytest.mark.parametrize("way", ["change", "remove", "enable"])
+async def test_one_removed_as_it_is_refused_comes_without_the_routine(
+    api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture, way: str
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    opened = (await _add(api, scene, expert_id)).json()
+    await _change(api, scene, expert_id, opened["id"], {"prompt": "Newer."})
+    listed = team_expert_routines.list_team_routines
+
+    async def once_removed(*args: str) -> Any:
+        await db.expertroutine.delete(where={"id": opened["id"]})
+        return await listed(*args)
+
+    mocker.patch.object(team_expert_routines, "list_team_routines", once_removed)
+    late = await _decides(api, scene, expert_id, opened["id"], way, opened["version"])
+
+    assert late.status_code == 409, late.text
+    assert (late.json()["code"], late.json()["routine"]) == ("routine_changed", None)
 
 
 async def test_the_same_words_arent_saved_while_it_still_asks(
