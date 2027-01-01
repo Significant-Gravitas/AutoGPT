@@ -21,14 +21,18 @@ import CredentialsProvider, {
   CredentialsProvidersContext,
 } from "../credentials-provider";
 
-const said = vi.hoisted(() => vi.fn());
+const { said, onFail } = vi.hoisted(() => {
+  const said = vi.fn();
+  // The same each time: the provider reads the list again for a new one.
+  return { said, onFail: () => said };
+});
 
 vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/components/molecules/Toast/use-toast")
   >()),
   toast: said,
-  useToastOnFail: () => () => said,
+  useToastOnFail: () => onFail,
 }));
 
 const MADE = { id: "made", provider: "google", type: "oauth2", title: "Made" };
@@ -136,11 +140,14 @@ it("doesn't bring back what was deleted while the list was on its way", async ()
     }),
   );
   await signIn();
-  expect(await screen.findByText("Made")).toBeDefined();
-  fireEvent.click(screen.getByRole("button", { name: "Delete it" }));
-  await waitFor(() => expect(screen.queryByText("Made")).toBeNull());
-  expect(deleted).toEqual([MADE.id]);
-  fail();
+  try {
+    expect(await screen.findByText("Made")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Delete it" }));
+    await waitFor(() => expect(screen.queryByText("Made")).toBeNull());
+    expect(deleted).toEqual([MADE.id]);
+  } finally {
+    fail();
+  }
   expect(await screen.findByText("connected made")).toBeDefined();
   expect(screen.queryByText("Made")).toBeNull();
 });
@@ -164,4 +171,37 @@ it("leaves it to the next list whether a connection made then stays", async () =
   isDown = false;
   fireEvent.click(screen.getByRole("button", { name: "Read again" }));
   await waitFor(() => expect(screen.queryByText("Made")).toBeNull());
+});
+
+it("doesn't bring back what a later list no longer has", async () => {
+  let fail = () => {};
+  const held = new Promise<void>((resolve) => {
+    fail = resolve;
+  });
+  let asked = 0;
+  server.use(
+    http.get("*/api/integrations/credentials", () => HttpResponse.json([MADE])),
+    http.post("*/api/integrations/google/callback", () => {
+      server.use(
+        http.get("*/api/integrations/credentials", async () => {
+          asked += 1;
+          // Removed in the settings meanwhile.
+          if (asked > 1) return HttpResponse.json([]);
+          await held;
+          return HttpResponse.json({ detail: "Down" }, { status: 400 });
+        }),
+      );
+      return HttpResponse.json(MADE);
+    }),
+  );
+  await signIn();
+  try {
+    await waitFor(() => expect(asked).toBe(1));
+    fireEvent.click(screen.getByRole("button", { name: "Read again" }));
+    await waitFor(() => expect(screen.queryByText("Made")).toBeNull());
+  } finally {
+    fail();
+  }
+  expect(await screen.findByText("connected made")).toBeDefined();
+  expect(screen.queryByText("Made")).toBeNull();
 });

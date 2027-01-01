@@ -161,24 +161,6 @@ export function withShared(
   return providers;
 }
 
-/** The person's own again, of such a list. */
-export function withoutShared(
-  providers: CredentialsProvidersContextType,
-): CredentialsProvidersContextType {
-  return Object.fromEntries(
-    Object.entries(providers).map(([name, provider]) => [
-      name,
-      provider && {
-        ...provider,
-        hasUnreadShared: false,
-        savedCredentials: provider.savedCredentials.filter(
-          ({ owner_type }) => !owner_type,
-        ),
-      },
-    ]),
-  );
-}
-
 function toSavedCredential(
   shared: SharedCredentialMeta,
 ): CredentialsMetaResponse {
