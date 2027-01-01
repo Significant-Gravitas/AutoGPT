@@ -223,6 +223,20 @@ async def test_once_removed_the_newer_version_can_be_installed(
     assert [version for _, version in await owner.has()] == [2]
 
 
+async def test_one_whose_library_entry_was_deleted_is_installed_afresh(
+    api: httpx.AsyncClient, scene: Scene, kind: str
+) -> None:
+    owner = await _owner(scene, kind)
+    await owner.installs(api, store_listing_version_id=scene.listing_id)
+    await db.libraryagent.update_many(where=owner.entries, data={"isDeleted": True})
+    newer = await _next_version(scene.listing_id)
+
+    anew = await owner.installs(api, store_listing_version_id=newer)
+
+    assert anew["already_there"] is None
+    assert await owner.library() == 1
+
+
 async def test_updating_it_in_the_library_moves_the_expert(
     api: httpx.AsyncClient, scene: Scene, kind: str
 ) -> None:

@@ -7540,6 +7540,27 @@ async def test_install_workflow_emits_for_the_library_source_too(
     emit.assert_not_called()
 
 
+@pytest.mark.parametrize("deleted, lacks", [(False, 0), (True, 1)])
+def test_a_roster_that_moved_to_another_version_brings_no_second_workflow(
+    deleted: bool, lacks: int
+):
+    had = prisma.models.ExpertWorkflow.model_construct(
+        storeListingVersionId="version-1",
+        LibraryAgent=prisma.models.LibraryAgent.model_construct(
+            agentGraphId="graph-1", isDeleted=deleted
+        ),
+    )
+    preload = prisma.models.ExpertWorkflow.model_construct(
+        storeListingVersionId="version-2",
+        StoreListingVersion=prisma.models.StoreListingVersion.model_construct(
+            agentGraphId="graph-1"
+        ),
+    )
+
+    assert len(experts_db._lacking([preload], [had])) == lacks
+    assert experts_db._lacking([preload], []) == [preload]
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_two_installs_at_once_make_one_row_and_one_event(
     server: SpinTestServer, test_user
