@@ -1,7 +1,9 @@
 "use client";
 
 import { Tick02Icon } from "@hugeicons/core-free-icons";
+import { useState } from "react";
 
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
@@ -24,17 +26,22 @@ import {
 } from "@/components/contextual/SharedConnections/helpers";
 import { NothingConnected } from "@/components/contextual/SharedConnections/NothingConnected";
 import { GOOGLE_PROVIDER } from "@/lib/google-access";
+import { cn } from "@/lib/utils";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 import { MissingParts } from "./MissingParts";
 import { MissingService } from "./MissingService";
 import {
   thatUse,
+  whenItCanComeBack,
   whatRoutinesLost,
   whatWaits,
   whichRoutinesUseIt,
   whoCan,
 } from "./helpers";
 import { useExpertConnections } from "./useExpertConnections";
+
+const FIRST_SHOWN = 8;
 
 interface Props {
   orgID: string;
@@ -45,6 +52,9 @@ interface Props {
   canChoose: boolean;
   /** It is open. What fails once it isn't is said in a message. */
   isShown?: boolean;
+  /** On the expert's own page, which has more room than the sheet: the rows in
+   *  white boxes, and the plan's own line already over the tabs. */
+  isOnPage?: boolean;
 }
 
 /** What one of a team's experts may use: what its workflows still need, then
@@ -57,6 +67,7 @@ export function ExpertConnections({
   expert,
   canChoose,
   isShown = true,
+  isOnPage = false,
 }: Props) {
   const choice = useExpertConnections({
     orgID,
@@ -66,6 +77,11 @@ export function ExpertConnections({
     isShown,
   });
   const { ofTeam, ofOrg, missing, canConnect } = choice;
+  const { offReason, stoppedPlan } = useOrgWork(orgID);
+  // The groups that are shown whole, by name.
+  const [whole, setWhole] = useState<string[]>([]);
+  // The ones whose switch was pressed: they stay where they are.
+  const [pressed, setPressed] = useState<string[]>([]);
   const isEmpty = ofTeam.length + ofOrg.length + missing.length === 0;
   const startOfSentence = teamInSentence(team.name, "The team");
   const inSentence = teamInSentence(team.name, "the team");
@@ -113,12 +129,14 @@ export function ExpertConnections({
                   ? whatWaits(thatUse(expert.workflows, provider), "it")
                   : whoCan(choice.adminNames, "connect it")
               }`}
+              isWide={isOnPage}
             >
               {canConnect ? (
                 <ConnectButton
                   name={teamInSentence(team.name)}
                   isPrimary
                   stopped={choice.stopped}
+                  hint={isOnPage ? offReason : null}
                   onClick={() => choice.connect(provider)}
                 />
               ) : null}
@@ -149,6 +167,7 @@ export function ExpertConnections({
                   name={teamInSentence(team.name)}
                   isPrimary
                   stopped={choice.stopped}
+                  hint={isOnPage ? offReason : null}
                   onClick={() => choice.connect(null)}
                 />
               ) : null}
@@ -159,8 +178,15 @@ export function ExpertConnections({
               <Text as="h3" variant="small" weight="medium" tone="secondary">
                 {name}
               </Text>
-              <ul className="-mx-3 divide-y divide-separator">
-                {connections.map((connection) => (
+              <ul
+                className={cn(
+                  "divide-y divide-separator",
+                  isOnPage
+                    ? "mt-1.5 rounded-2xl bg-surface smooth-shadow-ring-sm"
+                    : "-mx-3",
+                )}
+              >
+                {shownOf(name, connections).map((connection) => (
                   <ConnectionRow
                     key={connection.id}
                     connection={connection}
@@ -175,18 +201,27 @@ export function ExpertConnections({
                     }
                   >
                     {canChoose ? (
-                      <Switch
-                        aria-label={switchLabel(connection)}
-                        checked={choice.isUsed(connection)}
-                        disabled={
-                          choice.isSwitching(connection) ||
-                          (choice.stoppedSwitching !== null &&
-                            !choice.isUsed(connection))
+                      <ReadOnlyReasonTooltip
+                        reason={
+                          isOnPage && !choice.isUsed(connection)
+                            ? offReason
+                            : null
                         }
-                        onCheckedChange={(isOn) =>
-                          void choice.handleSwitch(connection, isOn)
-                        }
-                      />
+                      >
+                        <Switch
+                          aria-label={switchLabel(connection)}
+                          checked={choice.isUsed(connection)}
+                          disabled={
+                            choice.isSwitching(connection) ||
+                            (choice.stoppedSwitching !== null &&
+                              !choice.isUsed(connection))
+                          }
+                          onCheckedChange={(isOn) => {
+                            setPressed((ids) => [...ids, connection.id]);
+                            void choice.handleSwitch(connection, isOn);
+                          }}
+                        />
+                      </ReadOnlyReasonTooltip>
                     ) : choice.isUsed(connection) ? (
                       <Icon
                         icon={Tick02Icon}
@@ -202,6 +237,17 @@ export function ExpertConnections({
                   </ConnectionRow>
                 ))}
               </ul>
+              {shownOf(name, connections).length < connections.length ? (
+                <Button
+                  variant="link-quiet"
+                  size="inline"
+                  tone="secondary"
+                  className="mt-2"
+                  onClick={() => setWhole((names) => [...names, name])}
+                >
+                  Show all {connections.length}
+                </Button>
+              ) : null}
             </section>
           ))}
           {canChoose && groups.length > 0 ? (
@@ -212,6 +258,9 @@ export function ExpertConnections({
               connection.
               {choice.mayHaveRoutines
                 ? " A routine doesn't get it back when it is turned on again."
+                : null}
+              {isOnPage && stoppedPlan
+                ? ` ${whenItCanComeBack(stoppedPlan.state, orgName)}`
                 : null}
             </Text>
           ) : null}
@@ -229,7 +278,10 @@ export function ExpertConnections({
               </div>
             ))}
           </div>
-          {canChoose && groups.length > 0 && choice.stoppedSwitching ? (
+          {canChoose &&
+          groups.length > 0 &&
+          choice.stoppedSwitching &&
+          !isOnPage ? (
             <Text variant="small" tone="muted">
               {choice.stoppedSwitching}
             </Text>
@@ -259,6 +311,19 @@ export function ExpertConnections({
       />
     </div>
   );
+
+  // Eight at first, and what it uses or needs wherever it stands.
+  function shownOf(group: string, connections: SharedCredentialMeta[]) {
+    return whole.includes(group)
+      ? connections
+      : connections.filter(
+          (connection, index) =>
+            index < FIRST_SHOWN ||
+            pressed.includes(connection.id) ||
+            choice.isUsed(connection) ||
+            choice.needs(connection),
+        );
+  }
 
   // "Design's Google", or "Design's Google (pm@acme.com)" among several.
   function nameGoogle(connectionID: string) {

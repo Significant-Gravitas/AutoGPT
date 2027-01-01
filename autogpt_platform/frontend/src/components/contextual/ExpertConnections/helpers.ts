@@ -1,3 +1,4 @@
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
@@ -135,4 +136,19 @@ export function describeNeedsFor({
       : connected.some(({ provider }) => provider === services[0]);
   if (isThere ? canChoose : canConnect) return needs;
   return `${needs}. ${whoCan(adminNames, isThere ? "turn it on" : "connect it")}`;
+}
+
+/** Why turning one off can't be undone for now: a phone shows no tooltip on the
+ *  switch. */
+export function whenItCanComeBack(
+  plan: OrgPlanResponse["state"],
+  orgName: string,
+) {
+  const until =
+    plan === "ended"
+      ? "the plan is renewed"
+      : plan === "canceled"
+        ? `${orgName} has a plan again`
+        : `${orgName} has a plan`;
+  return `It can't be turned back on until ${until}.`;
 }
