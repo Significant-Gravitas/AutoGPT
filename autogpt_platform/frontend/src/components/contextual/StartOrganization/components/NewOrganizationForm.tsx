@@ -8,8 +8,8 @@ import { createLabel, type WaitingPlan } from "../helpers";
 import { useNewOrganization } from "../useNewOrganization";
 import { OrganizationFields } from "./OrganizationFields";
 import { PinnedFoot } from "./PinnedFoot";
-import { PlanChangedNote } from "./PlanChangedNote";
 import { PlanFacts } from "./PlanFacts";
+import { PlanNote } from "./PlanNote";
 
 interface Props {
   /** Null on a server without payments, where an organization needs none. */
@@ -39,7 +39,7 @@ export function NewOrganizationForm({
     onBusyChange,
     onCreated,
   });
-  const { isCreating, name, planBefore } = organization;
+  const { isCreating, name, notice, planBefore } = organization;
 
   return (
     <form
@@ -74,9 +74,9 @@ export function NewOrganizationForm({
         />
       </div>
       <PinnedFoot>
-        {planBefore ? (
+        {notice ? (
           <div className="pt-3">
-            <PlanChangedNote />
+            <PlanNote notice={notice} />
           </div>
         ) : null}
         <Dialog.Footer>

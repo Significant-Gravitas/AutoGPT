@@ -175,6 +175,21 @@ export function isPlanRefusal(error: unknown): error is ApiError {
   );
 }
 
+/** Whether somebody has to look at the plan before they press again: nobody
+ * starts one on terms that weren't on the screen. `latest` is missing when it
+ * couldn't be read, `error` when nothing was sent. */
+export function whatToCheck(
+  shown: WaitingPlan,
+  latest: WaitingPlan | undefined,
+  error?: ApiError,
+) {
+  if (!shown.terms || (latest && !latest.terms)) return "check";
+  if (!latest) return null;
+  if (planKey(latest) !== planKey(shown)) return "changed";
+  // Saved again, and it reads the same.
+  return error?.response?.code === "team_plan_changed" ? "check" : null;
+}
+
 export const COULD_NOT_CREATE =
   "We couldn't create it. Check your connection and try again.";
 

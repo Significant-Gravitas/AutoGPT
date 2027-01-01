@@ -135,7 +135,7 @@ let looksAtThePlan = 0;
 function covering(
   orgID: string | null,
   teamPlanWaiting: boolean | null = false,
-  teamPlanName = "Acme",
+  teamPlanName: string | null = "Acme",
 ) {
   server.use(
     getGetPlatformConfigMockHandler({ payment_enabled: true }),
@@ -149,6 +149,15 @@ function covering(
           team_plan_waiting: teamPlanWaiting,
           team_plan_organization_name: teamPlanWaiting ? teamPlanName : null,
           team_plan_about: null,
+          team_plan_terms: teamPlanWaiting
+            ? {
+                tier: "BUSINESS",
+                seats: 15,
+                ends_at: null,
+                credits: 0,
+                version: "as-shown",
+              }
+            : null,
         }),
       );
     }),
@@ -276,6 +285,7 @@ describe("Choose your plan, in the personal organization of someone a company's 
         slug: expect.stringMatching(/^team-[0-9a-f]{8}$/),
         description: null,
         for_team_plan: true,
+        team_plan_version: "as-shown",
       }),
     );
   });
@@ -509,6 +519,69 @@ describe("Choose your plan, in the personal organization of someone a company's 
       expect(
         await screen.findByRole("dialog", { name: "Choose your plan" }),
       ).toBeDefined();
+    });
+
+    it("stays until it is known whether the address names one that waits", async () => {
+      page.path = "/home";
+      covering(null);
+      let isAsked = false;
+      let answer = () => {};
+      const answered = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      onTestFinished(() => answer());
+      server.use(
+        getGetV2ListPendingInvitationsForCurrentUserMockHandler(async () => {
+          isAsked = true;
+          await answered;
+          return [];
+        }),
+      );
+      render(
+        <NuqsTestingAdapter searchParams="?invitation=made-up">
+          <PaywallGate>protected</PaywallGate>
+        </NuqsTestingAdapter>,
+      );
+      const paywall = { name: "Choose your plan" };
+      await waitFor(() => expect(isAsked).toBe(true));
+      const shown = await screen.findByRole("dialog", paywall);
+
+      answer();
+      await waitFor(() =>
+        expect(screen.queryByText("Northwind invited you")).toBeNull(),
+      );
+      expect(screen.getByRole("dialog", paywall)).toBe(shown);
+    });
+
+    it("has what they typed when it is back after an invitation", async () => {
+      page.path = "/home";
+      covering(null, true, null);
+      const onUrlUpdate = vi.fn();
+      render(
+        <NuqsTestingAdapter hasMemory onUrlUpdate={onUrlUpdate}>
+          <PaywallGate>
+            <AddressBar />
+          </PaywallGate>
+        </NuqsTestingAdapter>,
+      );
+      const name = { target: { value: "Acme" } };
+      fireEvent.change(await screen.findByLabelText("Organization name"), name);
+      fireEvent.change(screen.getByLabelText("About Acme (optional)"), {
+        target: { value: "We bake bread." },
+      });
+
+      fireEvent.click(screen.getByText("Open"));
+      await waitFor(() => expect(onUrlUpdate).toHaveBeenCalled());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      fireEvent.click(screen.getByText("Close"));
+      expect(await screen.findByLabelText("Organization name")).toHaveProperty(
+        "value",
+        "Acme",
+      );
+      expect(screen.getByLabelText("About Acme (optional)")).toHaveProperty(
+        "value",
+        "We bake bread.",
+      );
     });
 
     function AddressBar() {

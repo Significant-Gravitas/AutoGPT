@@ -200,6 +200,10 @@ const TERMS = {
 } as const;
 const PLAN_CHANGED =
   "Your team plan changed while this page was open, so nothing was created. Check the terms above, then create it. If you didn't expect the change, reply to the person you bought it from.";
+const NO_TERMS =
+  "We can't show your team plan's terms right now, so nothing was created. Try again in a moment. If that doesn't help, reply to the person you bought it from.";
+const CHECK_TERMS =
+  "Nothing was created yet. Check the terms above, then create it.";
 const PERSONAL_ORG = "personal-org";
 const COMPANY_ORG = "company-org";
 let readsOfTheAccount = 0;
@@ -702,11 +706,30 @@ describe("onboarding for someone a team organization's plan covers", () => {
     });
     expect(screen.getByText(PLAN_CHANGED)).toBeDefined();
 
+    // They can't be read any more: nothing is sent until they can be seen.
     answerWith(null);
     await waitFor(() => expect(create).toHaveProperty("disabled", false));
     fireEvent.click(create);
     await screen.findByText(/^The plan and seats are set up/);
+    expect(await screen.findByText(NO_TERMS)).toBeDefined();
+    const looks = readsOfTheAccount;
     await waitFor(() => expect(create).toHaveProperty("disabled", false));
+    fireEvent.click(create);
+    await waitFor(() => expect(readsOfTheAccount).toBeGreaterThan(looks));
+    await waitFor(() => expect(create).toHaveProperty("disabled", false));
+    expect(screen.getByText(NO_TERMS)).toBeDefined();
+    expect(sent).toHaveLength(2);
+
+    // There again: this press shows them, the next one starts on them.
+    serveAccount({
+      ...account,
+      teamPlanTerms: { ...TERMS, seats: 25, version: "there again" },
+    });
+    fireEvent.click(create);
+    expect(await screen.findByText("25, one is yours")).toBeDefined();
+    expect(await screen.findByText(CHECK_TERMS)).toBeDefined();
+    await waitFor(() => expect(create).toHaveProperty("disabled", false));
+    expect(sent).toHaveLength(2);
     fireEvent.click(create);
     await waitFor(() => expect(sent).toHaveLength(3));
 
@@ -718,10 +741,61 @@ describe("onboarding for someone a team organization's plan covers", () => {
     expect(sent).toMatchObject([
       { ...typed, team_plan_version: "as-shown" },
       { ...typed, team_plan_version: "changed" },
-      typed,
+      { ...typed, team_plan_version: "there again" },
     ]);
-    // Terms that couldn't be read were never shown.
-    expect(sent[2]).not.toHaveProperty("team_plan_version");
+  });
+
+  it("asks to press again when the plan was saved anew and reads the same", async () => {
+    serveAccount({
+      covered: false,
+      teamPlanWaiting: true,
+      teamPlanName: "Acme",
+    });
+    server.use(
+      http.post("*/api/orgs", () =>
+        HttpResponse.json(
+          { detail: "Changed.", code: "team_plan_changed" },
+          { status: 409 },
+        ),
+      ),
+    );
+    render(<OnboardingPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Create Acme" }));
+    expect(await screen.findByText(CHECK_TERMS)).toBeDefined();
+    expect(screen.queryByText(/^We couldn't create it/)).toBeNull();
+  });
+
+  it("no longer says the plan changed once the next try fails for another reason", async () => {
+    const account = {
+      covered: false,
+      teamPlanWaiting: true,
+      teamPlanName: "Acme",
+    };
+    serveAccount(account);
+    server.use(
+      http.post("*/api/orgs", () => {
+        serveAccount({ ...account, teamPlanTerms: { ...TERMS, seats: 20 } });
+        return HttpResponse.json(
+          { detail: "Changed.", code: "team_plan_changed" },
+          { status: 409 },
+        );
+      }),
+    );
+    render(<OnboardingPage />);
+    const create = await screen.findByRole("button", { name: "Create Acme" });
+    fireEvent.click(create);
+    await screen.findByText(PLAN_CHANGED);
+
+    server.use(
+      http.post("*/api/orgs", () =>
+        HttpResponse.json({ detail: "Down" }, { status: 500 }),
+      ),
+    );
+    await waitFor(() => expect(create).toHaveProperty("disabled", false));
+    fireEvent.click(create);
+    expect(await screen.findByText(/^We couldn't create it/)).toBeDefined();
+    expect(screen.queryByText(PLAN_CHANGED)).toBeNull();
+    expect(screen.queryByText(/^· was /)).toBeNull();
   });
 
   it("says nothing of a refusal again once they typed past it, though the plan gets a name", async () => {

@@ -4,8 +4,9 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { cn } from "@/lib/utils";
-import { useIsAnsweringInvitation } from "@/components/contextual/InvitationSheet/useIsAnsweringInvitation";
+import { useOpenInvitation } from "@/components/contextual/InvitationSheet/useIsAnsweringInvitation";
 import { TeamPlanForm } from "@/components/contextual/StartOrganization/components/TeamPlanForm";
+import type { NewOrganizationValues } from "@/components/contextual/StartOrganization/helpers";
 import { SubscriptionPlans } from "@/components/organisms/SubscriptionPlans/SubscriptionPlans";
 import { TrialCardContent } from "@/components/organisms/TrialCard/TrialCard";
 import { PaymentRecoveryCard } from "@/components/organisms/UsageExperience/PaymentRecoveryCard";
@@ -33,12 +34,20 @@ function getMaxWidth(hasTrialOffer: boolean, hasTeamPlan: boolean) {
 // An invitation is answered over Home. Joining may end the need for a plan;
 // when the sheet closes without that, the paywall is back.
 export function PaywallModal() {
-  const isAnswering = useIsAnsweringInvitation();
+  const { isOpen } = useOpenInvitation();
   const pathname = usePathname();
-  return isAnswering && pathname === HOME_PATH ? null : <Paywall />;
+  // What they typed is still there when the paywall is back.
+  const [typed, setTyped] = useState<NewOrganizationValues | null>(null);
+  if (isOpen && pathname === HOME_PATH) return null;
+  return <Paywall typed={typed} onTyped={setTyped} />;
 }
 
-function Paywall() {
+interface PaywallProps {
+  typed: NewOrganizationValues | null;
+  onTyped: (values: NewOrganizationValues) => void;
+}
+
+function Paywall({ typed, onTyped }: PaywallProps) {
   const {
     isLoading,
     plans,
@@ -121,7 +130,12 @@ function Paywall() {
               ) : null}
               <PaywallInvitations hasTeamPlan isDisabled={isCreating} />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
-              <TeamPlanForm plan={teamPlan} onBusyChange={setIsCreating} />
+              <TeamPlanForm
+                plan={teamPlan}
+                typed={typed}
+                onTyped={onTyped}
+                onBusyChange={setIsCreating}
+              />
             </>
           ) : (
             <>
