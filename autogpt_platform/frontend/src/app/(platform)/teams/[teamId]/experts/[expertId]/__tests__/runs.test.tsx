@@ -319,17 +319,24 @@ describe("The Runs tab of a team's expert", () => {
     it("looks no further than a limit by itself", async () => {
       serveMany(230);
       renderPage("?tab=runs&run=r215");
+      // By text: with this many rows a search by role takes seconds.
+      const line = "This run isn't among the latest 200 runs.";
       expect(
-        await screen.findByText("This run isn't among the latest 200 runs."),
+        await screen.findByText(line, {}, { timeout: 8_000 }),
       ).toBeDefined();
-      expect(screen.queryByRole("article")).toBeNull();
-      await userEvent.click(
-        screen.getByRole("button", { name: "Look further back" }),
+      expect(asked).toHaveLength(10);
+      expect(document.querySelector("article")).toBeNull();
+
+      await userEvent.click(screen.getByText("Look further back"));
+      await waitFor(
+        () =>
+          expect(
+            document.querySelector("article")?.getAttribute("aria-label"),
+          ).toBe("Check 215"),
+        { timeout: 8_000 },
       );
-      expect(
-        await screen.findByRole("article", { name: "Check 215" }),
-      ).toBeDefined();
-    });
+      expect(asked).toHaveLength(11);
+    }, 30_000);
 
     it("says when it couldn't look further", async () => {
       serveMany(50, 20);
