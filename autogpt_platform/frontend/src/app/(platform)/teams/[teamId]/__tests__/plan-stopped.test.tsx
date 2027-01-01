@@ -146,6 +146,25 @@ describe("A team's page once the plan has stopped", () => {
     ).toBeDefined();
   });
 
+  it("says why workflows don't start under the team's own ones too", async () => {
+    openPage(
+      { workflows: [workflow({ id: "w", name: "Brand audit" })] },
+      "none",
+      { hasOwnConnection: true },
+    );
+    const team = await box("Everyone in Design");
+
+    expect(await team.findByText("Brand audit")).toBeDefined();
+    expect(
+      await team.findByText(
+        /^Acme has no plan yet\. Workflows start when it has one/,
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getAllByRole("button", { name: /^Ask Nicholas/ }),
+    ).toHaveLength(1);
+  });
+
   it("doesn't tell anyone to start a chat while chats are off", async () => {
     openPage({}, "ended");
 

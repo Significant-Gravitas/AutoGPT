@@ -2,12 +2,20 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
+import { InstallTeamWorkflowPicker } from "@/components/molecules/InstallWorkflowPicker/InstallTeamWorkflowPicker";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { getExpertTitle } from "@/services/experts/expert-role-label";
 import type { Team } from "@/services/org-team/store";
 import { getTeamExpertHref } from "@/services/experts/team-expert-href";
-import { FlashIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import {
+  FlashIcon,
+  PencilEdit02Icon,
+  PlusSignIcon,
+} from "@hugeicons/core-free-icons";
 import Link from "next/link";
+import { useState } from "react";
 import { getExpertCover } from "../../helpers";
 import { CardStat } from "../CardStats";
 import { ExpertRow } from "../ExpertRow/ExpertRow";
@@ -38,6 +46,8 @@ export function TeamExpertItem({
   isRow,
 }: Props) {
   const actions = useTeamExpertActions(expert);
+  const { offReason } = useOrgWork(expert.organization_id);
+  const [isInstalling, setIsInstalling] = useState(false);
   const isPaused = expert.paused_at !== null;
   const href = getTeamExpertHref(expert);
   const { color } = getExpertCover(expert);
@@ -137,6 +147,28 @@ export function TeamExpertItem({
         />
       </Link>
       {rest}
+      {permissions.can_manage ? (
+        <div className="flex flex-col px-4 pb-3">
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              variant="secondary"
+              size="small"
+              className="flex-1"
+              leadingIcon={PlusSignIcon}
+              disabled={offReason !== null}
+              onClick={() => setIsInstalling(true)}
+            >
+              Install workflow
+            </Button>
+          </ReadOnlyReasonTooltip>
+          <InstallTeamWorkflowPicker
+            expert={expert}
+            teamName={team.name}
+            isOpen={isInstalling}
+            onClose={() => setIsInstalling(false)}
+          />
+        </div>
+      ) : null}
       <Text variant="small" tone="muted" className="mx-7 mb-5">
         Chat with a team&apos;s expert is not ready yet.
       </Text>

@@ -131,26 +131,24 @@ export function TeamBox({
           </li>
         </RowList>
       ) : (
-        <>
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-separator bg-surface px-4 py-3">
-            <Text variant="body" tone="secondary">
-              No workflows yet
-            </Text>
-            <ReadOnlyReasonTooltip reason={offReason}>
-              <Button
-                variant="secondary"
-                size="row"
-                leadingIcon={PlusSignIcon}
-                disabled={offReason !== null}
-                onClick={() => router.push(newWorkflowInTeam(orgID, team.id))}
-              >
-                New workflow
-              </Button>
-            </ReadOnlyReasonTooltip>
-          </div>
-          {isLineElsewhere ? null : <PlanLine organizationID={orgID} />}
-        </>
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-separator bg-surface px-4 py-3">
+          <Text variant="body" tone="secondary">
+            No workflows yet
+          </Text>
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              variant="secondary"
+              size="row"
+              leadingIcon={PlusSignIcon}
+              disabled={offReason !== null}
+              onClick={() => router.push(newWorkflowInTeam(orgID, team.id))}
+            >
+              New workflow
+            </Button>
+          </ReadOnlyReasonTooltip>
+        </div>
       )}
+      {isLineElsewhere ? null : <PlanLine organizationID={orgID} />}
       {isMembersError ? (
         <LoadFailed
           message={`We couldn't load ${team.name}'s members.`}

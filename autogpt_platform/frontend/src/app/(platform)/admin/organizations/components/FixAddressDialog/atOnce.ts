@@ -45,6 +45,7 @@ export function describeAtOnce({ setup, email, buyer, hasPlace }: Move) {
       ]
         .filter(Boolean)
         .join(" ");
+    case "needs-a-name":
     case "may-be-now":
       return `${email} has proved this address, so ${describeMay(setup)}`;
     default:

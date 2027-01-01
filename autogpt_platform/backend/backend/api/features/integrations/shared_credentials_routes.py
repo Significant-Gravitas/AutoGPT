@@ -24,6 +24,10 @@ from backend.api.features.integrations.router import (
     revoke_provider_tokens,
     to_meta_response,
 )
+from backend.api.features.integrations.sign_in_scopes import (
+    SignInScopes,
+    shared_sign_in_scopes,
+)
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.data import shared_credential_access as access
 from backend.data.entitlement import enforce_payment_paywall
@@ -120,6 +124,28 @@ async def list_shared_credentials(
         for shared in found
         if provider is None or provider_matches(shared.credentials.provider, provider)
     ]
+
+
+# Registered before /shared-credentials/{cred_id}, so that it isn't read as an id.
+@router.get(
+    "/shared-credentials/sign-in-scopes",
+    summary="List Shared Sign In Scopes",
+    # The sign-in that this prepares is behind the plan too.
+    dependencies=[Depends(enforce_payment_paywall)],
+)
+async def list_shared_sign_in_scopes(
+    ctx: Annotated[RequestContext, Security(get_request_context)],
+    team_id: Annotated[
+        str | None,
+        Query(
+            max_length=TEAM_ID_MAX_LENGTH,
+            description="The team the sign-in is for; left out for the organization",
+        ),
+    ] = None,
+) -> list[SignInScopes]:
+    """What a sign-in made for a team, or for the organization, should ask each
+    service for. Only for people who may add connections there."""
+    return await shared_sign_in_scopes(ctx.user_id, ctx.org_id, team_id)
 
 
 @router.get("/shared-credentials/{cred_id}", summary="Get Shared Credential")
