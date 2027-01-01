@@ -4,6 +4,7 @@ import {
   getGetV1GetSpecificGraphResponseMock200,
   getGetV1ListUserGraphsMockHandler200,
 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
+import { getV2GetOrganizationPlan } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { BlockInfo } from "@/app/api/__generated__/models/blockInfo";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
@@ -406,7 +407,12 @@ test.each([
     fireEvent.keyDown(window, { key: "s", ctrlKey: true });
     if (saves > 0) await waitFor(() => expect(sent).toBe(saves));
     else {
-      await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+      // Sent after the shortcut and through the same client, so a save would
+      // have landed by then.
+      await act(async () => {
+        await getV2GetOrganizationPlan("org-acme");
+        await getV2GetOrganizationPlan("org-acme");
+      });
       expect(sent).toBe(0);
     }
   },

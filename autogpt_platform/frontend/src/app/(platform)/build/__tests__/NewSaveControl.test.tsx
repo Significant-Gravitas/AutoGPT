@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
+  act,
   render,
   screen,
   fireEvent,
@@ -52,6 +53,7 @@ function setupMock(overrides: {
   name?: string;
   description?: string;
   offersTeam?: boolean;
+  offReason?: string;
 }) {
   const form = createMockForm({
     name: overrides.name ?? "",
@@ -78,7 +80,7 @@ function setupMock(overrides: {
       : null,
     isReady: true,
     savedLine: null,
-    offReason: null,
+    offReason: overrides.offReason ?? null,
   });
 
   return form;
@@ -104,6 +106,42 @@ afterEach(() => {
 });
 
 describe("NewSaveControl", () => {
+  it.each([
+    ["for a new workflow", true],
+    ["for one that is there", false],
+  ])(
+    "switches Save off in the open panel when the plan stops, and says why: %s",
+    async (_what, offersTeam) => {
+      const reason = "Read-only until Acme's plan is renewed";
+      useControlPanelStore.setState({ saveControlOpen: true });
+      setupMock({ name: "Weekly report", offersTeam, offReason: reason });
+      render(<NewSaveControl />);
+
+      const save = await screen.findByRole<HTMLButtonElement>("button", {
+        name: "Save workflow",
+      });
+      expect(save.disabled).toBe(true);
+      fireEvent.click(save);
+      expect(mockHandleSave).not.toHaveBeenCalled();
+      act(() => save.parentElement?.focus());
+      expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
+    },
+  );
+
+  it("says on the toolbar why Save is off, to the keyboard too", async () => {
+    const reason = "Read-only until Acme's plan is renewed";
+    setupMock({ offReason: reason });
+    render(<NewSaveControl />);
+
+    const save = screen.getByTestId<HTMLButtonElement>(
+      "save-control-save-button",
+    );
+    expect(save.disabled).toBe(true);
+    act(() => save.parentElement?.focus());
+    expect(document.activeElement).toBe(save.parentElement);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
+  });
+
   it("offers a team only when the save control says the save takes one", () => {
     // A team organization with a team, so a picker that decided from the
     // store would show whatever the save control says.

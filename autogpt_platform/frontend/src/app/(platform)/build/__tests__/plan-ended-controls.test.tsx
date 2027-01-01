@@ -3,6 +3,7 @@ import {
   getGetV2ListChatTransportsMockHandler,
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { getGetV2GetBuilderSuggestionsMockHandler } from "@/app/api/__generated__/endpoints/default/default.msw";
+import { getGetV1GetSpecificGraphResponseMock200 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
 import {
   getGetV2GetLibraryAgentByGraphIdMockHandler,
   getGetV2GetLibraryAgentByGraphIdResponseMock,
@@ -11,6 +12,7 @@ import {
   getGetV2ListStoreAgentsMockHandler,
   getGetV2ListStoreAgentsResponseMock,
 } from "@/app/api/__generated__/endpoints/store/store.msw";
+import { getV2GetOrganizationPlan } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { BlockInfo } from "@/app/api/__generated__/models/blockInfo";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
@@ -36,6 +38,7 @@ import { DefaultStateType } from "../components/NewControlPanel/NewBlockMenu/typ
 import { ReadOnlyControls } from "../components/ReadOnlyControls/ReadOnlyControls";
 import { Block } from "../components/NewControlPanel/NewBlockMenu/Block";
 import { useBlockMenuStore } from "../stores/blockMenuStore";
+import { useGraphStore } from "../stores/graphStore";
 import { WorkOffReasonContext } from "../WorkOffReasonContext";
 
 // What else in the builder the server refuses once the plan of the workflow's
@@ -82,6 +85,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.useRealTimers();
   useBlockMenuStore.getState().reset();
+  useGraphStore.getState().reset();
 });
 
 function refuse(method: "get" | "post" | "put", path: string) {
@@ -91,6 +95,15 @@ function refuse(method: "get" | "post" | "put", path: string) {
       return HttpResponse.json({ detail: "refused" }, { status: 402 });
     }),
   );
+}
+
+// Sent after a press and through the same client, so what the press sent has
+// landed by then.
+async function anotherRequestLanded() {
+  await act(async () => {
+    await getV2GetOrganizationPlan("org-acme");
+    await getV2GetOrganizationPlan("org-acme");
+  });
 }
 
 // Reads the plan again, as the app does when a boundary passes.
@@ -133,6 +146,7 @@ test("a read-only workflow can't be duplicated, and a line says why", async () =
     screen.queryByRole("combobox", { name: "Duplicate into team" }),
   ).toBeNull();
   fireEvent.click(duplicate);
+  await anotherRequestLanded();
   expect(refused).toEqual([]);
 
   act(() => duplicate.parentElement?.focus());
@@ -141,7 +155,12 @@ test("a read-only workflow can't be duplicated, and a line says why", async () =
 
 describe("the block menu", () => {
   test("a Marketplace workflow can't be added, and its page still opens", async () => {
-    refuse("post", "*/api/library/agents");
+    // Adding one looks it up first. Nothing else is in its way: the workflow it
+    // would go into is loaded.
+    refuse("get", "*/api/store/agents/:creator/:slug");
+    useGraphStore.setState({
+      loadedGraph: getGetV1GetSpecificGraphResponseMock200({ id: "graph-1" }),
+    });
     const [agent] = getGetV2ListStoreAgentsResponseMock().agents;
     server.use(
       getGetV2ListStoreAgentsMockHandler({
@@ -170,12 +189,13 @@ describe("the block menu", () => {
     await waitFor(() =>
       expect(
         screen
-          .getByRole("button", { name: /News reader/ })
+          .getByRole("button", { name: /^News reader/ })
           .getAttribute("aria-disabled"),
       ).toBe("true"),
     );
-    const off = screen.getByRole("button", { name: /News reader/ });
+    const off = screen.getByRole("button", { name: /^News reader/ });
     fireEvent.click(off);
+    await anotherRequestLanded();
     expect(refused).toEqual([]);
     expect(
       screen.getByRole("link", { name: "Workflow page" }).getAttribute("href"),
@@ -194,13 +214,13 @@ describe("the block menu", () => {
     );
 
     const mcp = screen.getByRole<HTMLButtonElement>("button", {
-      name: /MCP Tool/,
+      name: /^MCP Tool/,
     });
     expect(mcp.disabled).toBe(true);
     fireEvent.click(mcp);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: /Send Email/ })
+      screen.getByRole<HTMLButtonElement>("button", { name: /^Send Email/ })
         .disabled,
     ).toBe(false);
 
@@ -225,11 +245,13 @@ describe("the block menu", () => {
     expect((search as HTMLInputElement).disabled).toBe(true);
     act(() => search.parentElement?.focus());
     expect((await screen.findByRole("tooltip")).textContent).toBe(REASON);
-    await screen.findByText("Top blocks");
+    // Comes with the same answer as the earlier searches.
+    await screen.findByText("Github");
     expect(screen.queryByText("Recent searches")).toBeNull();
 
     // A search typed before the plan stopped isn't asked again.
     act(() => useBlockMenuStore.getState().setSearchQuery("gmail"));
+    await anotherRequestLanded();
     expect(screen.queryByText("Search results")).toBeNull();
     expect(refused).toEqual([]);
   });

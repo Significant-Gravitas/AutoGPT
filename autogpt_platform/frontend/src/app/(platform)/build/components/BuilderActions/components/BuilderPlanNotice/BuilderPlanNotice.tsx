@@ -28,7 +28,9 @@ export function BuilderPlanNotice({ organizationID, status }: Props) {
     <div
       role="status"
       data-testid="builder-plan-notice"
-      className="max-w-[calc(100vw-2rem)] rounded-3xl bg-surface px-4 py-2 shadow-lg sm:max-w-xl"
+      // On a phone it stands clear of the zoom buttons beside it, whatever is
+      // under it.
+      className="w-64 rounded-3xl bg-surface px-4 py-2 shadow-lg sm:w-auto sm:max-w-xl"
     >
       <Text
         variant="small"
