@@ -59,6 +59,7 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertRoutineChanged,
     TeamExpertRoutineList,
     TeamExpertRoutineSwitchedOn,
+    TeamExpertWorkflowAdded,
 )
 from backend.api.features.experts.team_routine_reading import (
     TeamExpertRun,
@@ -252,17 +253,24 @@ async def add_team_expert_workflow(
     expert_id: str,
     request: AddTeamExpertWorkflowRequest,
     user_id: Caller,
-) -> TeamExpertDetail:
-    """Add a marketplace workflow, or one the team owns."""
+) -> TeamExpertWorkflowAdded:
+    """Add a marketplace workflow, or one the team owns. One that the expert has
+    already, in whichever version, stays as it is (`already_there`)."""
     if request.store_listing_version_id:
-        await team_expert_workflows.add_marketplace_workflow(
+        added = await team_expert_workflows.add_marketplace_workflow(
             user_id, org_id, ws_id, expert_id, request.store_listing_version_id
         )
     elif request.library_agent_id:
-        await team_expert_workflows.add_team_workflow(
+        added = await team_expert_workflows.add_team_workflow(
             user_id, org_id, ws_id, expert_id, request.library_agent_id
         )
-    return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+    else:
+        # The request's own check refuses it; this is for the type checker.
+        raise ValueError("The request names no workflow")
+    detail = await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+    return TeamExpertWorkflowAdded(
+        **dict(detail), workflow_id=added.row.id, already_there=added.already_there
+    )
 
 
 @router.delete(

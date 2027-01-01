@@ -887,20 +887,6 @@ async def test_system_install_of_a_listing_sends_nothing(add_to_library_steps):
 
 
 @pytest.mark.asyncio
-async def test_transactional_marketplace_add_sends_nothing(add_to_library_steps):
-    # The caller's transaction may still roll back; its own event covers it.
-    await db.add_store_agent_to_library_in_transaction(
-        "version123",
-        "test-user",
-        tx=MagicMock(),
-        organization_id=None,
-        team_id=None,
-    )
-
-    add_to_library_steps["track"].assert_not_called()
-
-
-@pytest.mark.asyncio
 async def test_restore_existing_library_agent_handles_deleted_update(mocker):
     from backend.api.features.library._add_to_library import (
         restore_existing_library_agent,

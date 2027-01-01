@@ -23,6 +23,8 @@ import {
   wouldServe,
 } from "@/components/contextual/SharedConnections/google-parts";
 import { useStoppedConnecting } from "@/components/contextual/SharedConnections/useStoppedConnecting";
+import { whyItStays } from "@/components/contextual/SharedConnections/GiveConnection/helpers";
+import { useOwnConnections } from "@/components/contextual/SharedConnections/GiveConnection/useOwnConnections";
 import { useTeamConnections } from "@/components/contextual/SharedConnections/useTeamConnections";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { GOOGLE_PROVIDER } from "@/lib/google-access";
@@ -56,9 +58,18 @@ export function useExpertConnections({
     expert,
     isShown,
   });
-  const [isConnecting, setIsConnecting] = useState(false);
+  const [step, setStep] = useState<"get" | "give" | "connect" | null>(null);
   const [wantedProvider, setWantedProvider] = useState<string | null>(null);
-  const { stopped, stoppedSwitching } = useStoppedConnecting(orgID);
+  const [own, setOwn] = useState<CredentialsMetaResponse | null>(null);
+  // A new key for each opening, so that a refusal isn't there the next time.
+  const [openings, setOpenings] = useState(0);
+  const givable = useOwnConnections(orgID).filter(
+    (connection) => !whyItStays(connection),
+  );
+  const ofProvider = (provider: string | null) =>
+    givable.filter((connection) => connection.provider === provider);
+  const { stopped, stoppedGetting, stoppedSwitching } =
+    useStoppedConnecting(orgID);
   const { mayHaveRoutines, routinesOf, lost, beforeTakingAway } =
     useRoutineConnections({
       expert,
@@ -99,6 +110,7 @@ export function useExpertConnections({
       (owner.kind === "team" && owner.id === team.id);
     const isUsed =
       isWithinReach &&
+      stoppedSwitching === null &&
       (await change({
         connectionID: credential.id,
         service: serviceName(credential),
@@ -169,14 +181,25 @@ export function useExpertConnections({
     mayHaveRoutines,
     routinesOf,
     lost,
-    stopped,
+    /** Giving one's own still works once the plan has stopped. */
+    stoppedFor: (provider: string | null) =>
+      ofProvider(provider).length > 0 ? null : stopped,
+    stoppedGetting,
     stoppedSwitching,
-    isConnecting,
-    setIsConnecting,
+    step,
+    setStep,
     wantedProvider,
     connect: (provider: string | null) => {
       setWantedProvider(provider);
-      setIsConnecting(true);
+      setStep(ofProvider(provider).length > 0 ? "get" : "connect");
+    },
+    mine: ofProvider(wantedProvider),
+    own,
+    openings,
+    giveOwn: (connection: CredentialsMetaResponse) => {
+      setOwn(connection);
+      setOpenings((count) => count + 1);
+      setStep("give");
     },
     handleConnected,
   };

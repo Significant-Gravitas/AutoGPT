@@ -4,8 +4,11 @@ import { useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import type { Variants } from "framer-motion";
 
+import { GiveAwayDialogs } from "@/components/contextual/SharedConnections/GiveConnection/GiveAwayDialogs";
+import { useGiveAway } from "@/components/contextual/SharedConnections/GiveConnection/useGiveAway";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { cn } from "@/lib/utils";
+import type { Org } from "@/services/org-team/store";
 
 import { DeleteConfirmDialog } from "../DeleteConfirmDialog/DeleteConfirmDialog";
 import { IntegrationsListEmpty } from "../IntegrationsListEmpty/IntegrationsListEmpty";
@@ -42,12 +45,15 @@ interface Props {
   onQueryChange: (query: string) => void;
   /** Background for the sticky rows; it must match the surface below. */
   stickyClassName: string;
+  /** Where the person's connections can be given to others. */
+  company: Org | null;
 }
 
 export function IntegrationsList({
   query,
   onQueryChange: setQuery,
   stickyClassName,
+  company,
 }: Props) {
   const {
     providers,
@@ -63,6 +69,7 @@ export function IntegrationsList({
     buildTargets,
   } = useIntegrationsList(query);
   const reduceMotion = useReducedMotion();
+  const giveAway = useGiveAway(company?.id ?? null);
   const [pendingDeleteIds, setPendingDeleteIds] = useState<string[]>([]);
   const [pendingForceIds, setPendingForceIds] = useState<string[]>([]);
 
@@ -192,11 +199,16 @@ export function IntegrationsList({
                 onToggleSelected={selection.toggle}
                 onDelete={(id) => askDelete([id])}
                 isDeletingId={isDeletingId}
+                giving={company ? giveAway.giving : undefined}
               />
             </motion.div>
           ))}
         </motion.div>
       )}
+
+      {company ? (
+        <GiveAwayDialogs orgID={company.id} giveAway={giveAway} />
+      ) : null}
 
       <DeleteConfirmDialog
         open={pendingDeleteIds.length > 0}

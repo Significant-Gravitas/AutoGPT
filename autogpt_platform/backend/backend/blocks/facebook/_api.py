@@ -13,6 +13,7 @@ from typing import Any, Generic, TypeVar
 from aiohttp import ClientError, ClientTimeout
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
+from backend.integrations.oauth.base import SignInAdvice
 from backend.sdk import OAuth2Credentials, Requests
 from backend.util.request import (
     Response,
@@ -141,7 +142,7 @@ async def connected_pages(token: SecretStr) -> list[ConnectedPage]:
         if listing.next_cursor is None:
             return pages
         params = {**params, "after": listing.next_cursor}
-    raise ValueError(
+    raise SignInAdvice(
         "This Facebook connection covers more Pages than can be read. Connect "
         "Facebook again and share only the Pages you need."
     )
