@@ -17,6 +17,10 @@ from backend.api.features.library import db as library_db
 from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks.agent import AgentExecutorBlock
 from backend.data import graph as graph_db
+from backend.data.checked_writes_test_support import (
+    KEYED_WAIT,
+    sessions_waiting_behind,
+)
 from backend.data.db import prisma as db
 from backend.util.json import SafeJson
 from backend.util.testing import cancel_left_running
@@ -142,16 +146,18 @@ async def test_neither_waits_for_the_other_in_vain(
     # Started here, for it to be a request of its own and not part of the change's.
     does_it = asyncio.create_task(does_the_other())
 
-    async def once_the_other_is_at_it(*args: Any, **asked: Any) -> Any:
+    async def once_the_other_waits(*args: Any, **asked: Any) -> Any:
         holds_them = args[0] in (graph_db._GIVE_GRAPHS_TO_TEAM, scene.graph_id)
-        in_the_transaction = asked.get("tx") or asked.get("client")
-        if holds_them and in_the_transaction and not its_turn.is_set():
+        tx = asked.get("tx") or asked.get("client")
+        if holds_them and tx and not its_turn.is_set():
             its_turn.set()
-            # It is done by then, or it waits for a row that is held here.
-            await asyncio.wait([does_it], timeout=3)
+            async with asyncio.timeout(KEYED_WAIT.total_seconds()):
+                while not await sessions_waiting_behind(tx):
+                    assert not does_it.done(), "it didn't wait for what is held here"
+                    await asyncio.sleep(0.05)
         return await goes_on(*args, **asked)
 
-    monkeypatch.setattr(graph_db, step, once_the_other_is_at_it)
+    monkeypatch.setattr(graph_db, step, once_the_other_waits)
 
     try:
         if change.startswith("give"):
