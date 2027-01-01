@@ -19,6 +19,7 @@ import { server } from "@/mocks/mock-server";
 import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL } from "../../__tests__/fixtures";
+import { settled } from "../../__tests__/settled";
 import {
   MANAGES,
   READS,
@@ -124,7 +125,7 @@ describe("What a team's expert can use", () => {
     // It shows once the connections are read, and with them who could help.
     expect(
       await screen.findByText(
-        'An expert uses only the ones chosen for it. Choose them under "Connections" in an expert\'s menu.',
+        "An expert uses only the ones chosen for it. Open an expert to choose.",
       ),
     ).toBeDefined();
     expect(quinn.queryByText(/can connect it/)).toBeNull();
@@ -386,6 +387,39 @@ describe("What a team's expert can use", () => {
         name: "Needs Stripe. Nadia can turn it on.",
       }),
     ).toBeDefined();
+  });
+
+  it("sends a member to nobody while the plan has stopped", async () => {
+    signInAs(GRACE);
+    servePlanStopped();
+    openTab({ permissions: READS }, DESIGN);
+
+    const sheet = await openSheet(/Needs Google$/, "What Quinn can use");
+    expect(
+      await sheet.findByText(
+        "Design has none. Invoice chaser and Month-end pack wait for it.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/can connect it/)).toBeNull();
+    expect(sheet.queryByRole("button", { name: /Connect/ })).toBeNull();
+  });
+
+  it("names nobody who could turn one on while the plan has stopped", async () => {
+    signInAs(GRACE);
+    servePlanStopped("none");
+    serveTeam({ team: DESIGN });
+    serveTeamExperts({
+      permissions: READS,
+      experts: [{ ...QUINN, workflows: [workflow("Refunds", ["stripe"])] }],
+      connections: [STRIPE],
+      uses: { [QUINN.id]: [] },
+    });
+    const queryClient = renderExpertsTab();
+    const quinn = await row();
+    // Nobody is named before the plan and the members are there, either.
+    await settled(queryClient);
+
+    expect(quinn.getByRole("button", { name: "Needs Stripe" })).toBeDefined();
   });
 
   it("says no more than what is needed when it is several", async () => {

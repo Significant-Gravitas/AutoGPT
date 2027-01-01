@@ -92,7 +92,14 @@ export function continueOutcome(error: unknown): ContinueOutcome {
     };
   }
   if (failure?.status === 402) {
-    return { kind: "failed", description: "Choose a plan to keep going." };
+    // The server's words say whose plan it is and who can change it.
+    return {
+      kind: "failed",
+      description:
+        typeof failure.detail === "string"
+          ? failure.detail
+          : "Choose a plan to keep going.",
+    };
   }
   // The running-turn cap explains itself.
   if (failure?.status === 429 && typeof failure.detail === "string") {
