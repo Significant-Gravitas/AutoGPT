@@ -80,9 +80,6 @@ describe("PostHogProvider", () => {
     const { scrubURLSecrets } = await import(
       "@/services/analytics/posthog-url-secrets"
     );
-    const { reportPlainPageTitle } = await import(
-      "@/services/analytics/page-title"
-    );
     const { dropWithoutConsent } = await import("../posthog-consent");
 
     render(<PostHogProvider>app</PostHogProvider>);
@@ -91,7 +88,6 @@ describe("PostHogProvider", () => {
     expect(rest).toEqual([
       dropWithoutConsent,
       scrubURLSecrets,
-      reportPlainPageTitle,
       markImpersonatedEvent,
     ]);
     const pageView = { event: "$pageview", properties: {} };

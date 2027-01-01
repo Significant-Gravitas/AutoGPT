@@ -24,6 +24,7 @@ const TEAM_LABELS = {
   rosterErrorContext: "your team",
   createExpert: "Create an Expert",
   startsPerk: "Joins your team instantly",
+  drawsOn: (_name: string) => "Their work draws on your existing balance",
   changeLimitLater: " — a limit you can change once they are on your team.",
   workflowsReady: (name: string) =>
     `Installed and ready to run the moment ${name} joins your team.`,
@@ -60,6 +61,10 @@ const TEAM_LABELS = {
   joined: (name: string) => `${name} joined your team`,
   seeHired: "View team",
   seeAll: "View your team",
+  ownMark: "On your team",
+  meetTitle: "Meet the AI Experts",
+  meetLine:
+    "Hire a ready-made specialist — competent on day one, working for you in minutes.",
   workStays: (_name: string) => "Their work stays yours.",
   noneYet: "Build your team",
   openAll: "Open team",
@@ -89,6 +94,7 @@ const EXPERTS_LABELS: ExpertsLabels = {
   rosterErrorContext: "your experts",
   createExpert: "Create an expert",
   startsPerk: "Starts right away",
+  drawsOn: (name) => `${name}'s work draws on your existing balance`,
   changeLimitLater: ", a limit you can change after hiring.",
   workflowsReady: (name) =>
     `Installed and ready to run the moment you hire ${name}.`,
@@ -122,6 +128,9 @@ const EXPERTS_LABELS: ExpertsLabels = {
   joined: (name) => `${name} joined as your expert`,
   seeHired: "See experts",
   seeAll: "See your experts",
+  ownMark: "Yours",
+  meetTitle: "Meet the AI experts",
+  meetLine: "Hire a ready-made specialist, working for you in minutes.",
   workStays: (name) => `${name}'s work stays yours.`,
   noneYet: "No experts yet",
   openAll: "See your experts",

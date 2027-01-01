@@ -2,7 +2,16 @@ import { server } from "@/mocks/mock-server";
 import { screen, within } from "@/tests/integrations/test-utils";
 import { fireEvent } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { expect } from "vitest";
+import { afterEach, expect } from "vitest";
+
+// No request of these pages has anybody's address in its own: every test that
+// imports this file checks it.
+const withAddress: string[] = [];
+server.events.on("request:start", ({ request }) => {
+  const url = decodeURIComponent(request.url);
+  if (url.includes("@")) withAddress.push(url);
+});
+afterEach(() => expect(withAddress.splice(0)).toEqual([]));
 
 export const EMAIL = "nicholas@acme.test";
 export const SETUPS = "*/api/admin/org-customer-setups";
@@ -58,10 +67,85 @@ export const ORGANIZATION = {
   seats_in_use: 1,
   balance: 250_000,
   access_enabled: true,
+  from_setup: true,
 };
 
-/** Answers the page's reads: the waiting setups, and no account with access. */
+const LISTED = {
+  org_id: "org-acme",
+  name: "Acme",
+  owner_user_id: "user-1",
+  owner_email: "nicholas@acme.test",
+  tier: "BUSINESS",
+  seats: 15,
+  seats_in_use: 14,
+  ends_at: "2027-07-01T00:00:00Z" as string | null,
+  full_access_until: null as string | null,
+  state: "active",
+  access_enabled: true,
+};
+
+/** A customer as the server lists one. */
+export function listed(name: string, more: Partial<typeof LISTED> = {}) {
+  const id = name.toLowerCase().replaceAll(" ", "-");
+  return {
+    ...LISTED,
+    org_id: `org-${id}`,
+    name,
+    owner_email: `owner@${id}.test`,
+    ...more,
+  };
+}
+
+type Listed = ReturnType<typeof listed>;
+
+/** Answers the list of customers as the server does; what was asked for lands
+ * in the returned list. */
+export function customers(all: () => Listed[]) {
+  const asked: Record<string, unknown>[] = [];
+  server.use(
+    http.post("*/api/admin/org-plans/search", async ({ request }) => {
+      const ask = (await request.json()) as {
+        name_or_email?: string;
+        states?: string[];
+        latest_first?: boolean;
+        page?: number;
+        page_size?: number;
+      };
+      asked.push(ask);
+      const { states = [], page = 1, page_size: size = 25 } = ask;
+      const part = (ask.name_or_email ?? "").toLowerCase();
+      const found = all().filter(({ name, owner_email: owner }) =>
+        `${name} ${owner}`.toLowerCase().includes(part),
+      );
+      const plans = found
+        .filter(({ state }) => !states.length || states.includes(state))
+        .sort((one, other) => {
+          if (!one.ends_at || !other.ends_at) {
+            return Number(!one.ends_at) - Number(!other.ends_at);
+          }
+          const days = Date.parse(one.ends_at) - Date.parse(other.ends_at);
+          return ask.latest_first ? -days : days;
+        });
+      const counts: Record<string, number> = {};
+      found.forEach(({ state }) => {
+        counts[state] = (counts[state] ?? 0) + 1;
+      });
+      return HttpResponse.json({
+        plans: plans.slice((page - 1) * size, page * size),
+        counts,
+        total: plans.length,
+        page,
+        page_size: size,
+      });
+    }),
+  );
+  return asked;
+}
+
+/** Answers the page's reads: the waiting setups, no account with access, and
+ * no customer until *customers* says so. */
 export function waiting(setups: () => (typeof SETUP)[]) {
+  customers(() => []);
   server.use(
     http.get("*/api/admin/org-access", () =>
       HttpResponse.json({ grants: [], total: 0, page: 1, page_size: 25 }),
@@ -94,22 +178,40 @@ interface Account {
 export function accounts(...known: Account[]) {
   const checked: string[] = [];
   server.use(
-    http.get("*/api/auth/admin/list-users", ({ request }) => {
-      const email = new URL(request.url).searchParams.get("filterValue") ?? "";
+    http.post(`${SETUPS}/check-address`, async ({ request }) => {
+      const { email } = (await request.json()) as { email: string };
       checked.push(email);
-      const users = known
-        .filter((account) => account.email === email)
-        .map((account) => ({
-          id: account.id ?? "user-1",
-          email,
-          name: "",
-          image: null,
-          role: "user",
-          emailVerified: account.emailVerified ?? true,
-          createdAt: "2025-03-04T10:00:00Z",
-          banned: account.banned ?? false,
-        }));
-      return HttpResponse.json({ users, total: users.length });
+      const account = known.find((one) => one.email === email);
+      return HttpResponse.json({
+        account: account
+          ? {
+              id: account.id ?? "user-1",
+              name: null,
+              created_at: "2025-03-04T10:00:00Z",
+              sign_in_methods: ["credential"],
+              last_signed_in_at: null,
+              is_verified: account.emailVerified ?? true,
+              is_banned: account.banned ?? false,
+              is_closed: false,
+              has_access: false,
+              organizations: [],
+            }
+          : null,
+        waiting_setup_id: null,
+      });
+    }),
+    http.get("*/api/auth/admin/get-user", ({ request }) => {
+      const id = new URL(request.url).searchParams.get("id");
+      const account = known.find((one) => (one.id ?? "user-1") === id);
+      return account
+        ? HttpResponse.json({
+            id,
+            email: account.email,
+            name: "",
+            emailVerified: account.emailVerified ?? true,
+            createdAt: "2025-03-04T10:00:00Z",
+          })
+        : HttpResponse.json({ message: "No" }, { status: 404 });
     }),
     http.get("*/api/admin/org-plans/orgs", ({ request }) => {
       const id = new URL(request.url).searchParams.get("user_id");

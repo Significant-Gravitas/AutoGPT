@@ -12,6 +12,7 @@ import { expectTypingKept } from "@/tests/integrations/typing";
 import {
   ASK_ABOUT_PLAN_URL,
   ASK_FOR_SEATS_URL,
+  ASK_TO_DELETE_URL,
 } from "../../organization/components/MembersSection/plan";
 import {
   addressChanged,
@@ -390,6 +391,38 @@ describe("Emailing AutoGPT about an organization's plan", () => {
     expect(sentEmail()).toMatchObject({ to: "sales@agpt.co", subject });
   });
 
+  it.each([
+    ["with a plan", planOf()],
+    ["without one", planOf({ ...ENDED, state: "none" })],
+  ])("writes for the owner who wants it deleted, %s", async (_, plan) => {
+    const search = ASK_TO_DELETE_URL.split("?")[1];
+    openOrgBilling({ viewer: NICHOLAS, plan, search: `?${search}` });
+
+    const dialog = within(
+      await screen.findByRole("dialog", {
+        name: "Email AutoGPT to delete Acme",
+      }),
+    );
+    expect(sentEmail()).toEqual({
+      to: "sales@agpt.co",
+      subject: "Delete Acme on AutoGPT",
+      body: "Hi, I own Acme on AutoGPT and would like it deleted, with everything in it.\n\nNicholas",
+    });
+    expect(
+      dialog.getByText(
+        "A person at AutoGPT replies by email. Nothing is deleted until they do.",
+      ),
+    ).toBeDefined();
+    // It is no topic among those about the plan.
+    expect(dialog.queryByRole("radio")).toBeNull();
+  });
+
+  it("writes about deleting for nobody but the owner", async () => {
+    openOrgBilling({ viewer: PRIYA, plan: planOf(), search: "?email=delete" });
+    await screen.findByRole("button", { name: "Email AutoGPT" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("copies the message, and says so when it can't", async () => {
     openOrgBilling({ viewer: NICHOLAS, plan: planOf(), search: "?email=time" });
     const user = userEvent.setup();
@@ -524,6 +557,21 @@ describe("Asking the owner about the plan", () => {
     await user.click(ask);
     await screen.findByRole("dialog");
     expect(sentEmail().to).toBe("nicholas@acme.com");
+  });
+
+  it("offers no button when nobody it could ask has an email address", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      people: PEOPLE.map((member) => ({ ...member, email: "" })),
+    });
+
+    expect(
+      await screen.findByRole("region", { name: "Your allowance" }),
+    ).toBeDefined();
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /^Ask/ })).toBeNull(),
+    );
   });
 
   it("offers nobody to write to where no plan is needed", async () => {

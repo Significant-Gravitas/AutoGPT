@@ -99,7 +99,7 @@ class FacebookSendMessageBlock(Block):
             "messaging_type": "RESPONSE",
             "message": {"text": outgoing_text(data.text, MAX_MESSAGE_LENGTH)},
         }
-        page = await open_page(credentials.access_token, data.page)
+        page = await open_page(credentials, data.page)
         return await page.post(SentMessage, f"{page.id}/messages", body)
 
     async def run(
@@ -165,7 +165,7 @@ class FacebookSendPrivateReplyBlock(Block):
             "recipient": {"comment_id": graph_id(data.comment_id, "comment_id")},
             "message": {"text": outgoing_text(data.text, MAX_MESSAGE_LENGTH)},
         }
-        page = await open_page(credentials.access_token, data.page)
+        page = await open_page(credentials, data.page)
         return await page.post(SentMessage, f"{page.id}/messages", body)
 
     async def run(

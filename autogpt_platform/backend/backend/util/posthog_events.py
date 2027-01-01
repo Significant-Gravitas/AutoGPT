@@ -44,6 +44,9 @@ class PostHogEvent(StrEnum):
     # backend/api/features/experts/reset.py
     EXPERT_RESET = "expert_reset"
     EXPERT_MODE_SET_UNSUPERVISED = "expert_mode_set_unsupervised"
+    # backend/api/features/experts/team_expert_limits.py
+    TEAM_EXPERTS_NEAR_LIMIT = "team_experts_near_limit"
+    TEAM_EXPERTS_LIMIT_HIT = "team_experts_limit_hit"
     BRIEFING_GENERATED = "briefing_generated"
     BRIEFING_DELIVERED = "briefing_delivered"
     # backend/api/features/onboarding_dump/plan_hire.py

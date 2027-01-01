@@ -12,12 +12,14 @@ from prisma import Prisma
 from prisma.errors import UniqueViolationError
 from prisma.models import AccountDeletionRequest, Organization, OrgCustomerSetup
 from pydantic import BaseModel, Field, field_validator
+from pydantic_core import PydanticCustomError
 
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.db import execute_raw_with_schema, transaction
 from backend.data.org_access import (
+    forget_access_and_members,
     forget_org_access_best_effort,
-    remove_grant,
+    switch_off,
 )
 from backend.data.org_customer_setup import (
     CustomerSetupTerms,
@@ -29,18 +31,20 @@ from backend.data.org_customer_setup import (
 )
 from backend.data.org_plan import end_has_passed
 from backend.data.org_plan_summary import OrgPlanSummary, org_plan_summary
-from backend.data.organization_access import (
-    forget_members_best_effort,
-    lock_account_orgs,
-    set_owned_orgs,
-)
+from backend.data.organization_access import lock_account_orgs
 from backend.data.payment_reference import credited_org, setup_with_reference
 from backend.data.proven_email import (
     accounts_signing_in_with,
     accounts_with_proven_email,
 )
+from backend.data.setup_refusals import (
+    CHARACTER_IN_ADDRESS,
+    LastDayPassedError,
+    PrivateSetupConflictError,
+    SetupConflictError,
+    SetupGoneError,
+)
 from backend.data.user import is_user_refused
-from backend.util.exceptions import ConflictError, NotFoundError, PrivateConflictError
 from backend.util.text_limits import MAX_EMAIL_LENGTH
 
 from .customer_setup import apply_customer_setup
@@ -87,9 +91,11 @@ def typed_address(email: str) -> str:
     # Sign-up takes no other characters, so it would wait forever, and a
     # pasted invisible or look-alike one can't be seen on the page.
     if not (email.isascii() and email.isprintable()):
-        raise ValueError(
-            "email has a character that isn't a plain letter, digit or "
-            "symbol. Type it instead of pasting it"
+        raise PydanticCustomError(
+            CHARACTER_IN_ADDRESS,
+            # Worded as the check of any other field is.
+            "Value error, email has a character that isn't a plain letter, digit or "
+            "symbol. Type it instead of pasting it",
         )
     return one_email_address(email)
 
@@ -181,8 +187,9 @@ async def set_up_customer(
             await _refuse_a_used_reference(tx, terms, request.email)
             await audit(tx, admin_user_id, setup.id, "create", _audited(terms))
     except UniqueViolationError as error:
-        raise ConflictError(
-            "A setup for this address is already waiting. Change that one instead."
+        raise SetupConflictError(
+            "A setup for this address is already waiting. Change that one instead.",
+            "setup_already_waiting",
         ) from error
     return await applied_or_pending(setup.id, user_id)
 
@@ -204,9 +211,10 @@ async def change_setup(
         else await account_signing_in_with(setup.email)
     )
     if is_claimed and account is None:
-        raise ConflictError(
+        raise SetupConflictError(
             "The account that has this setup can't sign in any more. Move the setup "
-            "to another address, or cancel it."
+            "to another address, or cancel it.",
+            "account_cannot_sign_in",
         )
     if account:
         if account.is_to_be_confirmed(request.confirmed_account_id):
@@ -230,9 +238,10 @@ async def change_setup(
             setup.email,
             setup.claimedByUserId,
         ):
-            raise ConflictError(
+            raise SetupConflictError(
                 "This setup changed hands while it was being saved, so nothing was. "
-                "Save it again to check the account that has it now."
+                "Save it again to check the account that has it now.",
+                "setup_changed",
             )
         if before is not None and before.creditReference != terms.credit_reference:
             await _refuse_a_used_reference(tx, terms, before.email)
@@ -245,7 +254,7 @@ async def change_setup(
             },
         )
         if before is None or changed != 1:
-            raise NotFoundError(GONE)
+            raise SetupGoneError()
         if before.accessRevoked and not refused:
             restored = before.claimedByUserId
         if restored is not None:
@@ -271,9 +280,10 @@ async def hold_account(
         where={"userId": user_id}
     )
     if closed is not None and closed.startedAt is not None:
-        raise ConflictError(
+        raise SetupConflictError(
             "This account is being erased, so nothing was saved. Save it again "
-            "once that is done."
+            "once that is done.",
+            "account_being_erased",
         )
     return closed is not None
 
@@ -299,14 +309,16 @@ async def _refuse_a_used_reference(
         return
     org = await credited_org(tx, terms.credit_reference)
     if org is not None:
-        raise PrivateConflictError(
-            f"This payment reference was already used: its credits went to {org.name}."
+        raise PrivateSetupConflictError(
+            f"This payment reference was already used: its credits went to {org.name}.",
+            "invoice_used",
         )
     waiting = await setup_with_reference(tx, terms.credit_reference, email)
     if waiting is not None:
-        raise PrivateConflictError(
+        raise PrivateSetupConflictError(
             "This payment reference is already on the setup waiting for "
-            f"{waiting.email}."
+            f"{waiting.email}.",
+            "invoice_on_a_setup",
         )
 
 
@@ -329,15 +341,15 @@ async def cancel_setup(setup_id: str, admin_user_id: str) -> None:
         current = await OrgCustomerSetup.prisma(tx).find_first(where=as_read)
         canceled = await OrgCustomerSetup.prisma(tx).delete_many(where=as_read)
         if current is None or canceled != 1:
-            raise ConflictError(
+            raise SetupConflictError(
                 "The customer signed in while this was being canceled, or it was "
-                "moved. Reload to see where it stands."
+                "moved. Reload to see where it stands.",
+                "setup_changed",
             )
         switched = await take_back_access(tx, current, admin_user_id)
         await audit(tx, admin_user_id, setup_id, "cancel")
     if user_id is not None:
-        await forget_org_access_best_effort(user_id)
-        await forget_members_best_effort(switched)
+        await forget_access_and_members(user_id, switched)
 
 
 async def take_back_access(
@@ -345,13 +357,10 @@ async def take_back_access(
 ) -> list[str]:
     """Take back the organization access *setup* gave the account that claimed
     it, if it gave any, and switch off their organizations that have no plan.
-    The ids of those, for :func:`forget_members_best_effort`."""
+    The ids of those, for :func:`forget_access_and_members`."""
     if setup.claimedByUserId is None or not setup.gaveAccess:
         return []
-    await remove_grant(tx, setup.claimedByUserId, admin_user_id)
-    return await set_owned_orgs(
-        tx, setup.claimedByUserId, admin_user_id, False, None, keep_planned=True
-    )
+    return await switch_off(tx, setup.claimedByUserId, admin_user_id, keep_planned=True)
 
 
 async def list_setups(page: int, page_size: int) -> PendingCustomerSetupPage:
@@ -385,7 +394,7 @@ async def applied_or_pending(setup_id: str, user_id: str | None) -> CustomerSetu
         return CustomerSetupResult(pending=pending)
     applied = await applied_setup(setup_id)
     if applied is None:
-        raise NotFoundError(GONE)
+        raise SetupGoneError()
     return CustomerSetupResult(
         organization=await org_plan_summary(applied.org_id),
         organization_created=applied.created,
@@ -475,19 +484,16 @@ def _state(
     return kind
 
 
-GONE = "This setup isn't waiting any more: it was applied or canceled."
-
-
 async def waiting_setup(setup_id: str) -> OrgCustomerSetup:
     setup = await OrgCustomerSetup.prisma().find_unique(where={"id": setup_id})
     if setup is None:
-        raise NotFoundError(GONE)
+        raise SetupGoneError()
     return setup
 
 
 def refuse_a_past_end(terms: CustomerSetupTerms) -> None:
     if end_has_passed(terms.ends_at):
-        raise ValueError("The plan's last day has already passed")
+        raise LastDayPassedError()
 
 
 def _audited(terms: ChangedCustomerSetup) -> dict[str, object]:

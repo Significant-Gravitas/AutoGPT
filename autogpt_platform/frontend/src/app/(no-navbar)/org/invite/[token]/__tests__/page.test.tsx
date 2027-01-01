@@ -699,6 +699,7 @@ describe("one step before someone with a role joins", () => {
     answer = new Promise((resolve) => {
       finish = resolve;
     });
+    onTestFinished(() => finish());
     await userEvent.click(button("I've confirmed my address"));
     await waitFor(() =>
       expect(button("I've confirmed my address").hasAttribute("disabled")).toBe(

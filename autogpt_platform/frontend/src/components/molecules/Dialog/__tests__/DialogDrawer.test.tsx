@@ -1,5 +1,11 @@
 import { describe, expect, test, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { Dialog } from "../Dialog";
 
 vi.mock("@/lib/hooks/useBreakpoint", () => ({
@@ -62,6 +68,35 @@ describe("Dialog as Drawer (small screen)", () => {
     const dialog = screen.getByRole("dialog");
     const closeButton = within(dialog).getByLabelText("Close");
     expect(closeButton).toBeDefined();
+  });
+
+  // A drawer that follows a finger captures its pointer first.
+  test.each([
+    [false, 1],
+    [true, 0],
+  ])("can be swiped unless it is held open (%s)", (forceOpen, captures) => {
+    const capture = vi.fn();
+    Object.defineProperty(Element.prototype, "setPointerCapture", {
+      configurable: true,
+      value: capture,
+    });
+    try {
+      render(
+        <Dialog
+          title="Sending"
+          forceOpen={forceOpen}
+          controlled={{ isOpen: true, set: vi.fn() }}
+        >
+          <Dialog.Content>
+            <p>Drawer body</p>
+          </Dialog.Content>
+        </Dialog>,
+      );
+      fireEvent.pointerDown(screen.getByText("Drawer body"));
+      expect(capture).toHaveBeenCalledTimes(captures);
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "setPointerCapture");
+    }
   });
 
   // As the modal above lg does, or focus stays on the page behind it (#17607)

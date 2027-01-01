@@ -15,6 +15,10 @@ import {
   type ExpertsLabels,
   useExpertsLabels,
 } from "@/services/experts/experts-label";
+import {
+  OWN_LIMIT_SENTENCE,
+  readActiveLimit,
+} from "@/services/experts/expert-limit";
 import { trackExperts } from "@/services/experts/experts-analytics";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
 import { useQueryClient } from "@tanstack/react-query";
@@ -94,10 +98,12 @@ export function useHireFlow(expert: Expert | null) {
         return;
       }
       finish();
-    } catch {
+    } catch (error) {
       toast({
         title: `Couldn't hire ${expert.name}`,
-        description: "Something went wrong. Please try again.",
+        description: readActiveLimit(error)
+          ? OWN_LIMIT_SENTENCE
+          : "Something went wrong. Please try again.",
         variant: "destructive",
       });
     }

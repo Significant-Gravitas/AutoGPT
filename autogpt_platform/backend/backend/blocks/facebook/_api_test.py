@@ -10,6 +10,7 @@ from backend.blocks.facebook._api import READ_ATTEMPTS
 from backend.blocks.facebook._config import TEST_CREDENTIALS
 from backend.blocks.facebook._errors import FacebookError, FacebookUnavailableError
 from backend.blocks.facebook._fake_facebook_test import (
+    BOTH_PAGES,
     CAFE,
     NOON,
     PAGE,
@@ -155,7 +156,7 @@ async def test_a_page_on_the_second_page_of_pages_is_found():
     with fake_facebook() as facebook:
         facebook.serve_list(PAGES, [PAGE, CAFE], size=1)
         facebook.on("POST /1", {"success": True})
-        await run(FacebookHideCommentBlock(), comment_id="1", page="102")
+        await run(FacebookHideCommentBlock(), BOTH_PAGES, comment_id="1", page="102")
     assert facebook.sent("POST /1")[0]["headers"]["Authorization"] == (
         "Bearer mock-cafe-token"
     )
@@ -173,7 +174,7 @@ async def test_no_page_is_picked_from_a_list_that_never_ends():
 @pytest.mark.parametrize(
     "pages, wanted, says",
     [
-        ([], "", "no longer covers any"),
+        ([], "", "no longer covers the"),
         ([PAGE], "Maple Cafe", "does not cover Maple Cafe"),
         ([PAGE, {**CAFE, "name": PAGE["name"]}], PAGE["name"], "more than one"),
         ([{"id": "101", "name": "Maple Florist"}], "", "full control"),
@@ -185,7 +186,26 @@ async def test_a_page_that_is_not_there_is_never_replaced(
     with fake_facebook() as facebook:
         facebook.on(PAGES, {"data": pages})
         with pytest.raises(BlockExecutionError, match=says):
-            await run(FacebookHideCommentBlock(), comment_id="1", page=wanted)
+            await run(
+                FacebookHideCommentBlock(), BOTH_PAGES, comment_id="1", page=wanted
+            )
+
+
+async def test_a_page_that_another_sign_in_shared_is_not_used():
+    """Meta answers every sign-in of a business with the Pages of the last one."""
+    with fake_facebook() as facebook:
+        facebook.on("POST /1", {"success": True})
+        facebook.serve(PAGES, lambda request: {"data": [CAFE, PAGE]})
+        await run(FacebookHideCommentBlock(), comment_id="1")
+        [request] = facebook.sent("POST /1")
+        assert request["headers"]["Authorization"] == "Bearer mock-page-token"
+        with pytest.raises(BlockExecutionError, match="does not cover Maple Cafe"):
+            await run(FacebookHideCommentBlock(), comment_id="1", page="Maple Cafe")
+
+        facebook.serve(PAGES, lambda request: {"data": [CAFE]})
+        with pytest.raises(BlockExecutionError, match="Connect Facebook again"):
+            await run(FacebookHideCommentBlock(), comment_id="1")
+    assert len(facebook.sent("POST /1")) == 1
 
 
 async def test_a_reply_with_a_person_in_it_is_not_quoted_when_it_is_odd():

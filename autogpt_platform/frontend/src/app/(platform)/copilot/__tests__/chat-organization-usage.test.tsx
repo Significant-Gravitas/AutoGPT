@@ -5,7 +5,11 @@ import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { copilotStreamErrorHandler } from "@/tests/integrations/copilot-sse";
-import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
+import {
+  ACME,
+  PERSONAL,
+  planStatus,
+} from "@/tests/integrations/org-plan-status";
 import { setTrialUser } from "@/tests/integrations/trial-fixtures";
 import {
   act,
@@ -573,6 +577,69 @@ describe("a new chat in an organization with no plan", () => {
       true,
     );
     expect(created).not.toHaveBeenCalled();
+  });
+});
+
+describe("a new chat of somebody who can ask for the organization's plan", () => {
+  function answerPlan(state: string) {
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan-status`, () =>
+        HttpResponse.json(
+          planStatus({ state: "none", can_renew: true, ends_at: null }),
+        ),
+      ),
+      http.get(`*/api/orgs/${ACME.id}/plan`, () =>
+        HttpResponse.json({ org_id: ACME.id, state, can_renew: true }),
+      ),
+    );
+  }
+
+  it("says that there is no plan yet, in place of the usage notice", async () => {
+    serve({ team: { ...usage("NO_TIER", 100), state: "exhausted" } });
+    answerPlan("none");
+    workIn(ACME);
+    openChat(TEAM_CHAT, { link: {} });
+
+    expect(
+      await screen.findByRole("region", { name: "Acme has no plan yet" }),
+    ).toBeDefined();
+    expect(queryNotice()).toBeNull();
+  });
+
+  it("asks for the usage again when the plan is there and the usage says otherwise", async () => {
+    let reads = 0;
+    const { asked } = serve({
+      team: () => {
+        reads += 1;
+        return reads > 1
+          ? usage("BUSINESS", 0)
+          : { ...usage("NO_TIER", 100), state: "exhausted" };
+      },
+    });
+    answerPlan("active");
+    workIn(ACME);
+    openChat(TEAM_CHAT, { link: {} });
+
+    await waitFor(() => expect(asked).toEqual([ACME.id, ACME.id]));
+    await typeAndSend("Plan the offsite");
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText(/chat message input/i) as HTMLTextAreaElement)
+          .value,
+      ).toBe(""),
+    );
+  });
+
+  it("goes back to the usage notice when the usage stays without a plan", async () => {
+    const { asked } = serve({
+      team: { ...usage("NO_TIER", 100), state: "exhausted" },
+    });
+    answerPlan("active");
+    workIn(ACME);
+    openChat(TEAM_CHAT, { link: {} });
+
+    await waitFor(() => expect(asked).toEqual([ACME.id, ACME.id]));
+    await waitFor(() => expect(queryNotice()).not.toBeNull());
   });
 });
 

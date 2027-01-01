@@ -1,10 +1,5 @@
 import { server } from "@/mocks/mock-server";
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@/tests/integrations/test-utils";
+import { fireEvent, render, waitFor } from "@/tests/integrations/test-utils";
 import { http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamCustomers } from "../components/TeamCustomers/TeamCustomers";
@@ -93,15 +88,13 @@ describe("Fixing a stuck setup", () => {
     type(dialog, "Organization", "Acme Group");
     press(dialog, "Create Acme Group");
 
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const receipt = await findDialog(`Acme is ready for ${EMAIL}`);
     expect(sent).toEqual([
       { ...UNCHANGED, organization_name: "Acme Group", create_another: true },
     ]);
-    expect(mockToast).toHaveBeenCalledWith({
-      title: `Acme is ready for ${EMAIL}`,
-      description: "It was created with its plan, seats and credits.",
-      variant: "success",
-    });
+    expect(
+      receipt.getByText(/^It was created with its plan, seats and credits\./),
+    ).toBeDefined();
   });
 
   it("offers theirs that have no plan without saving anything, and sends the one that is chosen", async () => {
@@ -132,7 +125,7 @@ describe("Fixing a stuck setup", () => {
     expect(sent).toEqual([]);
     press(dialog, "Give it to Redbrick Homes");
 
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await findDialog(`Acme is ready for ${EMAIL}`);
     expect(sent).toEqual([
       {
         ...UNCHANGED,
@@ -304,7 +297,7 @@ describe("Fixing a stuck setup", () => {
     fireEvent.click(await dialog.findByRole("radio", { name: /^A new one/ }));
     press(dialog, "Create Acme");
 
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await findDialog(`Acme is ready for ${EMAIL}`);
     expect(sent).toEqual([
       UNCHANGED,
       { ...UNCHANGED, confirmed_account_id: "user-1" },
@@ -315,6 +308,22 @@ describe("Fixing a stuck setup", () => {
         create_another: true,
       },
     ]);
+  });
+
+  it("shows the address that an account uses now, when it changed since", async () => {
+    accounts({ email: EMAIL });
+    const now = "nicholas@acme.example";
+    saving({ body: { choice: { account: { ...ACCOUNT, email_now: now } } } });
+    await openFix("access_revoked", "Give it again");
+    const dialog = await findDialog("Give Acme its plan again?");
+    press(dialog, "Give it again");
+
+    expect(await dialog.findByText(now)).toBeDefined();
+    expect(
+      dialog.getByText(
+        `They signed in with ${EMAIL} before, and changed their address since.`,
+      ),
+    ).toBeDefined();
   });
 
   it.each([

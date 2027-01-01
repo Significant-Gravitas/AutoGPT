@@ -20,7 +20,10 @@ interface Props {
 }
 
 export default function LibraryImportDialog({ isOpen, onOpenChange }: Props) {
-  const upload = useLibraryUploadAgentDialog({ onSuccess: handleClose });
+  const upload = useLibraryUploadAgentDialog({
+    onSuccess: handleClose,
+    verb: "Imported",
+  });
   const importWorkflow = useExternalWorkflowTab();
   const breakpoint = useBreakpoint();
   const isPhone = breakpoint === "base" || breakpoint === "sm";

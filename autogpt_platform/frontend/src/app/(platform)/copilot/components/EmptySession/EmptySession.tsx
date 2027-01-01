@@ -24,6 +24,12 @@ import { useCollapsedSuggestions } from "../SuggestedTasks/useCollapsedSuggestio
 import { useSuggestedTasks } from "../SuggestedTasks/useSuggestedTasks";
 import { ChatOwnerLine } from "./components/ChatOwnerLine";
 import { EmptyHero } from "./components/EmptyHero";
+import { PlanCard } from "./components/HomePlan/PlanCard";
+import { PlanEndingStrip } from "./components/HomePlan/PlanEndingStrip";
+import { ReadableChats } from "./components/HomePlan/ReadableChats";
+import { getCardCopy } from "./components/HomePlan/helpers";
+import { useEndingStrip } from "./components/HomePlan/useEndingStrip";
+import { useHomePlan } from "./components/HomePlan/useHomePlan";
 import { ExecutionTargetPicker } from "./components/ExecutionTargetPicker/ExecutionTargetPicker";
 import { ExpertKickoffLoader } from "./components/ExpertKickoffLoader/ExpertKickoffLoader";
 import { GreetingLoader } from "./components/GreetingLoader";
@@ -40,7 +46,6 @@ import { TeamsNotLoaded } from "@/components/contextual/TeamPicker/TeamsNotLoade
 import { useTeamsFailed } from "@/components/contextual/TeamPicker/useTeamsFailed";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { usePrivateResourceScope } from "@/services/org-team/private-resource-scope";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { duration } from "@/components/styles/motion";
 
@@ -64,6 +69,8 @@ interface Props {
   /** Out of usage, with nothing to wait for: the draft stays editable, and
    *  nothing sends. */
   isSendPaused?: boolean;
+  /** Sending is paused because the chat's organization has no plan. */
+  needsTeamPlan?: boolean;
   isKickoffStarting?: boolean;
   expertName?: string;
   createTeamId: string | null;
@@ -94,6 +101,7 @@ export function EmptySession({
   onDroppedFilesConsumed,
   isInteractionLocked,
   isSendPaused: isUsagePaused = false,
+  needsTeamPlan = false,
   isKickoffStarting,
   expertName,
   createTeamId,
@@ -134,14 +142,22 @@ export function EmptySession({
     selectRecipient,
   } = useRecipientPicker();
   // An organization whose plan has ended is read-only: no new chats start.
+  // Nor do they in one without a plan, on AutoGPT's own models.
   // The organization the new chat runs in decides: an expert's, where the
   // expert was hired (the roster lists only that organization's experts),
   // or the one a chat with Otto would be made in.
   const { organizationId } = useCopilotTenantScope();
   const rosterScope = usePrivateResourceScope();
-  const { readOnlyReason } = useOrgPlanStatus(
-    selectedExpert ? rosterScope.organizationId : organizationId,
-  );
+  const plan = useHomePlan({
+    organizationId: selectedExpert
+      ? rosterScope.organizationId
+      : organizationId,
+    needsPlan: needsTeamPlan,
+  });
+  const endingStrip = useEndingStrip(plan.status);
+  const planHint = plan.notice
+    ? getCardCopy(plan.notice.kind, plan.notice.status).boxHint
+    : null;
   // A message goes to a team, so it waits while the teams can't be loaded, and
   // the draft stays editable.
   const teamsFailed = useTeamsFailed() && !isTeamContextReady;
@@ -152,7 +168,7 @@ export function EmptySession({
     isCreatingSession ||
     !!isInteractionLocked ||
     (!isTeamContextReady && !teamsFailed) ||
-    readOnlyReason !== null;
+    planHint !== null;
   const suggestions = useSuggestedTasks({
     surface: intro.isVisible ? "intro" : "home",
     onSend: onStartTask ?? onSend,
@@ -262,7 +278,7 @@ export function EmptySession({
               recipientPicker={recipientPicker}
               teamChip={teamChip.sentenceChip}
               teamChipRef={teamChip.sentenceChipRef}
-              isInOrganization={teamChip.organization !== null}
+              isInOrganization={teamChip.isInOrganization}
               isExpert={Boolean(selectedExpert)}
               expertRole={selectedExpert?.role}
             />
@@ -286,16 +302,25 @@ export function EmptySession({
                     : "mx-auto w-full max-w-[42rem]",
                 )}
               >
-                {usageNotice && (
+                {plan.notice ? (
+                  <PlanCard
+                    key={`${plan.notice.status.org_id}-${plan.notice.kind}`}
+                    {...plan.notice}
+                    onCheckAgain={plan.checkAgain}
+                  />
+                ) : usageNotice && !plan.isUnsettled ? (
                   <div className="mb-3 text-left">{usageNotice}</div>
-                )}
+                ) : null}
                 <ChatInput
                   inputId={COMPOSER_ID}
                   describedBy={
-                    teamChip.organization ? OWNER_LINE_ID : undefined
+                    teamChip.isInOrganization && !plan.notice
+                      ? OWNER_LINE_ID
+                      : undefined
                   }
                   draftKey={`new:${selectedExpert?.id ?? expertId ?? "default"}`}
                   stacked
+                  topStrip={endingStrip && <PlanEndingStrip {...endingStrip} />}
                   voiceMode={voiceMode}
                   modeSelector={modeSelector}
                   onSend={onSend}
@@ -304,13 +329,13 @@ export function EmptySession({
                   atReset={atReset}
                   isUploadingFiles={isUploadingFiles}
                   placeholder={getComposerPlaceholder({
-                    readOnlyReason,
+                    readOnlyReason: planHint,
                     isAtReset: Boolean(atReset),
                     expertName: selectedExpert?.name ?? null,
                     isInOrganization:
-                      teamChip.organization !== null && !intro.isVisible,
-                    placeName: teamChip.canChange
-                      ? (teamChip.place?.name ?? null)
+                      teamChip.isInOrganization && !intro.isVisible,
+                    team: teamChip.canChange
+                      ? (teamChip.place?.team ?? null)
                       : null,
                     defaultPlaceholder: inputPlaceholder,
                   })}
@@ -334,22 +359,19 @@ export function EmptySession({
                     )
                   }
                 />
-                {teamsFailed && (
+                {teamsFailed && !plan.notice && (
                   <TeamsNotLoaded onRetry={retryTeams} className="px-2 pt-3" />
                 )}
-                {teamChip.organization && (
-                  <ChatOwnerLine
-                    id={OWNER_LINE_ID}
-                    place={teamChip.place}
-                    organizationName={teamChip.organization.name}
-                    makerName={recipient.name}
-                  />
+                {teamChip.isInOrganization && !plan.notice && (
+                  <ChatOwnerLine id={OWNER_LINE_ID} place={teamChip.place} />
                 )}
                 {/* Where the chat runs, as a quiet row on the composer's own
                     edges. Not in the card's bottom row: that already holds
                     the +, the overflow menu, the mic and send, and has no
                     room for a computer and a folder at phone width. */}
-                {isLocalPCEnabled || newChatExecutionTarget.kind === "local" ? (
+                {!plan.notice &&
+                (isLocalPCEnabled ||
+                  newChatExecutionTarget.kind === "local") ? (
                   <ExecutionTargetPicker />
                 ) : null}
                 {lowHint}
@@ -357,9 +379,17 @@ export function EmptySession({
             </div>
           )}
 
+          {plan.notice && (
+            <ReadableChats
+              organizationId={plan.notice.status.org_id}
+              expertsById={expertsById}
+            />
+          )}
+
           {/* The greeting's list once the greeting has retired. Each task
               goes to its own owner, whoever the composer is addressed to. */}
-          {!intro.isVisible &&
+          {!plan.notice &&
+            !intro.isVisible &&
             !intro.isAwaitingGreeting &&
             suggestions.isStored && (
               <SuggestedTasksBlock

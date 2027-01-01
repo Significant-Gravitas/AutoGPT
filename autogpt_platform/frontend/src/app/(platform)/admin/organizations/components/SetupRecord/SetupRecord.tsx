@@ -3,6 +3,7 @@
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { Copy01Icon } from "@hugeicons/core-free-icons";
 import { formatPastDay } from "../../dates";
 import {
@@ -10,6 +11,7 @@ import {
   describeEnd,
   describePlan,
 } from "../CustomerSetups/helpers";
+import { getBuyerMessage } from "../CustomerSetups/message";
 import {
   describeState,
   getSetupName,
@@ -22,7 +24,7 @@ import { CustomerPanel } from "../CustomerPanel";
 import { FactLine } from "../FactLine";
 import { StateWord } from "../StateWord";
 
-export type SetupAction = "change" | "cancel";
+export type SetupAction = "change" | "fix-address" | "cancel";
 
 interface Props {
   setup: PendingCustomerSetup;
@@ -33,7 +35,9 @@ interface Props {
 
 export function SetupRecord({ setup, onFix, onAction, onClose }: Props) {
   const { sentence, fix } = describeState(setup);
-  const copy = useCopyMessage(setup);
+  const { user } = useAuth();
+  const copyMessage = useCopyMessage();
+  const message = getBuyerMessage(setup, user);
 
   return (
     <CustomerPanel
@@ -59,11 +63,11 @@ export function SetupRecord({ setup, onFix, onAction, onClose }: Props) {
               {fix.label}
             </Button>
           ) : null}
-          {copy.message ? (
+          {message ? (
             <Button
               size="small"
               leadingIcon={Copy01Icon}
-              onClick={() => void copy.copy()}
+              onClick={() => void copyMessage(message, setup.email)}
             >
               Copy message
             </Button>
@@ -77,20 +81,36 @@ export function SetupRecord({ setup, onFix, onAction, onClose }: Props) {
               Change
             </Button>
           )}
-          <Button
-            variant="ghost"
-            size="small"
-            tone="quiet"
-            onClick={() => onAction("cancel")}
-          >
-            Cancel setup
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {/* A tier that this page doesn't know can't be shown in the receipt. */}
+            {setup.tier ? (
+              <Button
+                variant="ghost"
+                size="small"
+                tone="quiet"
+                onClick={() => onAction("fix-address")}
+              >
+                Fix the address
+              </Button>
+            ) : null}
+            <Button
+              variant="ghost"
+              size="small"
+              tone="quiet"
+              onClick={() => onAction("cancel")}
+            >
+              Cancel setup
+            </Button>
+          </div>
         </div>
       </div>
       <dl className="flex flex-col divide-y divide-separator border-y border-separator">
         <FactLine label="Plan" value={describePlan(setup.tier, setup.seats)} />
         <FactLine label="Last day" value={describeEnd(setup.ends_at)} />
-        <FactLine label="Credits" value={describeCredits(setup) ?? "None"} />
+        <FactLine
+          label="Credits"
+          value={describeCredits(setup.credits, setup.credit_reference)}
+        />
         {setup.about ? <FactLine label="About" value="Written" /> : null}
         {setup.note ? <FactLine label="Note" value={setup.note} /> : null}
       </dl>

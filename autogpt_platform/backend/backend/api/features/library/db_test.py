@@ -1302,6 +1302,7 @@ async def test_get_library_agent_by_graph_id_resolves_granted_source_row(mocker)
         side_effect=[granted_agent, granted_agent]
     )
     grant = MagicMock(
+        agentGraphId="agent1",
         organizationId="org-1",
         followLatest=False,
         agentGraphVersion=7,

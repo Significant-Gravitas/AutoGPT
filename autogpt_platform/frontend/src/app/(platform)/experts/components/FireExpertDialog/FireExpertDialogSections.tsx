@@ -135,7 +135,7 @@ export function FireExpertFooter({
   );
 }
 
-function FireLine({ children }: FireLineProps) {
+export function FireLine({ children }: FireLineProps) {
   return (
     <li className="flex items-start gap-2.5">
       <span

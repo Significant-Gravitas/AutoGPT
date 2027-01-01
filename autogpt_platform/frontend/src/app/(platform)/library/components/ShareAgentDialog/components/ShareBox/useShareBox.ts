@@ -25,15 +25,10 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { normalizeTeam } from "@/services/org-team/normalize";
+import { useForgetWhenRefused } from "@/services/org-team/useForgetWhenRefused";
 import { useQueryClient } from "@tanstack/react-query";
 
-import { useForgetWhenRefused } from "../../../../hooks/useForgetWhenRefused";
-import {
-  describeOwner,
-  sortForSharing,
-  shareView,
-  teamsWithoutIt,
-} from "../../helpers";
+import { describeOwner, shareView } from "../../helpers";
 
 /** What the box shows: who has the workflow, whose it is, and who may still
  *  get it. */
@@ -98,11 +93,12 @@ export function useShareBox(orgId: string, graphId: string) {
     userId,
   });
 
+  /** Done once the list of who has it was read again. */
   function refresh() {
-    void queryClient.invalidateQueries({
+    void queryClient.invalidateQueries({ queryKey: versionsKey });
+    return queryClient.invalidateQueries({
       queryKey: getGetV2ListGrantsOnAGraphQueryKey(orgId, graphId),
     });
-    void queryClient.invalidateQueries({ queryKey: versionsKey });
   }
 
   function refreshTeams() {
@@ -134,9 +130,6 @@ export function useShareBox(orgId: string, graphId: string) {
     teams,
     versions,
     owner,
-    addableTeams: sortForSharing(
-      teamsWithoutIt({ teams, grants, ownTeamId: owner.teamId }),
-    ),
     isRetrying:
       grantsQuery.isFetching ||
       teamsQuery.isFetching ||

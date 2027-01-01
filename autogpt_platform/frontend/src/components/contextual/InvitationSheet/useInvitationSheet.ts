@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { parseAsString, useQueryState } from "nuqs";
 import { useEffect, useState } from "react";
 
@@ -7,6 +8,7 @@ import {
 } from "@/app/api/__generated__/endpoints/invitations/invitations";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { dropAnsweredInvitation } from "@/services/org-team/drop-answered-invitation";
 import { invitationRefusal } from "@/services/org-team/invitation-refusal";
 import {
   rereadOrganizations,
@@ -23,7 +25,8 @@ interface Args {
 
 export function useInvitationSheet({ onDone }: Args) {
   const [param, setParam] = useQueryState(INVITATION_PARAM, parseAsString);
-  const { invitations, isLoading, refetch } = useWaitingInvitations();
+  const queryClient = useQueryClient();
+  const { invitations, isLoading } = useWaitingInvitations();
   const accept = usePostV2AcceptInvitationById();
   const decline = usePostV2DeclineInvitationById();
   const { enterJoinedOrganization } = useEnterJoinedOrganization();
@@ -96,7 +99,7 @@ export function useInvitationSheet({ onDone }: Args) {
     setJoined(picked);
     // Named, so that the next one waiting doesn't open in its place.
     void setParam(picked.id);
-    void refetch();
+    dropAnsweredInvitation(queryClient, picked.id);
     void rereadOrganizations();
   }
 
@@ -115,7 +118,7 @@ export function useInvitationSheet({ onDone }: Args) {
     });
     if (invitations.length === 1) finish();
     else close();
-    void refetch();
+    dropAnsweredInvitation(queryClient, picked.id);
   }
 
   async function handleEnter(path?: string) {

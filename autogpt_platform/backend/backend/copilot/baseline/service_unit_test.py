@@ -4375,6 +4375,47 @@ async def test_skill_invocation_keeps_one_first_turn_context_in_transcript():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("interview", [False, True])
+async def test_an_isolated_shell_is_explained_only_where_there_is_one(interview):
+    turn = await _run_baseline_turn(
+        _baseline_session("Clone a repository"),
+        first_block=None,
+        refresh=_refresh_nothing,
+        extra=[
+            (f"{_BASELINE}.is_onboarding_interview", dict(return_value=interview)),
+            (
+                "backend.copilot.config.ChatConfig.active_e2b_api_key",
+                dict(new_callable=PropertyMock, return_value=None),
+            ),
+        ],
+    )
+    assert ("enable a cloud sandbox" in turn.model_input()) is not interview
+    assert "E2B_API_KEY" not in turn.model_input()
+
+
+@pytest.mark.asyncio
+async def test_a_cloud_sandbox_is_not_called_isolated():
+    turn = await _run_baseline_turn(
+        _baseline_session("Clone a repository"),
+        first_block=None,
+        refresh=_refresh_nothing,
+        extra=[
+            (f"{_BASELINE}.is_onboarding_interview", dict(return_value=False)),
+            (
+                "backend.copilot.config.ChatConfig.active_e2b_api_key",
+                dict(new_callable=PropertyMock, return_value="e2b-key"),
+            ),
+            (
+                f"{_BASELINE}.get_or_create_sandbox",
+                dict(new=AsyncMock(return_value=MagicMock(name="sandbox"))),
+            ),
+        ],
+    )
+    assert "This shell has no network access" not in turn.model_input()
+    assert "enable a cloud sandbox" not in turn.model_input()
+
+
+@pytest.mark.asyncio
 async def test_a_command_runs_with_the_turns_sandbox_bound():
     """A user skill's package is copied into the working directory the
     model's shell uses, so the command expands with the turn's sandbox bound

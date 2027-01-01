@@ -28,6 +28,7 @@ from ._oauth import FacebookScope
 
 # Reading a form takes a request of its own.
 MAX_FORMS = 100
+_NOT_IN_USE = ("ARCHIVED", "DELETED")
 
 _LEAD_FIELDS = (
     "id,created_time,ad_id,campaign_id,field_data,custom_disclaimer_responses"
@@ -64,6 +65,7 @@ class FacebookLead(ApiModel):
 class _Form(ApiModel):
     id: str
     name: str = ""
+    status: str = ""
 
 
 class _Answer(ApiModel):
@@ -187,7 +189,7 @@ class FacebookGetNewLeadsBlock(Block):
     async def get_leads(
         credentials: FacebookCredentials, data: Input
     ) -> Batch[FacebookLead]:
-        page = await open_page(credentials.access_token, data.page)
+        page = await open_page(credentials, data.page)
         forms = await _forms(page, data.form)
         only = forms[0].id if data.form.strip() else "all"
         checkpoint = read_checkpoint(
@@ -211,7 +213,7 @@ class FacebookGetNewLeadsBlock(Block):
 
 
 async def _forms(page: PageClient, wanted: str) -> list[_Form]:
-    params = {"fields": "id,name", "limit": str(PAGE_SIZE)}
+    params = {"fields": "id,name,status", "limit": str(PAGE_SIZE)}
     forms = [
         form
         async for listing in page.pages(_Form, f"{page.id}/leadgen_forms", params)
@@ -227,12 +229,16 @@ async def _forms(page: PageClient, wanted: str) -> list[_Form]:
             f"{page.name} has {many} called {wanted.strip()}. Use the form's ID, "
             "which is in Meta's forms library."
         )
-    if len(forms) > MAX_FORMS:
+    # A form can get a lead just before somebody archives it, so archived ones are only
+    # left out when there is no room for them.
+    forms.sort(key=lambda form: form.status in _NOT_IN_USE)
+    if len(forms) > MAX_FORMS and forms[MAX_FORMS].status not in _NOT_IN_USE:
         raise ValueError(
-            f"{page.name} has more than {MAX_FORMS} lead forms, which is more than "
-            "one check can read. Put the name or ID of one in `form`."
+            f"{page.name} has more than {MAX_FORMS} lead forms in use, which is more "
+            "than one check can read. Put the name or ID of one in `form`, or archive "
+            "the ones you no longer need."
         )
-    return forms
+    return forms[:MAX_FORMS]
 
 
 async def _new_leads(

@@ -1,13 +1,14 @@
 import type { TransactionHistoryView } from "@/app/api/__generated__/models/transactionHistoryView";
+import { formatCents } from "@/lib/money";
 import { differenceInCalendarDays } from "date-fns";
 
-import { formatCents } from "../../../../helpers";
 import {
-  DELETED_TEAM,
   COMPANY_WIDE,
   NOBODY,
+  teamName,
   withYou,
 } from "../../../../org-places";
+import type { SpendDays } from "../../../../spend-days";
 import {
   activityName,
   isRunActive,
@@ -16,17 +17,6 @@ import {
 } from "../../../AutomationCreditsTab/TransactionHistoryCard/helpers";
 
 type View = NonNullable<TransactionHistoryView>;
-
-const HEADINGS: Record<View, string> = {
-  own: "Your charges",
-  teams: "Charges in your teams",
-  org: "Latest charges",
-  billing: "Latest charges",
-};
-
-export function chargesHeading(view: TransactionHistoryView) {
-  return HEADINGS[view ?? "own"];
-}
 
 const NOTHING_OF_YOURS = {
   title: "No charges yet.",
@@ -40,15 +30,35 @@ const EMPTY: Record<View, { title: string; detail: string }> = {
   own: NOTHING_OF_YOURS,
   teams: {
     title: "No charges yet.",
-    detail: "Charges for work in your teams, and your own, will appear here.",
+    detail: "Charges for work in your teams will appear here.",
   },
   org: NOTHING_IN_ORG,
   billing: NOTHING_IN_ORG,
 };
 
-export function noCharges(view: TransactionHistoryView) {
+export function noCharges({
+  view,
+  days,
+  onlyThose,
+  hasOlder,
+}: {
+  view: TransactionHistoryView;
+  days: SpendDays | null;
+  // What the list was narrowed to after the server sent it.
+  onlyThose: "in your teams" | "yours" | null;
+  hasOlder: boolean;
+}) {
+  if (hasOlder && onlyThose)
+    return {
+      title: `None of the newest charges were ${onlyThose}.`,
+      detail: "Older ones may be.",
+    };
+  if (days) return { title: `No charges ${days.within}.`, detail: null };
   return EMPTY[view ?? "own"];
 }
+
+// A workflow whose name the server leaves out, without saying why.
+export const UNNAMED_WORKFLOW = "Private workflow";
 
 export function chargeName(charge: Transaction) {
   if (charge.activity_type === "block_usage") return "A step run by hand";
@@ -57,13 +67,16 @@ export function chargeName(charge: Transaction) {
     !charge.details_hidden &&
     !charge.agent_name
   )
-    return "Private workflow";
+    return UNNAMED_WORKFLOW;
   return activityName(charge);
 }
 
-// Whose work a charge was and the team it was in. In a list of one person's
-// own charges, the team alone.
-export function chargedTo(charge: Transaction, view: TransactionHistoryView) {
+// Whose work a charge was and the team it was in, as far as the list doesn't
+// say so itself.
+export function chargedTo(
+  charge: Transaction,
+  shows: { person: boolean; team: boolean },
+) {
   if (charge.transaction_type === "GRANT") return "AutoGPT";
   // A step run by hand had a person behind it, so it never says that nobody
   // started it.
@@ -73,9 +86,10 @@ export function chargedTo(charge: Transaction, view: TransactionHistoryView) {
     : nobody;
   if (charge.transaction_type !== "USAGE")
     return charge.initiated_by_user_id ? (person ?? "") : "";
+  const team = charge.team_id ? teamName(charge) : COMPANY_WIDE;
   return [
-    view === "own" ? null : person,
-    charge.team_id ? charge.team_name || DELETED_TEAM : COMPANY_WIDE,
+    shows.person ? person : null,
+    shows.team ? team : null,
     isRunActive(charge) ? statusLabel(charge.execution_status || "") : null,
   ]
     .filter(Boolean)

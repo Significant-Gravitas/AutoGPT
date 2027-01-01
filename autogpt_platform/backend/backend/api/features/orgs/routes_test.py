@@ -11,6 +11,7 @@ import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
@@ -130,6 +131,10 @@ def _patch_clearing_their_part(mocker):
         mocker.patch(
             f"backend.api.features.orgs.member_removal.{step}", new_callable=AsyncMock
         )
+    mocker.patch(
+        "backend.api.features.orgs.member_removal.assert_somebody_takes_over",
+        new=AsyncMock(),
+    )
 
 
 def _configure_membership_lock(mocker):
@@ -2218,7 +2223,9 @@ class TestInvitationAcceptance:
 
         invitation = self._make_invitation(email="test@example.com")
         self.prisma.orginvitation.find_unique = AsyncMock(return_value=invitation)
-        accepting_user = MagicMock(id=test_user_id, email="test@example.com")
+        accepting_user = SimpleNamespace(
+            id=test_user_id, name=None, email="test@example.com"
+        )
         self.prisma.user.find_unique = AsyncMock(return_value=accepting_user)
 
         self.prisma.organization.find_first = AsyncMock(
@@ -2247,7 +2254,9 @@ class TestInvitationAcceptance:
         )
         self.prisma.orginvitation.find_unique = AsyncMock(return_value=invitation)
         self.prisma.user.find_unique = AsyncMock(
-            return_value=MagicMock(id=test_user_id, email="test@example.com")
+            return_value=SimpleNamespace(
+                id=test_user_id, name=None, email="test@example.com"
+            )
         )
         self.prisma.organization.find_first = AsyncMock(
             return_value=_make_org(isPersonal=False)
@@ -2436,7 +2445,9 @@ class TestInvitationAcceptance:
             )
         )
         self.prisma.user.find_unique = AsyncMock(
-            return_value=MagicMock(id=test_user_id, email="test@example.com")
+            return_value=SimpleNamespace(
+                id=test_user_id, name=None, email="test@example.com"
+            )
         )
         self.prisma.organization.find_first = AsyncMock(
             return_value=_make_org(isPersonal=False)

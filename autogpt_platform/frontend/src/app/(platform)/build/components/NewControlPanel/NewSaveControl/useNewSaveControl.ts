@@ -15,6 +15,8 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { getSavedLine } from "@/components/contextual/TeamPicker/teamActions";
+import { useWorkPlace } from "@/components/contextual/TeamPicker/useWorkPlace";
 import { useBuilderTenantScope } from "../../../hooks/useBuilderTenantScope";
 import { retryUnlessClientError } from "../../../helpers/graphLoadError";
 
@@ -119,6 +121,14 @@ export const useNewSaveControl = () => {
     };
   }, [handleSave, mustShowTeam, setSaveControlOpen, form]);
 
+  // One from before teams owned workflows is still its maker's alone.
+  const isShared = !!graph?.owner_type && graph.owner_type !== "USER";
+  const savedPlace = useWorkPlace(
+    isShared
+      ? { organizationId: graph.organization_id, teamId: graph.team_id }
+      : null,
+  );
+
   useEffect(() => {
     if (graph) {
       form.reset({
@@ -135,5 +145,6 @@ export const useNewSaveControl = () => {
     handleSave,
     teamSelection: flowID ? null : teamSelection,
     isReady,
+    savedLine: flowID && savedPlace ? getSavedLine(savedPlace) : null,
   };
 };

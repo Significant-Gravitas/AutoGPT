@@ -14,10 +14,11 @@ import { formatTeamSize } from "@/components/molecules/TeamRow/helpers";
 import { TeamChoice } from "@/components/molecules/TeamRow/TeamChoice";
 import { TeamRow } from "@/components/molecules/TeamRow/TeamRow";
 import type { Team } from "@/services/org-team/store";
+import { GrantCapability } from "@/services/org-team/grants";
 
-import { GrantCapability } from "../../../helpers";
-import type { Terms } from "../useShareActions";
+import type { Terms } from "../useShareRequests";
 import { ChoiceGroup } from "./ChoiceGroup";
+import { ChoiceWords } from "./ChoiceWords";
 
 const LONGEST_NAME_ON_BUTTON = 24;
 
@@ -25,9 +26,10 @@ interface Props {
   team: Team;
   organizationName: string;
   isSharing: boolean;
+  isDisabled: boolean;
   hasFailed: boolean;
   onChangeTeam: () => void;
-  onShare: (terms: Terms) => void;
+  onShare: (terms: Omit<Terms, "version">) => void;
 }
 
 /** What a team will get, checked before it gets it. */
@@ -35,6 +37,7 @@ export function PickedTeam({
   team,
   organizationName,
   isSharing,
+  isDisabled,
   hasFailed,
   onChangeTeam,
   onShare,
@@ -121,6 +124,7 @@ export function PickedTeam({
         {hasFailed ? <ShareFailed /> : null}
         <Button
           loading={isSharing}
+          disabled={isDisabled}
           onClick={() => onShare({ capability, getsEveryChange })}
           className="max-md:w-full"
         >
@@ -143,23 +147,5 @@ export function ShareFailed() {
     >
       We couldn&apos;t share it. Try again.
     </Text>
-  );
-}
-
-interface ChoiceWordsProps {
-  title: string;
-  line: string;
-}
-
-function ChoiceWords({ title, line }: ChoiceWordsProps) {
-  return (
-    <span className="flex min-w-0 flex-1 flex-col">
-      <Text as="span" variant="body" weight="medium" className="break-words">
-        {title}
-      </Text>
-      <Text as="span" variant="small" tone="muted">
-        {line}
-      </Text>
-    </span>
   );
 }

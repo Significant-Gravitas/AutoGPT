@@ -32,14 +32,17 @@ class Managers:
         return self._known[key]
 
 
+def time_has_passed(routine: prisma.models.ExpertRoutine) -> bool:
+    """Whether it was to run a single time, which is over, so that it can only be
+    switched on, or taken over, with a new one."""
+    return routine.runAt is not None and routine.runAt <= datetime.now(UTC)
+
+
 async def why_nobody(
     routine: prisma.models.ExpertRoutine, team_id: str, managers: Managers
 ) -> WhyNobody | None:
     """Why *routine*, one that is `STILL_ON`, needs someone responsible; None when it
-    doesn't. One that runs a single time and whose time has passed needs nobody: it
-    can't be switched on again before it has a new time."""
-    if routine.runAt is not None and routine.runAt <= datetime.now(UTC):
-        return None
+    doesn't. One that runs a single time may need a new time too (`time_has_passed`)."""
     if routine.responsibleUserId is None:
         return "nobody_responsible"
     if await managers.has(routine.responsibleUserId, team_id):

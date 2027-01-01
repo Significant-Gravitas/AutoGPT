@@ -1,48 +1,43 @@
 import type { GrantResponse } from "@/app/api/__generated__/models/grantResponse";
 import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
 import { Text } from "@/components/atoms/Text/Text";
-import { formatTeamSize } from "@/components/molecules/TeamRow/helpers";
-import { getBuilderHref } from "@/services/org-team/builder";
 import type { Team } from "@/services/org-team/store";
 
-import {
-  capabilityLabel,
-  GrantCapability,
-  type WorkflowOwner,
-} from "../../../helpers";
-import { describeKept } from "../../../keptVersion";
+import type { SharedRow, WorkflowOwner } from "../../../helpers";
+import type { ShareActions } from "../useShareActions";
 import { BoxLabel } from "./BoxLabel";
-import { JustShared } from "./JustShared";
+import { GrantRow } from "./GrantRow";
 import { OwnerRow } from "./OwnerRow";
-import { SharedTeamRow } from "./SharedTeamRow";
 
 const COUNTED_ABOVE = 3;
 
 interface Props {
   owner: WorkflowOwner;
-  grants: GrantResponse[];
+  rows: SharedRow[];
   teams: Team[];
   versions: GraphModel[];
   organizationName: string;
-  justSharedIds: string[];
-  failedStopId: string | null;
-  isDisabled: boolean;
-  onStop: (grantId: string) => void;
+  /** Whether they may share and change a share, beside stopping one. */
+  mayShare: boolean;
+  /** For someone who can't undo a stop: who can. */
+  whoCanShareAgain: string | null;
+  actions: ShareActions;
 }
 
 export function SharedWith({
   owner,
-  grants,
+  rows,
   teams,
   versions,
   organizationName,
-  justSharedIds,
-  failedStopId,
-  isDisabled,
-  onStop,
+  mayShare,
+  whoCanShareAgain,
+  actions,
 }: Props) {
-  const teamCount = grants.length + (owner.team ? 1 : 0);
-  const now = new Date();
+  const having = rows.filter((row) => !row.isStopped).length;
+  const teamCount = having + (owner.team ? 1 : 0);
+  const teamOf = (grant: GrantResponse) =>
+    teams.find(({ id }) => id === grant.principal_id) ?? null;
 
   return (
     <section className="flex flex-col gap-1" aria-label="Shared with">
@@ -56,42 +51,20 @@ export function SharedWith({
       </div>
       <ul className="flex flex-col divide-y divide-separator">
         <OwnerRow owner={owner} organizationName={organizationName} />
-        {grants.map((grant) => {
-          const team = teams.find(({ id }) => id === grant.principal_id);
-          return (
-            <SharedTeamRow
-              key={grant.id}
-              team={team ?? null}
-              detail={[
-                team && formatTeamSize(team, organizationName),
-                describeKept(grant, versions, now),
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-              level={capabilityLabel(grant.capability)}
-              isDisabled={isDisabled}
-              hasFailed={failedStopId === grant.id}
-              onStop={() => onStop(grant.id)}
-            >
-              {justSharedIds.includes(grant.id) ? (
-                <JustShared
-                  teamName={team?.name ?? "A private team"}
-                  canRun={grant.capability === GrantCapability.Execute}
-                  href={getBuilderHref({
-                    graphId: grant.agent_graph_id,
-                    graphVersion: grant.follow_latest
-                      ? null
-                      : grant.agent_graph_version,
-                    organizationId: grant.org_id,
-                    teamId: grant.principal_id,
-                  })}
-                  isDisabled={isDisabled}
-                  onUndo={() => onStop(grant.id)}
-                />
-              ) : null}
-            </SharedTeamRow>
-          );
-        })}
+        {rows.map(({ grant, isStopped, since }) => (
+          <GrantRow
+            key={grant.principal_id}
+            grant={grant}
+            isStopped={isStopped}
+            since={since}
+            team={teamOf(grant)}
+            versions={versions}
+            organizationName={organizationName}
+            mayShare={mayShare}
+            whoCanShareAgain={whoCanShareAgain}
+            actions={actions}
+          />
+        ))}
       </ul>
     </section>
   );

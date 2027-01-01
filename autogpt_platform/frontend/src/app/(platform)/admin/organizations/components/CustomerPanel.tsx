@@ -8,13 +8,12 @@ import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { DialogTitle } from "@radix-ui/react-dialog";
 import { type ReactNode, useState } from "react";
 
-/** Takes the focus when a panel closes and what opened it is gone. */
-export const PAGE_HEADER_ID = "team-customers-header";
-
 interface Props {
   title: string;
   /** Beside the title on a computer; a phone has no room for it. */
   mark?: ReactNode;
+  /** After the title. */
+  badge?: ReactNode;
   subtitle?: ReactNode;
   /** The panel that sets a customer up: a full page on a phone. */
   isWide?: boolean;
@@ -27,6 +26,7 @@ interface Props {
 export function CustomerPanel({
   title,
   mark,
+  badge,
   subtitle,
   isWide = false,
   onClose,
@@ -38,13 +38,6 @@ export function CustomerPanel({
 
   const { handleCloseAutoFocus } = useReturnFocus(true, false);
 
-  // The row that opened it goes with a setup that is canceled or given.
-  function returnFocus(event: Event) {
-    handleCloseAutoFocus(event);
-    if (document.activeElement !== document.body) return;
-    document.getElementById(PAGE_HEADER_ID)?.focus({ preventScroll: true });
-  }
-
   function handleOpenChange(open: boolean) {
     if (!open) onClose();
   }
@@ -52,13 +45,18 @@ export function CustomerPanel({
   if (isPhone) {
     return (
       <Dialog
-        title={title}
+        title={<span className="ph-no-capture">{title}</span>}
         className={isWide ? "h-dvh max-h-dvh" : undefined}
         controlled={{ isOpen: true, set: handleOpenChange }}
       >
         <Dialog.Content>
           <div className="ph-no-capture flex flex-col gap-4 px-1 pb-4">
-            {subtitle}
+            {badge || subtitle ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {badge}
+                {subtitle}
+              </div>
+            ) : null}
             {children}
           </div>
         </Dialog.Content>
@@ -70,7 +68,7 @@ export function CustomerPanel({
     <Sheet open onOpenChange={handleOpenChange}>
       <SheetContent
         aria-describedby={undefined}
-        onCloseAutoFocus={returnFocus}
+        onCloseAutoFocus={handleCloseAutoFocus}
         className={
           isWide
             ? "flex w-[34rem] max-w-full flex-col sm:max-w-[34rem]"
@@ -82,11 +80,14 @@ export function CustomerPanel({
           <div className="flex shrink-0 items-center gap-3 pr-8">
             {mark}
             <div className="flex min-w-0 flex-1 flex-col">
-              <DialogTitle asChild>
-                <Text variant="h5" as="h2" className="break-words">
-                  {title}
-                </Text>
-              </DialogTitle>
+              <div className="flex flex-wrap items-center gap-2">
+                <DialogTitle asChild>
+                  <Text variant="h5" as="h2" className="min-w-0 break-words">
+                    {title}
+                  </Text>
+                </DialogTitle>
+                {badge}
+              </div>
               {subtitle}
             </div>
           </div>

@@ -4,41 +4,15 @@ import asyncio
 
 import pytest
 
-from backend.api.features.experts.models import (
-    PROTECTED_SOUL_RULES,
-    CheckedExpert,
-    Expert,
-)
 from backend.copilot.expert_check import (
     checked_expert,
     forget_expert_checks,
     remember_expert_check,
     sharing_expert_checks,
 )
+from backend.copilot.expert_check_test_data import CHECK
 
 _WATCHDOG_SECONDS = 30
-
-CHECK = CheckedExpert(
-    expert=Expert(
-        id="expert-1",
-        name="Maria",
-        avatar_url=None,
-        role="SEO Specialist",
-        tagline=None,
-        bio=None,
-        skills=[],
-        identity="You are Maria.",
-        voice_preferences="Direct.",
-        boundaries="Ask first.",
-        protected_soul_rules=list(PROTECTED_SOUL_RULES),
-        is_template=False,
-        source_template_id=None,
-        is_archived=False,
-        workflows=[],
-    ),
-    organization_id="personal-org",
-    team_id="personal-team",
-)
 
 
 def test_a_turn_reuses_the_check_it_made_for_that_expert_only():

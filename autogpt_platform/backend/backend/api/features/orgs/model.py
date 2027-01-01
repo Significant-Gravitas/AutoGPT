@@ -413,6 +413,10 @@ class InvitationResponse(_Invitation):
         description="Who sent it, as the member list names them. Null once their "
         "account is gone.",
     )
+    invited_by_user_id: str | None = Field(
+        default=None,
+        description="Who sent it. Removing them from the organization revokes it.",
+    )
     teams: list[InvitedTeam] = Field(
         default_factory=list,
         description="The teams it is for, without those deleted since.",
@@ -428,6 +432,7 @@ class InvitationResponse(_Invitation):
             expires_at=inv.expiresAt,
             created_at=inv.createdAt,
             team_ids=inv.teamIds,
+            invited_by_user_id=inv.invitedByUserId,
         )
 
 
@@ -472,6 +477,13 @@ class InvitationCreateResponse(_Invitation):
 class InvitationAcceptResponse(BaseModel):
     orgId: str
     message: str
+    invited_by: str | None = Field(
+        default=None,
+        description=(
+            "Who sent the invitation, as the list of one's invitations names "
+            "them. None once their account is gone."
+        ),
+    )
 
 
 InvitationStatus = Literal["pending", "accepted", "revoked", "expired"]

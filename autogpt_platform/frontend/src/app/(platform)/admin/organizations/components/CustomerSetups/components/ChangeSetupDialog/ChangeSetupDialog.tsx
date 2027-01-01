@@ -3,21 +3,26 @@
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { Text } from "@/components/atoms/Text/Text";
 import { useState } from "react";
+import { FactLine } from "../../../FactLine";
+import { OrganizationField } from "../../../PlanFields/OrganizationField";
+import { PlanFields } from "../../../PlanFields/PlanFields";
 import { SetupQuestion } from "../../../SetupFixes/components/SetupQuestion";
-import { useSaveSetup } from "../../../SetupFixes/useSaveSetup";
+import { type OnSaved, useSaveSetup } from "../../../SetupFixes/useSaveSetup";
 import { StaffDialog } from "../../../StaffDialog";
-import { getSetupForm, type SetupForm, toSetupTerms } from "../../helpers";
-import { CustomerSetupFields } from "../CustomerSetupFields/CustomerSetupFields";
+import { getSetupForm, type SetupForm, toSetupTerms } from "../../form";
+import { getChangeLines } from "./helpers";
 
 interface Props {
   setup: PendingCustomerSetup;
+  onSaved: OnSaved;
   onClose: () => void;
 }
 
-export function ChangeSetupDialog({ setup, onClose }: Props) {
+export function ChangeSetupDialog({ setup, onSaved, onClose }: Props) {
   const [form, setForm] = useState(() => getSetupForm(setup));
-  const saving = useSaveSetup({ setup, onSaved: onClose });
+  const saving = useSaveSetup({ setup, onSaved });
   const terms = toSetupTerms(form);
+  const idPrefix = `setup-${setup.id}`;
 
   function update(patch: Partial<SetupForm>) {
     setForm((current) => ({ ...current, ...patch }));
@@ -41,12 +46,30 @@ export function ChangeSetupDialog({ setup, onClose }: Props) {
       <Text variant="body" weight="medium" className="break-all">
         {setup.email}
       </Text>
-      <CustomerSetupFields
-        idPrefix={`setup-${setup.id}`}
+      <PlanFields
+        idPrefix={idPrefix}
         form={form}
         onChange={update}
+        organization={
+          <OrganizationField
+            idPrefix={idPrefix}
+            form={form}
+            onChange={update}
+          />
+        }
+        isInDialog
         disabled={saving.isSending}
       />
+      {terms ? (
+        <dl
+          aria-label="After the change"
+          className="flex flex-col divide-y divide-separator rounded-xl border border-border-base px-4"
+        >
+          {getChangeLines(setup, terms).map((line) => (
+            <FactLine key={line.label} {...line} />
+          ))}
+        </dl>
+      ) : null}
       {saving.choice ? (
         <SetupQuestion
           email={setup.email}

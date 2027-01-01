@@ -8,6 +8,10 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   activeOrganizationName,
   cannotShareCopy,
+  shareRows,
+  sortForSharing,
+  teamsWithoutIt,
+  whoCanShareAgain,
   whoMayShare,
 } from "../../helpers";
 import { JoinTeamToShare } from "../JoinTeamToShare/JoinTeamToShare";
@@ -34,10 +38,16 @@ export function ShareBox({ agent, orgId }: Props) {
     refreshTeams: box.refreshTeams,
   });
   const organizationName = useOrgTeamStore(activeOrganizationName);
-  const { view, grants } = box;
-  const failedTeamHasIt = grants.some(
-    (grant) => grant.principal_id === actions.failedTeamId,
+  const { view, owner, teams } = box;
+  const rows = shareRows(box.grants, actions.stopped);
+  const { failure, busyTeamId } = actions;
+  const addableTeams = sortForSharing(
+    teamsWithoutIt({ teams, rows, ownTeamId: owner.teamId }),
   );
+  // A team with a row says there what went wrong, or has it after all.
+  const hasShareFailed =
+    failure?.action === "share" &&
+    !rows.some(({ grant }) => grant.principal_id === failure.teamId);
 
   if (view.kind === "not-allowed") {
     return (
@@ -67,33 +77,33 @@ export function ShareBox({ agent, orgId }: Props) {
 
   return (
     <div className="flex flex-col gap-5" data-testid="share-agent-dialog">
-      {box.owner.line ? (
+      {owner.line ? (
         <Text variant="small" tone="muted">
-          {box.owner.line}
+          {owner.line}
         </Text>
       ) : null}
       {view.kind === "loading" ? (
         <ShareBoxLoading />
       ) : (
         <SharedWith
-          owner={box.owner}
-          grants={grants}
-          teams={box.teams}
+          owner={owner}
+          rows={rows}
+          teams={teams}
           versions={box.versions}
           organizationName={organizationName}
-          justSharedIds={actions.justSharedIds}
-          failedStopId={actions.failedStopId}
-          isDisabled={actions.isSharing || actions.isStopping}
-          onStop={actions.stop}
+          mayShare={view.kind === "form"}
+          whoCanShareAgain={whoCanShareAgain(view)}
+          actions={actions}
         />
       )}
       {view.kind === "form" ? (
         <AddTeam
-          teams={box.addableTeams}
+          teams={addableTeams}
           organizationName={organizationName}
-          isSharing={actions.isSharing}
-          hasFailed={actions.failedTeamId !== null && !failedTeamHasIt}
-          onPickAnother={actions.clearShareFailure}
+          isSharing={addableTeams.some(({ id }) => id === busyTeamId)}
+          isDisabled={busyTeamId !== null}
+          hasFailed={hasShareFailed}
+          onPickAnother={actions.clearFailure}
           onShare={actions.share}
         />
       ) : null}

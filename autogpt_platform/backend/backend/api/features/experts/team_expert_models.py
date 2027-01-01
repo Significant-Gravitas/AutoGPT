@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Literal, Self
 
 import prisma.models
@@ -29,7 +29,7 @@ from backend.api.features.experts.models import (
     RaisedExpertProfile,
     strip_expert_name,
 )
-from backend.api.features.experts.spend_approval import threshold_of
+from backend.api.features.experts.spend_approval import approval_window, threshold_of
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.expert_access import ExpertAccess, TeamExpertStanding
 from backend.data.shared_credentials import SharedCredential
@@ -113,6 +113,29 @@ class TeamExpertBudgets(BaseModel):
         "manages the team's experts approves more; null is never. The web app has no "
         "field for it yet."
     )
+    approval_window: Literal["week", "day"] = Field(
+        default="week",
+        description="What `approval_threshold` counts in, for every expert of this "
+        "installation: the calendar week, or the day, in UTC.",
+    )
+
+
+class UsedOfALimit(BaseModel):
+    used: int | None = Field(
+        description="In credits. A part of one counts as a whole, and a reset or a "
+        "resume begins at zero again. Null when it can't be read now."
+    )
+    from_zero_at: datetime = Field(description="When it next begins at zero by itself.")
+
+
+class TeamExpertLimitsUsed(BaseModel):
+    """What the expert has used in the time each limit counts in, whether it has that
+    limit or not. The approval threshold counts in the one its `approval_window`
+    names."""
+
+    weekly: UsedOfALimit
+    daily: UsedOfALimit
+    five_hour: UsedOfALimit
 
 
 class TeamExpertBudgetUpdate(ExpertBudgetUpdate):
@@ -121,6 +144,32 @@ class TeamExpertBudgetUpdate(ExpertBudgetUpdate):
 
     approval_threshold: int | None = Field(
         default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS
+    )
+
+
+class PauseOfTeamExpert(BaseModel):
+    """Why the expert is paused, and who paused it. `paused_at` says since when."""
+
+    why: Literal["weekly_budget", "by_hand"]
+    used: int | None = Field(
+        default=None,
+        description="Credits used this week, for one its weekly budget paused.",
+    )
+    weekly_budget: int | None = Field(
+        default=None, description="In credits, for one its weekly budget paused."
+    )
+    paused_by_user_id: str | None = Field(
+        default=None, description="For one paused by hand, if that is on record."
+    )
+    paused_by_name: str | None = Field(
+        default=None,
+        description="Null for somebody who gave no name, and once their account is "
+        "gone.",
+    )
+    from_outside_the_team: bool = Field(
+        default=False,
+        description="The organization's owner or an admin paused it without being in "
+        "the team.",
     )
 
 
@@ -160,6 +209,11 @@ class TeamExpert(BaseModel):
         "loosest a member may choose; null is the platform's default.",
     )
     paused_at: datetime | None
+    pause: PauseOfTeamExpert | None = Field(
+        default=None,
+        description="Why, and by whom, while it is paused. Null for someone who only "
+        "looks at the team.",
+    )
     setup_status: ExpertSetupStatus
     setup_failures: list[str] = Field(
         description="Workflows and routines the hire couldn't install; hiring again "
@@ -179,14 +233,16 @@ class TeamExpert(BaseModel):
         connected_providers: list[str],
         *,
         needs_someone_responsible: bool,
+        pause: PauseOfTeamExpert | None,
     ) -> "TeamExpert":
         """*row*, a team's, with its workflows included, as someone of *standing*
-        sees it. Its limits, who hired it and what its routines need are for the team,
-        and for the organization's owner and admins, who may stop it."""
+        sees it. Its limits, who hired it, why it is paused and what its routines need
+        are for the team, and for the organization's owner and admins, who may stop
+        it."""
         if row.organizationId is None or row.teamId is None:
             raise ValueError(f"Expert #{row.id} is not a team's")
         expert = to_model(row)
-        only_looks = standing.access is ExpertAccess.VIEW and not standing.may_stop
+        only_looks = standing.only_looks
         return TeamExpert(
             id=row.id,
             organization_id=row.organizationId,
@@ -214,11 +270,13 @@ class TeamExpert(BaseModel):
                     daily=expert.daily_budget,
                     five_hour=expert.five_hour_budget,
                     approval_threshold=threshold_of(row),
+                    approval_window=approval_window(),
                 )
             ),
             connected_providers=connected_providers,
             autopilot_mode=expert.autopilot_mode,
             paused_at=expert.schedules_paused_at,
+            pause=None if only_looks else pause,
             setup_status=expert.setup_status,
             setup_failures=expert.setup_failures,
             needs_someone_responsible=(
@@ -229,6 +287,11 @@ class TeamExpert(BaseModel):
 
 class TeamExpertDetail(BaseModel):
     expert: TeamExpert
+    limits_used: TeamExpertLimitsUsed | None = Field(
+        default=None,
+        description="Null, as its limits are, for someone who only looks "
+        "at the team.",
+    )
     permissions: TeamExpertPermissions
     waits_for_spend_approval: bool = Field(
         default=False,
@@ -284,6 +347,10 @@ class GiveTeamExpertConnectionRequest(BaseModel):
     credential_id: str = Field(min_length=1, max_length=128)
 
 
+# A run missed while nothing asked still happens, once, unless it is older.
+LATEST = timedelta(hours=6)
+
+
 class TeamExpertRoutine(BaseModel):
     """Work a team's expert does on its own, each run in a new chat."""
 
@@ -302,6 +369,11 @@ class TeamExpertRoutine(BaseModel):
         "for one that runs once, and for one from the roster until it is switched on."
     )
     run_at: datetime | None = Field(description="When it runs, if only once.")
+    ran_at: datetime | None = Field(
+        default=None,
+        description="When the run for `run_at` started. Null while it hasn't, also when "
+        "that time has passed without one, and for a routine that repeats.",
+    )
     asks: list[str] = Field(
         description="What it needs to know before it can be switched on. New "
         "instructions or a new time answer it."
@@ -351,6 +423,7 @@ class TeamExpertRoutine(BaseModel):
             crons=row.crons,
             timezone=row.timezone,
             run_at=row.runAt,
+            ran_at=_ran_at(row),
             asks=row.asks,
             from_roster=row.source == ExpertRoutineSource.TEMPLATE,
             enabled=enabled,
@@ -358,6 +431,15 @@ class TeamExpertRoutine(BaseModel):
             connection_ids=row.connectionIds,
             version=_version(row),
         )
+
+
+def _ran_at(row: prisma.models.ExpertRoutine) -> datetime | None:
+    """A new time that isn't switched on yet leaves the run of the old one on the row.
+    One that was given up, for being past `LATEST`, used to get the mark of a run."""
+    if row.runAt is None or row.firedAt is None:
+        return None
+    started_in_time = row.runAt <= row.firedAt <= row.runAt + LATEST
+    return row.firedAt if started_in_time else None
 
 
 def _version(row: prisma.models.ExpertRoutine) -> str:
@@ -370,6 +452,9 @@ def _version(row: prisma.models.ExpertRoutine) -> str:
         sorted(row.connectionIds),
         row.responsibleUserId,
     ]
+    if row.firedAt is not None:
+        # It has run its single time, so a new one would have it run again.
+        shown.append("done")
     return hashlib.sha256(json.dumps(shown).encode()).hexdigest()
 
 
@@ -408,6 +493,11 @@ class SwitchTeamExpertRoutineOnRequest(BaseModel):
         max_length=64,
         description="The routine's version that was agreed to. It is refused with 409 "
         "if the routine has changed since.",
+    )
+    run_at: AwareDatetime | None = Field(
+        default=None,
+        description="A new time for one that runs once, which it needs once its own "
+        "has passed. Refused for one that repeats.",
     )
 
 

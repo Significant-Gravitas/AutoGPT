@@ -43,6 +43,7 @@ function mockSaveControl() {
     handleSave: vi.fn(),
     teamSelection: null,
     isReady: true,
+    savedLine: null,
   });
 }
 

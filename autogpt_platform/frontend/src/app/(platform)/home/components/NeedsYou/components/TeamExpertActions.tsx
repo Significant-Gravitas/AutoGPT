@@ -4,6 +4,7 @@ import type { HomeTeamExpertAction } from "@/app/api/__generated__/models/homeTe
 import { Button } from "@/components/atoms/Button/Button";
 import {
   TEAM_EXPERT_LABELS,
+  type TakeOver,
   useTeamExpertAction,
 } from "../useTeamExpertAction";
 import { ResumeDialog } from "./ResumeDialog";
@@ -23,8 +24,8 @@ export function TeamExpertActions({ item, action }: Props) {
     action.action === "resume" && action.paused_by_a_person;
   const asksFirst = action.action === "take_over" || isPersonsPause;
 
-  async function handleAnswer(version?: string) {
-    const isDone = await act(action, version);
+  async function handleAnswer(takeOver?: TakeOver) {
+    const isDone = await act(action, takeOver);
     if (isDone) setIsAsking(false);
     return isDone;
   }

@@ -10,7 +10,7 @@ import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 
 import { newChatInTeam } from "../../../../startInTeam";
-import type { OwnExpert } from "../../../../useOwnExpertsHere";
+import type { OwnExpert } from "../../../../../useOwnExpertsHere";
 import { ChatFace } from "../ChatFace";
 import { MoreExperts } from "./MoreExperts";
 import { useFittingPills } from "./useFittingPills";

@@ -13,13 +13,22 @@ from typing import Any
 
 from backend.copilot import desktop_browser as driver
 from backend.copilot.context import get_current_sandbox, is_local_pc_executor
+from backend.copilot.gate import seen_page
+from backend.copilot.gate.browser_acts import (
+    Act,
+    acts_of,
+    is_enter,
+    is_picking,
+    presses_keys,
+)
+from backend.copilot.gate.browser_subject import MARK, browser_subject, focus_after
 from backend.copilot.gate.policy import Effect
-from backend.copilot.gate.subject import Subject
+from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.env import config as chat_config
 from backend.util.sandbox_login import LoginChainChanged
 
-from .base import BaseTool
+from .base import GATE_DECIDED, BaseTool
 from .e2b_sandbox import SandboxOwner
 from .models import DesktopBrowserResponse, ErrorResponse, ToolResponseBase
 
@@ -102,7 +111,7 @@ class DesktopBrowserTool(BaseTool):
         self, user_id: str, session: ChatSession, args: dict[str, Any]
     ) -> Subject | None:
         """A call that only reads the page, or goes to one, runs like the
-        other browser reads; anything that types, clicks or answers asks."""
+        other browser reads; of any other, what it types into or clicks."""
         actions = args.get("actions")
         if (
             isinstance(actions, list)
@@ -117,7 +126,25 @@ class DesktopBrowserTool(BaseTool):
                 name="the desktop browser",
                 effect=Effect.READ,
             )
-        return None
+        acts = acts_of(actions)
+        if any(map(presses_keys, acts)):
+            return NO_OP  # refused as it runs, with what to do instead
+        return browser_subject(
+            self.name, acts, await _seen(acts, args.get("ref_scope"))
+        )
+
+    async def bind_args(
+        self, user_id: str | None, session: ChatSession, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        """With the look that a key was decided on, where it goes to what has the focus:
+        another call can have moved that by the time it runs. A ref has its own scope.
+        """
+        acts = acts_of(args.get("actions"))
+        page = await _seen(acts, args.get("ref_scope"))
+        by_focus = any(is_enter(act) or is_picking(act) for act in acts)
+        if page is None or page.focus is None or not by_focus:
+            return args
+        return {**args, MARK: page.scope}
 
     @property
     def is_available(self) -> bool:
@@ -157,6 +184,12 @@ class DesktopBrowserTool(BaseTool):
                 # is still the newest when the call runs.
                 live = await driver.live_scope(sandbox.sandbox_id)
                 parsed = driver.parse_call(actions, ref_scope, live)
+                decided_on = kwargs.get(GATE_DECIDED) and kwargs.get(MARK)
+                if decided_on and decided_on != (live or {}).get("token"):
+                    raise driver.CallRefused(
+                        "the page has changed since this call was checked. Take a new "
+                        "snapshot first."
+                    )
                 return await self._run(
                     user_id, session, sandbox, parsed, (live or {}).get("doc")
                 )
@@ -199,6 +232,12 @@ class DesktopBrowserTool(BaseTool):
             dialog = await driver.open_dialog(sandbox, session_name)
             if dialog is not None:
                 return self._blocked(session, actions, dialog)
+        page_key = seen_page.desktop_key(sandbox.sandbox_id)
+        before = await seen_page.last(page_key)
+        acts = acts_of([{"action": a.name, **a.params} for a in actions])
+        types = any(act.types for act in acts)
+        if types:
+            await seen_page.note_typing(page_key, before.url if before else "")
         receipts, acted = await self._act(sandbox, session_name, actions, groups)
         stamp = driver.new_doc_stamp()
         observation, observed = await self._observe(
@@ -224,6 +263,16 @@ class DesktopBrowserTool(BaseTool):
             # is refused until a snapshot issues one.
             logger.warning("[desktop_browser] could not issue a scope", exc_info=True)
             token = None
+        did_all = all(receipt.status == "completed" for receipt in receipts)
+        url = observation.url if observation else ""
+        await seen_page.keep(
+            page_key,
+            url,
+            observation.named if observation else {},
+            typed_at=(url,) if types else (),
+            focus=focus_after(acts, before, url) if did_all else None,
+            scope=token or "",
+        )
         file_id = await self._save_look(
             user_id, session, sandbox, actions, receipts, look_path
         )
@@ -422,3 +471,15 @@ class DesktopBrowserTool(BaseTool):
         look.result["file_id"] = written.file_id
         look.result["filename"] = filename
         return written.file_id
+
+
+async def _seen(acts: list[Act], ref_scope: Any) -> seen_page.SeenPage | None:
+    """The page as the last call showed it. None where the call names refs of another
+    snapshot, as nobody can say what those are."""
+    sandbox = get_current_sandbox()
+    if sandbox is None or is_local_pc_executor(sandbox):
+        return None
+    page = await seen_page.last(seen_page.desktop_key(sandbox.sandbox_id))
+    if page and page.scope != ref_scope and any(act.target for act in acts):
+        return None
+    return page

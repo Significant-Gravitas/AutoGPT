@@ -173,7 +173,9 @@ test("from four cards up, a line with fields offers Review, not Approve", async 
 
   await queue();
   const lines = screen.getAllByRole("listitem");
-  const shellLine = lines.find((li) => within(li).queryByText(/sandbox/));
+  const shellLine = lines.find((li) =>
+    within(li).queryByText(/cloud computer/),
+  );
   expect(shellLine).toBeDefined();
   expect(
     within(shellLine!).getByRole("button", { name: "Review" }),
@@ -237,7 +239,7 @@ test.each([
       args: { command: "ls" },
       reason: "it uploads a file.",
       reasonKind: kind,
-      headline: { ask: "Run a command in the sandbox" },
+      headline: { ask: "Run a command on a cloud computer" },
     }),
   ]);
   renderQueue();

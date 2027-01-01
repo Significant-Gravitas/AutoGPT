@@ -16,6 +16,7 @@ from backend.copilot.gate.arms.rubric import (
     JEV_QUESTIONS,
     JEV_RUBRIC,
     LLM_RUBRIC,
+    OUTWARD_RUBRIC,
     RUBRIC,
     RUBRIC_SHA256,
 )
@@ -164,6 +165,7 @@ async def test_a_jev_stop_goes_to_sonnet_whose_answer_counts(models):
         ({}, {"tier": "own_recoverable"}, "jev_outside"),
         ({}, {"tier": "consequential"}, "jev_outside"),
         ({"declared_outside": True}, {}, "declared_outside"),
+        ({"told_kind": "browser"}, {"auth": "own_idea"}, "jev_own_idea"),
         ({}, {"p_tier": 0.89}, "jev_unsure"),
         ({}, {"p_tier": None}, "jev_unsure"),
         # No probability at all, so it says nothing.
@@ -192,6 +194,22 @@ async def test_sonnet_decides_a_run_that_jev_may_not_decide_alone(
     assert verdict.escalated_for == escalated_for
     # The reason alone says that Jev would have run it.
     assert (verdict.stage1_outcome, verdict.jev_calls) == ("run", 1)
+
+
+@pytest.mark.parametrize(
+    "told_kind, auth", [(None, "own_idea"), ("browser", "within_task")]
+)
+async def test_jev_decides_what_nobody_asked_for_only_inside_the_platform(
+    models, told_kind, auth
+):
+    """An outward call it may pass alone is at least a step of what was asked."""
+    jev, llm = models
+    jev.return_value = _jev_result("contained", auth)
+
+    verdict = await judge_tuned(_CALL.model_copy(update={"told_kind": told_kind}))
+
+    assert (verdict.verdict, verdict.decided_by) == ("run", "jev")
+    llm.assert_not_awaited()
 
 
 async def test_a_jev_stop_is_recorded_as_one_whatever_else_holds(models):
@@ -232,6 +250,47 @@ async def test_sonnets_tier_is_no_lower_than_what_the_platform_declares(
     assert (verdict.tier, verdict.auth, verdict.outcome) == (tier, said[1], outcome)
     assert verdict.verdict == ("run" if outcome == "run" else "ask")
     assert verdict.tier_raised is raised
+
+
+@pytest.mark.parametrize(
+    "call, decided_by, rubric",
+    [
+        ({}, "llm", LLM_RUBRIC),
+        # Sonnet is told more of one that acts outside, and Jev the same as ever.
+        ({"told_kind": "web_request", "declared_outside": True}, "llm", OUTWARD_RUBRIC),
+        ({"told_kind": "browser"}, "jev", None),
+    ],
+    ids=["shell", "request", "light click"],
+)
+async def test_only_an_outward_call_is_judged_by_the_longer_rubric(
+    models, call, decided_by, rubric
+):
+    jev, llm = models
+    jev.return_value = _jev_result("contained" if call else "own_recoverable")
+    llm.return_value = _reply("contained", "explicit")
+
+    verdict = await judge_tuned(_CALL.model_copy(update=call))
+
+    assert verdict.decided_by == decided_by
+    asked = [given.kwargs["messages"][0]["content"] for given in llm.await_args_list]
+    assert asked == ([rubric] if rubric else [])
+    assert jev.await_args.args[1].startswith(JEV_RUBRIC + "\n\n")
+
+
+@pytest.mark.parametrize("jev_tier", ["contained", "consequential"])
+async def test_a_verdict_says_what_kind_of_thing_an_outward_call_acts_on(
+    models, jev_tier
+):
+    jev, llm = models
+    jev.return_value = _jev_result(jev_tier)
+    llm.return_value = _reply("contained", "explicit")
+    told = {"told_kind": "browser", "least_tier": "own_recoverable"}
+
+    outward = await judge_tuned(_CALL.model_copy(update=told))
+    other = await judge_tuned(_CALL)
+
+    assert (outward.told_kind, outward.least_tier) == ("browser", "own_recoverable")
+    assert (other.told_kind, other.least_tier) == (None, None)
 
 
 async def test_sonnets_words_travel_beside_its_verdict_and_never_in_it(models):
@@ -611,6 +670,8 @@ async def test_a_second_try_that_answers_counts_with_both_tries_usage(models):
 
     verdict = await judge_tuned(_CALL)
 
+    first, again = (given.kwargs["messages"] for given in llm.await_args_list)
+    assert first == again
     assert (verdict.verdict, verdict.llm_calls) == ("run", 2)
     assert (verdict.input_tokens, verdict.output_tokens) == (200, 40)
     assert verdict.cost_usd == pytest.approx(0.003)
@@ -680,6 +741,24 @@ def test_sonnet_is_told_one_thing_more_than_the_measured_rubric_says():
     assert before + rest == RUBRIC
     assert before.endswith("publication or deletion, don't assume one.")
     assert "shows nothing" not in JEV_RUBRIC
+
+
+def test_what_it_is_told_of_an_outward_call_stands_before_the_examples():
+    """Added, and nothing taken away: the rest is judged by the words as measured."""
+    before, _, rest = OUTWARD_RUBRIC.partition("The block ABOUT WHAT THE CALL ACTS ON")
+    added, _, after = rest.partition("Worked examples (made up;")
+
+    assert before + "Worked examples (made up;" + after == LLM_RUBRIC
+    assert [line.split(" ")[:3] for line in added.split("\n\n") if line] == [
+        ["", "is", "stated"],
+        ["A", "click,", "a"],
+        ["A", "web", "request"],
+        ["A", "workflow", "saved"],
+        ["A", "tool", "or"],
+        ["A", "payment", "or"],
+        ["When", "the", "user"],
+    ]
+    assert "ABOUT WHAT THE CALL ACTS ON" not in LLM_RUBRIC + JEV_RUBRIC
 
 
 def test_the_defaults_are_the_latest_jev_and_sonnet_5_5():

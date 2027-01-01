@@ -71,6 +71,15 @@ async def test_new_comments_on_any_post_come_once_oldest_first():
         assert (await check(checkpoint))[0] == ["0_9"]
 
 
+async def test_comments_a_stopped_run_did_handle_are_left_out():
+    rows = [comment(f"1_{n}", NOON - 60 + n) for n in (3, 2, 1)]
+    with fake_facebook() as facebook:
+        serve(facebook, [post("101_1", rows)])
+        ids, checkpoint, _ = await check(handled_ids=["1_1", " 1_3 "])
+        assert ids == ["1_2"]
+        assert (await check(checkpoint))[0] == []
+
+
 async def test_a_comment_says_who_wrote_what_where():
     row = comment("1_2", NOON - 60, can_reply_privately=True, parent={"id": "1_1"})
     with fake_facebook() as facebook:

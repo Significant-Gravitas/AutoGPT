@@ -290,6 +290,7 @@ async def test_an_address_is_matched_whatever_its_case(shop: Shop) -> None:
     assert saved["pending"]["email"] == f"{buyer}@example.com"
     assert again.status_code == 409
     assert "already waiting" in again.json()["detail"]
+    assert again.json()["code"] == "setup_already_waiting"
     assert len(await shop.orgs(buyer)) == 1
 
 
@@ -1262,6 +1263,7 @@ async def test_no_setup_outlives_the_erasure_it_was_saved_during(
             )
             assert saved.status_code == 409
             assert "being erased" in saved.json()["detail"]
+            assert saved.json()["code"] == "account_being_erased"
         else:
             audit = customer_setup_admin.audit
 
@@ -1439,6 +1441,7 @@ async def test_an_account_without_the_proof_settles_and_stops_nothing(
     # Staff are told, as they may have meant to stop it too.
     assert switched_off["setup_keeps_waiting"] is True
     assert chosen.status_code == 409
+    assert chosen.json()["code"] == "organization_unavailable"
     assert (pending["organization_id"], pending["organization_name"]) == (None, None)
     assert waiting and waiting["state"] == "email_not_verified"
     assert (await shop.create_org(buyer)).status_code == 200
@@ -1557,7 +1560,14 @@ async def test_an_admin_is_told_when_someone_else_created_their_organization(
     another = await shop.saved(buyer, organization_name="Acme")
 
     assert (unnamed.status_code, same_name.status_code) == (409, 409)
-    assert "someone else created" in unnamed.json()["detail"]
+    assert "someone else created. Open its record to set its plan" in (
+        unnamed.json()["detail"]
+    )
+    assert "Open its record to set its plan" in same_name.json()["detail"]
+    assert [refused.json()["code"] for refused in (unnamed, same_name)] == [
+        "owns_one_somebody_else_created",
+        "owns_that_name",
+    ]
     assert another["organization_created"] is True
     plans = {org["org_id"]: _plan(org) for org in await shop.orgs(buyer)}
     assert plans.pop(handed_over)[:3] == (None, None, 0)
@@ -1660,7 +1670,14 @@ async def test_an_existing_plan_is_never_overwritten(shop: Shop) -> None:
     another = await shop.saved(buyer, organization_name="Acme Labs")
 
     assert (unnamed.status_code, same_name.status_code) == (409, 409)
-    assert "already has a plan" in unnamed.json()["detail"]
+    assert "already has a plan. Open its record to change that plan" in (
+        unnamed.json()["detail"]
+    )
+    assert "Open its record to change its plan" in same_name.json()["detail"]
+    assert [refused.json()["code"] for refused in (unnamed, same_name)] == [
+        "owns_one_with_a_plan",
+        "owns_that_name",
+    ]
     assert another["organization_created"] is True
     first, second = await shop.orgs(buyer)
     assert _plan(first) == ("PRO", 9, 0, True)
@@ -1842,6 +1859,7 @@ async def test_a_payment_reference_adds_its_credits_once_whoever_it_is_for(
     for refused in (again, for_another, by_hand):
         assert refused.status_code == 409
         assert "went to Acme" in refused.json()["detail"]
+        assert refused.json()["code"] == "invoice_used"
     assert repeated.json()["granted"] is False
     assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
     assert [_plan(org) for org in await shop.orgs(other)] == [BARE]
@@ -1927,6 +1945,23 @@ async def test_the_same_save_again_waits_for_the_sign_in_that_applies_it(
     assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
 
 
+async def test_an_organization_says_whether_a_setup_was_put_on_it(shop: Shop) -> None:
+    buyer, by_hand = shop.buyer(), await _team_owner(shop, "Globex")
+    [globex] = await shop.orgs(by_hand)
+    await _set_plan_by_hand(shop, globex["org_id"])
+    await shop.sign_in(buyer)
+    await shop.saved(buyer, organization_name="Acme")
+
+    [acme] = await shop.orgs(buyer)
+    [globex] = await shop.orgs(by_hand)
+    assert (acme["from_setup"], globex["from_setup"]) == (True, False)
+
+    # Whatever staff change afterwards.
+    await _set_plan_by_hand(shop, acme["org_id"])
+    [acme] = await shop.orgs(buyer)
+    assert acme["from_setup"] is True
+
+
 async def test_a_payment_reference_of_a_waiting_setup_is_taken(shop: Shop) -> None:
     first, second, third = shop.buyer(), shop.buyer(), shop.buyer()
     other = await _team_owner(shop, "Globex")
@@ -1943,6 +1978,7 @@ async def test_a_payment_reference_of_a_waiting_setup_is_taken(shop: Shop) -> No
     for refused in (saved, changed, by_hand):
         assert refused.status_code == 409
         assert f"waiting for {first}@example.com" in refused.json()["detail"]
+        assert refused.json()["code"] == "invoice_on_a_setup"
     assert itself.json()["pending"]["seats"] == 9
     assert [_plan(org) for org in await shop.orgs(other)] == [BARE]
     # Canceled, the reference is free again.
@@ -2107,6 +2143,7 @@ async def test_another_account_on_the_address_by_the_save_is_asked_about(
 
     assert refused.status_code == 409
     assert "changed meanwhile" in refused.json()["detail"]
+    assert refused.json()["code"] == "account_changed"
     assert again.json()["choice"]["account"]["id"] == other
     waiting = await shop.waiting(buyer)
     assert (waiting and waiting["seats"]) == (3 if changing else None)
@@ -2209,6 +2246,7 @@ async def test_two_accounts_on_one_address_are_refused(shop: Shop) -> None:
 
     assert refused.status_code == 409
     assert "More than one account" in refused.json()["detail"]
+    assert refused.json()["code"] == "several_accounts"
     assert await shop.waiting(buyer) is None
 
 
@@ -2395,7 +2433,7 @@ async def test_changing_a_waiting_setup(shop: Shop) -> None:
     assert more_seats.json()["pending"]["seats"] == 8
     # Naming it creates it: they have proved the address already.
     assert named.json()["organization_created"] is True
-    assert too_late.status_code == 404
+    assert (too_late.status_code, too_late.json()["code"]) == (404, "setup_gone")
     assert [_plan(org) for org in await shop.orgs(buyer)] == [("MAX", 8, 0, True)]
 
 
@@ -2480,7 +2518,7 @@ async def test_canceling_as_the_customer_signs_in_says_so(
     monkeypatch.setattr(customer_setup_admin, "waiting_setup", read_then_they_sign_in)
     canceled = await shop.send(shop.staff, "DELETE", f"{SETUPS}/{setup['id']}")
 
-    assert canceled.status_code == 409
+    assert (canceled.status_code, canceled.json()["code"]) == (409, "setup_changed")
     waiting = await shop.waiting(buyer)
     assert waiting and waiting["state"] == "organization"
 
@@ -2496,7 +2534,7 @@ async def test_a_setup_whose_last_day_passed_waits_for_an_admin(shop: Shop) -> N
     refused = await shop.set_up(shop.buyer(), ends_at=past.isoformat())
     await shop.sign_in(buyer)
 
-    assert refused.status_code == 400
+    assert (refused.status_code, refused.json()["code"]) == (400, "last_day_passed")
     waiting = await shop.waiting(buyer)
     assert waiting and waiting["state"] == "ended"
     assert await shop.orgs(buyer) == []

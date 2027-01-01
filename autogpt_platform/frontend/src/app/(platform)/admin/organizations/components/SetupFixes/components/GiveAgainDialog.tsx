@@ -6,7 +6,7 @@ import { useCheckedAccount } from "../../AddressCheck/useCheckedAccount";
 import { nameInTitle } from "../../CustomerSetups/names";
 import { EffectLine } from "../../EffectLine";
 import { StaffDialog } from "../../StaffDialog";
-import { useSaveSetup } from "../useSaveSetup";
+import { type OnSaved, useSaveSetup } from "../useSaveSetup";
 import { describeWhereItGoes } from "../whereItGoes";
 import { AboutSetup, CreditsStay } from "./AboutSetup";
 import { SetupQuestion } from "./SetupQuestion";
@@ -14,11 +14,12 @@ import { SetupQuestion } from "./SetupQuestion";
 interface Props {
   setup: PendingCustomerSetup;
   terms: ChangedCustomerSetup;
+  onSaved: OnSaved;
   onClose: () => void;
 }
 
-export function GiveAgainDialog({ setup, terms, onClose }: Props) {
-  const saving = useSaveSetup({ setup, onSaved: onClose });
+export function GiveAgainDialog({ setup, terms, onSaved, onClose }: Props) {
+  const saving = useSaveSetup({ setup, onSaved });
   const accountQuery = useCheckedAccount(setup.email);
 
   return (

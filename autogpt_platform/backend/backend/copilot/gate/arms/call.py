@@ -7,9 +7,11 @@ from backend.blocks import get_block_definition
 from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import Subject
+from backend.copilot.gate.told import Told
 
-from .facts import OUTSIDE, least_tier
+from .facts import OUTSIDE
 from .prompt import ArmCall, BlockFacts, Row
+from .table import Tier
 
 
 def judged_call(
@@ -21,22 +23,37 @@ def judged_call(
     subject: Subject | None,
     effect: Effect,
     files: RunFiles | None,
+    today: str = "",
 ) -> ArmCall:
     """``args`` are the call's own as the gate's judge reads them, with the text of
-    the files it runs. ``rows`` are the chat before the call."""
+    the files it runs. ``rows`` are the chat before the call. ``today``:
+    ``their_day.day_for``."""
+    told = subject.told if subject else None
     return ArmCall(
         tool_name=tool_name,
         args=_detached(args),
         user_messages=tuple(user_messages),
         rows=rows,
         block=_block_facts(subject),
-        declared_outside=effect in OUTSIDE,
-        least_tier=least_tier(subject.key if subject else "", effect),
+        told=told.facts if told else (),
+        told_kind=told.kind if told else None,
+        unread=bool(told and told.unread),
+        today=today,
+        declared_outside=effect in OUTSIDE and not (told and told.light),
+        least_tier=_least(told, effect),
         files_shown=bool(files and files.shown),
         unreadable=tuple(files.unreadable) if files else (),
         unclear=tuple(files.unclear) if files else (),
         too_many=bool(files and (files.too_many or files.cut)),
     )
+
+
+def _least(told: Told | None, effect: Effect) -> Tier:
+    """An outward call that there is nothing to tell of is one nobody could read. It gets
+    to a judge only where the person has a rule that says so."""
+    if told is not None:
+        return told.floor
+    return "consequential" if effect is Effect.EXTERNAL else "contained"
 
 
 def _detached(args: dict[str, Any]) -> dict[str, Any]:

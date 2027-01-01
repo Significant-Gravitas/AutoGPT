@@ -7,6 +7,7 @@ import {
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
+import { INVITATION_DAYS } from "@/services/org-team/invitation-words";
 
 interface Props {
   countsSeats: boolean;
@@ -33,7 +34,9 @@ export function AloneCard({ countsSeats, onInvite }: Props) {
         </Text>
         <Text variant="body" tone="muted">
           Invite the people you work with.
-          {countsSeats ? " Each invitation holds a seat for 7 days." : null}
+          {countsSeats
+            ? ` Each invitation holds a seat for ${INVITATION_DAYS} days.`
+            : null}
         </Text>
       </div>
       <Button

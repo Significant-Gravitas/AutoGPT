@@ -4,7 +4,12 @@ import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { render } from "@/tests/integrations/test-utils";
+import {
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@/tests/integrations/test-utils";
 import type { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { ShareAgentDialog } from "../ShareAgentDialog";
@@ -167,13 +172,19 @@ export class ShareServer {
         this.shares.push(body);
         await this.hold;
         if (isFailure(this.share)) return reply(this.share);
-        const made = grant(String(body.principal_id), {
+        const teamId = String(body.principal_id);
+        const old = this.grants.find((held) => held.principal_id === teamId);
+        const made = grant(teamId, {
+          // A share that ended and began again is a new one.
+          id: old?.id ?? `grant-${teamId}-${this.shares.length}`,
           agent_graph_version: body.graph_version ?? 3,
           capability: body.capability,
           follow_latest: body.follow_latest,
-          created_at: NOW.toISOString(),
+          created_at: old?.created_at ?? NOW.toISOString(),
         });
-        this.grants = [...this.grants, made];
+        this.grants = old
+          ? this.grants.map((held) => (held === old ? made : held))
+          : [...this.grants, made];
         return this.share === "lost" ? HttpResponse.error() : reply(made);
       }),
       http.delete(`${GRANTS_URL}/:grantId`, ({ params }) => {
@@ -219,6 +230,26 @@ export function seedPerson(userId = "nicholas") {
     teams: [],
     isLoaded: true,
   });
+}
+
+export const sharedWith = () =>
+  screen.findByRole("region", { name: "Shared with" });
+export const addATeam = () =>
+  screen.findByRole("region", { name: "Add a team" });
+
+export const rowOf = async (name: string) =>
+  within(await sharedWith())
+    .getAllByRole("listitem")
+    .find((row) => row.textContent?.includes(name)) as HTMLElement;
+
+/** Everything about a team's access, behind its level. */
+export async function openTerms(name: string) {
+  const trigger = within(await rowOf(name)).getByRole("button", {
+    name: /^Can (run|view)\./,
+  });
+  if (window.innerWidth < 1024) fireEvent.click(trigger);
+  else fireEvent.keyDown(trigger, { key: "Enter" });
+  return trigger;
 }
 
 export function openBox(

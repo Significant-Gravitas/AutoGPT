@@ -69,6 +69,7 @@ function setupMock(overrides: {
           setTeamId: vi.fn(),
           forgetCompanyWide: vi.fn(),
           hasTeams: true,
+          isLoadingTeams: false,
           teamsFailed: false,
           retryTeams: vi.fn(),
           isReady: true,
@@ -76,6 +77,7 @@ function setupMock(overrides: {
         }
       : null,
     isReady: true,
+    savedLine: null,
   });
 
   return form;
@@ -137,7 +139,9 @@ describe("NewSaveControl", () => {
       </TooltipProvider>,
     );
 
-    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Change the team" }),
+    ).toBeNull();
 
     setupMock({ offersTeam: true });
     rerender(
@@ -145,7 +149,9 @@ describe("NewSaveControl", () => {
         <NewSaveControl />
       </TooltipProvider>,
     );
-    expect(screen.getByRole("combobox", { name: "Team" })).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Change the team" }),
+    ).toBeDefined();
   });
 
   it("renders save button trigger", () => {
@@ -327,6 +333,6 @@ describe("NewSaveControl", () => {
       </TooltipProvider>,
     );
 
-    expect(screen.getByText("Save Workflow")).toBeDefined();
+    expect(screen.getByText("Save workflow")).toBeDefined();
   });
 });
