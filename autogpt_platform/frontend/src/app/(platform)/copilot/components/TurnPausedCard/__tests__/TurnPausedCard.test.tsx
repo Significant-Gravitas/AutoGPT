@@ -1,3 +1,6 @@
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import { whatIsOff } from "@/app/(platform)/components/PlanLine/__tests__/what-is-off";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { delay, http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -517,6 +520,45 @@ describe("TurnPausedCard — Keep going", () => {
         variant: "destructive",
       }),
     );
+  });
+
+  describe("in an organization", () => {
+    beforeEach(() => openCompany());
+    afterEach(leaveCompany);
+
+    it("is off once the plan has ended, and the task can still be stopped", async () => {
+      backend();
+      servePlan("ended");
+      renderCard(pause({ reason: "task", resets_at: null }));
+
+      await waitFor(() => expect(whatIsOff()).toEqual(["Keep going"]));
+      expect(screen.getByRole("button", { name: "Stop here" })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    });
+
+    it("passes on the server's words when the plan stopped meanwhile", async () => {
+      const words =
+        "This organization needs an active plan to chat. Ask its owner to contact AutoGPT about a team plan.";
+      backend();
+      servePlan("active");
+      server.use(
+        http.post("*/api/chat/sessions/:id/continue", () =>
+          HttpResponse.json({ detail: words }, { status: 402 }),
+        ),
+      );
+      renderCard(pause({ reason: "task", resets_at: null }));
+      fireEvent.click(screen.getByRole("button", { name: "Keep going" }));
+
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith({
+          title: "Couldn't pick this back up",
+          description: words,
+          variant: "destructive",
+        }),
+      );
+    });
   });
 
   it("turns into the budget pause when the account ran out meanwhile", async () => {

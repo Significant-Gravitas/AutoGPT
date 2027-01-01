@@ -1,5 +1,6 @@
 "use client";
 
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -25,6 +26,9 @@ export function useKeepGoing({ sessionId, onFollow, onOutOfBudget }: Args) {
   const queryClient = useQueryClient();
   // The composer's model, as a message sent now would carry it.
   const { organizationId } = useCopilotTenantScope();
+  const isTeam = useOrgTeamStore((state) =>
+    state.orgs.some((org) => org.id === organizationId && !org.isPersonal),
+  );
   const openChat = useOpenChatConnection();
   const { tier: model } = useChatConnections(
     organizationId,
@@ -38,7 +42,7 @@ export function useKeepGoing({ sessionId, onFollow, onOutOfBudget }: Args) {
       await mutateAsync({ sessionId, data: { model } });
       onFollow();
     } catch (error) {
-      const outcome = continueOutcome(error);
+      const outcome = continueOutcome(error, isTeam);
       if (outcome.kind === "running") {
         onFollow();
         return;

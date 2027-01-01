@@ -69,7 +69,10 @@ export type ContinueOutcome =
   | { kind: "out_of_budget"; resetsAt: string | null }
   | { kind: "failed"; description: string };
 
-export function continueOutcome(error: unknown): ContinueOutcome {
+export function continueOutcome(
+  error: unknown,
+  isTeam = false,
+): ContinueOutcome {
   const failure = apiFailureOf(error);
   if (failure?.status === 409 && failure.detail === "unsupported_connection") {
     return {
@@ -92,7 +95,14 @@ export function continueOutcome(error: unknown): ContinueOutcome {
     };
   }
   if (failure?.status === 402) {
-    return { kind: "failed", description: "Choose a plan to keep going." };
+    // In an organization only some can choose one; the server's words say who.
+    const words = isTeam && typeof failure.detail === "string";
+    return {
+      kind: "failed",
+      description: words
+        ? String(failure.detail)
+        : "Choose a plan to keep going.",
+    };
   }
   // The running-turn cap explains itself.
   if (failure?.status === 429 && typeof failure.detail === "string") {
