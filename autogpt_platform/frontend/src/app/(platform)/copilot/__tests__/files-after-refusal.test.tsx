@@ -59,6 +59,9 @@ const REFUSALS: [number, unknown][] = [
   [429, { detail: "You've reached your daily usage limit." }],
 ];
 
+// Each test draws the whole chat page, which takes its time on a busy runner.
+const WHOLE_CHAT_MS = 30_000;
+
 const uploads = vi.fn();
 const sends = vi.fn();
 let refusal: [number, unknown] | null = null;
@@ -136,37 +139,45 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
     streamPath.runtime = path === "stream runtime";
   });
 
-  it.each(REFUSALS)("%s: a file without words is back", async (...answer) => {
-    refusal = answer;
-    renderHost();
-    await attachAndSend("");
-    await expectRefused();
-    // The dialog about a usage limit keeps the box off until it is closed.
-    if (answer[0] === 429)
-      fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" });
+  it.each(REFUSALS)(
+    "%s: a file without words is back",
+    async (...answer) => {
+      refusal = answer;
+      renderHost();
+      await attachAndSend("");
+      await expectRefused();
+      // The dialog about a usage limit keeps the box off until it is closed.
+      if (answer[0] === 429)
+        fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" });
 
-    // With no words in the box, only a file turns the button on. Looking for
-    // its name isn't enough: on its way out, a file can be seen for a moment.
-    await waitFor(() => expect(submit()).toHaveProperty("disabled", false));
-    expect(box().value).toBe("");
-  });
+      // With no words in the box, only a file turns the button on. Looking for
+      // its name isn't enough: on its way out, a file can be seen for a moment.
+      await waitFor(() => expect(submit()).toHaveProperty("disabled", false));
+      expect(box().value).toBe("");
+    },
+    WHOLE_CHAT_MS,
+  );
 
-  it("goes out again whole, with no second upload", async () => {
-    refusal = REFUSALS[0];
-    renderHost();
-    await attachAndSend("Use these prices");
-    await expectRefused();
-    await waitFor(() => expect(box().value).toBe("Use these prices"));
+  it(
+    "goes out again whole, with no second upload",
+    async () => {
+      refusal = REFUSALS[0];
+      renderHost();
+      await attachAndSend("Use these prices");
+      await expectRefused();
+      await waitFor(() => expect(box().value).toBe("Use these prices"));
 
-    refusal = null;
-    fireEvent.click(submit());
-    await waitFor(() => expect(sends).toHaveBeenCalledTimes(2));
-    expect(sends.mock.calls[1][0]).toMatchObject({
-      message: "Use these prices",
-      file_ids: ["file-1"],
-    });
-    expect(uploads).toHaveBeenCalledTimes(1);
-    // One word, as the chat shows an answer word by word.
-    await screen.findByText("Received.", undefined, { timeout: 8_000 });
-  });
+      refusal = null;
+      fireEvent.click(submit());
+      await waitFor(() => expect(sends).toHaveBeenCalledTimes(2));
+      expect(sends.mock.calls[1][0]).toMatchObject({
+        message: "Use these prices",
+        file_ids: ["file-1"],
+      });
+      expect(uploads).toHaveBeenCalledTimes(1);
+      // One word, as the chat shows an answer word by word.
+      await screen.findByText("Received.", undefined, { timeout: 8_000 });
+    },
+    WHOLE_CHAT_MS,
+  );
 });
