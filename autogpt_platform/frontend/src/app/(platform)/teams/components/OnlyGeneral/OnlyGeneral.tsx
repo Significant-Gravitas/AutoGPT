@@ -10,12 +10,14 @@ const EXAMPLES = [
 ];
 
 interface Props {
+  // Anyone else isn't shown the private teams they aren't in.
+  seesEveryTeam: boolean;
   // Who to ask for a team, when the reader can't make one.
   whoCanStart: string;
 }
 
-/** Under General, while it is the only team. */
-export function OnlyGeneral({ whoCanStart }: Props) {
+/** Under General, while it is the only team in the list. */
+export function OnlyGeneral({ seesEveryTeam, whoCanStart }: Props) {
   return (
     <section className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border-strong px-6 py-8 text-center">
       <span className="flex items-center">
@@ -34,7 +36,9 @@ export function OnlyGeneral({ whoCanStart }: Props) {
       </span>
       <div className="flex flex-col gap-1">
         <Text variant="body" weight="medium" as="h2">
-          No other teams yet
+          {seesEveryTeam
+            ? "No other teams yet"
+            : "No other teams you can join yet"}
         </Text>
         <Text variant="small" tone="secondary">
           A team gives a group its own workflows, chats and members. Everyone

@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -35,6 +36,7 @@ import {
   openCompany,
   withAdmins,
 } from "./fixtures";
+import { settled } from "./settled";
 
 const TEAMS_PATH = "/api/proxy/api/orgs/:orgId/workspaces";
 
@@ -73,12 +75,13 @@ function listTeams(listed: TeamResponse[]) {
   return asked;
 }
 
-function openPage() {
+function openPage(queryClient?: QueryClient) {
   return render(
     <>
       <AllTeamsPage />
       <Toaster />
     </>,
+    { queryClient },
   );
 }
 
@@ -102,9 +105,11 @@ afterEach(signOut);
 describe("All teams", () => {
   it("opens with the organization, and sorts a member's teams into theirs and the ones to join", async () => {
     const asked = listTeams([OPS, DESIGN, GENERAL]);
-    openPage();
+    const queryClient = new QueryClient();
+    openPage(queryClient);
 
     const own = await group("Your teams");
+    await settled(queryClient);
     expect(rowNames(own)).toEqual(["General", "Design"]);
     expect(own.getByText("2")).toBeDefined();
     expect(
@@ -178,7 +183,7 @@ describe("All teams", () => {
       expect(
         others.getByText("You're not in it. You can add people and change it."),
       ).toBeDefined();
-      expect(others.queryByRole("button", { name: /Join/ })).toBeNull();
+      expect(others.queryByRole("button", { name: /^Join / })).toBeNull();
       expect(others.queryByRole("link")).toBeNull();
       expect(
         await screen.findByRole("button", { name: "New team" }),
@@ -250,7 +255,7 @@ describe("All teams", () => {
       screen.getByRole("heading", { level: 1, name: "Acme" }),
     ).toBeDefined();
     expect(screen.getByText("12 members")).toBeDefined();
-    await userEvent.click(screen.getByRole("button", { name: /try again/i }));
+    await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
     expect(rowNames(await group("Your teams"))).toEqual(["General", "Design"]);
   });
 });
@@ -279,11 +284,13 @@ describe("All teams with only General", () => {
     openPage();
 
     expect(rowNames(await group("Teams"))).toEqual(["General"]);
-    expect(screen.getByText("12 members · 1 team")).toBeDefined();
-    expect(screen.getByText("No other teams yet")).toBeDefined();
     expect(
       await screen.findByText("Nicholas or Elena can start one."),
     ).toBeDefined();
+    // There may be private ones, which a member isn't shown.
+    expect(screen.getByText("No other teams you can join yet")).toBeDefined();
+    expect(screen.getByText("12 members")).toBeDefined();
+    expect(screen.queryByText(/1 team$/)).toBeNull();
   });
 
   it.each([
@@ -309,6 +316,7 @@ describe("All teams with only General", () => {
       await screen.findByRole("button", { name: "New team" }),
     ).toBeDefined();
     expect(await screen.findByText("No other teams yet")).toBeDefined();
+    expect(screen.getByText("12 members · 1 team")).toBeDefined();
     expect(screen.queryByText(/can start one/)).toBeNull();
   });
 });
@@ -324,14 +332,12 @@ describe("What the organization says about itself", () => {
   });
 
   it("leaves nothing in its place when nothing is written", async () => {
-    signInAs(NICHOLAS);
     listTeams([GENERAL, DESIGN]);
-    openPage();
+    const queryClient = new QueryClient();
+    openPage(queryClient);
 
     expect(await screen.findByText("12 members · 2 teams")).toBeDefined();
-    expect(
-      await screen.findByRole("button", { name: "New team" }),
-    ).toBeDefined();
+    await settled(queryClient);
     expect(screen.queryByRole("region", { name: "About Acme" })).toBeNull();
   });
 });

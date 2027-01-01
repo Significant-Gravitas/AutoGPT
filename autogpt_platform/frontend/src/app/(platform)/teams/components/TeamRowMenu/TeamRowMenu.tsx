@@ -12,9 +12,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 
-import { getTeamHref } from "../../helpers";
+import { getTeamHref, isPrivate } from "../../helpers";
 
-export type TeamDialog = "settings" | "leave";
+export type TeamDialog = "settings" | "people" | "leave";
 
 interface Props {
   team: TeamResponse;
@@ -38,11 +38,18 @@ export function TeamRowMenu({ team, onOpenDialog }: Props) {
         <DropdownMenuItem onSelect={() => onOpenDialog("settings", team)}>
           Team settings
         </DropdownMenuItem>
-        <DropdownMenuItem asChild>
-          <NextLink href={`${getTeamHref(team.id)}?tab=members`}>
-            Members
-          </NextLink>
-        </DropdownMenuItem>
+        {!team.is_member && isPrivate(team) ? (
+          // Its page opens for its members alone.
+          <DropdownMenuItem onSelect={() => onOpenDialog("people", team)}>
+            Add people
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuItem asChild>
+            <NextLink href={`${getTeamHref(team.id)}?tab=members`}>
+              Members
+            </NextLink>
+          </DropdownMenuItem>
+        )}
         {team.is_member && !team.is_default ? (
           <DropdownMenuItem
             tone="error-strong"

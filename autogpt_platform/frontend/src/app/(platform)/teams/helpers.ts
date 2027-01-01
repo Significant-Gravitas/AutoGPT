@@ -78,15 +78,17 @@ export function isPrivate(team: TeamResponse) {
 }
 
 /** The list's three groups. `joined`: the teams joined on this visit, which
- *  stay where they are until the page opens again. */
+ *  stay among the ones to join until the page opens again, or until they are
+ *  made private. */
 export function groupTeams(teams: TeamResponse[], joined: string[]) {
   const sorted = sortTeams(teams);
-  const isElsewhere = (team: TeamResponse) =>
-    !team.is_member || joined.includes(team.id);
+  const open = sorted.filter(
+    (team) => !isPrivate(team) && (!team.is_member || joined.includes(team.id)),
+  );
   return {
-    own: sorted.filter((team) => !isElsewhere(team)),
-    open: sorted.filter((team) => isElsewhere(team) && !isPrivate(team)),
-    privateOnes: sorted.filter((team) => isElsewhere(team) && isPrivate(team)),
+    own: sorted.filter((team) => team.is_member && !open.includes(team)),
+    open,
+    privateOnes: sorted.filter((team) => !team.is_member && isPrivate(team)),
   };
 }
 
