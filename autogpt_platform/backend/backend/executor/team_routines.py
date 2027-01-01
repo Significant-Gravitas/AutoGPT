@@ -20,7 +20,11 @@ from backend.copilot.model import (
     create_chat_session,
     delete_chat_session,
 )
-from backend.copilot.scheduled_chats.notices import post_notice, skip_notice
+from backend.copilot.scheduled_chats.notices import (
+    plan_organization,
+    post_notice,
+    skip_notice,
+)
 from backend.copilot.scheduled_chats.run_log import finished_event
 from backend.copilot.turn_queue import TurnRefusal, turn_refusal
 from backend.util.clients import get_database_manager_async_client
@@ -135,6 +139,7 @@ async def _skipped(run: TeamRoutineRun, refusal: TurnRefusal) -> None:
         title=run.title,
         now=datetime.now(UTC),
         run="recurring" if run.repeats else "dropped",
+        organization=await plan_organization(refusal, run.organization_id),
     )
     if notice is not None:
         # Into a chat of theirs in the organization, one for each reset: the expert's
