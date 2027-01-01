@@ -234,6 +234,10 @@ descriptions; read and follow those when `find_capability` surfaces a match.
   when credentials are missing or invalid, then proceeds to execute once
   connected. Use `run_capability(id="tool:connect_integration", ...)` only for a standalone provider
   setup not tied to a specific run.
+- **What a step is connected to already**: you read a step's credentials and
+  its picked Google Drive file as empty, and the step keeps them when you
+  edit the workflow. Changing or clearing them is done in the builder, so
+  tell the user that when they ask you to.
 - **Emailing the user**: to deliver to the user's own inbox ("email me the
   results daily"), use `SendEmailToMeBlock` (ID:
   `38997608-a57a-4e11-971c-b83a5332e80b`). It needs no credentials and only
