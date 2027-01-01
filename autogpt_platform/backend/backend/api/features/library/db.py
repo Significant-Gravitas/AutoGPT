@@ -103,6 +103,8 @@ from .embeddings import schedule_library_agent_embedding
 from .shared_entries import SHARED_ENTRY_IN_FOLDER
 
 logger = logging.getLogger(__name__)
+
+NOT_IN_LIBRARY = "This workflow is no longer in your library."
 config = Config()
 integration_creds_manager = IntegrationCredentialsManager()
 
@@ -1574,9 +1576,11 @@ async def update_agent_version_in_library(
             "scopeKey": {"in": scopes},
         }
         await graph_db.lock_library_entries(tx, {"OR": [entry, giving_way]})
-        library_agent = await prisma.models.LibraryAgent.prisma(tx).find_first_or_raise(
+        library_agent = await prisma.models.LibraryAgent.prisma(tx).find_first(
             where=entry, order=[{"isDeleted": "asc"}, *graph_db.OLDEST_ENTRY_FIRST]
         )
+        if library_agent is None:
+            raise NotFoundError(NOT_IN_LIBRARY)
         tenancy = (library_agent.organizationId, library_agent.teamId)
         moved: prisma.types.LibraryAgentUpdateInput = {}
         if version_tenancy is not None and version_tenancy != tenancy:

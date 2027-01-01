@@ -443,7 +443,12 @@ describe("The Marketplace of an organization whose plan has stopped", () => {
           answer();
         }
 
-        expect(await screen.findByText(REASON)).toBeDefined();
+        // "This organization" would be one's own place by now.
+        expect(
+          await screen.findByText(
+            REASON.replace("This organization's", "Acme's"),
+          ),
+        ).toBeDefined();
         expect(screen.queryByRole("link", { name: "See plans" })).toBeNull();
       },
     );

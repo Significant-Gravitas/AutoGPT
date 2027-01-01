@@ -19,7 +19,7 @@ from backend.copilot.limit_report import cut_to_limit, report_limit_hit
 from backend.copilot.model import ChatSession, PendingQuestion
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import chat_db, experts_db
-from backend.util.exceptions import ExpertNotFoundError, NotFoundError
+from backend.util.exceptions import ConflictError, ExpertNotFoundError, NotFoundError
 
 from .base import BaseTool
 from .expert_proposal import autopilot_session_guard
@@ -147,7 +147,7 @@ class InstallExpertWorkflowTool(BaseTool):
                 error="expert_not_found",
                 session_id=session_id,
             )
-        except (NotFoundError, ValueError) as exc:
+        except (NotFoundError, ConflictError, ValueError) as exc:
             return ErrorResponse(message=str(exc), session_id=session_id)
         name = ref.name or "workflow"
         if ref.already_there is None:
