@@ -135,36 +135,7 @@ export function updateFavoriteInQueries({
           }
         }
       } else {
-        const removedCount = oldData.pages.some(
-          (page) =>
-            page.status === 200 &&
-            page.data.agents.some(
-              (currentAgent: LibraryAgent) => currentAgent.id === agentId,
-            ),
-        )
-          ? 1
-          : 0;
-
-        return {
-          ...oldData,
-          pages: oldData.pages.map((page) => {
-            if (page.status !== 200) return page;
-
-            return {
-              ...page,
-              data: {
-                ...page.data,
-                agents: page.data.agents.filter(
-                  (currentAgent: LibraryAgent) => currentAgent.id !== agentId,
-                ),
-                pagination: {
-                  ...page.data.pagination,
-                  total_items: page.data.pagination.total_items - removedCount,
-                },
-              },
-            };
-          }),
-        };
+        return { ...oldData, pages: takeOut(oldData.pages, agentId) };
       }
 
       return oldData;
@@ -182,17 +153,32 @@ function isSearchedQuery(query: Query) {
   );
 }
 
+/** The loaded pages of one list without the workflow. Every page says how many
+ *  there are in all, so each counts one less, if the workflow was among them. */
+function takeOut(pages: getV2ListLibraryAgentsResponse[], agentId: string) {
+  const isListed = pages.some(
+    (page) =>
+      page.status === 200 && page.data.agents.some(({ id }) => id === agentId),
+  );
+  if (!isListed) return pages;
+
+  return pages.map((page) => {
+    if (page.status !== 200) return page;
+    const { agents, pagination } = page.data;
+    return {
+      ...page,
+      data: {
+        ...page.data,
+        agents: agents.filter(({ id }) => id !== agentId),
+        pagination: { ...pagination, total_items: pagination.total_items - 1 },
+      },
+    };
+  });
+}
+
 /** A workflow was deleted: it is gone at once from the lists as they were last
  *  read, and they are read again meanwhile. Nobody has to wait for that. */
 export function forgetWorkflow(queryClient: QueryClient, agentId: string) {
-  function without(
-    list: getV2ListLibraryAgentsResponse,
-  ): getV2ListLibraryAgentsResponse {
-    if (list.status !== 200) return list;
-    const agents = list.data.agents.filter(({ id }) => id !== agentId);
-    return { ...list, data: { ...list.data, agents } };
-  }
-
   for (const queryKey of [
     getGetV2ListLibraryAgentsQueryKey(),
     getGetV2ListFavoriteLibraryAgentsQueryKey(),
@@ -203,8 +189,8 @@ export function forgetWorkflow(queryClient: QueryClient, agentId: string) {
     >({ queryKey }, (list) => {
       if (!list) return list;
       return "pages" in list
-        ? { ...list, pages: list.pages.map(without) }
-        : without(list);
+        ? { ...list, pages: takeOut(list.pages, agentId) }
+        : takeOut([list], agentId)[0];
     });
     void queryClient.invalidateQueries({ queryKey });
   }
