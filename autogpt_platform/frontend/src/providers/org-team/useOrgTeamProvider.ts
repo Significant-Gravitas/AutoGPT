@@ -21,6 +21,7 @@ import {
   keepUntilAnswered,
   type LastOrganization,
   readLastOrganization,
+  readRememberedPlace,
 } from "@/services/org-team/last-organization";
 import { tellOfLostOrganization } from "./tell-of-lost-organization";
 import { useLostOrganizationMessage } from "./useLostOrganizationMessage";
@@ -101,6 +102,20 @@ export function useOrgTeamProvider() {
     answer: Promise<Lookup<PersonalWorkspace>>;
   } | null>(null);
 
+  // The list of organizations, asked for beside the flags where a company was
+  // open last. Nothing reads it until they say that organizations are on, and
+  // then once: whoever looks later asks for it anew.
+  const earlyList = useRef<{
+    key: string;
+    answer: ReturnType<typeof fetchOrgList>;
+  } | null>(null);
+
+  function takeOrgList(key: string) {
+    const early = earlyList.current;
+    earlyList.current = null;
+    return early?.key === key ? early.answer : fetchOrgList();
+  }
+
   function lookUpPersonalWorkspace(key: string) {
     if (personalLookup.current?.key !== key) {
       const askedAt = Date.now();
@@ -155,6 +170,7 @@ export function useOrgTeamProvider() {
         // clearContext forgets the personal organization, so the next
         // sign-in asks for it afresh.
         personalLookup.current = null;
+        earlyList.current = null;
         openedFor.current = null;
         askedAbout.current = null;
         useOrgTeamStore.getState().clearContext();
@@ -176,6 +192,11 @@ export function useOrgTeamProvider() {
     // it answers off.
     if (!collaborationReady) {
       void lookUpPersonalWorkspace(lookupKey);
+      const { personalOrgID } = useOrgTeamStore.getState();
+      const isForCompany = readRememberedPlace(personalOrgID) === "company";
+      if (isForCompany && earlyList.current?.key !== lookupKey) {
+        earlyList.current = { key: lookupKey, answer: fetchOrgList() };
+      }
       return;
     }
 
@@ -216,7 +237,7 @@ export function useOrgTeamProvider() {
     }
 
     async function openListedOrg() {
-      const list = await fetchOrgList();
+      const list = await takeOrgList(lookupKey);
       if (cancelled) return;
       const store = useOrgTeamStore.getState();
       if (!list.ok || list.value.length === 0) {
