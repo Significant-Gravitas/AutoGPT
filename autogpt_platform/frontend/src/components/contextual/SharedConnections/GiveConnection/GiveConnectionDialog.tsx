@@ -12,7 +12,7 @@ import {
   type Fate,
 } from "@/app/(platform)/teams/components/FateList/FateList";
 import { isLongTeamName, teamInSentence } from "@/app/(platform)/teams/helpers";
-import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
+import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { ChosenOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ChosenOwner";
@@ -27,25 +27,20 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/IntegrationLogo";
 
 import { BlockedTeam } from "./BlockedTeam";
-import {
-  accountName,
-  actsAs,
-  isSignIn,
-  whatTheyCanDo,
-  type OwnConnection,
-} from "./helpers";
+import { accountName, actsAs, isSignIn, whatTheyCanDo } from "./helpers";
+import { withoutWhat } from "../google-parts";
 import { useGiveConnectionDialog } from "./useGiveConnectionDialog";
 
 interface Props {
   orgID: string;
-  connection: OwnConnection;
+  connection: CredentialsMetaResponse;
   /** Who gets it; null asks. */
   preset: ConnectOwner | null;
   /** The expert it is given for, where that is known. */
   expertName?: string;
   isOpen: boolean;
   onClose: () => void;
-  onGiven: (connection: SharedCredentialMeta, owner: ConnectOwner) => void;
+  onGiven: (connection: CredentialsMetaResponse, owner: ConnectOwner) => void;
   /** Opens the sign-in, for an account made for the team. */
   onSignInInstead: (owner: ConnectOwner) => void;
 }
@@ -113,13 +108,14 @@ export function GiveConnectionDialog(props: Props) {
                   : actsAs(connection, dialog.email) === "you"
                     ? "signs in as you"
                     : "a sign-in"}
+                {withoutWhat(connection)}
               </Text>
             </span>
           </div>
 
           {!owner && !dialog.isLoading && dialog.hasNobody ? (
             <Text variant="body" tone="secondary">
-              You aren&apos;t in a team yet, so there is nobody to give it to.
+              You&apos;re only in General, so there is no team to give it to.
             </Text>
           ) : dialog.isAsking || !owner ? (
             <div className="flex flex-col gap-2">
@@ -151,6 +147,7 @@ export function GiveConnectionDialog(props: Props) {
                 <ChosenOwner
                   owner={owner}
                   orgAvatarUrl={dialog.org?.avatarUrl}
+                  isDisabled={isGiving}
                   onChange={dialog.askAgain}
                 />
               )}

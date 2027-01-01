@@ -5,24 +5,25 @@ import { useState } from "react";
 import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import { firstName } from "@/app/(platform)/teams/people";
 import { useGetV2ListWorkspaceMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
-import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
+import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { okData } from "@/app/api/helpers";
 import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
 import { useConnectOwners } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/useConnectOwners";
+import { isOnOwnList } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/useMadeHere";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 
 import { useGiveConnection } from "../useGiveConnection";
 import { useStoppedConnecting } from "../useStoppedConnecting";
-import { accountName, whoWill, type OwnConnection } from "./helpers";
+import { accountName, whoWill } from "./helpers";
 
 interface Args {
   orgID: string;
-  connection: OwnConnection;
+  connection: CredentialsMetaResponse;
   preset: ConnectOwner | null;
   expertName?: string;
   onClose: () => void;
-  onGiven: (connection: SharedCredentialMeta, owner: ConnectOwner) => void;
+  onGiven: (connection: CredentialsMetaResponse, owner: ConnectOwner) => void;
 }
 
 export function useGiveConnectionDialog({
@@ -39,8 +40,8 @@ export function useGiveConnectionDialog({
   const [isAsking, setIsAsking] = useState(preset === null);
   const [isGiving, setIsGiving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const give = useGiveConnection();
-  const stopped = useStoppedConnecting({ orgID, orgName: owners.orgName });
+  const { give, refresh } = useGiveConnection();
+  const { stopped } = useStoppedConnecting(orgID);
   const isTeam = owner?.kind === "team";
   const { data: members } = useGetV2ListWorkspaceMembers(
     orgID,
@@ -63,21 +64,39 @@ export function useGiveConnectionDialog({
     if (!owner) return;
     setFailure(null);
     setIsGiving(true);
-    try {
-      const given = await give(connection, {
-        orgID,
-        teamID: isTeam ? owner.id : null,
-      });
-      onClose();
-      onGiven(given, owner);
-    } catch (error) {
-      setFailure(whyNot(error, owner));
-    }
+    const failed = await tryToGive(owner);
     setIsGiving(false);
+    setFailure(failed);
+    if (failed) return;
+    onClose();
+    onGiven(connection, owner);
+  }
+
+  async function tryToGive(receiver: ConnectOwner) {
+    try {
+      await give(connection, {
+        orgID,
+        teamID: receiver.kind === "team" ? receiver.id : null,
+      });
+      return null;
+    } catch (error) {
+      const refusal = whyRefused(error, receiver);
+      if (refusal) return refusal;
+      const account = accountName(connection);
+      // The answer can get lost after it was given.
+      const isStillTheirs = await isOnOwnList(connection.id, orgID);
+      if (isStillTheirs)
+        return `Couldn't give ${account} to ${receiver.name}. It is still yours. Please try again.`;
+      const isGone = error instanceof ApiError && error.status === 404;
+      if (isStillTheirs === null || isGone)
+        return `We don't know whether ${receiver.name} got ${account}. Load this page again to see whose it is.`;
+      await refresh();
+      return null;
+    }
   }
 
   // The server's words, in `shared_credential_access.py`.
-  function whyNot(error: unknown, { name, kind }: ConnectOwner) {
+  function whyRefused(error: unknown, { name, kind }: ConnectOwner) {
     const status = error instanceof ApiError ? error.status : null;
     const detail = error instanceof ApiError ? error.message : "";
     if (status === 409) return "A trigger uses it. Remove the trigger first.";
@@ -89,7 +108,7 @@ export function useGiveConnectionDialog({
         : `${name} holds 100 connections, the most it can have. Remove one first.`;
     if (status === 403 && kind === "team")
       return `You're no longer a team admin of ${name}. It is still yours.`;
-    return `Couldn't give ${accountName(connection)} to ${name}. It is still yours. Please try again.`;
+    return null;
   }
 
   return {

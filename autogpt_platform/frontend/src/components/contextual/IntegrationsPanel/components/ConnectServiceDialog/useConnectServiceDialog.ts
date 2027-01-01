@@ -67,7 +67,11 @@ export function useConnectServiceDialog({
       shown.current = null;
     };
   }, [open, opening, owner.id, orgID]);
-  const { giveNewConnection, ownListRead } = useGiveNewConnection({
+  // What it opens with the next time, in place of what its page says.
+  const signInAgain = useRef<{ provider: string; owner: ConnectOwner } | null>(
+    null,
+  );
+  const { giveNewConnection, ownListRead, offer } = useGiveNewConnection({
     orgID,
     isOpen: open,
   });
@@ -81,9 +85,11 @@ export function useConnectServiceDialog({
 
   useEffect(() => {
     if (open) {
-      setSelectedId(initialProviderId ?? null);
+      const again = signInAgain.current;
+      signInAgain.current = null;
+      setSelectedId(again?.provider ?? initialProviderId ?? null);
       setQuery(initialQuery ?? "");
-      setOwner(null);
+      setOwner(again?.owner ?? null);
       setOpening((count) => count + 1);
     } else {
       setQuery("");
@@ -166,5 +172,10 @@ export function useConnectServiceDialog({
     running,
     setRunning,
     ownListRead,
+    offer,
+    handleSignInInstead: (provider: string, owner: ConnectOwner) => {
+      signInAgain.current = { provider, owner };
+      onOpenChange(true);
+    },
   };
 }

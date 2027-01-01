@@ -83,17 +83,20 @@ const MINE: TeamResponse = { ...DESIGN, is_team_admin: true, member_count: 3 };
 const LEES: TeamResponse = { ...OPS, is_member: true };
 
 /** Takes what is given; answers with `status` until told otherwise. */
-function openPage(answer: () => Response | null = () => null) {
+function openPage(
+  answer: () => Response | null = () => null,
+  { google = GOOGLE, teams = [GENERAL, MINE, LEES] } = {},
+) {
   serveTeam({ team: MINE });
   const sent: unknown[] = [];
   server.use(
-    getGetV1ListCredentialsMockHandler([GOOGLE, BILLING, GITHUB, CHATGPT]),
+    getGetV1ListCredentialsMockHandler([google, BILLING, GITHUB, CHATGPT]),
     getGetV1ListProvidersMockHandler([]),
     getGetV2ListChatConnectionsMockHandler200(),
     http.get("*/api/integrations/:provider/credentials", () =>
       HttpResponse.json([]),
     ),
-    getGetV2ListWorkspacesMockHandler([GENERAL, MINE, LEES]),
+    getGetV2ListWorkspacesMockHandler(teams),
     http.get("*/api/orgs/:orgId/workspaces/:teamId/members", ({ params }) =>
       HttpResponse.json(
         params.teamId === MINE.id
@@ -237,6 +240,91 @@ describe("Giving one's own connection to a team", () => {
     );
     expect(toastSpy).not.toHaveBeenCalled();
     expect(dialog.getByRole("button", { name: "Keep it mine" })).toBeDefined();
+  });
+
+  async function giveReleaseBot() {
+    const dialog = await openGive("acme-release-bot");
+    await userEvent.click(
+      await dialog.findByRole("radio", { name: /^Design/ }),
+    );
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Give it to Design" }),
+    );
+    return dialog;
+  }
+
+  it.each([
+    [
+      "says that it failed when it is still on their list",
+      502,
+      () => HttpResponse.json([GITHUB]),
+      "Couldn't give acme-release-bot to Design. It is still yours. Please try again.",
+    ],
+    [
+      "doesn't know when their list can't be read",
+      502,
+      () => HttpResponse.json({ detail: "Down" }, { status: 400 }),
+      "We don't know whether Design got acme-release-bot. Load this page again to see whose it is.",
+    ],
+    [
+      "doesn't know when it was gone before",
+      404,
+      () => HttpResponse.json([]),
+      "We don't know whether Design got acme-release-bot. Load this page again to see whose it is.",
+    ],
+    [
+      "says that they lost the role",
+      403,
+      () => HttpResponse.json([GITHUB]),
+      "You're no longer a team admin of Design. It is still yours.",
+    ],
+  ])("%s", async (_, status, list, words) => {
+    openPage(() => {
+      server.use(http.get("*/api/integrations/credentials", list));
+      return HttpResponse.json({ detail: "No" }, { status });
+    });
+    const dialog = await giveReleaseBot();
+    expect((await dialog.findByRole("alert")).textContent).toBe(words);
+    expect(toastSpy).not.toHaveBeenCalled();
+  });
+
+  it("is given when only the answer got lost", async () => {
+    openPage(() => {
+      server.use(
+        http.get("*/api/integrations/credentials", () => HttpResponse.json([])),
+      );
+      return HttpResponse.json({ detail: "Bad gateway" }, { status: 502 });
+    });
+    await giveReleaseBot();
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "acme-release-bot is Design's" }),
+      ),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says that there is no team to somebody who is only in General", async () => {
+    openPage(undefined, { teams: [GENERAL] });
+    const dialog = await openGive("acme-release-bot");
+    expect(
+      await dialog.findByText(
+        "You're only in General, so there is no team to give it to.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("says only what a Google account allows", async () => {
+    const scopes = ["https://www.googleapis.com/auth/gmail.readonly"];
+    openPage(undefined, { google: { ...GOOGLE, scopes } });
+    const dialog = await openGive(NADIA.email);
+    expect(
+      dialog.getByText("Google · signs in as you · without Drive and Calendar"),
+    ).toBeDefined();
+    await userEvent.click(
+      await dialog.findByRole("radio", { name: /^Design/ }),
+    );
+    expect(await dialog.findByText("They can read your mail")).toBeDefined();
   });
 
   it("isn't offered for a sign-in that stays with its account", async () => {

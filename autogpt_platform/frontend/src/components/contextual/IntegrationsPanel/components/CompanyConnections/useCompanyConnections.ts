@@ -18,7 +18,7 @@ import { useTeamExperts } from "@/services/experts/useTeamExperts";
 import type { Org } from "@/services/org-team/store";
 
 /** What the organization has connected, and the person's teams. */
-export function useCompanyConnections({ id: orgID, name: orgName }: Org) {
+export function useCompanyConnections({ id: orgID }: Org) {
   const [isConnecting, setIsConnecting] = useState(false);
   const [removal, setRemoval] = useState<SharedCredentialMeta | null>(null);
   const [isRemovalOpen, setIsRemovalOpen] = useState(false);
@@ -29,6 +29,7 @@ export function useCompanyConnections({ id: orgID, name: orgName }: Org) {
     query: { select: okData },
   });
   const { isOrgAdmin } = useTeamRights(orgID);
+  const { stopped } = useStoppedConnecting(orgID);
   const { data: members } = useGetV2ListOrganizationMembers(orgID, {
     query: { select: okData },
   });
@@ -61,7 +62,7 @@ export function useCompanyConnections({ id: orgID, name: orgName }: Org) {
         .map(firstName),
     ),
     teams: isClosed ? [] : teams,
-    stopped: useStoppedConnecting({ orgID, orgName }),
+    stopped,
     isConnecting,
     setIsConnecting,
     removal,

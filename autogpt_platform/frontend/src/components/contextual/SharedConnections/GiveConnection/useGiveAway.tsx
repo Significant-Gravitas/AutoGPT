@@ -3,7 +3,6 @@
 import { useState } from "react";
 
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
-import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { Button } from "@/components/atoms/Button/Button";
 import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
 import { toast } from "@/components/molecules/Toast/use-toast";
@@ -53,7 +52,10 @@ export function useGiveAway(orgID: string) {
   };
 }
 
-export function sayGivenAway(given: SharedCredentialMeta, owner: ConnectOwner) {
+export function sayGivenAway(
+  given: CredentialsMetaResponse,
+  owner: ConnectOwner,
+) {
   const isTeam = owner.kind === "team";
   toast({
     title: `${accountName(given)} is ${owner.name}'s`,

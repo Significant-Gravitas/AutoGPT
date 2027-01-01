@@ -23,10 +23,7 @@ import {
   wouldServe,
 } from "@/components/contextual/SharedConnections/google-parts";
 import { useStoppedConnecting } from "@/components/contextual/SharedConnections/useStoppedConnecting";
-import {
-  whyItStays,
-  type OwnConnection,
-} from "@/components/contextual/SharedConnections/GiveConnection/helpers";
+import { whyItStays } from "@/components/contextual/SharedConnections/GiveConnection/helpers";
 import { useOwnConnections } from "@/components/contextual/SharedConnections/GiveConnection/useOwnConnections";
 import { useTeamConnections } from "@/components/contextual/SharedConnections/useTeamConnections";
 import { toast } from "@/components/molecules/Toast/use-toast";
@@ -63,7 +60,7 @@ export function useExpertConnections({
   });
   const [step, setStep] = useState<"get" | "give" | "connect" | null>(null);
   const [wantedProvider, setWantedProvider] = useState<string | null>(null);
-  const [own, setOwn] = useState<OwnConnection | null>(null);
+  const [own, setOwn] = useState<CredentialsMetaResponse | null>(null);
   const givable = useOwnConnections(orgID).filter(
     (connection) => !whyItStays(connection),
   );
@@ -191,7 +188,7 @@ export function useExpertConnections({
     },
     mine: ofProvider(wantedProvider),
     own,
-    giveOwn: (connection: OwnConnection) => {
+    giveOwn: (connection: CredentialsMetaResponse) => {
       setOwn(connection);
       setStep("give");
     },

@@ -10,7 +10,10 @@ import {
   vi,
 } from "vitest";
 
-import { getGetV1ListProvidersMockHandler } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
+import {
+  getGetV1ListCredentialsMockHandler,
+  getGetV1ListProvidersMockHandler,
+} from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
 import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";

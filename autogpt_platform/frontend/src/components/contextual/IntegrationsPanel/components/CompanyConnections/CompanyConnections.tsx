@@ -129,6 +129,7 @@ export function CompanyConnections({ company }: Props) {
             memberCount: company.memberCount,
           }}
           users={null}
+          unknownUsers={[]}
           kept={whatIsKept({
             own: [],
             shared: connections.filter(({ id }) => id !== removal.id),

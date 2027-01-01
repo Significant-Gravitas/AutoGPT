@@ -17,7 +17,7 @@ import {
 import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
 
 import { ConnectionRow } from "./ConnectionRow";
-import { accountLine } from "./helpers";
+import { accountLine, connectionName } from "./helpers";
 
 const FIRST_SHOWN = 8;
 

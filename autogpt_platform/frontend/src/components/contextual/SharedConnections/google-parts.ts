@@ -44,6 +44,31 @@ export interface MissingPart {
   scopes: string[];
 }
 
+/** "read and send your mail, and change your calendar": what somebody can do
+ *  with these. All of it where the connection doesn't say. */
+export function whatGoogleAllows(scopes: string[] | null, your: string) {
+  const allows = (...names: string[]) =>
+    !scopes || names.some((name) => scopes.includes(`${AUTH}${name}`));
+  // Gmail has whoever may draft and label read and send as well.
+  const mail = NAMES.format([
+    ...(allows("gmail.readonly", "gmail.modify") ? ["read"] : []),
+    ...(allows("gmail.send", "gmail.modify") ? ["send"] : []),
+  ]);
+  const calendar = allows("calendar")
+    ? "change"
+    : allows("calendar.readonly")
+      ? "see"
+      : null;
+  const allowed = [
+    ...(mail ? [`${mail} ${your} mail`] : []),
+    ...(calendar ? [`${calendar} ${your} calendar`] : []),
+  ];
+  if (allowed.length > 0) return allowed.join(", and ");
+  return allows("drive.file")
+    ? `open and edit the files picked or made here in ${your} Drive`
+    : null;
+}
+
 /** "Gmail, Drive and Calendar": the parts that these scopes are for. */
 export function namePartsOf(scopes: string[]) {
   return NAMES.format(

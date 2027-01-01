@@ -142,7 +142,9 @@ describe("Whose each connection is", () => {
     ).toBeDefined();
     expect(acme.queryByText(/connect and remove these/)).toBeNull();
 
-    await userEvent.click(acme.getByRole("button", { name: "More for Slack" }));
+    await userEvent.click(
+      acme.getByRole("button", { name: "More for Slack, Acme workspace" }),
+    );
     await userEvent.click(
       await screen.findByRole("menuitem", {
         name: "Remove for everyone at Acme…",

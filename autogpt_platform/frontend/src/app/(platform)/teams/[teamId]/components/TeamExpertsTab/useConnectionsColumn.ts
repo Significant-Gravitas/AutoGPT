@@ -6,11 +6,7 @@ import type { SharedCredentialMeta } from "@/app/api/__generated__/models/shared
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
-<<<<<<< HEAD
-=======
-import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import { gapsIn } from "@/components/contextual/SharedConnections/google-parts";
->>>>>>> feat/orgs-team-sign-in-scopes
 import {
   accountLine,
   whatIsKept,

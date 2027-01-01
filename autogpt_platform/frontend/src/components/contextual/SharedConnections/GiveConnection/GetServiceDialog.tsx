@@ -1,6 +1,7 @@
 "use client";
 
 import { isLongTeamName, teamInSentence } from "@/app/(platform)/teams/helpers";
+import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
@@ -11,15 +12,15 @@ import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 
 import { ConnectionRow } from "../ConnectionRow";
-import { accountName, isSignIn, ownLine, type OwnConnection } from "./helpers";
+import { accountName, isSignIn, ownLine } from "./helpers";
 
 interface Props {
   provider: string;
   team: ConnectOwner;
-  own: OwnConnection[];
+  own: CredentialsMetaResponse[];
   isOpen: boolean;
   onClose: () => void;
-  onGive: (connection: OwnConnection) => void;
+  onGive: (connection: CredentialsMetaResponse) => void;
   onConnect: () => void;
 }
 
