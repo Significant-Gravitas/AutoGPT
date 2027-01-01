@@ -25,21 +25,21 @@ export function isTeamNotThere(error: unknown) {
   );
 }
 
-/** Under the team's name: what it is for. Someone looking in at a private team
- *  isn't told that, and reads how much is in it, each part on one line. */
+/** Under the team's name: what it is for, or null. */
 export function describeTeamPlace(team: TeamResponse, orgName: string) {
   const purpose = team.description?.trim();
   if (purpose) return purpose;
-  if (team.is_default) return generalPurpose(orgName);
-  if (team.is_member || team.join_policy === "OPEN") return null;
+  return team.is_default ? generalPurpose(orgName) : null;
+}
+
+/** In its place for someone looking in at a private team, who isn't told what
+ *  it is for: how much is in it. */
+export function countTeamPlace(team: TeamResponse) {
   return [
     "Private team",
     countMembers(team.member_count),
     formatWorkflows(team),
-  ]
-    .filter(Boolean)
-    .map((part) => part.replaceAll(" ", "\u00a0"))
-    .join(" · ");
+  ].filter(Boolean);
 }
 
 export function countMembers(count: number) {
