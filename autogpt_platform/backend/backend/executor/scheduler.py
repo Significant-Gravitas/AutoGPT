@@ -3533,6 +3533,19 @@ def _updated_graph_job_args(
     return GraphExecutionJobArgs.model_validate(edited)
 
 
+async def _check_as_it_runs(args: GraphExecutionJobArgs) -> None:
+    """Check the schedule's inputs and keys on the version it runs now."""
+    await execution_utils.validate_and_construct_node_execution_input(
+        graph_id=args.graph_id,
+        user_id=args.user_id,
+        graph_inputs=args.input_data,
+        graph_version=await version_now(args),
+        graph_credentials_inputs=args.input_credentials,
+        organization_id=args.organization_id,
+        team_id_restriction=args.team_id,
+    )
+
+
 def _refits(
     input_data: GraphInput | None,
     input_credentials: dict[str, CredentialsMetaInput] | None,
@@ -4898,18 +4911,7 @@ class Scheduler(AppService):
             input_credentials=input_credentials,
         )
         _check_schedule_size(merged.model_dump(mode="json"))
-        graph_version = run_async(version_now(merged))
-        run_async(
-            execution_utils.validate_and_construct_node_execution_input(
-                graph_id=merged.graph_id,
-                user_id=user_id,
-                graph_inputs=merged.input_data,
-                graph_version=graph_version,
-                graph_credentials_inputs=merged.input_credentials,
-                organization_id=merged.organization_id,
-                team_id_restriction=merged.team_id,
-            )
-        )
+        run_async(_check_as_it_runs(merged))
         if merged.expert_id is not None:
             # As at creation, on the keys each run will carry after the edit.
             run_async(

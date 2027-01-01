@@ -1302,7 +1302,12 @@ async def test_the_job_keeps_a_schedule_whose_run_fails_the_checks(
         new=AsyncMock(side_effect=error),
     )
     db = _job_db()
+    db.versions_to_run = AsyncMock(return_value=[_args().graph_version])
     mocker.patch(f"{_SCHEDULER}.get_database_manager_async_client", return_value=db)
+    mocker.patch(
+        "backend.executor.scheduled_run.get_database_manager_async_client",
+        return_value=db,
+    )
     unschedule = MagicMock(delete_schedule=AsyncMock())
     mocker.patch(f"{_SCHEDULER}.get_scheduler_client", return_value=unschedule)
     skip = mocker.patch.object(scheduler_module.schedule_skips, handler, AsyncMock())
@@ -1310,7 +1315,7 @@ async def test_the_job_keeps_a_schedule_whose_run_fails_the_checks(
 
     await _execute_graph(**args.model_dump(mode="json"))
 
-    skip.assert_awaited_once_with(args, error)
+    skip.assert_awaited_once_with(args, error, args.graph_version)
     unschedule.delete_schedule.assert_not_awaited()
     db.increment_onboarding_runs.assert_not_awaited()
 
