@@ -75,6 +75,7 @@ WAYS_TO_THE_WEB = frozenset(
         # Models, and computers that run what they are told.
         "aiml_api",
         "anthropic",
+        "atomcode",
         "bannerbear",
         "codex",
         "d_id",
