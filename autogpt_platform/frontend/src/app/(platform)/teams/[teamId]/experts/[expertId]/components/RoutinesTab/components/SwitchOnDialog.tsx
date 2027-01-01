@@ -13,6 +13,7 @@ import { sayRemoved } from "../services";
 import type { RoutineRequests } from "../useRoutineRequests";
 import type { ShownRoutine } from "../useRoutinesTab";
 import { useSwitchOn } from "../useSwitchOn";
+import { AsItIsNow } from "./ChangeLine";
 import { ConnectionTick } from "./ConnectionTick";
 import { Instructions } from "./Instructions";
 import { Part } from "./Part";
@@ -50,16 +51,24 @@ export function SwitchOnDialog({
 }: Props) {
   const { routine, words } = shown;
   const isLoading = !isTakeOver && connections === null && !isConnectionsError;
-  const { ticked, tick, isOtherChoice, removed, time, refusal, switchOn } =
-    useSwitchOn({
-      routine,
-      connections,
-      isTakeOver,
-      timeZone: zone.known,
-      requests,
-      onClose,
-      onNewNotice,
-    });
+  const {
+    ticked,
+    tick,
+    isOtherChoice,
+    removed,
+    time,
+    line,
+    isStandingOther,
+    switchOn,
+  } = useSwitchOn({
+    routine,
+    connections,
+    isTakeOver,
+    timeZone: zone.known,
+    requests,
+    onClose,
+    onNewNotice,
+  });
 
   return (
     <Dialog
@@ -78,11 +87,12 @@ export function SwitchOnDialog({
     >
       <Dialog.Content>
         <div className="flex flex-col gap-5">
-          {refusal ? (
+          {line ? (
             <Text variant="body" weight="medium" role="status">
-              {refusal}
+              {line}
             </Text>
           ) : null}
+          {isStandingOther ? <AsItIsNow shown={shown} /> : null}
           <Part title="What it does">
             <Instructions text={routine.prompt} />
             <Text variant="small" tone="muted">

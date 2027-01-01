@@ -62,6 +62,22 @@ export function useRoutineRequests(expert: TeamExpert) {
     );
   }
 
+  /** What they did themselves is no news to them, also if the list couldn't be read
+   *  again. It alone says what somebody takes on. */
+  function keepAnswer(answer: TeamExpertRoutine | undefined) {
+    if (!answer || !queryClient.getQueryState(listKey)?.isInvalidated) return;
+    const { notice } = findListed(answer.id) ?? {};
+    keep(answer.id, { now: { ...answer, notice: answer.notice ?? notice } });
+  }
+
+  function findListed(id: string) {
+    const list =
+      queryClient.getQueryData<listTeamExpertRoutinesResponse>(listKey);
+    return list?.status === 200
+      ? list.data.routines.find((one) => one.id === id)
+      : undefined;
+  }
+
   function isListed(id: string) {
     const list =
       queryClient.getQueryData<listTeamExpertRoutinesResponse>(listKey);
@@ -145,18 +161,22 @@ export function useRoutineRequests(expert: TeamExpert) {
           onConflict(error.message),
       );
       if (isGone(on)) sayGone(routine, true);
-      return answerOf(on);
+      const answer = answerOf(on);
+      keepAnswer(answer?.routine);
+      return answer;
     },
     /** Says whether it has stopped: also when it turns out to be gone. */
     switchOff: async (routine: TeamExpertRoutine, wasOpen: boolean) => {
-      const off = await ask(routine.id, () =>
-        disableTeamExpertRoutine(...place, routine.id, request),
+      const off = await ask(routine.id, async () =>
+        okData(await disableTeamExpertRoutine(...place, routine.id, request)),
       );
       if (isGone(off)) {
         sayGone(routine, wasOpen);
         return true;
       }
-      if (!answerOf(off)) return false;
+      const answer = answerOf(off);
+      if (!answer) return false;
+      keepAnswer(answer);
       toast({ title: `“${routine.title}” is off` });
       return true;
     },
@@ -168,12 +188,12 @@ export function useRoutineRequests(expert: TeamExpert) {
       ),
     /** Only as long as it is the routine that was shown. `onOther`: it isn't, and
      *  this is how it is now. */
-    change: (
+    change: async (
       { id, version }: TeamExpertRoutine,
       wanted: ChangeTeamExpertRoutineRequest,
       onOther: (now: TeamExpertRoutine) => void,
-    ) =>
-      ask(
+    ) => {
+      const saved = await ask(
         id,
         async () =>
           okData(
@@ -188,7 +208,10 @@ export function useRoutineRequests(expert: TeamExpert) {
           if (changed?.now) onOther(changed.now);
           return changed !== null;
         },
-      ),
+      );
+      keepAnswer(answerOf(saved)?.routine);
+      return saved;
+    },
     /** As `change`. One that is gone already is as they wanted it. */
     remove: async (
       { id, version, title }: TeamExpertRoutine,

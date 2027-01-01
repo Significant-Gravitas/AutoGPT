@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 
+import { tellApart } from "./helpers";
 import type { RoutineRequests } from "./useRoutineRequests";
 
 interface Args {
@@ -33,9 +34,4 @@ export function useRemove({ routine, requests, onRemoved }: Args) {
     stops,
     remove,
   };
-}
-
-/** Its version doesn't stand for whether it runs. */
-function tellApart({ version, enabled, stopped_by }: TeamExpertRoutine) {
-  return JSON.stringify([version, enabled, stopped_by]);
 }

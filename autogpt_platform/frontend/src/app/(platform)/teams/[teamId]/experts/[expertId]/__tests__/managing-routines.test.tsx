@@ -65,6 +65,8 @@ const work = vi.hoisted(() => ({
 vi.mock("@/services/org-team/useOrgWork", () => ({ useOrgWork: () => work }));
 
 let routines: TeamExpertRoutine[];
+/** Whether the server's version also stands for the switch. It is to, later. */
+let isSwitchInVersion = false;
 /** What the server did, and what it was asked for. */
 let sent: { what: string; body: unknown }[];
 
@@ -86,10 +88,16 @@ async function read(request: Request): Promise<Partial<TeamExpertRoutine>> {
   return text ? JSON.parse(text) : {};
 }
 
+function asServed(one: TeamExpertRoutine | undefined) {
+  return one && isSwitchInVersion
+    ? { ...one, version: `${one.version}-${one.enabled ? "on" : "off"}` }
+    : one;
+}
+
 /** The server's answer to what was decided on another version, or about one that
  *  is gone. */
 function refuse(id: unknown, version: unknown) {
-  const now = routines.find((one) => one.id === id);
+  const now = asServed(routines.find((one) => one.id === id));
   if (!now) {
     return HttpResponse.json({ detail: "Routine not found" }, { status: 404 });
   }
@@ -133,6 +141,7 @@ beforeEach(() => {
   work.offReason = null;
   work.stoppedPlan = null;
   routines = [];
+  isSwitchInVersion = false;
   sent = [];
   serveExpert();
   serveTeam();
@@ -148,7 +157,10 @@ beforeEach(() => {
       permissions: MANAGER,
     }),
     http.get(ROUTINES_URL, () =>
-      HttpResponse.json({ routines, permissions: MANAGER }),
+      HttpResponse.json({
+        routines: routines.map(asServed),
+        permissions: MANAGER,
+      }),
     ),
     http.post(ROUTINES_URL, async ({ request }) => {
       const wanted = await read(request);
@@ -168,7 +180,7 @@ beforeEach(() => {
         responsible_user_id: "user-lee",
       });
       return HttpResponse.json({
-        routine: on,
+        routine: asServed(on),
         notice: "It runs on your usage in Acme. It may use Acme site (github).",
       });
     }),
@@ -177,7 +189,7 @@ beforeEach(() => {
       if (refused) return refused;
       sent.push({ what: "off", body: await read(request) });
       return HttpResponse.json(
-        put(params.id, { enabled: false, responsible_user_id: null }),
+        asServed(put(params.id, { enabled: false, responsible_user_id: null })),
       );
     }),
     http.patch(`${ROUTINES_URL}/:id`, async ({ request, params }) => {
@@ -195,7 +207,7 @@ beforeEach(() => {
         ...(isTheirs ? { responsible_user_id: "user-lee" } : {}),
       });
       return HttpResponse.json({
-        routine: changed,
+        routine: asServed(changed),
         notice: isTheirs ? "It runs on your usage from now on." : null,
       });
     }),
@@ -1675,6 +1687,135 @@ describe("Managing the routines of a team's expert", () => {
       expect(screen.queryByText("That didn't work")).toBeNull();
       expect(screen.queryByText(/while you had it open/)).toBeNull();
     });
+  });
+
+  describe.each([
+    { server: "today's server", isInVersion: false },
+    { server: "one whose version says whether it is on", isInVersion: true },
+  ])("with $server", ({ isInVersion }) => {
+    const LINE = "It has changed since you opened this. Here is how it is now.";
+    const v1 = (state: string) => (isInVersion ? `v1-${state}` : "v1");
+
+    async function openFromSheet(what: string) {
+      const sheet = within(await findDialog("Links"));
+      const button = sheet.getByRole("button", { name: what });
+      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+      await userEvent.click(button);
+      return within(await findDialog(`${what} “Links”${END[what]}`));
+    }
+    const END: Record<string, string> = { Change: "", Remove: "?" };
+    /** Today only the list tells; the other server refuses too. */
+    const learn = (readAgain: () => Promise<void>) =>
+      isInVersion ? Promise.resolve() : readAgain();
+
+    beforeEach(() => {
+      isSwitchInVersion = isInVersion;
+    });
+
+    it("says in the form that a colleague has only switched it on", async () => {
+      routines = [off("Links")];
+      const readAgain = renderPage("?tab=routines&routine=Links");
+      const form = await openFromSheet("Change");
+      await userEvent.type(
+        form.getByLabelText("What should Maria do?"),
+        " Twice.",
+      );
+      put("Links", { enabled: true, responsible_user_id: "nadia" });
+      await learn(readAgain);
+      const save = form.getByRole("button", { name: "Save changes" });
+      await userEvent.click(save);
+      expect(await form.findByText(LINE)).toBeDefined();
+      expect(form.getByText("On")).toBeDefined();
+      expect(form.getByText(/is responsible$/)).toBeDefined();
+      expect(sent).toEqual([]);
+
+      await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+      await userEvent.click(save);
+      await waitFor(() =>
+        expect(sent).toEqual([
+          {
+            what: "change",
+            body: { version: v1("on"), prompt: "Do the links. Twice." },
+          },
+        ]),
+      );
+    });
+
+    it("says before removing that a colleague has only switched it off", async () => {
+      routines = [routine("Links")];
+      const readAgain = renderPage("?tab=routines&routine=Links");
+      const dialog = await openFromSheet("Remove");
+      put("Links", { enabled: false, responsible_user_id: null });
+      await learn(readAgain);
+      const remove = dialog.getByRole("button", { name: "Remove" });
+      await userEvent.click(remove);
+      expect(await dialog.findByText(LINE)).toBeDefined();
+      expect(dialog.getByText("Off")).toBeDefined();
+      expect(sent).toEqual([]);
+
+      await waitFor(() => expect(remove.hasAttribute("disabled")).toBe(false));
+      await userEvent.click(remove);
+      expect(await screen.findByText("“Links” was removed")).toBeDefined();
+      expect(sent).toEqual([{ what: "remove", body: { version: v1("off") } }]);
+    });
+
+    it("says before switching it on that a colleague has done so", async () => {
+      routines = [off("Report")];
+      const readAgain = renderPage();
+      await userEvent.click(await findSwitch("Report"));
+      const dialog = within(await findDialog("Switch on “Report”?"));
+      const button = dialog.getByRole("button", { name: "Switch it on" });
+      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+      put("Report", { enabled: true, responsible_user_id: "nadia" });
+      if (isInVersion) await userEvent.click(button);
+      else await readAgain();
+      expect(await dialog.findByText(LINE)).toBeDefined();
+      expect(dialog.getByText("On")).toBeDefined();
+      expect(dialog.getByText(/is responsible$/)).toBeDefined();
+      expect(sent).toEqual([]);
+    });
+
+    it.each(["", ", also when the list can't be read again"])(
+      "holds back nothing after they switched it themselves%s",
+      async (unread) => {
+        routines = [routine("Links")];
+        renderPage("?tab=routines&routine=Links");
+        const sheet = within(await findDialog("Links"));
+        if (unread) {
+          server.use(
+            http.get(ROUTINES_URL, () =>
+              HttpResponse.json({ detail: "Down" }, { status: 500 }),
+            ),
+          );
+        }
+        await userEvent.click(sheet.getByRole("switch"));
+        expect(await screen.findByText("“Links” is off")).toBeDefined();
+
+        const form = await openFromSheet("Change");
+        await userEvent.type(form.getByLabelText("Name"), " check");
+        expect(form.queryByText(LINE)).toBeNull();
+        await userEvent.click(
+          form.getByRole("button", { name: "Save changes" }),
+        );
+        expect(await screen.findByText("Saved")).toBeDefined();
+        expect(sent).toEqual([
+          { what: "off", body: {} },
+          {
+            what: "change",
+            body: { version: v1("off"), title: "Links check" },
+          },
+        ]);
+
+        const renamed = within(await findDialog("Links check"));
+        await userEvent.click(renamed.getByRole("button", { name: "Remove" }));
+        const dialog = within(await findDialog("Remove “Links check”?"));
+        await userEvent.click(dialog.getByRole("button", { name: "Remove" }));
+        expect(
+          await screen.findByText("“Links check” was removed"),
+        ).toBeDefined();
+        expect(sent).toHaveLength(3);
+      },
+    );
   });
 
   it.each(["Remove “Links”?", "Links"])(

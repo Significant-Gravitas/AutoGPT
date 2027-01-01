@@ -132,3 +132,15 @@ export function describeRoutineTile({ routines, nothingRuns }: TileArgs) {
     isWarning: stopped > 0 && nothingRuns === null,
   };
 }
+
+/** Whether it is another one than was seen, in anything that they agree to. Its
+ *  version may not stand for whether it is on. */
+export function tellApart(routine: TeamExpertRoutine) {
+  return JSON.stringify([routine.version, tellStanding(routine)]);
+}
+
+/** Whether it runs, and who is responsible. */
+export function tellStanding(routine: TeamExpertRoutine) {
+  const { enabled, stopped_by = null, responsible_user_id = null } = routine;
+  return JSON.stringify([enabled, stopped_by, responsible_user_id]);
+}

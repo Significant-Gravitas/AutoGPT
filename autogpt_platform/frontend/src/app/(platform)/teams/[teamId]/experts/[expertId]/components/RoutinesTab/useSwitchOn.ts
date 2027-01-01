@@ -5,6 +5,7 @@ import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExper
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useNewTime } from "@/services/experts/useNewTime";
 
+import { tellApart, tellStanding } from "./helpers";
 import type { RoutineRequests } from "./useRoutineRequests";
 
 interface Args {
@@ -27,6 +28,7 @@ export function useSwitchOn({
   onClose,
   onNewNotice,
 }: Args) {
+  const [seen] = useState(routine);
   const time = useNewTime(routine.run_at, timeZone);
   // Null until they tick something: until then it is what the routine has.
   const [choice, setChoice] = useState<string[] | null>(null);
@@ -103,19 +105,17 @@ export function useSwitchOn({
     /** Ticked here, and taken from the expert since. */
     removed,
     time,
-    refusal: refused && explainRefusal(refused, routine),
+    /** Why it was refused as it is now, or that it isn't what they opened. */
+    line:
+      refused?.version === routine.version
+        ? refused.reason
+        : tellApart(routine) !== tellApart(seen)
+          ? "It has changed since you opened this. Here is how it is now."
+          : null,
+    /** What the dialog itself doesn't say. */
+    isStandingOther: tellStanding(routine) !== tellStanding(seen),
     switchOn,
   };
-}
-
-// The list was read again after the refusal, so a changed routine shows as it is.
-function explainRefusal(
-  refused: { version: string; reason: string },
-  { version }: TeamExpertRoutine,
-) {
-  return refused.version === version
-    ? refused.reason
-    : "It has changed since you opened this. Here is how it is now.";
 }
 
 function listThere(

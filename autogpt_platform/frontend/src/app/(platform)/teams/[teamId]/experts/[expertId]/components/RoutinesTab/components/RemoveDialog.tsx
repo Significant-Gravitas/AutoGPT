@@ -5,10 +5,9 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useRemove } from "../useRemove";
 import type { RoutineRequests } from "../useRoutineRequests";
 import type { ShownRoutine } from "../useRoutinesTab";
-import { ChangeLine } from "./ChangeLine";
+import { AsItIsNow, ChangeLine } from "./ChangeLine";
 import { Instructions } from "./Instructions";
 import { Part } from "./Part";
-import { RoutineLine, RoutineState } from "./RoutineLine";
 
 interface Props {
   shown: ShownRoutine;
@@ -53,10 +52,7 @@ export function RemoveDialog({
               line="It has changed since you opened this. Here is how it is now."
               stops={stops}
             />
-            <div className="flex items-center gap-3 rounded-xl border border-border-base px-4 py-3">
-              <RoutineLine shown={shown} />
-              <RoutineState shown={shown} />
-            </div>
+            <AsItIsNow shown={shown} />
             {isPromptOther ? (
               <Part title="What it does">
                 <Instructions text={routine.prompt} />

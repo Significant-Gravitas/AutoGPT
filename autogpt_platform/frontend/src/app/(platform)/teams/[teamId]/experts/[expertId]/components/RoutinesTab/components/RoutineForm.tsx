@@ -21,7 +21,7 @@ import { RoutineNotice } from "@/components/molecules/RoutineNotice/RoutineNotic
 import { NEW_ROUTINE, type RoutineRequests } from "../useRoutineRequests";
 import type { ShownRoutine } from "../useRoutinesTab";
 import { useRoutineForm } from "../useRoutineForm";
-import { ChangeLine } from "./ChangeLine";
+import { AsItIsNow, ChangeLine } from "./ChangeLine";
 import { Instructions } from "./Instructions";
 import { Part } from "./Part";
 
@@ -85,6 +85,9 @@ export function RoutineForm({
         <form onSubmit={form.save} className="flex flex-col gap-4">
           {form.change?.line ? (
             <ChangeLine line={form.change.line} stops={form.change.stops} />
+          ) : null}
+          {shown && form.change?.isStandingOther ? (
+            <AsItIsNow shown={shown} />
           ) : null}
           <div className="flex flex-col gap-1.5">
             <Input

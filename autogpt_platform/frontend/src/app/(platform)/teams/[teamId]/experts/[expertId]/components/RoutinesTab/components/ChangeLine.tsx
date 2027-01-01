@@ -2,6 +2,9 @@ import { useEffect, useRef } from "react";
 
 import { Text } from "@/components/atoms/Text/Text";
 
+import type { ShownRoutine } from "../useRoutinesTab";
+import { RoutineLine, RoutineState } from "./RoutineLine";
+
 interface Props {
   line: string;
   /** How often a press led to it: it comes into sight then, with the focus. */
@@ -28,6 +31,17 @@ export function ChangeLine({ line, stops }: Props) {
       <Text variant="small" tone="warning">
         {line}
       </Text>
+    </div>
+  );
+}
+
+/** The routine as its row shows it, where a dialog doesn't say all that: whether
+ *  it is on, and who is responsible. */
+export function AsItIsNow({ shown }: { shown: ShownRoutine }) {
+  return (
+    <div className="flex items-center gap-3 rounded-xl border border-border-base px-4 py-3">
+      <RoutineLine shown={shown} />
+      <RoutineState shown={shown} />
     </div>
   );
 }

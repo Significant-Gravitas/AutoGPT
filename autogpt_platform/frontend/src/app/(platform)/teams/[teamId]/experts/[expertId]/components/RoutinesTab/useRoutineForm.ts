@@ -5,6 +5,7 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 
 import { writeZoned } from "@/services/experts/reader-dates";
 import { checkTime } from "@/services/experts/useNewTime";
+import { tellApart, tellStanding } from "./helpers";
 import { toPickerCron } from "./picker-cron";
 import { useDraft } from "./useDraft";
 import type { RoutineRequests } from "./useRoutineRequests";
@@ -34,7 +35,7 @@ export function useRoutineForm({
 }: Args) {
   // As it is now: somebody else may change it while the form is open.
   const routine = shown?.routine ?? null;
-  const [openedOn] = useState(routine?.version);
+  const [seen] = useState(routine);
   const title = useDraft(routine?.title ?? "");
   const prompt = useDraft(routine?.prompt ?? "");
   // The time keeps out of sight until somebody asks for another. This is the
@@ -166,10 +167,15 @@ export function useRoutineForm({
     change: routine && {
       line: sayChange({
         isGone,
-        isOther: routine.version !== openedOn,
+        isOther: seen !== null && tellApart(routine) !== tellApart(seen),
         isTextBehind: title.isBehind() || prompt.isBehind(),
         isTimeBehind,
       }),
+      /** The form itself doesn't say whether it is on, or whose it is. */
+      isStandingOther:
+        !isGone &&
+        seen !== null &&
+        tellStanding(routine) !== tellStanding(seen),
       /** How often that kept a save back: it comes into sight then. */
       stops,
     },
