@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { findSavedUserCredentialByProviderAndType } from "../helpers";
+import {
+  findSavedCredentialByProviderAndType,
+  findSavedUserCredentialByProviderAndType,
+} from "../helpers";
 import {
   getBoundStepChoice,
   getStepCredentialChoice,
@@ -192,5 +195,33 @@ describe("findSavedUserCredentialByProviderAndType, host-scoped matching", () =>
     expect(
       findFor("api.example.com", "https://api.example.com:443/v1")?.id,
     ).toBe("cred-1");
+  });
+});
+
+describe.each([
+  ["with the platform's keys", findSavedCredentialByProviderAndType],
+  ["without the platform's keys", findSavedUserCredentialByProviderAndType],
+])("the key a field of two services starts on, %s", (_, find) => {
+  const key = (id: string, owner_type?: "TEAM" | "ORG") => ({
+    id,
+    type: "api_key",
+    owner_type,
+  });
+  const start = (first: unknown[], second: unknown[]) =>
+    find(["first", "second"], ["api_key"], undefined, {
+      first: { savedCredentials: first },
+      second: { savedCredentials: second },
+    } as unknown as CredentialsProvidersContextType)?.id;
+
+  it("is the person's own for the second before the team's for the first", () => {
+    expect(start([key("team", "TEAM")], [key("mine")])).toBe("mine");
+  });
+
+  it("is the team's without one of the person's own", () => {
+    expect(start([], [key("team", "TEAM")])).toBe("team");
+  });
+
+  it("is none where two of the others' fit", () => {
+    expect(start([key("team", "TEAM"), key("all", "ORG")], [])).toBeUndefined();
   });
 });
