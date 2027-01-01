@@ -214,6 +214,7 @@ async def test_two_versions_at_once_make_one(
         ("a person's own", "another person's"),
         ("a person's own", "a team's"),
         ("raised", "a person's own"),
+        ("raised", "raised by another"),
     ],
     ids=" and ".join,
 )
@@ -245,10 +246,11 @@ async def test_two_experts_get_the_same_workflow_at_once(
         monkeypatch.setattr(where, name, together(getattr(where, name)))
 
     async def gets_it(kind: str) -> str:
-        if kind != "raised":
+        if not kind.startswith("raised"):
             owner = await _owner(scene, kind)
             await owner.installs(api, store_listing_version_id=scene.listing_id)
             return owner.expert_id
+        person = scene.member if kind == "raised" else scene.outsider
         raised = await api.post(
             "/api/experts/raise",
             json={
@@ -261,7 +263,7 @@ async def test_two_experts_get_the_same_workflow_at_once(
                     }
                 ],
             },
-            headers=scene.member.headers(),
+            headers=person.headers(),
         )
         assert raised.status_code == 200, raised.text
         assert raised.json()["failed_attachments"] == []
