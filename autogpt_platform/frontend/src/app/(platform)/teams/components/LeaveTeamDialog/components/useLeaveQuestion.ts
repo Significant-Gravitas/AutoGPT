@@ -33,6 +33,7 @@ import {
 
 interface Args {
   orgID: string;
+  orgName: string;
   team: TeamResponse;
   isAlone: boolean;
   onBusy: (isBusy: boolean) => void;
@@ -41,6 +42,7 @@ interface Args {
 
 export function useLeaveQuestion({
   orgID,
+  orgName,
   team,
   isAlone,
   onBusy,
@@ -113,6 +115,13 @@ export function useLeaveQuestion({
     isExpertsError ||
     [...expertsById.values()].some((expert) => expert.isArchived);
 
+  function nameTaker() {
+    if (!owner) return `${orgName}'s owner`;
+    return owner.user_id === userID
+      ? null
+      : `${firstName(owner)}, who owns ${orgName}`;
+  }
+
   return {
     // What couldn't be counted is deleted all the same.
     chats: chats.isError
@@ -137,7 +146,11 @@ export function useLeaveQuestion({
           key.team_id_restriction === team.id && key.status !== "REVOKED",
       ),
     ownWorkflows: isAlone
-      ? describeOwnWorkflows(ownWorkflows.names, teamInSentence(team.name))
+      ? describeOwnWorkflows({
+          names: ownWorkflows.names,
+          teamName: teamInSentence(team.name),
+          taker: nameTaker(),
+        })
       : null,
     isLoading:
       keys.isLoading ||
@@ -148,7 +161,6 @@ export function useLeaveQuestion({
       // Only then does the list say who takes over.
       (isAlone && isOwnerLoading) ||
       !hasExpertsLoaded,
-    heir: owner && owner.user_id !== userID ? firstName(owner) : null,
     isLeaving,
     leave,
   };

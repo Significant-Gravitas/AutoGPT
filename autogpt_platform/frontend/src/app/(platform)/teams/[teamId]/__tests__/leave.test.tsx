@@ -259,12 +259,12 @@ describe("Leaving a team", () => {
     [
       "goes to the owner",
       GRACE,
-      "Nobody else is in the team to keep them. They are deleted with their Marketplace listings. Any that other people still use go to Nicholas, who owns Acme, with their listings.",
+      "Nobody else is in the team to keep it. It is deleted with its Marketplace listing. If other people still use it, it goes to Nicholas, who owns Acme, with its listing.",
     ],
     [
       "isn't said to the owner",
       NICHOLAS,
-      "Nobody else is in the team to keep them. They are deleted with their Marketplace listings.",
+      "Nobody else is in the team to keep it. It is deleted with its Marketplace listing.",
     ],
   ])(
     "deletes the person's own workflows in a team nobody else is in: what others use %s",
@@ -312,7 +312,7 @@ describe("Leaving a team", () => {
     });
 
     expect((await lines(await openLeave())).at(-1)).toContain(
-      `${named}, which are yours, not the team's`,
+      `${named}, which are yours, not the team'sNobody else is in the team to keep them. They are deleted with their Marketplace listings. Any that other people still use go to Nicholas, who owns Acme, with their listings.`,
     );
   });
 
@@ -330,6 +330,30 @@ describe("Leaving a team", () => {
 
     expect((await lines(await openLeave())).join()).not.toContain(
       "not the team's",
+    );
+  });
+
+  it("says that the organization's owner takes them over when nobody knows who that is", async () => {
+    openPage({
+      team: { ...DESIGN, member_count: 1 },
+      members: [teamMember(GRACE)],
+      workflows: [
+        workflow({
+          id: "own",
+          name: "From before",
+          owner_type: "USER",
+          can_access_graph: true,
+        }),
+      ],
+    });
+    server.use(
+      http.get("/api/proxy/api/orgs/:orgId/members", () =>
+        HttpResponse.json({ detail: "no" }, { status: 400 }),
+      ),
+    );
+
+    expect((await lines(await openLeave())).at(-1)).toContain(
+      "it goes to Acme's owner, with its listing.",
     );
   });
 
