@@ -56,3 +56,7 @@ To let an Expert use Zoom, open the Expert's page, go to the **Integrations** ta
 **In Zoom:** sign in to the [Zoom App Marketplace](https://marketplace.zoom.us/), open **Manage → Added Apps**, find **AutoGPT** and click **Remove**. Zoom then ends AutoGPT's access.
 
 Your chats keep any meeting details Otto already used in them. To remove those, delete the chat.
+
+Otto and your Experts may also have saved details from a meeting to their memory, and deleting a chat doesn't remove those. Ask whoever saved them to forget them, for example:
+
+> Forget what you saved about yesterday's call with Acme.
