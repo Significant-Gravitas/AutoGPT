@@ -19,11 +19,13 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { getLibraryAgentHref } from "@/services/org-team/builder";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { BuilderPlanNotice } from "../../../BuilderActions/components/BuilderPlanNotice/BuilderPlanNotice";
 
 export const TriggerAgentBanner = () => {
   const tenantScope = useBuilderTenantScope();
   const { status } = useOrgPlanStatus(tenantScope.organizationId);
+  const { stoppedPlan } = useOrgWork(tenantScope.organizationId);
   // It starts by itself: there is no run button here.
   useDropRunLink(true);
   const [{ flowID }] = useQueryStates({
@@ -62,9 +64,13 @@ export const TriggerAgentBanner = () => {
       <Alert shape="builder" className="w-auto select-none">
         <AlertTitle>You are building a Trigger Workflow</AlertTitle>
         <AlertDescription>
-          Your workflow will listen for its trigger and will run when the time
-          is right.
-          <br />
+          {stoppedPlan ? null : (
+            <>
+              Your workflow will listen for its trigger and will run when the
+              time is right.
+              <br />
+            </>
+          )}
           You can view its activity in your{" "}
           <Link
             href={

@@ -266,6 +266,7 @@ test("while the canvas has changes that aren't saved, the line says how long the
   await waitFor(() => expect(notice.textContent).toBe(SAVED));
 });
 
+const LISTENS = /Your workflow will listen for its trigger/;
 const startsFromTrigger = () =>
   getGetV2GetSpecificBlocksMockHandler200([
     { ...STORE_VALUE_BLOCK, uiType: "Webhook" },
@@ -285,6 +286,10 @@ test("a workflow that starts from a trigger, which has no toolbar, has the line 
     expect(useGraphStore.getState().savedCanvas).not.toBeNull(),
   );
 
+  // It doesn't run on its trigger now, so the banner doesn't say that it will.
+  expect(screen.queryByText(LISTENS)).toBeNull();
+  expect(screen.getByRole("link", { name: "Workflow Library" })).toBeDefined();
+
   setFirstBlockInput("changed");
   await waitFor(() => expect(notice.textContent).toBe(UNSAVED));
 });
@@ -302,7 +307,7 @@ test("in the grace days it says until when everything works", async () => {
       LOAD_WAIT,
     ),
   ).toBeDefined();
-  expect(screen.getByText("You are building a Trigger Workflow")).toBeDefined();
+  expect(screen.getByText(LISTENS)).toBeDefined();
 });
 
 const DRAFT = {
