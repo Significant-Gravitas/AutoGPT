@@ -14,6 +14,7 @@ import { RoutineDialogs } from "./components/RoutineDialogs";
 import { RoutineRow } from "./components/RoutineRow";
 import { RoutineSheet } from "./components/RoutineSheet";
 import { sayNothingRuns } from "./helpers";
+import { useGoneRoutine } from "./useGoneRoutine";
 import type { RoutineManaging } from "./useRoutineManaging";
 import { useRoutinesTab } from "./useRoutinesTab";
 
@@ -40,6 +41,7 @@ export function RoutinesTab({
     orgName,
     canManage,
   });
+  const gone = useGoneRoutine(tab, managing);
   const { offReason, stoppedPlan } = useOrgWork(expert.organization_id);
   const nothingRuns = sayNothingRuns(expert, stoppedPlan, orgName);
   // Null for somebody who only reads.
@@ -49,7 +51,7 @@ export function RoutinesTab({
     ? `A routine is work ${name} does at set times. Everyone in ${nameInSentence(team.name)} can read what comes of it.`
     : tab.managers;
   const { dialog } = managing;
-  // Not about one that somebody else removed meanwhile.
+  // Not about one that was removed meanwhile.
   const isDialogOpen =
     dialog !== null && (!("id" in dialog) || tab.find(dialog.id) !== null);
 
@@ -137,6 +139,7 @@ export function RoutinesTab({
         <RoutineDialogs
           tab={tab}
           managing={managing}
+          gone={gone}
           expertName={name}
           offReason={offReason}
         />

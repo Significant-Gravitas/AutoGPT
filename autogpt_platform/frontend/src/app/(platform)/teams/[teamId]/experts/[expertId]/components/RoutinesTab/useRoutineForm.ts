@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { toast } from "@/components/molecules/Toast/use-toast";
@@ -12,19 +12,23 @@ import type { ShownRoutine } from "./useRoutinesTab";
 
 interface Args {
   shown: ShownRoutine | null;
+  isGone: boolean;
   /** The reader's. Null until it is known: until then no time can be set. */
   timeZone: string | null;
   requests: RoutineRequests;
   onClose: () => void;
+  onGone: () => void;
   onAdded: (routine: TeamExpertRoutine) => void;
   onNewNotice: (routine: TeamExpertRoutine, notice: string) => void;
 }
 
 export function useRoutineForm({
   shown,
+  isGone,
   timeZone,
   requests,
   onClose,
+  onGone,
   onAdded,
   onNewNotice,
 }: Args) {
@@ -46,6 +50,14 @@ export function useRoutineForm({
   // What the last press was kept back for, and how often one was.
   const [warnedOf, setWarnedOf] = useState<string | null>(null);
   const [stops, setStops] = useState(0);
+  // Settled once it is gone: what was typed can still be copied out of here.
+  const [keepsText, setKeepsText] = useState<boolean | null>(null);
+  if (isGone && keepsText === null) {
+    setKeepsText(title.isNew() || prompt.isNew());
+  }
+  useEffect(() => {
+    if (keepsText === false) onGone();
+  }, [keepsText]);
 
   const isTimeOpen = opened !== null;
   const old = opened?.routine ?? null;
@@ -97,6 +109,7 @@ export function useRoutineForm({
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isGone) return;
     if (!routine) {
       const added = await requests.add({
         title: title.value.trim(),
@@ -109,7 +122,7 @@ export function useRoutineForm({
     const warning = warnOf(routine);
     if (warning !== null && warning !== warnedOf) return holdBack(routine);
     const isPromptNew = prompt.isNew();
-    const changed = await requests.change(
+    const saved = await requests.change(
       routine,
       {
         ...(title.isNew() ? { title: title.value.trim() } : {}),
@@ -118,6 +131,12 @@ export function useRoutineForm({
       },
       holdBack,
     );
+    if (saved && "now" in saved) {
+      // It leads to the line that says it is gone.
+      if (saved.now === null) setStops((count) => count + 1);
+      return;
+    }
+    const changed = saved?.answer;
     if (!changed) return;
     // They became responsible for one that is on.
     if (changed.notice) {
@@ -140,11 +159,13 @@ export function useRoutineForm({
     prompt: prompt.value,
     setPrompt: prompt.setValue,
     /** What somebody else has saved in a field that was typed in here. */
-    newerTitle: routine && title.isBehind() ? routine.title : null,
-    newerPrompt: routine && prompt.isBehind() ? routine.prompt : null,
+    newerTitle: routine && !isGone && title.isBehind() ? routine.title : null,
+    newerPrompt:
+      routine && !isGone && prompt.isBehind() ? routine.prompt : null,
     /** Over the fields, once somebody else has changed the routine. */
     change: routine && {
       line: sayChange({
+        isGone,
         isOther: routine.version !== openedOn,
         isTextBehind: title.isBehind() || prompt.isBehind(),
         isTimeBehind,
@@ -177,7 +198,7 @@ export function useRoutineForm({
       (routine === null || title.isNew() || doesOther),
     /** It runs on somebody else's usage now, and would on theirs. */
     makesResponsible:
-      doesOther && routine?.enabled === true && !shown?.isReaders,
+      !isGone && doesOther && routine?.enabled === true && !shown?.isReaders,
   };
 }
 
@@ -191,12 +212,16 @@ function termsOf(routine: TeamExpertRoutine) {
 }
 
 interface Change {
+  isGone: boolean;
   isOther: boolean;
   isTextBehind: boolean;
   isTimeBehind: boolean;
 }
 
-function sayChange({ isOther, isTextBehind, isTimeBehind }: Change) {
+function sayChange({ isGone, isOther, isTextBehind, isTimeBehind }: Change) {
+  if (isGone) {
+    return "It has been removed since you opened this, so your changes can't be saved. Copy anything you want to keep.";
+  }
   if (!isOther) return null;
   const changed = "It has changed since you opened this.";
   if (isTextBehind) {

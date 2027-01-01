@@ -95,8 +95,10 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
     managers: teamMembers ? whoManages({ name: teamName }, teamMembers) : null,
     connections: connections.data ?? null,
     isConnectionsError: connections.isError,
+    openID,
     open: find(openID),
     find,
+    show,
     openRoutine: (id: string) => void setOpenID(id),
     /** Only that one, if another has been opened since. */
     closeRoutine: (id: string) =>

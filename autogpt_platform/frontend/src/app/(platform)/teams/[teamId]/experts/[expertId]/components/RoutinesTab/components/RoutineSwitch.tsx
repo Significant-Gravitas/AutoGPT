@@ -7,7 +7,7 @@ import type { Manage } from "../useRoutineManaging";
 interface Props {
   routine: TeamExpertRoutine;
   manage: Manage;
-  /** Where its questions stand already: a press leads to them. */
+  /** Where it is opened, and its questions stand already: a press leads to them. */
   onAsk?: () => void;
 }
 
@@ -23,7 +23,7 @@ export function RoutineSwitch({ routine, manage, onAsk }: Props) {
         onCheckedChange={() =>
           onAsk && routine.asks.length > 0 && !routine.enabled
             ? onAsk()
-            : manage.toggle(routine)
+            : manage.toggle(routine, onAsk !== undefined)
         }
       />
     </ReadOnlyReasonTooltip>

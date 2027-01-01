@@ -78,7 +78,6 @@ export function useSwitchOn({
     const on = await requests.switchOn(
       routine,
       {
-        version: routine.version,
         ...(isKept ? {} : { connection_ids: ticked }),
         ...(time.newTime ? { run_at: time.newTime } : {}),
       },
