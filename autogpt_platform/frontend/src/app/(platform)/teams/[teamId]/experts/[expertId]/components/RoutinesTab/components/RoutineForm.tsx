@@ -15,7 +15,7 @@ import {
 } from "@/components/molecules/TabsLine/TabsLine";
 import { RoutineNotice } from "@/components/molecules/RoutineNotice/RoutineNotice";
 
-import type { RoutineRequests } from "../useRoutineRequests";
+import { NEW_ROUTINE, type RoutineRequests } from "../useRoutineRequests";
 import type { ShownRoutine } from "../useRoutinesTab";
 import { useRoutineForm } from "../useRoutineForm";
 import { Instructions } from "./Instructions";
@@ -143,11 +143,15 @@ export function RoutineForm({
               <Text variant="body" tone="secondary">
                 Saving makes you responsible for it.
               </Text>
-              <Text variant="body" tone="secondary">
-                This is for how it is now. The note for your change shows as
-                soon as it is saved.
-              </Text>
-              <RoutineNotice notice={shown?.routine.notice ?? ""} />
+              {shown?.routine.notice ? (
+                <>
+                  <Text variant="body" tone="secondary">
+                    This is for how it is now. The note for your change shows as
+                    soon as it is saved.
+                  </Text>
+                  <RoutineNotice notice={shown.routine.notice} />
+                </>
+              ) : null}
             </Part>
           ) : null}
           <Dialog.Footer>
@@ -162,7 +166,7 @@ export function RoutineForm({
             <Button
               type="submit"
               size="small"
-              loading={requests.isPending}
+              loading={requests.isPending(shown?.routine.id ?? NEW_ROUTINE)}
               disabled={!form.canSave}
             >
               {shown ? "Save changes" : "Add routine"}

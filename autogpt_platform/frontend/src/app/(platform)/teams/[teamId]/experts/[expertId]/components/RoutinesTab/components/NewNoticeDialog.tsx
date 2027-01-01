@@ -36,7 +36,7 @@ export function NewNoticeDialog({ shown, requests, onClose }: Props) {
           <Button
             variant="secondary"
             size="small"
-            loading={requests.isPending}
+            loading={requests.isPending(routine.id)}
             onClick={async () => {
               if (await requests.switchOff(routine)) close();
             }}

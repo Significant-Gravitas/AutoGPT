@@ -3,9 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import type { TeamExpertConnection } from "@/app/api/__generated__/models/teamExpertConnection";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { hasPassed, proposeNewTime } from "@/services/experts/routine-once";
+import { useNewTime } from "@/services/experts/useNewTime";
 
-import { readZoned, sayLeftOut } from "../../dates";
 import type { RoutineRequests } from "./useRoutineRequests";
 
 interface Args {
@@ -27,15 +26,11 @@ export function useSwitchOn({
   onClose,
   onNewNotice,
 }: Args) {
-  const [picked, setPicked] = useState<string | null>(null);
-  // One that runs once, whose time has passed, runs only with another.
-  const runAt = routine.run_at ? new Date(routine.run_at) : null;
-  const needsNewTime = runAt !== null && hasPassed(runAt);
-  const wanted = needsNewTime
-    ? (picked ?? proposeNewTime(runAt, new Date(), timeZone))
-    : "";
-  const newTime = readZoned(wanted, timeZone);
-  const isTooLate = newTime !== null && hasPassed(newTime);
+  const {
+    field: newTimeField,
+    newTime,
+    isReady,
+  } = useNewTime(routine.run_at, timeZone);
   // Null until they tick something: until then it is what the routine has.
   const [choice, setChoice] = useState<string[] | null>(null);
   const [known, setKnown] = useState(connections);
@@ -68,7 +63,9 @@ export function useSwitchOn({
   } | null>(null);
   const used = listThere(routine.connection_ids, connections);
   const ticked = choice ? listThere(choice, connections) : used;
-  const isOtherChoice = !isTakeOver && !isSame(ticked, used);
+  // Also when one went off the list under them: the note they read named it.
+  const isOtherChoice =
+    !isTakeOver && (!isSame(ticked, used) || removed.length > 0);
 
   function tick(id: string) {
     setChoice(
@@ -79,7 +76,8 @@ export function useSwitchOn({
   }
 
   async function switchOn() {
-    const isKept = isTakeOver || connections === null;
+    // The server keeps what the routine has, as far as the expert may use it.
+    const isKept = isTakeOver || connections === null || choice === null;
     const on = await requests.switchOn(
       routine,
       {
@@ -109,16 +107,8 @@ export function useSwitchOn({
     /** Ticked here, and taken from the expert since. */
     removed,
     /** The field for it, or null when it needs none. */
-    newTime: needsNewTime
-      ? {
-          value: wanted,
-          setValue: (value: string | undefined) => setPicked(value ?? ""),
-          error: isTooLate
-            ? "That time has already passed. Give a future one."
-            : sayLeftOut(wanted, timeZone),
-        }
-      : null,
-    canSwitchOn: !needsNewTime || (newTime !== null && !isTooLate),
+    newTime: newTimeField,
+    canSwitchOn: isReady,
     refusal: refused && explainRefusal(refused, routine),
     switchOn,
   };

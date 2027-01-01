@@ -1,3 +1,4 @@
+import { getGetV1GetUserTimezoneMockHandler } from "@/app/api/__generated__/endpoints/auth/auth.msw";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
@@ -349,6 +350,57 @@ test.each([
     });
   },
 );
+
+test("the new time is tomorrow at its hour where the reader is", async () => {
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date("2026-12-31T12:00:00Z"),
+  });
+  onTestFinished(() => void vi.useRealTimers());
+  server.use(
+    getGetV1GetUserTimezoneMockHandler({ timezone: "Asia/Kolkata" }),
+    http.get(`${EXPERT}/routines`, () =>
+      HttpResponse.json({
+        routines: [
+          {
+            id: "digest",
+            expert_id: "maria",
+            title: "Digest",
+            prompt: PROMPT,
+            crons: [],
+            run_at: "2026-12-31T00:30:00Z",
+            asks: [],
+            enabled: true,
+            version: "first",
+            notice: NOTICE,
+          },
+        ],
+        permissions: {},
+      }),
+    ),
+  );
+  const calls = answers("/routines/digest/enable", {
+    routine: {},
+    notice: NOTICE,
+  });
+  show(need("take_over", "“Digest” needs someone responsible"));
+  await userEvent.click(screen.getByRole("button", { name: /^Take it over/ }));
+  const dialog = await screen.findByRole("dialog");
+  expect(
+    await within(dialog).findByText(/^Was due once, on Dec 31 at 6:00\sAM$/),
+  ).toBeDefined();
+  expect(within(dialog).getByLabelText("New time").textContent).toMatch(
+    /Jan 1, 2027 6:00\sAM/,
+  );
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Take it over" }),
+  );
+  await waitFor(() => expect(calls).toHaveLength(1));
+  expect(await calls[0].json()).toEqual({
+    version: "first",
+    run_at: "2027-01-01T00:30:00.000Z",
+  });
+});
 
 test("one that was moved to a time to come, after Home was read, keeps it", async () => {
   server.use(

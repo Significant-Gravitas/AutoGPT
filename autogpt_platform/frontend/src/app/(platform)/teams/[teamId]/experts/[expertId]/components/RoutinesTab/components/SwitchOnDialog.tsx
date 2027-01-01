@@ -142,18 +142,18 @@ export function SwitchOnDialog({
                 shows once it is on, and you can switch it off there.
               </Text>
             ) : null}
-            <RoutineNotice notice={routine.notice ?? ""} />
+            {routine.notice ? <RoutineNotice notice={routine.notice} /> : null}
           </Part>
           {newTime ? (
             <DateTimeInput
               id={`new-time-${routine.id}`}
               label="New time"
               value={newTime.value}
-              onChange={newTime.setValue}
+              onChange={newTime.onChange}
               onOpenChange={setIsPicking}
               // Its outline stands a pixel outside, where a drawer cuts it off.
               wrapperClassName="mx-px"
-              error={(!isPicking && newTime.error) || undefined}
+              error={isPicking ? undefined : newTime.error}
             />
           ) : null}
         </div>
@@ -164,7 +164,7 @@ export function SwitchOnDialog({
           <Button
             size="small"
             disabled={isLoading || !canSwitchOn}
-            loading={requests.isPending}
+            loading={requests.isPending(routine.id)}
             onClick={switchOn}
           >
             {isTakeOver ? "Take it over" : "Switch it on"}

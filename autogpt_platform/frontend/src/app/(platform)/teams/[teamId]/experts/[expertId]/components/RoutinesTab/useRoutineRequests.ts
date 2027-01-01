@@ -21,20 +21,25 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
+/** What a request is about that adds one. */
+export const NEW_ROUTINE = "new";
+
 /** What somebody who manages the expert does with its routines. Each answers
  *  null when it was refused, and says why. */
 export function useRoutineRequests(expert: TeamExpert) {
   const queryClient = useQueryClient();
-  // One may be closed while it runs, and the next begun.
-  const [running, setRunning] = useState(0);
+  // For which routines one runs, once for each. A dialog may be closed meanwhile,
+  // and the next one begun.
+  const [running, setRunning] = useState<string[]>([]);
   const place = [expert.organization_id, expert.team_id, expert.id] as const;
   const request = getTenantRequestInit(expert.organization_id, null);
 
   async function ask<Answer>(
+    about: string,
     send: () => Promise<Answer>,
     onRefused?: (error: unknown) => boolean,
   ) {
-    setRunning((count) => count + 1);
+    setRunning((before) => [...before, about]);
     try {
       return await send();
     } catch (error) {
@@ -57,16 +62,17 @@ export function useRoutineRequests(expert: TeamExpert) {
       void queryClient.invalidateQueries({
         queryKey: getGetHomeDashboardQueryKey(),
       });
-      setRunning((count) => count - 1);
+      setRunning((before) => before.toSpliced(before.indexOf(about), 1));
     }
   }
 
   return {
-    isPending: running > 0,
+    /** Of that routine, or `NEW_ROUTINE`. */
+    isPending: (about: string) => running.includes(about),
     /** The routine as it is now, read anew. Null when that failed, which it says,
      *  or when somebody has removed it. */
     readNow: async (id: string) => {
-      const list = await ask(async () =>
+      const list = await ask(id, async () =>
         okData(
           await queryClient.fetchQuery({
             ...getListTeamExpertRoutinesQueryOptions(...place, { request }),
@@ -84,6 +90,7 @@ export function useRoutineRequests(expert: TeamExpert) {
       onConflict: (reason: string) => boolean,
     ) =>
       ask(
+        id,
         async () =>
           okData(await enableTeamExpertRoutine(...place, id, wanted, request)),
         (error) => {
@@ -93,25 +100,25 @@ export function useRoutineRequests(expert: TeamExpert) {
         },
       ),
     switchOff: async ({ id, title }: TeamExpertRoutine) => {
-      const off = await ask(() =>
+      const off = await ask(id, () =>
         disableTeamExpertRoutine(...place, id, request),
       );
       if (off) toast({ title: `“${title}” is off` });
       return off !== null;
     },
     add: (wanted: AddTeamExpertRoutineRequest) =>
-      ask(async () =>
+      ask(NEW_ROUTINE, async () =>
         okData(await addTeamExpertRoutine(...place, wanted, request)),
       ),
     change: (
       { id }: TeamExpertRoutine,
       wanted: ChangeTeamExpertRoutineRequest,
     ) =>
-      ask(async () =>
+      ask(id, async () =>
         okData(await updateTeamExpertRoutine(...place, id, wanted, request)),
       ),
     remove: async ({ id, title }: TeamExpertRoutine) => {
-      const removed = await ask(() =>
+      const removed = await ask(id, () =>
         removeTeamExpertRoutine(...place, id, request),
       );
       if (removed) toast({ title: `“${title}” was removed` });

@@ -1,4 +1,4 @@
-// Every day and hour on this page, in the reader's time zone.
+// Days and hours in the reader's time zone, as a team expert's page writes them.
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
