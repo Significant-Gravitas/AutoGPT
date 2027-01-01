@@ -121,8 +121,8 @@ export default defineConfig({
     video: process.env.CI ? "off" : "retain-on-failure",
   },
   /* On a pull request in CI, Playwright would fetch the base commit for the
-   * report's diff before the first test. When that fetch stalls, Playwright
-   * waits for it far beyond its own 3 s limit: up to 40 minutes. */
+   * report's diff before the first test, and waits for a fetch that stalls far
+   * beyond its own 3 s limit. */
   captureGitInfo: { diff: false },
 
   /* Maximum time one test can run for */
