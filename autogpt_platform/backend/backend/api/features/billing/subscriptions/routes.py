@@ -46,6 +46,7 @@ from backend.data.credit import (
     sync_subscription_schedule_from_stripe,
     sync_tier_from_checkout_session,
 )
+from backend.data.entitlement import team_org_snapshot
 from backend.data.notifications import PassWorkEvent, PassWorkKind
 from backend.data.pro_activation import get_usage_activation_state
 from backend.data.redis_client import get_redis_async
@@ -377,6 +378,8 @@ async def get_subscription_status(
 
 
 async def _count_paused_workflow_schedules(user_id: str, tier: SubscriptionTier) -> int:
+    """The schedules a plan of the person's own would bring back: those of a team
+    organization run on that one's plan."""
     # Only workflow schedules wait for a plan: add_graph_execution skips them with
     # UserPaywalledError, while a scheduled chat explains itself in its own chat.
     if tier != SubscriptionTier.NO_TIER:
@@ -386,10 +389,14 @@ async def _count_paused_workflow_schedules(user_id: str, tier: SubscriptionTier)
             get_scheduler_client().get_execution_schedules(user_id=user_id),
             timeout=settings.config.schedule_read_timeout_seconds,
         )
+        places = [s.organization_id for s in schedules if s.kind == "graph"]
+        on_own_plan = {
+            place for place in set(places) if await team_org_snapshot(place) is None
+        }
     except Exception:
         logger.warning(f"Could not count paused workflow schedules for user {user_id}")
         return 0
-    return sum(schedule.kind == "graph" for schedule in schedules)
+    return sum(place in on_own_plan for place in places)
 
 
 async def _tier_prices(

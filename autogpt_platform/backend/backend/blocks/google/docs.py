@@ -2211,17 +2211,24 @@ class GoogleDocsReplaceContentWithMarkdownBlock(Block):
     def _find_text_positions(
         self, service, document_id: str, find_text: str, match_case: bool
     ) -> list[tuple[int, int]]:
-        """Find all positions of the search text using actual document indices.
-
-        Iterates through document content and uses the real startIndex/endIndex
-        from text runs, rather than trying to map plain text offsets to indices.
-        """
+        """Find matches within text runs in Google Docs UTF-16 indices."""
         doc = service.documents().get(documentId=document_id).execute()
         body = doc.get("body", {})
         content = body.get("content", [])
 
         positions = []
         search_text = find_text if match_case else find_text.lower()
+
+        def build_index_map(text: str, index: int) -> dict[int, int]:
+            # Lowercasing can expand a character (İ → i + combining dot).
+            # Map only whole character boundaries to UTF-16 document indices.
+            indices = {0: index}
+            offset = 0
+            for char in text:
+                offset += 1 if match_case else len(char.lower())
+                index += 2 if ord(char) > 0xFFFF else 1
+                indices[offset] = index
+            return indices
 
         def search_in_content(elements: list[dict]) -> None:
             """Recursively search through content elements."""
@@ -2237,16 +2244,18 @@ class GoogleDocsReplaceContentWithMarkdownBlock(Block):
                             text_to_search = (
                                 text_content if match_case else text_content.lower()
                             )
-                            offset = 0
-                            while True:
-                                pos = text_to_search.find(search_text, offset)
-                                if pos == -1:
-                                    break
-                                # Calculate actual document indices
-                                doc_start = start_index + pos
-                                doc_end = doc_start + len(find_text)
-                                positions.append((doc_start, doc_end))
-                                offset = pos + 1
+                            pos = text_to_search.find(search_text)
+                            if pos == -1:
+                                continue
+
+                            indices = build_index_map(text_content, start_index)
+                            while pos != -1:
+                                end = pos + len(search_text)
+                                if pos in indices and end in indices:
+                                    positions.append((indices[pos], indices[end]))
+                                    pos = text_to_search.find(search_text, end)
+                                else:
+                                    pos = text_to_search.find(search_text, pos + 1)
 
                 elif "table" in element:
                     # Search within table cells
