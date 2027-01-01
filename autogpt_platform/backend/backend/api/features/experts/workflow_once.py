@@ -75,9 +75,8 @@ async def attach_marketplace_workflow(
         # written. Each of the two transactions takes the workflow's shared lock, then
         # the entry's row, then the workflow's rows, as every other write does; in one
         # transaction, two installs on two experts would each hold what the other waits
-        # for. Nor is anything held meanwhile, which would
-        # keep one connection while this waits for another. Refuses a listing that
-        # can't be installed.
+        # for. Nor is anything held meanwhile, which would keep one connection while
+        # this waits for another. Refuses a listing that can't be installed.
         entry = await library_db.add_store_agent_to_library(
             store_listing_version_id,
             user_id,

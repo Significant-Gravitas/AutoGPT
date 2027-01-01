@@ -90,6 +90,7 @@ from backend.util import type as type_utils
 from backend.util.cron import normalize_recommended_schedule
 from backend.util.exceptions import (
     BlockDisabledError,
+    ConflictError,
     GraphInUseError,
     GraphNotAccessibleError,
     GraphNotInLibraryError,
@@ -4489,8 +4490,11 @@ async def give_graph_to_team(
         NotFoundError: it isn't the user's graph in this organization.
         NotAuthorizedError: the organization is personal, or the user's role
             where the graph lives doesn't let them create workflows.
+        ConflictError: a save at the same moment made it run another graph of
+            theirs. Nothing moved, and asking again does it.
     """
     async with transaction() as tx:
+        going: list[str] = []
         own = await AgentGraph.prisma(tx).find_first(
             where={
                 "id": graph_id,
@@ -4538,6 +4542,13 @@ async def give_graph_to_team(
         graph_ids = await _own_graphs_it_runs(
             graph_id, user_id, organization_id, team_id, tx
         )
+        # The entries of one that only this look finds aren't held, and taking them
+        # now would be the wrong way round (`lock_library_entries`).
+        if set(graph_ids) - set(going):
+            raise ConflictError(
+                "This workflow changed at the same moment, so it wasn't given to the "
+                f"{'team' if team_id else 'organization'}. Try again."
+            )
         await query_raw_with_schema(_LOCK_GRAPHS_QUERY, graph_ids, client=tx)
         await execute_raw_with_schema(
             _GIVE_GRAPHS_TO_TEAM, graph_ids, user_id, owner_type.value, client=tx

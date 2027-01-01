@@ -10,6 +10,7 @@ import httpx
 import prisma.models
 import pytest
 import pytest_asyncio
+from prisma import Prisma
 from prisma.enums import APIKeyPermission, SubmissionStatus
 from pydantic import BaseModel
 from pytest_mock import MockerFixture
@@ -31,6 +32,7 @@ from backend.api.request_path.team_experts_test import (
 from backend.copilot.dream import scope_jobs
 from backend.copilot.executor import utils as turn_utils
 from backend.data.auth import api_key
+from backend.data.checked_writes_test_support import SideBySide
 from backend.data.db import DATABASE_URL, add_param
 from backend.data.db import prisma as db
 from backend.util.background import _background_tasks
@@ -213,14 +215,13 @@ async def test_two_versions_at_once_make_one(
     owner = await _owner(scene, kind)
     newer = await _next_version(scene.listing_id)
     kept = await owner.library()
-    find, both = workflow_once.find_workflow, asyncio.Barrier(2)
+    find, both = workflow_once.find_workflow, SideBySide()
 
-    async def together(*asked: Any) -> Any:
-        found = await find(*asked)
-        try:
-            await asyncio.wait_for(both.wait(), 2)
-        except (TimeoutError, asyncio.BrokenBarrierError):
-            pass
+    async def together(client: Prisma, *asked: Any) -> Any:
+        found = await find(client, *asked)
+        # The look that counts is the one in the transaction that writes.
+        if client.is_transaction():
+            await both.meet(client)
         return found
 
     monkeypatch.setattr(workflow_once, "find_workflow", together)
@@ -263,15 +264,12 @@ async def test_two_experts_get_the_same_workflow_at_once(
 ) -> None:
     """Each has written its library entry before the other writes its expert's row, if
     nothing holds one of them back. Writing that row locks the workflow."""
-    both = asyncio.Barrier(2)
+    both = SideBySide()
 
     def together(write: Any) -> Any:
         async def written(*args: Any, **asked: Any) -> Any:
             entry = await write(*args, **asked)
-            try:
-                await asyncio.wait_for(both.wait(), 2)
-            except (TimeoutError, asyncio.BrokenBarrierError):
-                pass
+            await both.meet(args[0] if isinstance(args[0], Prisma) else None)
             return entry
 
         return written

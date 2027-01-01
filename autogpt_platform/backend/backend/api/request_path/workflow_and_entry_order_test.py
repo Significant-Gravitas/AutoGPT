@@ -111,14 +111,7 @@ async def test_neither_waits_for_the_other_in_vain(
 
     if change == "give what runs it":
         runs_it = await accounts.own_workflow(scene.me, scene.org_id, scene.team_id)
-        await db.agentnode.create(
-            data={
-                "agentBlockId": AgentExecutorBlock().id,
-                "agentGraphId": runs_it,
-                "agentGraphVersion": 1,
-                "constantInput": SafeJson({"graph_id": scene.graph_id}),
-            }
-        )
+        await _runs(runs_it, scene.graph_id)
         given = f"/api/graphs/{runs_it}"
 
     its_turn = asyncio.Event()
@@ -178,3 +171,53 @@ async def test_neither_waits_for_the_other_in_vain(
         gone = "This workflow is no longer in your library."
         meanwhile = "This workflow changed at the same moment"
         assert gone in answer.text or meanwhile in answer.text
+
+
+async def test_one_that_a_save_just_added_isnt_given_along(
+    accounts: Accounts,
+    api: httpx.AsyncClient,
+    scene: Scene,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its entry would be taken after the workflows, the wrong way round."""
+    runs_it = await accounts.own_workflow(scene.me, scene.org_id, scene.team_id)
+    takes, saves = graph_db.lock_library_entries, [(runs_it, scene.graph_id)]
+
+    async def and_then_a_save_lands(*asked: Any) -> Any:
+        held = await takes(*asked)
+        while saves:
+            await _runs(*saves.pop())
+        return held
+
+    monkeypatch.setattr(graph_db, "lock_library_entries", and_then_a_save_lands)
+
+    async def gives() -> httpx.Response:
+        return await api.post(
+            f"/api/graphs/{runs_it}/give-to-team", headers=scene.headers
+        )
+
+    async def theirs() -> int:
+        both = {"id": {"in": [runs_it, scene.graph_id]}}
+        return await db.agentgraph.count(where={**both, "userId": None})
+
+    refused = await gives()
+    assert refused.status_code == 409, refused.text
+    assert "so it wasn't given to the team. Try again." in refused.text
+    assert await theirs() == 0
+
+    again = await gives()
+    assert again.status_code == 200, again.text
+    # One has two versions.
+    assert await theirs() == 3
+
+
+async def _runs(graph_id: str, sub_graph_id: str) -> None:
+    """Let the workflow's first version run the other one."""
+    await db.agentnode.create(
+        data={
+            "agentBlockId": AgentExecutorBlock().id,
+            "agentGraphId": graph_id,
+            "agentGraphVersion": 1,
+            "constantInput": SafeJson({"graph_id": sub_graph_id}),
+        }
+    )

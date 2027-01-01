@@ -68,7 +68,7 @@ from backend.copilot.tools.skills import (
     store_user_skill,
 )
 from backend.copilot.tools.skills_test import _FakeWorkspaceManager, _patch_skills_path
-from backend.data.checked_writes_test_support import row_held
+from backend.data.checked_writes_test_support import SideBySide, row_held
 from backend.data.db import prisma as db_client
 from backend.data.expert_access import owned_rows_where
 from backend.data.graph import Graph, GraphSettings, Node
@@ -7558,15 +7558,13 @@ async def test_two_installs_at_once_make_one_row_and_one_event(
     slv_id = await _seed_store_listing(server)
     template = await _seed_template(name="Maria", preload_listings=[])
     hired = await experts_db.hire_expert(test_user.id, template.id, None)
-    find, both = workflow_once.find_workflow, asyncio.Barrier(2)
+    find, both = workflow_once.find_workflow, SideBySide()
 
-    async def together(*asked):
+    async def together(client, *asked):
         """Each has looked before the other installs, if nothing holds one back."""
-        found = await find(*asked)
-        try:
-            await asyncio.wait_for(both.wait(), 2)
-        except (TimeoutError, asyncio.BrokenBarrierError):
-            pass
+        found = await find(client, *asked)
+        if client.is_transaction():
+            await both.meet(client)
         return found
 
     with (
