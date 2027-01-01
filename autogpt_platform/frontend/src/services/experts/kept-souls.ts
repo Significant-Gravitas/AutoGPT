@@ -151,19 +151,22 @@ function mapTyped(
 }
 
 interface KeptSouls {
+  /** Whose they are. A session that only dropped leaves them alone: the same
+   *  person goes on, also in an open panel. */
+  ownerID: string | null;
   /** By `soulKey`. */
   souls: Record<string, SoulState>;
 }
 
 /** Only in memory: leaving the app or loading it anew loses it. */
-export const useKeptSoulStore = create<KeptSouls>(() => ({ souls: {} }));
+export const useKeptSoulStore = create<KeptSouls>(() => ({
+  ownerID: null,
+  souls: {},
+}));
 
-export function soulKey(
-  userID: string | null,
-  orgID: string | null,
-  expertID: string,
-) {
-  return [userID, orgID, expertID].join("/");
+/** Each organization has its own. */
+export function soulKey(orgID: string | null, expertID: string) {
+  return [orgID, expertID].join("/");
 }
 
 export function getSoul(key: string) {
@@ -180,12 +183,8 @@ export function tellSoul(key: string, event: SoulEvent) {
 }
 
 /** For a sign-out, and for a sign-in, which keeps only that person's own. */
-export function forgetKeptSouls(keepUserID?: string) {
-  useKeptSoulStore.setState(({ souls }) => ({
-    souls: Object.fromEntries(
-      Object.entries(souls).filter(
-        ([key]) => keepUserID !== undefined && key.startsWith(`${keepUserID}/`),
-      ),
-    ),
-  }));
+export function forgetKeptSouls(signedInID: string | null = null) {
+  const { ownerID } = useKeptSoulStore.getState();
+  if (signedInID !== null && signedInID === ownerID) return;
+  useKeptSoulStore.setState({ ownerID: signedInID, souls: {} });
 }

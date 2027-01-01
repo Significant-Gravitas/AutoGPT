@@ -82,9 +82,10 @@ import {
 } from "../helpers";
 import {
   forgetKeptSouls,
+  getSoul,
+  isSoulWaiting,
   soulKey,
   tellSoul,
-  useKeptSoulStore,
 } from "@/services/experts/kept-souls";
 import { useAuthStore } from "../useAuthStore";
 
@@ -675,22 +676,21 @@ describe("useAuthStore voice call tickets", () => {
 });
 
 describe("useAuthStore unsaved Souls", () => {
-  const mine = soulKey("user-1", "org-acme", "expert-maria");
-  const theirs = soulKey("user-2", "org-acme", "expert-maria");
-  const kept = () => Object.keys(useKeptSoulStore.getState().souls);
+  const key = soulKey("org-acme", "expert-maria");
+  const isKept = () => isSoulWaiting(getSoul(key));
 
-  beforeEach(() => {
-    for (const key of [mine, theirs]) {
-      const soul = {
-        name: "Maria",
-        identity: "You help.",
-        voice_preferences: "",
-        boundaries: "",
-      };
-      tellSoul(key, { type: "read", soul, at: 1 });
-      tellSoul(key, { type: "typed", field: "identity", text: "Crisp." });
-    }
-  });
+  function typeAs(id: string) {
+    useAuthStore.setState({ user: { id } as User });
+    const soul = {
+      name: "Maria",
+      identity: "You help.",
+      voice_preferences: "",
+      boundaries: "",
+    };
+    tellSoul(key, { type: "read", soul, at: 1 });
+    tellSoul(key, { type: "typed", field: "identity", text: "Crisp." });
+    expect(isKept()).toBe(true);
+  }
 
   afterEach(async () => {
     forgetKeptSouls();
@@ -705,9 +705,9 @@ describe("useAuthStore unsaved Souls", () => {
   });
 
   it("are gone when the user signs out", async () => {
-    useAuthStore.setState({ user: { id: "user-1" } as User });
+    typeAs("user-1");
     await useAuthStore.getState().logOut();
-    expect(kept()).toEqual([]);
+    expect(isKept()).toBe(false);
   });
 
   it("are gone when another tab signs out", async () => {
@@ -724,21 +724,25 @@ describe("useAuthStore unsaved Souls", () => {
       path: "/marketplace",
     });
     const [, onStorage] = vi.mocked(setupSessionEventListeners).mock.calls[0];
-    expect(kept()).toEqual([mine]);
+    typeAs("user-1");
 
     onStorage(new StorageEvent("storage", { key: "supabase-logout" }));
-    expect(kept()).toEqual([]);
+    expect(isKept()).toBe(false);
   });
 
-  it("stay for the same person after a dropped session, and for nobody else", () => {
-    useAuthStore.setState({ user: { id: "user-1" } as User });
+  it("stay while a session is dropped, and for the same person after it", () => {
+    typeAs("user-1");
     useAuthStore.setState({ user: null });
+    expect(isKept()).toBe(true);
     useAuthStore.setState({ user: { id: "user-1" } as User });
-    expect(kept()).toEqual([mine]);
+    expect(isKept()).toBe(true);
+  });
 
+  it("are gone for another person, also after a dropped session", () => {
+    typeAs("user-1");
     useAuthStore.setState({ user: null });
     useAuthStore.setState({ user: { id: "user-2" } as User });
-    expect(kept()).toEqual([]);
+    expect(isKept()).toBe(false);
   });
 });
 

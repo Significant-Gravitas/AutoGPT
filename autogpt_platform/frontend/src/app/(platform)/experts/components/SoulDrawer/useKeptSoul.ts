@@ -1,5 +1,4 @@
 import type { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdate";
-import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import {
   isSoulWaiting,
   soulKey,
@@ -43,7 +42,6 @@ export function useReadSouls(experts: Expert[], at: number) {
 }
 
 function useSoulKey() {
-  const userID = useAuthStore((state) => state.user?.id ?? null);
   const orgID = useOrgTeamStore((state) => state.activeOrgID);
-  return (expertID: string) => soulKey(userID, orgID, expertID);
+  return (expertID: string) => soulKey(orgID, expertID);
 }

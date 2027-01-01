@@ -965,13 +965,14 @@ describe("ExpertDetailPage", () => {
         name: "Identity and personality",
       });
 
-    async function typeCrisp() {
+    async function typeCrisp(queryClient?: QueryClient) {
       const user = userEvent.setup();
       render(
         <>
           <ExpertDetailPage />
           <Toaster />
         </>,
+        { queryClient },
       );
       await user.click(
         await screen.findByRole("button", { name: "Edit Soul" }),
@@ -1017,6 +1018,25 @@ describe("ExpertDetailPage", () => {
         within(chat).getByRole("button", { name: "Back to the Soul" }),
       );
       expect(identity().value).toBe("Crisp.");
+    });
+
+    test("is none once the page reads that the server has it", async () => {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const user = await typeCrisp(queryClient);
+      await user.click(
+        screen.getByRole("button", { name: "Close Soul panel" }),
+      );
+      await waitFor(() =>
+        expect(screen.queryByRole("textbox", { name: "Voice" })).toBeNull(),
+      );
+      await screen.findByRole("button", { name: WAITING });
+      server.use(getGetExpertMockHandler({ ...maria, identity: "Crisp." }));
+      await act(() => queryClient.refetchQueries());
+      expect(
+        await screen.findByRole("button", { name: "Edit Soul" }),
+      ).toBeDefined();
     });
 
     test("is none once it reads as before", async () => {

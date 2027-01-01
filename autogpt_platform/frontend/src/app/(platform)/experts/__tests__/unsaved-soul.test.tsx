@@ -9,6 +9,8 @@ import type { Expert } from "@/app/api/__generated__/models/expert";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
 import { forgetKeptSouls } from "@/services/experts/kept-souls";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
@@ -23,7 +25,14 @@ import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import ExpertsPage from "../page";
 
 const WAITING = "Edit Soul. Your changes aren't saved yet.";
@@ -170,7 +179,12 @@ beforeEach(() => {
     http.get("*/api/orgs/org-acme/workspaces/design/experts", () => {
       asked.push("the team's");
       return HttpResponse.json({
-        experts: [TEAM_EXPERT],
+        experts: [
+          {
+            ...TEAM_EXPERT,
+            identity: (isListNew && saved.Robin) || SOUL.identity,
+          },
+        ],
         permissions: MANAGER,
       });
     }),
@@ -211,7 +225,7 @@ describe("Text in a Soul that isn't saved, on the Experts page", () => {
     expect(maria.getByRole("button", { name: WAITING })).toBeDefined();
   });
 
-  it("leaves the keyboard on the pencil, which says once that text waits", async () => {
+  it("leaves the keyboard on the pencil", async () => {
     renderPage();
     await type("Maria", "Crisp.");
     await userEvent.click(
@@ -219,10 +233,6 @@ describe("Text in a Soul that isn't saved, on the Experts page", () => {
     );
     const card = await findCard("Maria");
     const pencil = await card.findByRole("button", { name: WAITING });
-    await userEvent.unhover(pencil);
-    await userEvent.hover(pencil);
-    expect(await screen.findAllByRole("tooltip")).toHaveLength(1);
-
     pencil.focus();
     await userEvent.keyboard("{Enter}");
     expect(document.activeElement).toBe(
@@ -277,28 +287,67 @@ describe("Text in a Soul that isn't saved, on the Experts page", () => {
     },
   );
 
-  it("doesn't come back over a newer Soul once the server has had it", async () => {
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    isListNew = true;
-    const view = renderPage(queryClient);
+  it("waits no more once the panel finds that somebody else saved the same", async () => {
+    renderPage();
     await type("Maria", "Crisp.");
     await userEvent.click(
       screen.getByRole("button", { name: "Close Soul panel" }),
     );
-    const card = await findCard("Maria");
-    await card.findByRole("button", { name: WAITING });
-
+    // The list goes on showing the Soul from before.
     saved.Maria = "Crisp.";
-    await act(() => queryClient.refetchQueries());
-    await card.findByRole("button", { name: "Edit Soul" });
-    saved.Maria = "Newer.";
-    await act(() => queryClient.refetchQueries());
-    await userEvent.click(card.getByRole("button", { name: "Edit Soul" }));
-    await waitFor(() => expect(identity().value).toBe("Newer."));
-    view.unmount();
+    const card = await findCard("Maria");
+    await userEvent.click(card.getByRole("button", { name: WAITING }));
+    await waitFor(() => expect(screen.queryByText(HERE)).toBeNull());
+    await userEvent.click(
+      screen.getByRole("button", { name: "Close Soul panel" }),
+    );
+    expect(
+      await card.findByRole("button", { name: "Edit Soul" }),
+    ).toBeDefined();
   });
+
+  it("goes on in an open panel while the session is dropped", async () => {
+    const lee = { id: "user-lee" } as User;
+    act(() => useAuthStore.setState({ user: lee }));
+    onTestFinished(() => act(() => useAuthStore.setState({ user: null })));
+    renderPage();
+    await type("Maria", "Crisp.");
+
+    act(() => useAuthStore.setState({ user: null }));
+    expect(identity().value).toBe("Crisp.");
+    await userEvent.type(identity(), " Short.");
+    act(() => useAuthStore.setState({ user: lee }));
+    expect(identity().value).toBe("Crisp. Short.");
+  });
+
+  it.each(["Maria", "Robin"])(
+    "of %s doesn't come back over a newer Soul once the server has had it",
+    async (name) => {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      isListNew = true;
+      renderPage(queryClient);
+      await type(name, "Crisp.");
+      await userEvent.click(
+        screen.getByRole("button", { name: "Close Soul panel" }),
+      );
+      // Else it is the panel that reads it, while it slides away.
+      await waitFor(() =>
+        expect(screen.queryByRole("textbox", { name: "Voice" })).toBeNull(),
+      );
+      const card = await findCard(name);
+      await card.findByRole("button", { name: WAITING });
+
+      saved[name] = "Crisp.";
+      await act(() => queryClient.refetchQueries());
+      await card.findByRole("button", { name: "Edit Soul" });
+      saved[name] = "Newer.";
+      await act(() => queryClient.refetchQueries());
+      await userEvent.click(card.getByRole("button", { name: "Edit Soul" }));
+      await waitFor(() => expect(identity().value).toBe("Newer."));
+    },
+  );
 
   it("is still there after another page, and not in another organization", async () => {
     const page = renderPage();

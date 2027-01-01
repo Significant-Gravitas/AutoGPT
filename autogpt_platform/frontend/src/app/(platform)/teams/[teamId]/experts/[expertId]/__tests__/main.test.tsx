@@ -877,6 +877,27 @@ describe("A team's expert's page", () => {
     },
   );
 
+  it("has nothing waiting once the page reads that the server has the text", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    renderPage(undefined, queryClient);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Edit Soul" }),
+    );
+    await userEvent.type(await screen.findByLabelText("Voice"), "Crisp.");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Close Soul panel" }),
+    );
+    await waitFor(() => expect(screen.queryByLabelText("Voice")).toBeNull());
+    await screen.findByRole("button", { name: /aren't saved yet/ });
+    expert = { ...expert, voice_preferences: "Crisp." };
+    await act(() => queryClient.refetchQueries());
+    expect(
+      await screen.findByRole("button", { name: "Edit Soul" }),
+    ).toBeDefined();
+  });
+
   it("keeps the caret in the middle of a text", async () => {
     expert = { ...MARIA, voice_preferences: "Plain words." };
     renderPage();

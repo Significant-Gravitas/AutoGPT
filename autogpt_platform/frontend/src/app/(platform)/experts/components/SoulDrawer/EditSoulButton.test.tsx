@@ -11,14 +11,22 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const WAITING = "Edit Soul. Your changes aren't saved yet.";
+
 it.each([
-  ["says on hover that text waits", true],
-  ["says nothing on hover while none does", false],
-])("%s", async (_, isWaiting) => {
-  render(<EditSoulButton isWaiting={isWaiting} onClick={() => {}} />);
+  ["says on hover that text waits", { isWaiting: true }, [WAITING]],
+  ["says nothing on hover while none does", { isWaiting: false }, []],
+  ["says it once on a card", { isWaiting: true, isOnCard: true }, [WAITING]],
+  [
+    "names itself on a card",
+    { isWaiting: false, isOnCard: true },
+    ["Edit Soul"],
+  ],
+])("%s", async (_, props, says) => {
+  render(<EditSoulButton {...props} onClick={() => {}} />);
   fireEvent.pointerMove(screen.getByRole("button", { name: /^Edit Soul/ }));
   await act(() => vi.advanceTimersByTimeAsync(1_000));
-  expect(screen.queryByRole("tooltip")?.textContent ?? null).toBe(
-    isWaiting ? "Edit Soul. Your changes aren't saved yet." : null,
-  );
+  expect(
+    screen.queryAllByRole("tooltip").map(({ textContent }) => textContent),
+  ).toEqual(says);
 });
