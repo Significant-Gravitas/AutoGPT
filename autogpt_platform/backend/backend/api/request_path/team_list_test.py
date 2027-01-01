@@ -308,6 +308,24 @@ async def test_a_single_team_says_what_the_list_says_of_it(
                 assert answer.status_code == 404, answer.text
 
 
+async def test_no_count_where_the_caller_may_not_view_the_workflows(
+    api: httpx.AsyncClient, accounts: Accounts, company: Company
+) -> None:
+    """A workspace of one's personal organization, once one has left it."""
+    me = company.member
+    workspace = await accounts.team(me.org_id, me)
+    await prisma.teammember.delete_many(where={"teamId": workspace})
+    url, headers = f"/api/orgs/{me.org_id}/workspaces", me.headers()
+
+    listed = await api.get(url, params={"detail": "full"}, headers=headers)
+    one = await api.get(f"{url}/{workspace}", headers=headers)
+
+    assert one.status_code == 200, one.text
+    assert one.json()["workflow_count"] is None
+    [same] = [team for team in listed.json() if team["id"] == workspace]
+    assert same["workflow_count"] is None
+
+
 # --- Recording a use --------------------------------------------------------
 
 

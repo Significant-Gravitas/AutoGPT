@@ -66,6 +66,9 @@ class TeamExpertRun(BaseModel):
         description="What the expert found, in Markdown: its first "
         f"{MAX_RESULT_SHOWN:,} characters."
     )
+    result_message_id: str | None = Field(
+        description="Which of the run's messages 'result' begins. Null without one."
+    )
     session_id: str | None = Field(
         description="What to read its messages by. Null for one that didn't run, and "
         "once its chat is deleted."
@@ -290,6 +293,7 @@ async def _runs(expert_id: str, firsts: list[ActivityEvent]) -> list[TeamExpertR
         run = by_turn.get(str(first.data.get("turn_id")))
         if run is None or first.object_id is None:
             continue
+        result = results.get(run.turn_id)
         runs.append(
             TeamExpertRun(
                 id=first.id,
@@ -301,15 +305,21 @@ async def _runs(expert_id: str, firsts: list[ActivityEvent]) -> list[TeamExpertR
                 started_at=run.started_at,
                 ended_at=run.ended_at,
                 responsible_user_id=first.user_id,
-                result=results.get(run.turn_id),
+                result=result.content[:MAX_RESULT_SHOWN] if result else None,
+                result_message_id=result.id if result else None,
                 session_id=first.session_id if first.session_id in readable else None,
             )
         )
     return runs
 
 
-async def _results(ends: list[ActivityEvent]) -> dict[str, str]:
-    """What each run found, by its turn."""
+class _Result(BaseModel):
+    id: str
+    content: str
+
+
+async def _results(ends: list[ActivityEvent]) -> dict[str, _Result]:
+    """The message in which each run wrote what it found, by its turn."""
     messages = {
         message_id: end
         for end in ends
@@ -319,7 +329,9 @@ async def _results(ends: list[ActivityEvent]) -> dict[str, str]:
         where={"id": {"in": list(messages)}}
     )
     return {
-        str(messages[row.id].data.get("turn_id")): row.content[:MAX_RESULT_SHOWN]
+        str(messages[row.id].data.get("turn_id")): _Result(
+            id=row.id, content=row.content
+        )
         for row in rows
         if row.content and row.sessionId == messages[row.id].session_id
     }

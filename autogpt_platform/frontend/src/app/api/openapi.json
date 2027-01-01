@@ -50221,6 +50221,11 @@
             "title": "Result",
             "description": "What the expert found, in Markdown: its first 2,000 characters."
           },
+          "result_message_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Result Message Id",
+            "description": "Which of the run's messages 'result' begins. Null without one."
+          },
           "session_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Session Id",
@@ -50239,6 +50244,7 @@
           "ended_at",
           "responsible_user_id",
           "result",
+          "result_message_id",
           "session_id"
         ],
         "title": "TeamExpertRun",

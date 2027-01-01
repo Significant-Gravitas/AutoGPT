@@ -75,6 +75,7 @@ async def test_every_member_reads_what_a_run_found_and_how(
         ]
         assert page["messages"][0]["content"] == "Sum up the week."
         assert page["messages"][-1]["content"] == FOUND
+        assert page["messages"][-1]["id"] == run["result_message_id"]
         # Read as any shared chat is: without values kept under a secret's name.
         assert "SECRET-KEY" not in read.text
         assert "metadata" not in page["messages"][0]
@@ -236,11 +237,9 @@ async def test_a_run_whose_chat_is_archived_is_listed_without_it(
         where={"id": chat.session_id}, data={"archivedAt": datetime.now(UTC)}
     )
     [run] = await _runs(api, scene, expert_id, scene.member)
-    assert (run["status"], run["session_id"], run["result"]) == (
-        "succeeded",
-        None,
-        None,
-    )
+    assert run["status"] == "succeeded"
+    for gone in ("session_id", "result", "result_message_id"):
+        assert run[gone] is None
     read = await _read(api, scene, expert_id, chat.session_id, scene.member)
     assert read.status_code == 404
 
