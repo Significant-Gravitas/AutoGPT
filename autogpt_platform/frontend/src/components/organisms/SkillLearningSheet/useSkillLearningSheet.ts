@@ -157,6 +157,9 @@ export function useSkillLearningSheet({
         }
       },
       onError: fail("Could not record the decision"),
+      onSettled: (_res, _error, { versionId }) => {
+        draftsWhenDecided.current.delete(versionId);
+      },
     },
   });
   const outcome = useReportSkillOutcome({

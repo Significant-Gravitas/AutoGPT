@@ -339,7 +339,7 @@ describe("Settings memory page — learning", () => {
     await untilPlanDrawn(asked, queryClient);
   }
 
-  it("decides nothing and starts no chat once the organization's plan has ended, and says so once", async () => {
+  it("applies no change and starts no chat once the organization's plan has ended, and says so once", async () => {
     await openInCompany("ended");
     expect(whatIsOff()).toEqual([
       "View my summary",
@@ -349,7 +349,7 @@ describe("Settings memory page — learning", () => {
     expect(screen.getAllByText(/^Acme's plan ended on/)).toHaveLength(1);
   });
 
-  it("says once that nothing can be decided where graph memory is off", async () => {
+  it("says once that no change can be applied where graph memory is off", async () => {
     vi.stubEnv("NEXT_PUBLIC_GRAPH_MEMORY", "disabled");
     await openInCompany("canceled");
     expect(whatIsOff()).toEqual(["Apply change"]);
@@ -454,7 +454,7 @@ describe("Settings memory page — learning", () => {
     },
   );
 
-  it("starts a chat on the person's own AI connection without a plan, and decides nothing", async () => {
+  it("starts a chat on the person's own AI connection without a plan, and applies no change", async () => {
     await openInCompany("none", { hasOwnConnection: true });
     expect(
       screen.getByText(
