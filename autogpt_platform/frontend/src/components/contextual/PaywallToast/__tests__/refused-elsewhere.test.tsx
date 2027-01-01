@@ -211,10 +211,8 @@ it.each(PLACES)(
       await screen.findByText(new RegExp(`^${title} an active plan`)),
     ).toBeDefined();
     expect(sentTo.mock.calls).toEqual([[ACME]]);
-    expect(
-      screen.getByText(/^(Acme's plan|This organization needs)/),
-    ).toBeDefined();
-    expect(screen.queryByText("Choose one to continue.")).toBeNull();
+    expect(screen.getByText(/^Acme('s plan| needs)/)).toBeDefined();
+    expect(screen.queryByText(/^Choose one/)).toBeNull();
   },
 );
 
@@ -229,7 +227,11 @@ it("offers a plan for one's own place, with a company open by then", async () =>
   );
   fireEvent.click(screen.getByRole("button", { name: "Go" }));
 
-  expect(await screen.findByText("Choose one to continue.")).toBeDefined();
+  expect(
+    await screen.findByText(
+      "Choose one for your personal account to continue.",
+    ),
+  ).toBeDefined();
   expect(sentTo.mock.calls).toEqual([[null]]);
   expect(screen.queryByText(ACME_REFUSES)).toBeNull();
 });

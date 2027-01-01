@@ -214,7 +214,12 @@ beforeEach(() => {
           },
         ],
       };
-      return HttpResponse.json({ expert, permissions });
+      return HttpResponse.json({
+        expert,
+        permissions,
+        workflow_id: "w-new",
+        already_there: null,
+      });
     }),
     http.delete(`${EXPERT_URL}/workflows/:id`, ({ params }) => {
       removed.push(String(params.id));
@@ -321,31 +326,62 @@ describe("Adding a workflow to a team's expert", () => {
     expect(await within(tab).findByText("Keyword finder")).toBeDefined();
   });
 
-  // The server would add the newer one beside it.
   it.each([
-    ["as it is", "version-keyword"],
-    ["an earlier one", "version-keyword-before"],
-  ])("doesn't ask for one the expert has: %s", async (_what, version) => {
-    expert.workflows = [
-      {
-        ...AUDIT,
-        store_listing_version_id: version,
-        graph_id: LISTING.agent_graph_id,
-      },
-    ];
-    await openTab();
-    const picker = await openPicker();
-    await userEvent.click(
-      within(picker).getByRole("button", { name: "Marketplace" }),
-    );
-    await userEvent.click(
-      await within(picker).findByRole("button", {
-        name: "Install Keyword finder",
-      }),
-    );
-    expect(await screen.findByText("Already installed on Maria")).toBeDefined();
-    expect(added).toEqual([]);
-  });
+    ["the same", "this_version", "Already installed on Maria"],
+    [
+      "an older one",
+      "older_version",
+      "Maria already has an older version of Keyword finder",
+    ],
+    [
+      "a newer one",
+      "newer_version",
+      "Maria already has a newer version of Keyword finder",
+    ],
+  ])(
+    "says that the expert has it already: %s",
+    async (_what, answer, title) => {
+      expert.workflows = [
+        AUDIT,
+        {
+          ...AUDIT,
+          id: "w-keyword",
+          name: "Keyword finder",
+          library_agent_id: "library-keyword",
+          graph_id: LISTING.agent_graph_id,
+        },
+      ];
+      server.use(
+        http.post(`${EXPERT_URL}/workflows`, () =>
+          HttpResponse.json({
+            expert,
+            permissions,
+            workflow_id: "w-keyword",
+            already_there: answer,
+          }),
+        ),
+      );
+      await openTab();
+      const picker = await openPicker();
+      await userEvent.click(
+        within(picker).getByRole("button", { name: "Marketplace" }),
+      );
+      await userEvent.click(
+        await within(picker).findByRole("button", {
+          name: "Install Keyword finder",
+        }),
+      );
+      expect(await screen.findByText(title)).toBeDefined();
+      expect(screen.queryByText("Installed on Maria")).toBeNull();
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      const link = screen.queryByRole("link", { name: "Open workflow" });
+      expect(link?.getAttribute("href")).toBe(
+        answer === "older_version"
+          ? "/library/agents/library-keyword?organizationId=org-acme&teamId=design"
+          : undefined,
+      );
+    },
+  );
 
   it("starts anew each time it opens", async () => {
     await openTab();
@@ -433,24 +469,51 @@ describe("Adding a workflow to a team's expert", () => {
     expect(pages).toEqual([2]);
   });
 
-  it("says why the server refused, and keeps the list open", async () => {
-    refusal = {
-      status: 403,
-      detail: "Only a team admin can manage the team's experts",
-    };
-    await openTab();
-    const picker = await openPicker();
-    await userEvent.click(
-      await within(picker).findByRole("button", { name: "Install SEO report" }),
-    );
+  it.each([
+    [
+      "not allowed",
+      403,
+      "Only a team admin can manage the team's experts",
+      "Only a team admin can manage the team's experts",
+    ],
+    [
+      "changed at the same moment",
+      409,
+      "This workflow changed in the library at the same moment, so it wasn't added. Try again.",
+      "This workflow changed in the library at the same moment, so it wasn't added. Try again.",
+    ],
+    [
+      "gone",
+      404,
+      "Store listing version 5f0c not found or invalid",
+      "This workflow or Maria isn't there any more. Load this page again to see which.",
+    ],
+    [
+      "a fault of the server's",
+      500,
+      "Internal Server Error",
+      "Something went wrong. Please try again.",
+    ],
+  ])(
+    "says why it wasn't installed, and keeps the list open: %s",
+    async (_what, status, detail, says) => {
+      refusal = { status, detail };
+      await openTab();
+      const picker = await openPicker();
+      await userEvent.click(
+        await within(picker).findByRole("button", {
+          name: "Install SEO report",
+        }),
+      );
 
-    expect(await screen.findByText("Couldn't install on Maria")).toBeDefined();
-    expect(
-      screen.getByText("Only a team admin can manage the team's experts"),
-    ).toBeDefined();
-    expect(screen.queryByText("Installed on Maria")).toBeNull();
-    expect(screen.getByRole("dialog")).toBeDefined();
-  });
+      expect(
+        await screen.findByText("Couldn't install on Maria"),
+      ).toBeDefined();
+      expect(screen.getByText(says)).toBeDefined();
+      expect(screen.queryByText("Installed on Maria")).toBeNull();
+      expect(screen.getByRole("dialog")).toBeDefined();
+    },
+  );
 
   it.each([
     ["none", [AUDIT], "Design has no workflows of its own yet."],
@@ -676,7 +739,14 @@ describe("Who may change a team's expert's workflows", () => {
   it("offers a member nothing but to read them", async () => {
     permissions = MEMBER;
     const tab = await openTab();
-    expect(await within(tab).findByText("Search audit")).toBeDefined();
+    // Also one from the Marketplace, whose page every member of the team has.
+    expect(
+      (
+        await within(tab).findByRole("link", { name: "Search audit" })
+      ).getAttribute("href"),
+    ).toBe(
+      "/library/agents/library-audit?organizationId=org-acme&teamId=design",
+    );
     expect(within(tab).queryAllByRole("button")).toEqual([]);
   });
 
