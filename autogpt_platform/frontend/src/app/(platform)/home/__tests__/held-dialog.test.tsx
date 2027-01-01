@@ -57,6 +57,20 @@ function renderTile(items: HomeAttentionItem[]) {
   };
 }
 
+test("the dialog says who asks: each card's own expert", async () => {
+  const [a0, l0] = queue();
+  renderTile([a0, l0]);
+  await openAt(a0);
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(
+    dialog.getByText(/^Ask First is on, so Ada asks before changing/),
+  ).toBeDefined();
+  await userEvent.click(dialog.getByRole("button", { name: "Next" }));
+  expect(
+    await dialog.findByText(/^Ask First is on, so Leo asks before changing/),
+  ).toBeDefined();
+});
+
 async function openAt(item: HomeAttentionItem) {
   await userEvent.click(
     screen.getByRole("button", {

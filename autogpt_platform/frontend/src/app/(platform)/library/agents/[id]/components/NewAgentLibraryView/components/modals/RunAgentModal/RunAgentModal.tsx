@@ -15,6 +15,7 @@ import {
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useEffect, useRef, useState } from "react";
+import { ReadOnlyReasonTooltip } from "../../ReadOnlyReasonTooltip";
 import { ScheduleAgentModal } from "../ScheduleAgentModal/ScheduleAgentModal";
 import { AIAgentSafetyPopup } from "./components/AIAgentSafetyPopup/AIAgentSafetyPopup";
 import { shouldShowSafetyPopup } from "./components/AIAgentSafetyPopup/helpers";
@@ -316,7 +317,7 @@ export function RunAgentModal({
                   isExecuting={isExecuting}
                   isSettingUpTrigger={isSettingUpTrigger}
                   isRunReady={allRequiredInputsAreSet}
-                  isBlocked={isBlocked}
+                  offReason={offReason}
                   scheduleButton={
                     isTriggerRunType ? undefined : !allRequiredInputsAreSet &&
                       !isBlocked ? (
@@ -346,15 +347,17 @@ export function RunAgentModal({
                         </Tooltip>
                       </TooltipProvider>
                     ) : (
-                      <Button
-                        variant="secondary"
-                        onClick={handleOpenScheduleModal}
-                        disabled={
-                          isExecuting || isSettingUpTrigger || isBlocked
-                        }
-                      >
-                        Schedule Task
-                      </Button>
+                      <ReadOnlyReasonTooltip reason={offReason}>
+                        <Button
+                          variant="secondary"
+                          onClick={handleOpenScheduleModal}
+                          disabled={
+                            isExecuting || isSettingUpTrigger || isBlocked
+                          }
+                        >
+                          Schedule Task
+                        </Button>
+                      </ReadOnlyReasonTooltip>
                     )
                   }
                 />
