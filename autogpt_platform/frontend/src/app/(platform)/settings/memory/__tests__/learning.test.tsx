@@ -243,6 +243,38 @@ describe("Settings memory page — learning", () => {
     });
   });
 
+  it("opens a skill beside the page, not below it", async () => {
+    server.use(
+      getGetSkillLearningDetailMockHandler200({
+        skill_name: "csv-import-checks",
+        expert_id: null,
+        state: "ready",
+        state_label: "Ready to use",
+        current_version: null,
+        open_decision: null,
+        versions: [],
+        policy: {},
+        use: proposal.use!,
+      }),
+    );
+    window.history.replaceState(
+      {},
+      "",
+      "/settings/memory?skill=csv-import-checks",
+    );
+    render(<SettingsMemoryPage />);
+
+    const drawer = await screen.findByRole("complementary", {
+      name: "csv-import-checks",
+    });
+    // Nothing is laid out here: what takes it out of the page's column is the
+    // frame around it, and the page under that frame can still be clicked.
+    const frame = drawer.parentElement!;
+    expect(frame.className.split(" ")).toEqual(
+      expect.arrayContaining(["fixed", "inset-0", "pointer-events-none"]),
+    );
+  });
+
   it("opens a personal skill's exact version from history and restores it without an expert id", async () => {
     const detailRequests: string[] = [];
     const restore = vi.fn();

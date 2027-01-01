@@ -650,12 +650,14 @@ async def _get_checked_library_agent(
         store_version_ids,
         sub_graphs,
         deletable,
+        updatable,
         settings,
     ) = await asyncio.gather(
         _fetch_store_listing(library_agent.AgentGraph.id),
         _fetch_matching_store_version_ids([library_agent]),
         graph_db.get_sub_graphs(library_agent.AgentGraph),
         shared_entries.deletable_entries([library_agent], user_id),
+        shared_entries.updatable_entries([library_agent], user_id),
         settings_if_archived(library_agent, user_id),
     )
 
@@ -671,6 +673,7 @@ async def _get_checked_library_agent(
                 (library_agent.agentGraphId, library_agent.agentGraphVersion)
             ),
             can_delete=deletable.get(library_agent.id),
+            can_update=updatable.get(library_agent.id),
         )
         return shown.model_copy(update=settings) if settings else shown
 
@@ -1144,12 +1147,16 @@ async def get_library_agent_by_graph_id(
 
     assert agent.AgentGraph  # make type checker happy
     # Include sub-graphs so we can make a full credentials input schema
-    sub_graphs, schedule_info = await asyncio.gather(
+    sub_graphs, schedule_info, updatable = await asyncio.gather(
         graph_db.get_sub_graphs(agent.AgentGraph),
         _fetch_schedule_info(user_id, graph_id=agent.agentGraphId, exact_scope=True),
+        shared_entries.updatable_entries([agent], user_id),
     )
     result = library_model.LibraryAgent.from_db(
-        agent, sub_graphs=sub_graphs, schedule_info=schedule_info
+        agent,
+        sub_graphs=sub_graphs,
+        schedule_info=schedule_info,
+        can_update=updatable.get(agent.id),
     )
     if resolved_via_grant:
         assert organization_id is not None
