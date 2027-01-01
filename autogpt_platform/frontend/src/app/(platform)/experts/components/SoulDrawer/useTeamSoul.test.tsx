@@ -1,3 +1,4 @@
+import type { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdate";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { server } from "@/mocks/mock-server";
 import { forgetKeptSouls } from "@/services/experts/kept-souls";
@@ -49,11 +50,12 @@ function holdSave(status: number) {
     server.use(
       http.patch(
         "*/api/orgs/org-acme/workspaces/design/experts/maria/profile",
-        async () => {
+        async ({ request }) => {
+          const soul = (await request.json()) as ExpertSoulUpdate;
           resolve();
           await isHeld;
           return HttpResponse.json(
-            { expert: MARIA, permissions: {} },
+            { expert: { ...MARIA, ...soul }, permissions: {} },
             { status },
           );
         },

@@ -1,4 +1,5 @@
 import type { Expert } from "@/app/api/__generated__/models/expert";
+import type { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdate";
 import { server } from "@/mocks/mock-server";
 import { forgetKeptSouls } from "@/services/experts/kept-souls";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -45,10 +46,11 @@ function holdSave(status: number) {
   });
   const isAsked = new Promise<void>((resolve) => {
     server.use(
-      http.patch("*/api/experts/maria/soul", async () => {
+      http.patch("*/api/experts/maria/soul", async ({ request }) => {
+        const soul = (await request.json()) as ExpertSoulUpdate;
         resolve();
         await isHeld;
-        return HttpResponse.json(MARIA, { status });
+        return HttpResponse.json({ ...MARIA, ...soul }, { status });
       }),
     );
   });
