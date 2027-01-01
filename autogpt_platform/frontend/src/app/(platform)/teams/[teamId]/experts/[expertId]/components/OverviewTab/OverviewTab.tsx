@@ -111,7 +111,7 @@ function RoutinesTile({ expert, onOpen }: TileProps) {
       })
     : {
         value: null,
-        detail: isError ? "Unavailable" : undefined,
+        detail: isError ? "Couldn't load" : undefined,
         isWarning: false,
       };
   return (

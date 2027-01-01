@@ -23,7 +23,7 @@ export function LimitsTab({ expert, team, used }: Props) {
         <>
           <dl className="divide-y divide-separator rounded-2xl bg-surface smooth-shadow-ring-sm">
             {describeLimits(expert.budgets, used).map(
-              ({ name, value, meter }) => (
+              ({ name, value, meter, note }) => (
                 <div key={name} className="flex flex-col gap-0.5 px-4 py-3">
                   <Text as="dt" variant="body" weight="medium" tone="primary">
                     {name}
@@ -44,6 +44,11 @@ export function LimitsTab({ expert, team, used }: Props) {
                         span={{ label: name, period: meter.period }}
                         marksReached
                       />
+                    ) : null}
+                    {note ? (
+                      <Text as="span" variant="small" tone="muted">
+                        {note}
+                      </Text>
                     ) : null}
                   </dd>
                 </div>

@@ -521,7 +521,7 @@ describe("The Routines tab of a team's expert", () => {
       ),
     );
     renderPage("");
-    expect(await screen.findByText("Unavailable")).toBeDefined();
+    expect(await screen.findByText("Couldn't load")).toBeDefined();
   });
 
   it("asks nothing about routines for somebody outside the team", async () => {

@@ -3,6 +3,7 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import type { UsedOfALimit } from "@/app/api/__generated__/models/usedOfALimit";
+import { formatResetTime } from "@/app/(platform)/experts/helpers";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { CREDITS_PER_USD } from "@/lib/credits";
 import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
@@ -59,6 +60,8 @@ interface LimitShown {
   value: string;
   /** Left out for one that isn't set, and while what is used isn't known. */
   meter?: { used: number; limit: number; period: string };
+  /** Under the bar of one that is reached. */
+  note?: string;
 }
 
 /** The four limits of an expert as the Limits tab lists them. */
@@ -77,11 +80,13 @@ export function describeLimits(
       name: "Daily limit",
       within: "a day",
       period: "today",
+      startsAnewByItself: true,
     }),
     describeLimit(budgets.five_hour, used?.five_hour, {
       name: "5-hour limit",
       within: "in 5 hours",
       period: "in this 5-hour window",
+      startsAnewByItself: true,
     }),
     {
       name: "Approval needed",
@@ -96,17 +101,38 @@ export function describeLimits(
 function describeLimit(
   limit: number | null,
   window: UsedOfALimit | undefined,
-  words: { name: string; within: string; period: string },
+  words: {
+    name: string;
+    within: string;
+    period: string;
+    /** Not the week's: reaching it pauses the expert until somebody resumes. */
+    startsAnewByItself?: boolean;
+  },
 ): LimitShown {
   const { name, within, period } = words;
   if (limit === null) return { name, value: "No limit" };
-  const used = window?.used ?? null;
-  if (used === null) return { name, value: `${formatMoney(limit)} ${within}` };
+  if (!window || window.used === null) {
+    return { name, value: `${formatMoney(limit)} ${within}` };
+  }
+  const { used, from_zero_at } = window;
   return {
     name,
     value: `${formatMoney(used)} of ${formatMoney(limit)}`,
     meter: { used, limit, period },
+    note:
+      words.startsAnewByItself && used >= limit
+        ? describeFromZero(from_zero_at)
+        : undefined,
   };
+}
+
+/** On the reader's clock, and never more than a day ahead. Nothing once that has
+ *  passed: the page then still shows what was counted before. */
+function describeFromZero(at: Date | string, now = new Date()) {
+  const time = formatResetTime(at, now.getTime());
+  if (!time) return undefined;
+  const isToday = new Date(at).toDateString() === now.toDateString();
+  return `Counts from zero again ${isToday ? "" : "tomorrow "}at ${time}.`;
 }
 
 /** The Overview's tile about the week's money. */
@@ -115,7 +141,8 @@ export function describeSpentTile(
   used: TeamExpertLimitsUsed | null,
 ) {
   const spent = used?.weekly.used ?? null;
-  if (!budgets || spent === null) return { value: null, detail: "Unavailable" };
+  if (!budgets || spent === null)
+    return { value: null, detail: "Couldn't load" };
   const { weekly } = budgets;
   return {
     value: formatMoney(spent),
