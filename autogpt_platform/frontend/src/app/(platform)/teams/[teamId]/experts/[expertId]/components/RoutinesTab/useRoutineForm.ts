@@ -72,8 +72,7 @@ export function useRoutineForm({
 
   /** What saving would do that they haven't agreed to: replace something newer
    *  than what they wrote on, or make them responsible for other terms than they
-   *  opened it with. Null for nothing. The first press only leads to it, and the
-   *  next one agrees to just that. */
+   *  opened it with. Null for nothing. */
   function warnOf(latest: TeamExpertRoutine) {
     const isTimeNewer =
       isTimeNew && old !== null && timeOf(latest) !== timeOf(old);
@@ -90,6 +89,12 @@ export function useRoutineForm({
       : null;
   }
 
+  /** The press only led to how it is now. The next one agrees to just that. */
+  function holdBack(now: TeamExpertRoutine) {
+    setWarnedOf(warnOf(now));
+    setStops((count) => count + 1);
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!routine) {
@@ -101,27 +106,24 @@ export function useRoutineForm({
       if (added) onAdded(added);
       return;
     }
-    // The server takes a change whatever it was written on, so look once more.
-    const latest = await requests.readNow(routine.id);
-    if (!latest) return;
-    const warning = warnOf(latest);
-    if (warning !== null && warning !== warnedOf) {
-      setWarnedOf(warning);
-      setStops((count) => count + 1);
-      return;
-    }
-    const isPromptNew = prompt.isNew(latest.prompt);
-    const changed = await requests.change(latest, {
-      ...(title.isNew(latest.title) ? { title: title.value.trim() } : {}),
-      ...(isPromptNew ? { prompt: prompt.value.trim() } : {}),
-      ...(isTimeNew ? time : {}),
-    });
+    const warning = warnOf(routine);
+    if (warning !== null && warning !== warnedOf) return holdBack(routine);
+    const isPromptNew = prompt.isNew();
+    const changed = await requests.change(
+      routine,
+      {
+        ...(title.isNew() ? { title: title.value.trim() } : {}),
+        ...(isPromptNew ? { prompt: prompt.value.trim() } : {}),
+        ...(isTimeNew ? time : {}),
+      },
+      holdBack,
+    );
     if (!changed) return;
     // They became responsible for one that is on.
     if (changed.notice) {
       return onNewNotice(changed.routine, changed.notice);
     }
-    const isOnlyRenamed = latest.enabled && !isPromptNew && !isTimeNew;
+    const isOnlyRenamed = routine.enabled && !isPromptNew && !isTimeNew;
     toast({
       title: "Saved",
       description: isOnlyRenamed

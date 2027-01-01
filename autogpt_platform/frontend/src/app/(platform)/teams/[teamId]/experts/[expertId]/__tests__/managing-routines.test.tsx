@@ -39,6 +39,8 @@ const ROUTINES_URL = `${EXPERT_URL}/routines`;
 const NOTICE =
   "It runs on your usage in Acme. It may use Design wiki (notion).";
 
+const MEANWHILE = "Somebody has changed this routine meanwhile.";
+
 vi.mock("next/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/navigation")>()),
   useRouter: () => ({ push: vi.fn(), prefetch: vi.fn(), replace: vi.fn() }),
@@ -63,6 +65,7 @@ const work = vi.hoisted(() => ({
 vi.mock("@/services/org-team/useOrgWork", () => ({ useOrgWork: () => work }));
 
 let routines: TeamExpertRoutine[];
+/** What the server did, and what it was asked for. */
 let sent: { what: string; body: unknown }[];
 
 const off = (title: string, over: Partial<TeamExpertRoutine> = {}) =>
@@ -78,14 +81,23 @@ function put(id: unknown, over: Partial<TeamExpertRoutine>) {
   return routines.find((one) => one.id === id);
 }
 
-async function note(
-  what: string,
-  request: Request,
-): Promise<Partial<TeamExpertRoutine>> {
+async function read(request: Request): Promise<Partial<TeamExpertRoutine>> {
   const text = await request.text();
-  const body = text ? JSON.parse(text) : null;
-  sent.push({ what, body });
-  return body;
+  return text ? JSON.parse(text) : {};
+}
+
+/** The server's answer to what was decided on another version, or about one that
+ *  is gone. */
+function refuse(id: unknown, version: unknown) {
+  const now = routines.find((one) => one.id === id);
+  if (!now) {
+    return HttpResponse.json({ detail: "Routine not found" }, { status: 404 });
+  }
+  if (!version || version === now.version) return null;
+  return HttpResponse.json(
+    { detail: MEANWHILE, code: "routine_changed", routine: now },
+    { status: 409 },
+  );
 }
 
 function connection(id: string, title: string, service: string) {
@@ -139,13 +151,14 @@ beforeEach(() => {
       HttpResponse.json({ routines, permissions: MANAGER }),
     ),
     http.post(ROUTINES_URL, async ({ request }) => {
-      const wanted = await note("add", request);
+      const wanted = await read(request);
+      sent.push({ what: "add", body: wanted });
       const added = off("New", { ...wanted, id: "new" });
       routines = [...routines, added];
       return HttpResponse.json(added);
     }),
     http.post(`${ROUTINES_URL}/:id/enable`, async ({ request, params }) => {
-      await note("on", request);
+      sent.push({ what: "on", body: await read(request) });
       const on = put(params.id, {
         enabled: true,
         stopped_by: null,
@@ -157,13 +170,16 @@ beforeEach(() => {
       });
     }),
     http.post(`${ROUTINES_URL}/:id/disable`, async ({ request, params }) => {
-      await note("off", request);
+      sent.push({ what: "off", body: await read(request) });
       return HttpResponse.json(
         put(params.id, { enabled: false, responsible_user_id: null }),
       );
     }),
     http.patch(`${ROUTINES_URL}/:id`, async ({ request, params }) => {
-      const wanted = await note("change", request);
+      const { version, ...wanted } = await read(request);
+      const refused = refuse(params.id, version);
+      if (refused) return refused;
+      sent.push({ what: "change", body: { version, ...wanted } });
       const before = routines.find(({ id }) => id === params.id);
       const isTheirs =
         !!before?.enabled &&
@@ -179,7 +195,10 @@ beforeEach(() => {
       });
     }),
     http.delete(`${ROUTINES_URL}/:id`, async ({ request, params }) => {
-      await note("remove", request);
+      const version = new URL(request.url).searchParams.get("version");
+      const refused = refuse(params.id, version);
+      if (refused) return refused;
+      sent.push({ what: "remove", body: { version } });
       routines = routines.filter(({ id }) => id !== params.id);
       return new HttpResponse(null, { status: 204 });
     }),
@@ -204,7 +223,7 @@ describe("Managing the routines of a team's expert", () => {
     renderPage();
     await userEvent.click(await findSwitch("Posts check"));
     expect(await screen.findByText("“Posts check” is off")).toBeDefined();
-    expect(sent).toEqual([{ what: "off", body: null }]);
+    expect(sent).toEqual([{ what: "off", body: {} }]);
     expect((await findSwitch("Posts check")).getAttribute("aria-checked")).toBe(
       "false",
     );
@@ -296,7 +315,7 @@ describe("Managing the routines of a team's expert", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(sent).toEqual([
       { what: "on", body: { version: "v1", connection_ids: ["c2"] } },
-      { what: "off", body: null },
+      { what: "off", body: {} },
     ]);
   });
 
@@ -537,7 +556,9 @@ describe("Managing the routines of a team's expert", () => {
         "It has a new name and goes on as before, for whoever is responsible for it.",
       ),
     ).toBeDefined();
-    expect(sent).toEqual([{ what: "change", body: { title: "Links check" } }]);
+    expect(sent).toEqual([
+      { what: "change", body: { version: "v1", title: "Links check" } },
+    ]);
   });
 
   it("keeps its own time after a look at the picker", async () => {
@@ -573,7 +594,9 @@ describe("Managing the routines of a team's expert", () => {
       within(dialog).getByRole("button", { name: "Save changes" }),
     );
     expect(await screen.findByText("Saved")).toBeDefined();
-    expect(sent).toEqual([{ what: "change", body: { title: "Links check" } }]);
+    expect(sent).toEqual([
+      { what: "change", body: { version: "v1", title: "Links check" } },
+    ]);
   });
 
   it("sends another time that was picked", async () => {
@@ -591,7 +614,9 @@ describe("Managing the routines of a team's expert", () => {
       within(dialog).getByRole("button", { name: "Save changes" }),
     );
     expect(await screen.findByText("Saved")).toBeDefined();
-    expect(sent).toEqual([{ what: "change", body: { crons: ["0 15 * * 5"] } }]);
+    expect(sent).toEqual([
+      { what: "change", body: { version: "v1", crons: ["0 15 * * 5"] } },
+    ]);
   });
 
   it("says before saving that other instructions make you responsible", async () => {
@@ -618,7 +643,10 @@ describe("Managing the routines of a team's expert", () => {
       within(after).getByText("It runs on your usage from now on."),
     ).toBeDefined();
     expect(sent).toEqual([
-      { what: "change", body: { prompt: "Do the links. Twice." } },
+      {
+        what: "change",
+        body: { version: "v1", prompt: "Do the links. Twice." },
+      },
     ]);
   });
 
@@ -645,6 +673,10 @@ describe("Managing the routines of a team's expert", () => {
         prompt: form.getByLabelText("What should Maria do?"),
         save: () =>
           userEvent.click(form.getByRole("button", { name: "Save changes" })),
+        isSaving: () =>
+          form
+            .getByRole("button", { name: "Save changes" })
+            .hasAttribute("disabled"),
       };
     }
 
@@ -666,7 +698,7 @@ describe("Managing the routines of a team's expert", () => {
       await save();
       await waitFor(() =>
         expect(sent).toEqual([
-          { what: "change", body: { title: "Broken links" } },
+          { what: "change", body: { version: "v2", title: "Broken links" } },
         ]),
       );
     });
@@ -695,11 +727,114 @@ describe("Managing the routines of a team's expert", () => {
         expect(sent).toEqual([
           {
             what: "change",
-            body: { prompt: "Follow the links on the site." },
+            body: { version: "v2", prompt: "Follow the links on the site." },
           },
         ]),
       );
     });
+
+    it("replaces nothing that a colleague saves at the last moment", async () => {
+      const { form, prompt, save, isSaving } = await openForm();
+      await retype(prompt, "Follow the links on the site.");
+      // Theirs is there before this one, and after all that the page has read.
+      server.use(
+        http.patch(
+          `${ROUTINES_URL}/:id`,
+          () => {
+            put("Links", { prompt: "Only the blog.", version: "v2" });
+          },
+          { once: true },
+        ),
+      );
+      await save();
+      expect(
+        await form.findByText(
+          `${CHANGED} Saving replaces the newer text with yours. Canceling throws your text away.`,
+        ),
+      ).toBeDefined();
+      expect(form.getByText("Now: Only the blog.")).toBeDefined();
+      expect(prompt).toHaveProperty("value", "Follow the links on the site.");
+      expect(sent).toEqual([]);
+      expect(routines[0].prompt).toBe("Only the blog.");
+
+      await waitFor(() => expect(isSaving()).toBe(false));
+      await save();
+      await waitFor(() =>
+        expect(sent).toEqual([
+          {
+            what: "change",
+            body: { version: "v2", prompt: "Follow the links on the site." },
+          },
+        ]),
+      );
+    });
+
+    it("shows a colleague's other change first, and replaces none of it", async () => {
+      const { form, prompt, save, isSaving } = await openForm({
+        crons: [],
+        run_at: new Date("2099-07-16T08:30:00Z"),
+      });
+      await retype(prompt, "Follow the links on the site.");
+      await userEvent.click(
+        form.getByRole("button", { name: "Change the time" }),
+      );
+      put("Links", { title: "Broken links", version: "v2" });
+      await save();
+      // Neither its text nor its time is newer.
+      expect(
+        await form.findByText(`${CHANGED} Here is how it is now.`),
+      ).toBeDefined();
+      expect(form.getByLabelText("Name")).toHaveProperty(
+        "value",
+        "Broken links",
+      );
+      expect(sent).toEqual([]);
+
+      await waitFor(() => expect(isSaving()).toBe(false));
+      await save();
+      await waitFor(() =>
+        expect(sent).toEqual([
+          {
+            what: "change",
+            body: { version: "v2", prompt: "Follow the links on the site." },
+          },
+        ]),
+      );
+    });
+
+    it.each([
+      {
+        how: "just now",
+        status: 409,
+        answer: { detail: MEANWHILE, code: "routine_changed", routine: null },
+      },
+      {
+        how: "before",
+        status: 404,
+        answer: { detail: "Routine not found" },
+      },
+    ])(
+      "keeps what was typed when it was removed $how",
+      async ({ status, answer }) => {
+        const { readAgain, form, prompt, save, isSaving } = await openForm();
+        await retype(prompt, "Follow the links on the site.");
+        routines = [];
+        server.use(
+          http.patch(`${ROUTINES_URL}/:id`, () =>
+            HttpResponse.json(answer, { status }),
+          ),
+        );
+        await save();
+        expect(await screen.findByText(answer.detail)).toBeDefined();
+        await waitFor(() => expect(isSaving()).toBe(false));
+        await readAgain();
+        expect(await screen.findByText("No routines yet")).toBeDefined();
+        expect(await findDialog("Change “Links”")).toBeDefined();
+        expect(prompt).toHaveProperty("value", "Follow the links on the site.");
+        await userEvent.click(form.getByRole("button", { name: "Cancel" }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      },
+    );
 
     it("says so for a time that both changed", async () => {
       const { readAgain, form, save } = await openForm();
@@ -720,7 +855,10 @@ describe("Managing the routines of a team's expert", () => {
       await save();
       await waitFor(() =>
         expect(sent).toEqual([
-          { what: "change", body: { crons: ["0 10 * * 1,2,3,4,5"] } },
+          {
+            what: "change",
+            body: { version: "v2", crons: ["0 10 * * 1,2,3,4,5"] },
+          },
         ]),
       );
     });
@@ -1021,7 +1159,8 @@ describe("Managing the routines of a team's expert", () => {
           return HttpResponse.json({ timezone: stored });
         }),
         http.post(ROUTINES_URL, async ({ request }) => {
-          const wanted = await note("add", request);
+          const wanted = await read(request);
+          sent.push({ what: "add", body: wanted });
           const timezone = stored === "not-set" ? "UTC" : stored;
           const added = off("New", { ...wanted, id: "new", timezone });
           routines = [...routines, added];
@@ -1226,7 +1365,10 @@ describe("Managing the routines of a team's expert", () => {
     await userEvent.click(save);
     await waitFor(() =>
       expect(sent).toEqual([
-        { what: "change", body: { run_at: "2027-07-16T08:30:00.000Z" } },
+        {
+          what: "change",
+          body: { version: "v1", run_at: "2027-07-16T08:30:00.000Z" },
+        },
       ]),
     );
   });
@@ -1300,7 +1442,7 @@ describe("Managing the routines of a team's expert", () => {
       within(dialog).getByRole("button", { name: "Switch it off instead" }),
     );
     expect(await screen.findByText("“Posts check” is off")).toBeDefined();
-    expect(sent).toEqual([{ what: "off", body: null }]);
+    expect(sent).toEqual([{ what: "off", body: {} }]);
   });
 
   it("holds only the switch of the routine that a request is about", async () => {
@@ -1380,26 +1522,6 @@ describe("Managing the routines of a team's expert", () => {
   });
 
   it("removes only the one that was shown, and says so when it has changed", async () => {
-    const asked: (string | null)[] = [];
-    server.use(
-      http.delete(`${ROUTINES_URL}/:id`, ({ request }) => {
-        const { searchParams, pathname } = new URL(request.url);
-        const now = routines.find(({ id }) => pathname.endsWith(`/${id}`));
-        asked.push(searchParams.get("version"));
-        if (asked.at(-1) !== now?.version) {
-          return HttpResponse.json(
-            {
-              detail: "Somebody has changed this routine meanwhile.",
-              code: "routine_changed",
-              routine: now,
-            },
-            { status: 409 },
-          );
-        }
-        routines = [];
-        return new HttpResponse(null, { status: 204 });
-      }),
-    );
     routines = [routine("Links")];
     renderPage("?tab=routines&routine=Links");
     await userEvent.click(
@@ -1408,9 +1530,8 @@ describe("Managing the routines of a team's expert", () => {
     const dialog = within(await findDialog("Remove “Links”?"));
     put("Links", { version: "v2" });
     await userEvent.click(dialog.getByRole("button", { name: "Remove" }));
-    expect(
-      await screen.findByText("Somebody has changed this routine meanwhile."),
-    ).toBeDefined();
+    expect(await screen.findByText(MEANWHILE)).toBeDefined();
+    expect(sent).toEqual([]);
     expect(await findDialog("Remove “Links”?")).toBeDefined();
 
     // By now the page has read it again.
@@ -1421,7 +1542,7 @@ describe("Managing the routines of a team's expert", () => {
     );
     await userEvent.click(dialog.getByRole("button", { name: "Remove" }));
     expect(await screen.findByText("“Links” was removed")).toBeDefined();
-    expect(asked).toEqual(["v1", "v2"]);
+    expect(sent).toEqual([{ what: "remove", body: { version: "v2" } }]);
   });
 
   it("switches off, but starts nothing once the plan has stopped, and says why", async () => {
