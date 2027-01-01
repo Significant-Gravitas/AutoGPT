@@ -166,6 +166,7 @@ function isOff(name: string | RegExp) {
 // The rows' titles and the line, from the top.
 function listed(...words: string[]) {
   const text = document.body.textContent ?? "";
+  for (const word of words) expect(text).toContain(word);
   return [...words].sort((a, b) => text.indexOf(a) - text.indexOf(b));
 }
 

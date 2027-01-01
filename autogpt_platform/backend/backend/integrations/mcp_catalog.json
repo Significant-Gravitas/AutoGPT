@@ -17,6 +17,21 @@
     }
   },
   {
+    "name": "mcp_7shifts",
+    "display_name": "7shifts",
+    "description": "Look up restaurant shifts, time punches, wages, staff and locations in 7shifts.",
+    "mcp_server": {
+      "server_url": "https://developers.7shifts.com/mcp",
+      "documentation_url": "https://developers.7shifts.com/docs/mcp-server",
+      "setup_instructions": "A 7shifts company admin creates an access token under Company Settings > Developer Tools > Access Tokens. Paste it here. The server only reads: it can't change shifts, punches or pay. The token has admin-level access to one company, including employee records and wages, and what it returns depends on your 7shifts plan.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "7shifts"
+    }
+  },
+  {
     "name": "mcp_aave",
     "display_name": "Aave",
     "description": "Inspect lending markets and wallet positions, and prepare unsigned transactions.",
@@ -593,6 +608,50 @@
     }
   },
   {
+    "name": "mcp_buddy_punch",
+    "display_name": "Buddy Punch",
+    "description": "Look up employees, schedules and time cards, punch employees in and out, manage shifts and approve time cards in Buddy Punch.",
+    "mcp_server": {
+      "server_url": "https://api2.buddypunch.com/mcp",
+      "documentation_url": "https://docs.buddypunch.com/en/articles/15925391-how-to-connect-buddy-punch-to-claude-ai-assistant",
+      "setup_instructions": "You need a Buddy Punch administrator account on a Pro, Advanced or Enterprise plan, or an active trial of one. Sign in and choose which permissions to allow. Punches, time entries and approved time cards change your employees' real hours, which can affect their pay.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "oauth_scopes": [
+        "employees:read",
+        "employees:write",
+        "punches:read",
+        "punches:write",
+        "locations:read",
+        "locations:write",
+        "departmentcodes:read",
+        "departmentcodes:write",
+        "positions:read",
+        "positions:write",
+        "payperiods:read",
+        "payperiods:write",
+        "timecards:read",
+        "timecards:write",
+        "groups:read",
+        "groups:write",
+        "geofences:read",
+        "geofences:write",
+        "pto:read",
+        "pto:write",
+        "timeentries:read",
+        "timeentries:write",
+        "shifts:read",
+        "shifts:write",
+        "compliancerules:read",
+        "compliancerules:write",
+        "offline_access"
+      ],
+      "icon_id": "buddy_punch"
+    }
+  },
+  {
     "name": "mcp_bsport",
     "display_name": "bsport",
     "description": "Look up classes, bookings, clients, passes and subscriptions for your studio, and book or cancel clients, record attendance and add notes.",
@@ -683,6 +742,24 @@
         "bearer"
       ],
       "icon_id": "chargebee"
+    }
+  },
+  {
+    "name": "mcp_cisco_meraki",
+    "display_name": "Cisco Meraki",
+    "description": "Check Meraki networks, devices, clients, uplinks and security events from the Meraki Dashboard.",
+    "mcp_server": {
+      "server_url": "https://mcp.meraki.com/mcp",
+      "documentation_url": "https://developer.cisco.com/meraki/api-v1/mcp-server/",
+      "setup_instructions": "In the Meraki Dashboard, open Organization > API & Webhooks and generate an API key, then paste it here. The server only reads. Cisco recommends a key from an admin account with read-only Dashboard access. It works with accounts on meraki.com, not with federal, GovCloud or localized Meraki dashboards.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "cisco_meraki",
+      "aliases": [
+        "meraki"
+      ]
     }
   },
   {
@@ -1001,6 +1078,21 @@
     }
   },
   {
+    "name": "mcp_detrack",
+    "display_name": "Detrack",
+    "description": "Look up and count deliveries, check job statuses, drivers and vehicles in Detrack, and change job, delivery and PDF settings or the company logo if Detrack has turned on changes for your account.",
+    "mcp_server": {
+      "server_url": "https://mcp.detrack.com",
+      "documentation_url": "https://help.detrack.com/en/articles/15250132-how-to-connect-to-the-detrack-mcp-on-claude",
+      "setup_instructions": "You need a Detrack account on the Advanced plan. This connection is in beta, so ask Detrack support to enable it for your account if you can't connect. By default it can only look things up, for up to 30 days of jobs at a time. Detrack support can turn on changes to settings and the company logo, or allow a longer period; disconnect and reconnect after they do.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "detrack"
+    }
+  },
+  {
     "name": "mcp_dext",
     "display_name": "Dext",
     "description": "Ask about your accounting practice's clients: client lists, time spent, money owed, bank balances, financial snapshots and UK tax estimates.",
@@ -1071,6 +1163,39 @@
         }
       ],
       "icon_id": "drata"
+    }
+  },
+  {
+    "name": "mcp_efax",
+    "display_name": "eFax",
+    "description": "Send faxes, check their delivery status, and list and download faxes sent or received.",
+    "mcp_server": {
+      "server_url": "https://mcp.efax.com/mcp",
+      "documentation_url": "https://www.efax.com/integrations/fax-api",
+      "setup_instructions": "Requires an eFax Business plan with the eFax API add-on. In the eFax Web Portal, open API Settings, create an API credential and paste it here. The credential expires after 60 to 180 days, so create a new one and reconnect before then. Faxes go to real recipients and bill on your eFax plan. Each request is limited to 1 MiB, documents included.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "efax"
+    }
+  },
+  {
+    "name": "mcp_ergo_next",
+    "display_name": "ERGO NEXT Insurance",
+    "description": "Check whether ERGO NEXT insures a type of US small business and get a starting price for its cover.",
+    "mcp_server": {
+      "server_url": "https://quote-mcp.nextinsurance.com/mcp",
+      "documentation_url": "https://www.nextinsurance.com/mcp/",
+      "setup_instructions": "No account or key is needed. The details you give about the business, such as its trade, ZIP code, staff and revenue, go to ERGO NEXT to price the cover. It quotes general liability, workers' compensation, business owner's, professional liability and tools cover for US businesses. It can't buy a policy or open an existing one: you finish the quote on nextinsurance.com.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "none"
+      ],
+      "icon_id": "ergo_next",
+      "aliases": [
+        "next_insurance"
+      ]
     }
   },
   {
@@ -1499,6 +1624,21 @@
     }
   },
   {
+    "name": "mcp_highergov",
+    "display_name": "HigherGov",
+    "description": "Search federal, state and local government contract opportunities, awards, grants and contractors.",
+    "mcp_server": {
+      "server_url": "https://www.highergov.com/mcp",
+      "documentation_url": "https://docs.highergov.com/import-and-export/highergov-mcp",
+      "setup_instructions": "Requires a HigherGov subscription. A HigherGov admin selects the gear icon, then API > Generate Key. Copy the key right away, because it's shown once, and paste it here. The server only reads. Each subscription includes 10,000 records a month, shared with the HigherGov API.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "highergov"
+    }
+  },
+  {
     "name": "mcp_highlevel",
     "display_name": "HighLevel",
     "description": "Look up contacts, conversations, opportunities, calendars and payments, update CRM records, send messages and publish posts for a HighLevel sub-account.",
@@ -1680,6 +1820,21 @@
     }
   },
   {
+    "name": "mcp_jobtread",
+    "display_name": "JobTread",
+    "description": "Look up jobs, budgets and schedules, draft estimates, and create or update job records in JobTread.",
+    "mcp_server": {
+      "server_url": "https://api.jobtread.com/mcp",
+      "documentation_url": "https://www.jobtread.com/integrations/ai-connector",
+      "setup_instructions": "Sign in to JobTread and approve access. The connection acts as you, with your JobTread permissions. Changes take effect at once and can't be undone, and proposals, invoices and messages can reach your customers.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "jobtread"
+    }
+  },
+  {
     "name": "mcp_jotform",
     "display_name": "Jotform",
     "description": "Create and edit forms, review submissions and manage signature requests.",
@@ -1841,6 +1996,21 @@
     }
   },
   {
+    "name": "mcp_limble",
+    "display_name": "Limble CMMS",
+    "description": "Review maintenance work orders, assets, schedules and parts inventory in Limble.",
+    "mcp_server": {
+      "server_url": "https://mcp.limblecmms.com/mcp",
+      "documentation_url": "https://help.limblecmms.com/en/articles/12902567-limble-mcp-user-setup-guide",
+      "setup_instructions": "Requires a Limble plan with API access. A Limble Super User opens Settings > Configuration > API Keys, selects Add, and copies the Client ID and Client Secret. The secret is shown once. Paste the Base64 of ClientID:ClientSecret here. The server only reads, and the key covers every location in the account.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "basic"
+      ],
+      "icon_id": "limble"
+    }
+  },
+  {
     "name": "mcp_linear",
     "display_name": "Linear",
     "description": "Search and update issues, projects, and documents.",
@@ -1892,6 +2062,21 @@
     }
   },
   {
+    "name": "mcp_magicplan",
+    "display_name": "magicplan",
+    "description": "Read floor plans, measurements, moisture readings, photos and estimates, and build scopes of work and contents lists in magicplan.",
+    "mcp_server": {
+      "server_url": "https://cloud.magicplan.app/mcp",
+      "documentation_url": "https://apidocs.magicplan.app/guide/magicplan-mcp",
+      "setup_instructions": "Have your workspace's Customer ID and API key ready; they're in magicplan's workspace settings under API & Integrations, and your workspace administrator can get them for you. Enter both on the magicplan page that opens. The connection covers the whole workspace, not just your own projects, and can change or delete scope and contents items.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "magicplan"
+    }
+  },
+  {
     "name": "mcp_mailchimp",
     "display_name": "Mailchimp",
     "description": "Review campaign reports, audiences and segments, draft campaigns, and send test emails or schedule campaigns in Mailchimp.",
@@ -1904,6 +2089,25 @@
         "oauth"
       ],
       "icon_id": "mailchimp"
+    }
+  },
+  {
+    "name": "mcp_maintainx",
+    "display_name": "MaintainX",
+    "description": "Look up work orders, work requests, maintenance plans, assets, parts, locations, vendors and purchase orders in MaintainX. Read-only.",
+    "mcp_server": {
+      "server_url": "https://mcp.maintainx.com/mcp",
+      "documentation_url": "https://help.getmaintainx.com/build/mcp/connect",
+      "setup_instructions": "Your MaintainX plan must include MaintainX Assist. Sign in and select Allow Access. You can look up only what your MaintainX account can see, and nothing can be changed. The connection lasts 90 days, then you sign in again. MaintainX offers this as a beta.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "oauth_scopes": [
+        "mcp:read",
+        "offline_access"
+      ],
+      "icon_id": "maintainx"
     }
   },
   {
@@ -2135,6 +2339,20 @@
     }
   },
   {
+    "name": "mcp_odoo",
+    "display_name": "Odoo",
+    "description": "Look up and report on sales, invoices, inventory, contacts and other records in your Odoo database.",
+    "mcp_server": {
+      "documentation_url": "https://www.odoo.com/documentation/20.0/applications/productivity/ai/mcp_server.html",
+      "setup_instructions": "Requires Odoo 20. Enter your Odoo address followed by /mcp, such as https://example.odoo.com/mcp. In Odoo, open My Preferences > Security > Create API Key, choose the MCP scope, and paste the key here. The key acts with your Odoo permissions and stops working on the expiry date you pick. Odoo offers only read tools at first. To allow changes, an admin turns on developer mode, opens Settings > Technical > Server Actions and selects Available in MCP on each extra tool.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "odoo"
+    }
+  },
+  {
     "name": "mcp_openseo",
     "display_name": "OpenSEO",
     "description": "Research keywords, SERPs, backlinks and competitor domains, run site audits, track rankings, and build SEO reports.",
@@ -2332,6 +2550,22 @@
     }
   },
   {
+    "name": "mcp_projul",
+    "display_name": "Projul",
+    "description": "Look up and update clients, leads, projects, estimates, schedules and tasks in Projul.",
+    "mcp_server": {
+      "server_url": "https://connect.projul.com/mcp",
+      "documentation_url": "https://knowledge.projul.com/projul-ai-connect",
+      "setup_instructions": "A Projul account owner or administrator creates a key under Settings → Projul AI Connect: Read to look things up, or Read-Write to make changes too. Paste the key on the Projul page that opens when you sign in, or paste it here as a token. Deleting a client also deletes its projects, tasks, estimates and invoices. Estimates and client messages can't be sent through this connection.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "icon_id": "projul"
+    }
+  },
+  {
     "name": "mcp_properly",
     "display_name": "Properly",
     "description": "Ask about your rental properties, bookings, cleaning jobs and the problems cleaners report in Properly.",
@@ -2389,6 +2623,21 @@
         "oauth"
       ],
       "icon_id": "quo"
+    }
+  },
+  {
+    "name": "mcp_quoteiq",
+    "display_name": "QuoteIQ",
+    "description": "Draft and send estimates and invoices, see what's owed and what's on the schedule, and book jobs in QuoteIQ.",
+    "mcp_server": {
+      "server_url": "https://mcp.myquoteiq.com/quoteiqMcp",
+      "documentation_url": "https://myquoteiq.com/features/mcp/",
+      "setup_instructions": "Only the QuoteIQ account owner can connect. Every plan includes this, and tools for premium features follow your plan. By default, changes also wait for your approval in QuoteIQ under Settings → Automation → MCP. Estimates, invoices, emails and texts you send reach your customers.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "quoteiq"
     }
   },
   {
@@ -2563,6 +2812,24 @@
     }
   },
   {
+    "name": "mcp_servicem8",
+    "display_name": "ServiceM8",
+    "description": "Search clients and jobs, check staff availability, create and schedule jobs, add notes, and email or text clients about a job in ServiceM8.",
+    "mcp_server": {
+      "server_url": "https://api.servicem8.com/mcp",
+      "documentation_url": "https://support.servicem8.com/help-center/tips-trick-more/more/how-to-connect-servicem8-to-chatgpt-with-mcp",
+      "setup_instructions": "Sign in with a ServiceM8 account that has permission to authorize access, and approve it. Bookings and job status changes are live in ServiceM8, and emails and texts sent from a job reach your customers.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "oauth_scopes": [
+        "mcp"
+      ],
+      "icon_id": "servicem8"
+    }
+  },
+  {
     "name": "mcp_shippo",
     "display_name": "Shippo",
     "description": "Compare shipping rates, validate addresses, track packages, buy or refund labels and schedule pickups.",
@@ -2694,6 +2961,21 @@
         "oauth"
       ],
       "icon_id": "stack"
+    }
+  },
+  {
+    "name": "mcp_stax",
+    "display_name": "Stax",
+    "description": "Take and refund payments, and manage customers, invoices and transactions in Stax Pay.",
+    "mcp_server": {
+      "server_url": "https://docs.staxpayments.com/mcp",
+      "documentation_url": "https://docs.staxpayments.com/docs/mcp",
+      "setup_instructions": "In Stax Pay, open Apps > API Keys > Launch, select New Key and give it a role limited to what you need. Copy the key and paste it here. A key from your live account moves real money: it can charge cards and issue refunds. To try it out first, switch to your sandbox account before you create the key.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "stax"
     }
   },
   {
@@ -2886,6 +3168,29 @@
     }
   },
   {
+    "name": "mcp_tire_library",
+    "display_name": "Tire Library",
+    "description": "Look up tires by vehicle, size or brand, compare specs and find current manufacturer rebates in Tireweb's Tire Library catalog.",
+    "mcp_server": {
+      "server_url": "https://mcp.tireweblibrary.com",
+      "documentation_url": "https://www.tireweb.com/resources/connect-ai-assistant-tire-data",
+      "setup_instructions": "You need an active Tire Library API membership from Tireweb. Sign in with your Tire Library email and password. The connection can only look things up: it has no live stock or dealer prices and can't place orders. After about a week without use, you sign in again.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "oauth_scopes": [
+        "mcp:tools",
+        "offline_access"
+      ],
+      "icon_id": "tire_library",
+      "aliases": [
+        "tireweb",
+        "tirelibrary"
+      ]
+    }
+  },
+  {
     "name": "mcp_todoist",
     "display_name": "Todoist",
     "description": "Review and organize tasks and projects, including creating and updating tasks.",
@@ -2902,6 +3207,22 @@
       ],
       "icon_id": "todoist",
       "provider": "todoist"
+    }
+  },
+  {
+    "name": "mcp_trainual",
+    "display_name": "Trainual",
+    "description": "Search your training content, look up people, groups and responsibilities, and check who has finished their assigned training in Trainual. Read-only.",
+    "mcp_server": {
+      "server_url": "https://mcp.trainual.com",
+      "documentation_url": "https://help.trainual.com/en/the-trainual-mcp-server",
+      "setup_instructions": "You need a Trainual Premium or Enterprise plan. Sign in to Trainual and approve access. Or paste a token: someone with Admin+ permission can create one in Trainual under My settings → MCP authentication tokens, and it works for 365 days. You can look up only what that person can see in Trainual, and nothing can be changed.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "icon_id": "trainual"
     }
   },
   {
@@ -3111,6 +3432,21 @@
         "oauth"
       ],
       "icon_id": "wonder"
+    }
+  },
+  {
+    "name": "mcp_wordpress",
+    "display_name": "WordPress",
+    "description": "Read and manage a self-hosted WordPress site through its MCP Adapter plugin.",
+    "mcp_server": {
+      "documentation_url": "https://wordpress.org/plugins/mcp-adapter/",
+      "setup_instructions": "Install and activate the MCP Adapter plugin from WordPress.org on your site. Enter your site address followed by /wp-json/mcp/mcp-adapter-default-server. In WordPress, open Users > Profile > Application Passwords, add one, and paste the Base64 of username:application password here. What Otto can do depends on that user's role and on which abilities WordPress and your other plugins share, so use an account with only the access you need.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "basic"
+      ],
+      "icon_id": "wordpress",
+      "provider": "wordpress"
     }
   },
   {
