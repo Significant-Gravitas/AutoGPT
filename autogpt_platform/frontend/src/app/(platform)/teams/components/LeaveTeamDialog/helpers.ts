@@ -35,9 +35,11 @@ interface OwnWorkflows {
   // Null when they couldn't be read, and there may be some.
   names: string[] | null;
   teamName: string;
-  // Who gets those that others still use: the organization's owner. Null when
-  // it is the owner who leaves: the server then lets none of those go.
-  taker: string | null;
+  orgName: string;
+  // Who gets those that others still use: the organization's owner, by first
+  // name. "you" when it is the owner who leaves: the server then lets none of
+  // those go. Null when nobody knows who that is, which may be the reader.
+  owner: string | null;
 }
 
 /** The workflows that go with the last person in the team, or null. Whether
@@ -45,7 +47,8 @@ interface OwnWorkflows {
 export function describeOwnWorkflows({
   names,
   teamName,
-  taker,
+  orgName,
+  owner,
 }: OwnWorkflows): CountedFate | null {
   if (names && !names.length) return null;
   const isOne = names?.length === 1;
@@ -53,14 +56,18 @@ export function describeOwnWorkflows({
     ? [
         "Nobody else is in the team to keep it.",
         "It is deleted with its Marketplace listing.",
-        taker &&
-          `If other people still use it, it goes to ${taker}, with its listing.`,
+        owner === null
+          ? `If somebody else owns ${orgName}, that person gets it when other people still use it, with its listing.`
+          : owner !== "you" &&
+            `If other people still use it, it goes to ${owner}, who owns ${orgName}, with its listing.`,
       ]
     : [
         "Nobody else is in the team to keep them.",
         "They are deleted with their Marketplace listings.",
-        taker &&
-          `Any that other people still use go to ${taker}, with their listings.`,
+        owner === null
+          ? `If somebody else owns ${orgName}, that person gets any that other people still use, with their listings.`
+          : owner !== "you" &&
+            `Any that other people still use go to ${owner}, who owns ${orgName}, with their listings.`,
       ];
   return {
     text: names

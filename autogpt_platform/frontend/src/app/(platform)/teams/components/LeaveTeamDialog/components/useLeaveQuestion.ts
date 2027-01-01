@@ -115,11 +115,9 @@ export function useLeaveQuestion({
     isExpertsError ||
     [...expertsById.values()].some((expert) => expert.isArchived);
 
-  function nameTaker() {
-    if (!owner) return `${orgName}'s owner`;
-    return owner.user_id === userID
-      ? null
-      : `${firstName(owner)}, who owns ${orgName}`;
+  function nameOwner() {
+    if (!owner) return null;
+    return owner.user_id === userID ? "you" : firstName(owner);
   }
 
   return {
@@ -149,7 +147,8 @@ export function useLeaveQuestion({
       ? describeOwnWorkflows({
           names: ownWorkflows.names,
           teamName: teamInSentence(team.name),
-          taker: nameTaker(),
+          orgName,
+          owner: nameOwner(),
         })
       : null,
     isLoading:

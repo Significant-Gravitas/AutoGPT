@@ -322,22 +322,32 @@ describe("Leaving a team", () => {
     );
   });
 
-  it("says that the organization's owner takes them over when nobody knows who that is", async () => {
-    openPage(
-      {
-        team: { ...DESIGN, member_count: 1 },
-        members: [teamMember(GRACE)],
-        made: [made("From before", GRACE.id)],
-      },
-      http.get("/api/proxy/api/orgs/:orgId/members", () =>
-        HttpResponse.json({ detail: "no" }, { status: 400 }),
-      ),
-    );
+  it.each([
+    [
+      ["From before"],
+      "It is deleted with its Marketplace listing. If somebody else owns Acme, that person gets it when other people still use it, with its listing.",
+    ],
+    [
+      ["From before", "Drafts"],
+      "They are deleted with their Marketplace listings. If somebody else owns Acme, that person gets any that other people still use, with their listings.",
+    ],
+  ])(
+    "promises nothing when nobody knows who owns the organization, which may be the reader (%s)",
+    async (names, sentences) => {
+      openPage(
+        {
+          team: { ...DESIGN, member_count: 1 },
+          members: [teamMember(GRACE)],
+          made: names.map((name) => made(name, GRACE.id)),
+        },
+        http.get("/api/proxy/api/orgs/:orgId/members", () =>
+          HttpResponse.json({ detail: "no" }, { status: 400 }),
+        ),
+      );
 
-    expect((await lines(await openLeave())).at(-1)).toContain(
-      "it goes to Acme's owner, with its listing.",
-    );
-  });
+      expect((await lines(await openLeave())).at(-1)).toContain(sentences);
+    },
+  );
 
   it.each([
     [
