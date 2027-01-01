@@ -434,7 +434,7 @@
   {
     "name": "mcp_avalara_exemption_certificates",
     "display_name": "Avalara Exemption Certificates",
-    "description": "Find, add and update your customers' sales tax exemption certificates, see which have expired, and ask customers for new ones.",
+    "description": "Find, add and update buyers' sales tax exemption certificates, see which have expired, and ask buyers for new ones.",
     "mcp_server": {
       "server_url": "https://mcp.avalara.com/ecm",
       "documentation_url": "https://developer.avalara.com/mcp-servers/exemption-certificate-management/",
@@ -991,7 +991,7 @@
     "mcp_server": {
       "server_url": "https://app.dext.com/mcp",
       "documentation_url": "https://help.dext.com/en/articles/822443-how-do-i-add-the-dext-ai-connector-to-my-workspace-as-an-it-admin",
-      "setup_instructions": "For accounting and bookkeeping practices. Sign in with your Dext practice login and choose your practice. Dext Business accounts can't connect, and your practice must be eligible for Dext's AI Connector. Dext lets each practice account connect one AI workspace. Access is read-only, and some answers are only for practice or client admins.",
+      "setup_instructions": "For accounting and bookkeeping practices. Sign in with your Dext practice login and choose your practice. Dext Business accounts can't connect, and your practice must be eligible for Dext's AI Connector. Dext lets each practice account connect one AI workspace, so disconnect any other AI tool in Dext first. Access is read-only, and some answers are only for practice or client admins.",
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
@@ -2796,7 +2796,7 @@
   {
     "name": "mcp_tabs",
     "display_name": "Tabs",
-    "description": "Ask about customers, contracts, invoices, payments, recurring revenue and cash forecasts in Tabs.",
+    "description": "Ask about client accounts, contracts, invoices, payments, recurring revenue and cash forecasts in Tabs.",
     "mcp_server": {
       "server_url": "https://integrators.prod.api.tabsplatform.com/mcp",
       "documentation_url": "https://docs.tabs.com/mcp",

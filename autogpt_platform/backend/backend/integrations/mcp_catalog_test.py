@@ -1526,7 +1526,13 @@ SMALL_BUSINESS_SERVERS = [
 ]
 # These publish no tool names, but their vendors document that nothing on the
 # server can create, change or delete data.
-DOCUMENTED_READ_ONLY_SERVERS = {"mcp_dubsado", "mcp_minut", "mcp_ottimate", "mcp_properly", "mcp_wisk"}
+DOCUMENTED_READ_ONLY_SERVERS = {
+    "mcp_dubsado",
+    "mcp_minut",
+    "mcp_ottimate",
+    "mcp_properly",
+    "mcp_wisk",
+}
 SMALL_BUSINESS_EFFECT_MAPS = [
     name for name in SMALL_BUSINESS_SERVERS if name not in DOCUMENTED_READ_ONLY_SERVERS
 ]
