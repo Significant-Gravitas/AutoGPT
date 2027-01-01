@@ -34,12 +34,9 @@ export const spring = {
  * setting, so its HTML stands at the full "hidden", and a blur or an offset
  * that "show" doesn't name stays there for good.
  */
-export function fadeOnly(
-  show: TargetAndTransition,
-  seconds: number = duration.base,
-): Variants {
+export function fadeOnly(show: TargetAndTransition): Variants {
   return {
     hidden: { opacity: 0 },
-    show: { ...show, transition: { duration: seconds } },
+    show: { ...show, transition: { duration: duration.base } },
   };
 }
