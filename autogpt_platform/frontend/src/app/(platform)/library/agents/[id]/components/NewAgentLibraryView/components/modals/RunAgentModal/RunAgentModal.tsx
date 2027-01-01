@@ -16,6 +16,7 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { RunPlaceProvider } from "@/components/contextual/CredentialsInput/run-place/RunPlaceProvider";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useEffect, useRef, useState } from "react";
+import { ReadOnlyReasonTooltip } from "../../ReadOnlyReasonTooltip";
 import { ScheduleAgentModal } from "../ScheduleAgentModal/ScheduleAgentModal";
 import { AIAgentSafetyPopup } from "./components/AIAgentSafetyPopup/AIAgentSafetyPopup";
 import { shouldShowSafetyPopup } from "./components/AIAgentSafetyPopup/helpers";
@@ -328,7 +329,7 @@ function RunAgentForm({
                   isExecuting={isExecuting}
                   isSettingUpTrigger={isSettingUpTrigger}
                   isRunReady={allRequiredInputsAreSet}
-                  isBlocked={isBlocked}
+                  offReason={offReason}
                   scheduleButton={
                     isTriggerRunType ? undefined : !allRequiredInputsAreSet &&
                       !isBlocked ? (
@@ -358,15 +359,17 @@ function RunAgentForm({
                         </Tooltip>
                       </TooltipProvider>
                     ) : (
-                      <Button
-                        variant="secondary"
-                        onClick={handleOpenScheduleModal}
-                        disabled={
-                          isExecuting || isSettingUpTrigger || isBlocked
-                        }
-                      >
-                        Schedule Task
-                      </Button>
+                      <ReadOnlyReasonTooltip reason={offReason}>
+                        <Button
+                          variant="secondary"
+                          onClick={handleOpenScheduleModal}
+                          disabled={
+                            isExecuting || isSettingUpTrigger || isBlocked
+                          }
+                        >
+                          Schedule Task
+                        </Button>
+                      </ReadOnlyReasonTooltip>
                     )
                   }
                 />
