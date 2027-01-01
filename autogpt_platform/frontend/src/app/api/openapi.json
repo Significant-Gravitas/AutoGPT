@@ -31013,6 +31013,11 @@
             "title": "Rollout Wait Count",
             "default": 0
           },
+          "expert_paused_wait_count": {
+            "type": "integer",
+            "title": "Expert Paused Wait Count",
+            "default": 0
+          },
           "user_timezone": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "User Timezone"

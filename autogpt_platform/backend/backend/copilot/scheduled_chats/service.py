@@ -9,6 +9,7 @@ schedule's jobs, persist the streak, and tell the owner in the chat.
 
 import logging
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 from prisma.enums import OwnerType
 from prisma.errors import UniqueViolationError
@@ -42,7 +43,11 @@ from backend.copilot.scheduled_chats.jobs import (
     team_routine_key,
     unpause,
 )
-from backend.copilot.scheduled_chats.notices import ScheduledChatNotice, post_notice
+from backend.copilot.scheduled_chats.notices import (
+    NoticeLink,
+    ScheduledChatNotice,
+    post_notice,
+)
 from backend.copilot.scheduled_chats.outcomes import RunFailure, RunOutcome
 from backend.copilot.scheduled_chats.streaks import Streak, StreakStep, advance
 from backend.data.expert_access import manages_team_experts
@@ -309,6 +314,7 @@ async def _tell(
             session_id=run.session_id,
             expert_id=None,
         )
+        await _tell_in_a_chat_of_theirs(run, row, notice)
     except Exception:
         logger.warning(
             "Could not post the note for scheduled chat %s",
@@ -322,6 +328,40 @@ async def _tell(
             await ScheduledChatStreak.prisma().update(
                 where={"id": row.id}, data={"notifiedAt": None}
             )
+
+
+async def _tell_in_a_chat_of_theirs(
+    run: ScheduledRun, row: ScheduledChatStreak, notice: ScheduledChatNotice
+) -> None:
+    """A run of a team expert's routine is in none of the responsible person's lists, so
+    its note also goes where one about a run that was left out does."""
+    if run.routine_id is None or run.session_id is None:
+        return
+    routine = await ExpertRoutine.prisma().find_unique(
+        where={"id": run.routine_id}, include={"Expert": True}
+    )
+    expert = routine.Expert if routine else None
+    if expert is None or expert.ownerType != OwnerType.TEAM:
+        return
+    to_the_run = NoticeLink(
+        label="Open the chat", href=f"/copilot?sessionId={quote(run.session_id)}"
+    )
+    await post_notice(
+        notice.model_copy(
+            update={
+                "actions": [*notice.actions, to_the_run],
+                # A message of its own, beside the one in the run.
+                "window_key": f"{notice.window_key}:own",
+            }
+        ),
+        user_id=run.user_id,
+        schedule_key=run.schedule_key,
+        title=row.title,
+        session_id=None,
+        expert_id=None,
+        organization_id=expert.organizationId,
+        team_id=expert.teamId,
+    )
 
 
 async def _schedule_of(run: ScheduledRun) -> tuple[list[str], str]:

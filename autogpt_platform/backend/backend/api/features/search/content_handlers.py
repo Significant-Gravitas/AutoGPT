@@ -21,6 +21,7 @@ from backend.blocks import get_blocks
 from backend.copilot.db import (
     exclude_dream_sessions_sql,
     exclude_onboarding_interview_sql,
+    exclude_routine_runs_sql,
 )
 from backend.data.db import query_raw_with_schema
 from backend.data.llm_registry.llm_models import LLMModel
@@ -983,8 +984,9 @@ class ChatSessionHandler(ContentHandler):
 
     async def get_missing_items(self, batch_size: int) -> list[ContentItem]:
         # Dream-pass sessions are titled but are pipeline artifacts, not
-        # user chats, and the onboarding interview is the sign-up
-        # conversation — keep both out of the embedding backfill (same
+        # user chats, the onboarding interview is the sign-up conversation,
+        # and a run of a team expert's routine belongs to the expert's runs:
+        # keep all three out of the embedding backfill (same
         # null-safe predicates as the sidebar list in copilot/db.py).
         missing = await query_raw_with_schema(
             """
@@ -1003,6 +1005,8 @@ class ChatSessionHandler(ContentHandler):
             + exclude_dream_sessions_sql("cs.metadata")
             + " AND "
             + exclude_onboarding_interview_sql("cs.metadata")
+            + " AND "
+            + exclude_routine_runs_sql("cs.metadata")
             + """
               AND cs."archivedAt" IS NULL
               AND uce."contentId" IS NULL
@@ -1038,6 +1042,8 @@ class ChatSessionHandler(ContentHandler):
             + exclude_dream_sessions_sql()
             + " AND "
             + exclude_onboarding_interview_sql()
+            + " AND "
+            + exclude_routine_runs_sql()
         )
         total = total_result[0]["count"] if total_result else 0
 
@@ -1055,6 +1061,8 @@ class ChatSessionHandler(ContentHandler):
             + exclude_dream_sessions_sql("cs.metadata")
             + " AND "
             + exclude_onboarding_interview_sql("cs.metadata")
+            + " AND "
+            + exclude_routine_runs_sql("cs.metadata")
         )
         with_embeddings = with_result[0]["count"] if with_result else 0
 
@@ -1068,7 +1076,7 @@ class ChatSessionHandler(ContentHandler):
         # Mirrors ``get_missing_items``: sessions without a non-empty
         # title aren't embedded; a session that was deleted or had its
         # title cleared should have its embedding cleaned up. Excluding
-        # dream sessions and the onboarding interview here also makes the
+        # dream sessions, the interview and routine runs here also makes the
         # cleanup sweep delete any of their embeddings created before the
         # filter, and excluding archived ones takes a reset expert's chats
         # out of search.
@@ -1081,7 +1089,9 @@ class ChatSessionHandler(ContentHandler):
               AND """
             + exclude_dream_sessions_sql()
             + " AND "
-            + exclude_onboarding_interview_sql(),
+            + exclude_onboarding_interview_sql()
+            + " AND "
+            + exclude_routine_runs_sql(),
         )
         return {row["id"] for row in rows}
 

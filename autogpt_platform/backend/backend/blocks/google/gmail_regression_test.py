@@ -326,6 +326,55 @@ def _sent_subject(raw: str) -> str:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply_headers, expected",
+    [
+        (
+            {"Reply-To": "case@example.com"},
+            "case@example.com, me@example.com, team@example.com",
+        ),
+        (
+            {"Reply-To": "support@example.com, case@example.com"},
+            "support@example.com, case@example.com, me@example.com, team@example.com",
+        ),
+        ({}, "noreply@example.com, me@example.com, team@example.com"),
+        ({"Reply-To": "<>"}, "noreply@example.com, me@example.com, team@example.com"),
+        ({"Reply-To": "   "}, "noreply@example.com, me@example.com, team@example.com"),
+        (
+            {"Reply-To": "not-an-address"},
+            "noreply@example.com, me@example.com, team@example.com",
+        ),
+        (
+            {"Reply-To": "not-an-address, case@example.com"},
+            "case@example.com, me@example.com, team@example.com",
+        ),
+        ({"Reply-To": "team@example.com"}, "team@example.com, me@example.com"),
+    ],
+)
+async def test_reply_all_recipients(reply_headers, expected):
+    parent = _message_with_headers(
+        {
+            "From": "noreply@example.com",
+            "To": "me@example.com",
+            "Cc": "team@example.com",
+            **reply_headers,
+        }
+    )
+    input_data = GmailReplyBlock.Input.model_construct(
+        threadId="t1", parentMessageId="m1", replyAll=True, body="Thanks"
+    )
+
+    raw, _ = await _build_reply_message(
+        _FakeGmail({"messages.get": parent}), input_data, MagicMock()
+    )
+
+    message = email.message_from_bytes(
+        base64.urlsafe_b64decode(raw), policy=policy.default
+    )
+    assert message["To"] == expected
+
+
+@pytest.mark.asyncio
 async def test_a_reply_bounds_the_subject_it_takes_from_the_original():
     """The original's subject was written by its sender, not the workflow."""
     parent = _message_with_headers(

@@ -1250,9 +1250,12 @@ async def test_command_rate_limit_rejects_excess_request(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
-async def test_concurrent_command_limit_rejects_without_queueing(tmp_path: Path) -> None:
+async def test_with_no_wait_a_command_over_the_limit_is_turned_away_at_once(
+    tmp_path: Path,
+) -> None:
     config = make_config(tmp_path)
     config.max_concurrent_commands = 1
+    config.command_wait_seconds = 0
     handler = CommandHandler(config)
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -1298,10 +1301,9 @@ def _ok_result(msg_id: str) -> CommandResultMessage:
 
 
 @pytest.mark.asyncio
-async def test_a_command_waits_its_turn_when_the_owner_set_a_wait(tmp_path: Path) -> None:
+async def test_a_command_waits_its_turn(tmp_path: Path) -> None:
     config = make_config(tmp_path)
     config.max_concurrent_commands = 1
-    config.command_wait_seconds = 5
     handler = CommandHandler(config)
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -1328,94 +1330,116 @@ async def test_a_command_waits_its_turn_when_the_owner_set_a_wait(tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_the_wait_for_a_place_counts_against_the_commands_timeout(
-    tmp_path: Path,
-) -> None:
+async def test_the_wait_takes_nothing_off_the_time_a_command_may_run(tmp_path: Path) -> None:
+    """The command here waits longer than it may run, and has its whole second
+    all the same."""
     config = make_config(tmp_path)
     config.max_concurrent_commands = 1
-    config.command_wait_seconds = 5
     handler = CommandHandler(config)
-    entered = asyncio.Event()
-    release = asyncio.Event()
-    timeouts: dict[str, float | None] = {}
+    ran: list[tuple[str, int | None]] = []
 
     async def execute(msg):
-        timeouts[msg.payload.argv[0]] = msg.payload.timeout_seconds
-        entered.set()
-        if msg.payload.argv[0] == "one":
-            await release.wait()
+        ran.append((msg.payload.argv[0], msg.payload.timeout_seconds))
         return _ok_result(msg.id)
 
+    assert await handler._concurrency.acquire() is None  # another chat's command
     with patch.object(handler, "_execute", side_effect=execute):
-        first = asyncio.create_task(handler.handle(_cmd_msg(argv=["one"], timeout_seconds=30)))
-        await entered.wait()
-        second = asyncio.create_task(handler.handle(_cmd_msg(argv=["two"], timeout_seconds=30)))
-        await asyncio.sleep(0.3)
-        release.set()
-        await asyncio.gather(first, second)
+        waiting = asyncio.create_task(handler.handle(_cmd_msg(argv=["make"], timeout_seconds=1)))
+        await asyncio.sleep(1.2)
+        assert ran == []
+        handler._concurrency.release()
+        response = await asyncio.wait_for(waiting, 30)
 
-    assert timeouts["one"] == pytest.approx(30, abs=0.5)
-    two = timeouts["two"]
-    assert two is not None and two < 29.9
+    assert isinstance(response, CommandResultMessage)
+    assert ran == [("make", 1)]
 
 
 @pytest.mark.asyncio
-async def test_a_command_is_turned_away_when_the_wait_leaves_too_little_time(
-    tmp_path: Path,
-) -> None:
+async def test_the_wait_starts_when_the_daemon_received_the_command(tmp_path: Path) -> None:
     config = make_config(tmp_path)
-    config.command_wait_seconds = 5
+    config.command_wait_seconds = 30
     handler = CommandHandler(config)
+    loop = asyncio.get_running_loop()
+    asked: list[tuple[float, float]] = []
+    until: list[float] = []
+    real_acquire = handler._concurrency.acquire
 
-    async def slow_slot(work):
-        await asyncio.sleep(1.2)  # the wait for a machine slot
-        return await work(True)
+    async def acquire(max_wait):
+        asked.append((max_wait, loop.time()))
+        return await real_acquire(max_wait)
 
-    with patch.object(handler, "_execute") as execute:
-        response = await handler.handle(
-            _cmd_msg(argv=["make"], timeout_seconds=2), in_slot=slow_slot
-        )
+    async def in_slot(start, wait_until):
+        until.append(wait_until)
+        return await start(lambda: None)
 
-    execute.assert_not_called()
-    assert isinstance(response, ErrorMessage)
-    assert response.payload.code == ErrorCode.SHIM_OVERLOADED
-    assert response.payload.details == {"reason": "command_wait_limit"}
-    assert handler._concurrency.running == 0
-
-
-@pytest.mark.asyncio
-async def test_a_one_second_command_that_starts_at_once_runs(tmp_path: Path) -> None:
-    config = make_config(tmp_path)
-    config.command_wait_seconds = 5
-    handler = CommandHandler(config)
-
-    with patch.object(handler, "_execute", return_value=_ok_result("x")) as execute:
-        await handler.handle(_cmd_msg(argv=["make"], timeout_seconds=1))
-
-    execute.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_the_command_time_starts_when_the_daemon_received_it(tmp_path: Path) -> None:
-    config = make_config(tmp_path)
-    config.command_wait_seconds = 5
-    handler = CommandHandler(config)
-    asked: list[float | None] = []
-    real_admit = handler._concurrency.admit
-
-    async def admit(max_wait=None):
-        asked.append(max_wait)
-        return await real_admit(max_wait)
-
-    received_at = asyncio.get_running_loop().time() - 20
+    before = loop.time()
+    received_at = before - 20
     with (
-        patch.object(handler._concurrency, "admit", side_effect=admit),
+        patch.object(handler._concurrency, "acquire", side_effect=acquire),
         patch.object(handler, "_execute", return_value=_ok_result("x")),
     ):
-        await handler.handle(_cmd_msg(argv=["make"], timeout_seconds=30), received_at=received_at)
+        await handler.handle(_cmd_msg(argv=["make"]), received_at=received_at, in_slot=in_slot)
 
-    # 30 s in all, 20 already gone, and a second kept back to run in.
-    assert asked == [pytest.approx(9.0, abs=0.5)]
+    # 30 s in all, of which 20 have gone, for its place and its slot together.
+    ends = received_at + 30
+    [(max_wait, asked_at)] = asked
+    assert ends - asked_at <= max_wait <= ends - before
+    assert until == [ends]
+
+
+@pytest.mark.asyncio
+async def test_a_command_lets_go_of_its_slot_once_it_runs(tmp_path: Path) -> None:
+    """The slot is for the look at its folder, which may hang on a share that
+    has gone away, and for its start. What it does then holds no other request
+    up."""
+    handler = CommandHandler(make_config(tmp_path))
+    order: list[str] = []
+    real_jail, real_collect = handlers_module._jailed, handler._collect_process_output
+
+    async def jailed(*args):
+        order.append("folder")
+        return await real_jail(*args)
+
+    async def collect(proc, *, timeout):
+        order.append("runs")
+        return await real_collect(proc, timeout=timeout)
+
+    async def in_slot(start, _wait_until):
+        return await start(lambda: order.append("let go"))
+
+    command = _cmd_msg(argv=[sys.executable, "-c", "pass"], cwd=str(tmp_path))
+    with (
+        patch.object(handlers_module, "_jailed", side_effect=jailed),
+        patch.object(handler, "_collect_process_output", side_effect=collect),
+    ):
+        response = await handler.handle(
+            command, in_slot=in_slot, starting=lambda: order.append("starts")
+        )
+
+    assert isinstance(response, CommandResultMessage)
+    # And it says that it starts only once its folder is looked at: up to then
+    # it can be called off with nothing run.
+    assert order == ["folder", "starts", "let go", "runs"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("commands", "requests", "at_once"), [(4, 4, 4), (10, 4, 4), (2, 4, 2), (4, 1, 1)]
+)
+async def test_no_more_commands_run_at_once_than_the_computer_takes_requests(
+    tmp_path: Path, commands: int, requests: int, at_once: int
+) -> None:
+    """An owner who set `max_concurrent` to 1 gets one command at a time,
+    though commands have a line of their own."""
+    config = make_config(tmp_path)
+    config.max_concurrent_commands, config.max_concurrent = commands, requests
+    handler = CommandHandler(config)
+    assert handler._concurrency.limit == at_once
+
+    handler.limit_to(1)  # the platform's handshake lowered it
+    assert handler._concurrency.limit == 1
+    handler.limit_to(requests)
+    assert handler._concurrency.limit == at_once
 
 
 @pytest.mark.asyncio
