@@ -232,9 +232,10 @@ export function useOrgTeamProvider() {
 
     async function openListedOrg() {
       const early = earlyList.current;
-      const list = await (early?.key === lookupKey
-        ? early.answer
-        : fetchOrgList());
+      let list = early?.key === lookupKey ? await early.answer : null;
+      if (cancelled) return;
+      // One that failed before the flags came is asked for once more.
+      if (!list || (!list.ok && !list.refused)) list = await fetchOrgList();
       if (cancelled) return;
       earlyList.current = null;
       const store = useOrgTeamStore.getState();

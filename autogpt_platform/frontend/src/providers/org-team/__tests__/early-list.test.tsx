@@ -1,11 +1,12 @@
 import { getGetFeatureFlagsQueryKey } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags";
 import { Providers } from "@/app/providers";
+import { ACCOUNT_CLOSED_PATH } from "@/lib/auth/closed-account";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -42,6 +43,8 @@ vi.mock("nuqs/adapters/next/app", async () => ({
 const OWN = organization("own-sam", true);
 const ACME = organization("acme", false);
 const held: (() => void)[] = [];
+// What the next lists of organizations are refused with, in turn.
+const refusals: (() => Response)[] = [];
 // Whom each list of organizations was asked for.
 const askedFor: string[] = [];
 // Every organization the store has ever held, which is what screens read.
@@ -95,8 +98,22 @@ function rememberAcme() {
   );
 }
 
+async function pass(ms: number) {
+  await act(() => vi.advanceTimersByTimeAsync(ms));
+}
+
+// Each look moves the clock by a millisecond, so waiting for an answer never
+// reaches the 5 s after which the app stops waiting for the flags.
+async function until(check: () => void) {
+  await act(() => vi.waitFor(check, { timeout: 3_000, interval: 1 }));
+}
+
 beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+  });
   askedFor.length = 0;
+  refusals.length = 0;
   seen.clear();
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "");
   vi.stubEnv("NEXT_PUBLIC_PW_TEST", "false");
@@ -127,6 +144,8 @@ beforeEach(() => {
     http.get("*/api/orgs", async () => {
       const who = useAuthStore.getState().user?.id ?? "nobody";
       askedFor.push(who);
+      const refuse = refusals.shift();
+      if (refuse) return refuse();
       await isListOut;
       return HttpResponse.json(who === "sam" ? [OWN, ACME] : [OWN]);
     }),
@@ -142,18 +161,24 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => {
+afterEach(async () => {
+  held.splice(0).forEach((letOut) => letOut());
+  await pass(0);
   cleanup();
   stopWatching();
-  held.splice(0).forEach((letOut) => letOut());
   getQueryClient().clear();
+  vi.useRealTimers();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   window.localStorage.clear();
 });
 
 async function openPage() {
-  render(<Providers>Any page</Providers>);
-  await waitFor(() =>
+  await act(async () => {
+    render(<Providers>Any page</Providers>);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  await until(() =>
     expect(useOrgTeamStore.getState().personalOrgID).toBe(OWN.id),
   );
 }
@@ -161,12 +186,12 @@ async function openPage() {
 it("is asked for at once where a company was open last, and opens it without being asked for again", async () => {
   rememberAcme();
   await openPage();
-  await waitFor(() => expect(askedFor).toEqual(["sam"]));
+  await until(() => expect(askedFor).toEqual(["sam"]));
   expect(seen).toEqual(new Set());
 
   act(() => answerFlags(true));
 
-  await waitFor(() =>
+  await until(() =>
     expect(useOrgTeamStore.getState()).toMatchObject({
       activeOrgID: ACME.id,
       isLoaded: true,
@@ -178,11 +203,11 @@ it("is asked for at once where a company was open last, and opens it without bei
 it("shows nothing of the company where organizations turn out to be off", async () => {
   rememberAcme();
   await openPage();
-  await waitFor(() => expect(askedFor).toEqual(["sam"]));
+  await until(() => expect(askedFor).toEqual(["sam"]));
 
   act(() => answerFlags(false));
 
-  await waitFor(() =>
+  await until(() =>
     expect(useOrgTeamStore.getState()).toMatchObject({
       activeOrgID: OWN.id,
       isLoaded: true,
@@ -201,18 +226,18 @@ it.each([
 
   act(() => answerFlags(true));
 
-  await waitFor(() => expect(askedFor).toEqual(["sam"]));
+  await until(() => expect(askedFor).toEqual(["sam"]));
 });
 
 it("is never used for somebody else who takes over the tab meanwhile", async () => {
   rememberAcme();
   await openPage();
-  await waitFor(() => expect(askedFor).toEqual(["sam"]));
+  await until(() => expect(askedFor).toEqual(["sam"]));
 
   act(() => signInAs("alex"));
   act(() => answerFlags(true));
 
-  await waitFor(() =>
+  await until(() =>
     expect(useOrgTeamStore.getState()).toMatchObject({
       activeOrgID: OWN.id,
       isLoaded: true,
@@ -226,10 +251,10 @@ it("is still used where the lookup starts over while it is on its way", async ()
   rememberAcme();
   holdList();
   await openPage();
-  await waitFor(() => expect(askedFor).toEqual(["sam"]));
+  await until(() => expect(askedFor).toEqual(["sam"]));
   act(() => answerFlags(true));
   // The lookup waits for the list from here on.
-  await waitFor(() =>
+  await until(() =>
     expect(
       getQueryClient()
         .getQueriesData({ queryKey: getGetFeatureFlagsQueryKey() })
@@ -241,7 +266,7 @@ it("is still used where the lookup starts over while it is on its way", async ()
   act(() => useAuthStore.setState({ isUserLoading: false }));
   act(() => answerList());
 
-  await waitFor(() =>
+  await until(() =>
     expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.id),
   );
   expect(askedFor).toEqual(["sam"]);
@@ -250,9 +275,9 @@ it("is still used where the lookup starts over while it is on its way", async ()
 it("is asked for anew where organizations are turned on later", async () => {
   rememberAcme();
   await openPage();
-  await waitFor(() => expect(askedFor).toEqual(["sam"]));
+  await until(() => expect(askedFor).toEqual(["sam"]));
   act(() => answerFlags(false));
-  await waitFor(() =>
+  await until(() =>
     expect(useOrgTeamStore.getState().activeOrgID).toBe(OWN.id),
   );
 
@@ -264,11 +289,56 @@ it("is asked for anew where organizations are turned on later", async () => {
       }),
     ),
   );
-  await act(() =>
-    getQueryClient().invalidateQueries({
-      queryKey: getGetFeatureFlagsQueryKey(),
+  void getQueryClient().invalidateQueries({
+    queryKey: getGetFeatureFlagsQueryKey(),
+  });
+
+  await until(() => expect(askedFor).toEqual(["sam", "sam"]));
+});
+
+it.each([
+  ["the server failed", () => new HttpResponse(null, { status: 500 })],
+  ["nothing got through", () => HttpResponse.error()],
+])("is asked for once more where %s before the flags came", async (_, fail) => {
+  rememberAcme();
+  refusals.push(fail);
+  await openPage();
+  await until(() => expect(askedFor).toEqual(["sam"]));
+
+  act(() => answerFlags(true));
+
+  await until(() =>
+    expect(useOrgTeamStore.getState()).toMatchObject({
+      activeOrgID: ACME.id,
+      isLoaded: true,
     }),
   );
+  expect(askedFor).toEqual(["sam", "sam"]);
+});
 
-  await waitFor(() => expect(askedFor).toEqual(["sam", "sam"]));
+it("is not asked for again and again where the server keeps failing", async () => {
+  rememberAcme();
+  const fail = () => new HttpResponse(null, { status: 500 });
+  refusals.push(fail, fail);
+  await openPage();
+
+  act(() => answerFlags(true));
+
+  await until(() => expect(useOrgTeamStore.getState().isLoaded).toBe(true));
+  expect(askedFor).toEqual(["sam", "sam"]);
+});
+
+it("is not asked for again for an account that is closed", async () => {
+  rememberAcme();
+  const leave = vi.spyOn(window.location, "replace").mockReturnValue();
+  refusals.push(() =>
+    HttpResponse.json({ detail: "This account is closed." }, { status: 401 }),
+  );
+  await openPage();
+
+  act(() => answerFlags(true));
+
+  await until(() => expect(useOrgTeamStore.getState().isLoaded).toBe(true));
+  expect(leave).toHaveBeenCalledWith(ACCOUNT_CLOSED_PATH);
+  expect(askedFor).toEqual(["sam"]);
 });
