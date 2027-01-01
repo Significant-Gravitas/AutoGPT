@@ -52,6 +52,9 @@ and admins on any team, and on an open team anyone whose org role covers
 workflows. They read a workflow as a shared copy (`reads_as_owner`), as
 anyone outside its owners does. Everything else there takes joining the team,
 and then their role in the team decides, the org's owner and admins included.
+They do read who is in any team, a private one too, since they add and remove its
+members; everybody else reads that of an open team or one they are in
+(`GET /api/orgs/{org_id}/workspaces/{ws_id}/members`).
 Two things follow their own rule: removing a connection (below), and
 sharing (`backend/api/features/orgs/grant_access.py`). A person may share
 their own workflow, and a team's admins may share the team's. The org's
@@ -94,7 +97,11 @@ found", as their reads do.
   It is never the runner's own.
 - **Library.** A team's workflow has one library entry where it lives, owned
   like the workflow. It sits in no folder, because folders are a person's.
-  The API reports each entry's `owner_type`.
+  The API reports each entry's `owner_type`. The list, its search and the
+  counts show what the reader can open: their own entries and those their team or
+  organization keeps, never a colleague's own (`usable_entries_where` beside
+  `may_use_entry`). Work still owned by its maker is so listed only to them, until
+  they give it to the team.
 - **Shared with another team.** A share opens the workflow to that team as a
   shared copy, in the version it was shared at or, if it follows the latest,
   the active one. "Can view" only opens it. "Can run" also runs it, in the
@@ -103,7 +110,10 @@ found", as their reads do.
   Neither lets them change it. The builder offers no Duplicate, whose route
   answers "not found", but they can export the workflow and import it as
   their own copy, without its owner's connections or secret inputs. Whether
-  a share should offer Duplicate is still open.
+  a share should offer Duplicate is still open. The list of what one's teams
+  received (`orgs/received_grants.py`) says who shared each, whether it starts by
+  itself, and the team that owns it, unless that is a private team the reader may
+  not see.
 - **Builder chat.** Each member keeps their own chat with Otto in the builder.
   A person's entry points at their chat (`settings.builder_chat_session_id`);
   the team's entry points at no one's, so a member's newest builder chat for
@@ -126,9 +136,9 @@ written one row at a time (`backend/data/shared_credentials.py`,
 `shared_credential_access.py`), never by replacing a person's list.
 
 - **Who may do what.** Team members use the team's connections; the team's
-  admins add, give and remove them. The org's owner and admins may also
-  remove a team's connection, in the team or not, but from outside the team
-  they may not use it: no run reads it for them. Such a removal is
+  admins, and the org's owner and admins who are in the team, add, give and
+  remove them. The org's owner and admins may also remove a team's connection
+  from outside the team, but not use it: no run reads it for them. Such a removal is
   audit-logged as `SHARED_CREDENTIAL_REMOVED` with `removedFromOutsideTheTeam`
   set. Every member uses the org's own; its owner and admins manage them
   (`OrgAction.MANAGE_ORG_CREDENTIALS`).
@@ -184,8 +194,9 @@ An expert's team says nothing about its owner: a person's hire in a company
 sits in the General team and is still theirs alone. `ownerType` decides.
 
 - **Who may do what.** Everyone who may see the team reads its experts, prompts
-  included. The spending limits and who hired it are left out for someone who
-  only looks at the team, except the org's owner and admins. One team
+  included. The spending limits, who hired it and whether one of its routines needs
+  someone responsible are left out for someone who only looks at the team, except
+  the org's owner and admins. One team
   setting, `Team.expertManagers`, says who manages them, meaning hires, changes,
   pauses, resumes and archives them, runs their routines and gives them
   connections and workflows: the team's admins (the default) or every member.
@@ -212,14 +223,24 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   `owner_access_where`.
 - **Hiring.** A team hires each roster template once, by a partial unique index
   (`Expert_teamId_sourceTemplateId_team_owned_key`), and hires take a lock per
-  team. The caps are a person's numbers, counted per team: 20 active, 100
-  raised.
+  team. The caps are counted per team, and are a team's own numbers: 50 active,
+  500 raised.
+- **Its Soul.** Several people may change it, so its name and texts have a version
+  (`soul_version`). A save that sends the version it was written on is refused with
+  409 (`soul_changed`) once somebody saved others.
 - **Workflows.** Those of a team's expert are library entries the team owns, in
   the library of every member. Members open and run them; an entry a team owns
   lets its members read the workflow it names, and nobody else. Only who manages
   the team's experts may hide, archive or favorite an entry one of them has, or
   change its version or settings. Whoever may edit the team's own workflow still
   saves and activates its versions, and its experts run the active one.
+- **One workflow, once.** An expert, a team's or a person's, has a workflow in one
+  version. Installing it again in any version, from the library or the
+  Marketplace, adds nothing, and the answer says so (`already_there`,
+  `experts/workflow_once.py`). The way to a newer version is the library entry's
+  update, which moves every expert that has the entry. The entry a team keeps for a
+  Marketplace workflow takes only a version the Marketplace has. Schedules and
+  triggers keep the version they were made with.
 - **Connections.** It uses the ones it was given (`ExpertCredential`), one at a
   time, by whoever manages the team's experts, who may give it a connection its
   team or its organization owns (`team_expert_grants.py`). Giving needs a plan.

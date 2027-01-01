@@ -39,6 +39,10 @@ function renderControls(ui: ReactElement) {
   );
 }
 
+function iconOf(button: HTMLButtonElement) {
+  return button.querySelector("svg")!.parentElement!;
+}
+
 describe("CustomControls", () => {
   test("lock toggle is enabled and works when not read-only", () => {
     const setIsLocked = vi.fn();
@@ -51,6 +55,9 @@ describe("CustomControls", () => {
     );
     expect(lockButton).not.toBeNull();
     expect(lockButton!.disabled).toBe(false);
+    expect(iconOf(lockButton!).className).toContain(
+      "text-foreground-secondary",
+    );
 
     fireEvent.click(lockButton!);
     expect(setIsLocked).toHaveBeenCalledWith(true);
@@ -67,6 +74,8 @@ describe("CustomControls", () => {
     );
     expect(lockButton).not.toBeNull();
     expect(lockButton!.disabled).toBe(true);
+    // It takes the grey of the button that is off.
+    expect(iconOf(lockButton!).className).not.toContain("text-foreground");
     expect(lockButton!.textContent).toContain(
       "Canvas is locked because this is a read-only workflow",
     );

@@ -46,9 +46,9 @@ from backend.api.features.experts.models import (
     ExpertSkillsUpdate,
     ExpertSoulUpdate,
     ExpertTemplate,
-    ExpertWorkflowRef,
     HireResult,
     HireSurface,
+    InstalledExpertWorkflow,
     RaiseAttachment,
     RaisedExpertProfile,
     RaiseResult,
@@ -69,7 +69,10 @@ from backend.copilot.computer import (
 from backend.copilot.config import ChatConfig
 from backend.copilot.tools.e2b_sandbox import SandboxOwner, kill_expert_sandbox
 from backend.copilot.tools.skills import SkillVersionConflictError, SkillWriteLockError
-from backend.data.entitlement import enforce_payment_paywall
+from backend.data.entitlement import (
+    enforce_organization_paywall,
+    enforce_payment_paywall,
+)
 from backend.util.background import spawn_background_task
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
@@ -104,6 +107,12 @@ class HireRequest(BaseModel):
     template_id: str
     name: str | None = Field(default=None, max_length=100)
     surface: HireSurface | None = None
+    kickoff: bool = Field(
+        default=False,
+        description="Have the server send the new expert's hello, for a client that "
+        "opens no page which sends it. Without a surface, and from Otto's chat, it "
+        "does anyway.",
+    )
 
 
 class InstallWorkflowRequest(BaseModel):
@@ -170,6 +179,9 @@ async def list_expert_templates(
 
 @router.post(
     "",
+    # Hiring itself does no paid work, so a person may on their own. In an organization
+    # without a plan the expert could run nothing, nor chat on AutoGPT's models.
+    dependencies=[Depends(enforce_organization_paywall)],
     operation_id="hire_expert",
     responses={
         404: {"description": "Expert or expert template not found"},
@@ -211,8 +223,8 @@ async def hire_expert(
         )
     # The expert page and onboarding open the new expert's thread, which
     # sends its kickoff. An API caller naming no surface lands nowhere, so
-    # the server sends it.
-    if request.surface in SERVER_KICKOFF_SURFACES:
+    # the server sends it, as for a client that asks it to.
+    if request.kickoff or request.surface in SERVER_KICKOFF_SURFACES:
         spawn_background_task(
             start_expert_kickoff(
                 user_id,
@@ -741,7 +753,9 @@ async def install_expert_workflow(
     request: InstallWorkflowRequest,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
     ctx: RequestContext = Security(get_request_context),
-) -> ExpertWorkflowRef:
+) -> InstalledExpertWorkflow:
+    """Put a workflow on the expert. One that it has already, in whichever version,
+    stays as it is (`already_there`)."""
     await expert_paid_for(user_id, expert_id, ctx)
     try:
         return await experts_db.install_workflow(

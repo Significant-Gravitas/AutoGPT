@@ -28,6 +28,8 @@ export interface SearchHit {
   creator?: string;
   slug?: string;
   description?: string;
+  /** A workflow's, the same in the library and in the Marketplace. */
+  graphID?: string;
 }
 
 export function scoreSearchHit(hit: SearchHit, query: string) {
@@ -91,6 +93,7 @@ export function combineSearchHits({
         kind: "workflow",
         source: "library",
         id: agent.id,
+        graphID: agent.graph_id,
       });
     }
     return limitSearchHits(hits, query);
@@ -144,6 +147,8 @@ export function isHitSelected(
 }
 
 export function hitsMatch(attachment: RaiseAttachmentDraft, hit: SearchHit) {
+  // An expert has a workflow once, wherever it was picked from.
+  if (hit.graphID && attachment.graphID === hit.graphID) return true;
   if (attachment.kind !== hit.kind || attachment.source !== hit.source) {
     return false;
   }
@@ -204,6 +209,7 @@ function marketplaceWorkflowHit(agent: StoreAgent): SearchHit {
     id: "",
     creator: agent.creator,
     slug: agent.slug,
+    graphID: agent.agent_graph_id,
   };
 }
 

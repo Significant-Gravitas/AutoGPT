@@ -18,7 +18,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import Image from "next/image";
-import { getExpertWords } from "@/services/experts/experts-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { useEffect, useState, type MutableRefObject } from "react";
 import { ConnectProviderRow } from "./ConnectProviderRow";
 import type { ConnectToolsSurface } from "./connectToolsTracking";
@@ -57,11 +57,12 @@ const STEP_TRANSITION = { duration: duration.fast, ease: ease.out };
 function onboardingSubtitle({
   hasConversationPicks,
   hasInboxPicks,
+  getToWork,
 }: {
   hasConversationPicks: boolean;
   hasInboxPicks: boolean;
+  getToWork: string;
 }) {
-  const { getToWork } = getExpertWords();
   if (hasConversationPicks && hasInboxPicks) {
     return `Connect the tools from our conversation and your inbox ${getToWork}.`;
   }
@@ -164,6 +165,7 @@ export function ConnectToolsPanel({
     trackCompletion,
   ]);
 
+  const { getToWork } = useExpertsLabels();
   const primaryOrigin = isPersonalized
     ? "conversation_pick"
     : "popular_fallback";
@@ -173,6 +175,7 @@ export function ConnectToolsPanel({
       ? onboardingSubtitle({
           hasConversationPicks: isPersonalized,
           hasInboxPicks: inboxProviders.length > 0,
+          getToWork,
         })
       : undefined);
 

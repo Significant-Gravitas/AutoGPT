@@ -7,6 +7,8 @@ import {
   type TestInfo,
 } from "@playwright/test";
 import { authHeaders, signIn, type JourneyUser } from "./journey-user";
+import { loadWithList } from "./library-reads";
+import type { Org } from "./organizations";
 
 // The Library organization journey's steps: workflows made through the API,
 // as other journeys make them, then folders, favorites, search and sort in
@@ -278,6 +280,17 @@ export async function openLibrary(page: Page) {
   await expect(allTab(page)).toBeVisible();
 }
 
+/** `openLibrary`, for a test that checks what the list holds: see
+ * `loadWithList`. */
+export async function openLibraryList(page: Page, org?: Org) {
+  await loadWithList(page, () => openLibrary(page), org);
+}
+
+/** The same for loading the page again. */
+export async function reloadLibraryList(page: Page, org?: Org) {
+  await loadWithList(page, () => page.reload(), org);
+}
+
 /** Opens the Library from inside the app, as a person does: the global
  * search (Ctrl+Shift+K), then its Library entry, since the sidebar has no
  * link to it. With nothing typed, the search lists it among a few places to
@@ -359,7 +372,9 @@ export async function createFolderInDialog(
   await pickColor(page, dialog, folder.color);
   const icon = await pickIcon(dialog, 0);
   const created = page.waitForResponse(isCall("POST", "/api/library/folders"));
-  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "Create folder", exact: true })
+    .click();
   const response = await created;
   expect(response.status(), "creating the folder").toBe(201);
   expect(

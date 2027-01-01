@@ -62,6 +62,7 @@ from backend.util.exceptions import (
     NotFoundError,
     RoutineChangedError,
     RoutineNotFoundError,
+    RoutineTimePassedError,
     RoutineUnansweredAsksError,
 )
 from backend.util.timezone_utils import get_user_timezone_or_utc
@@ -79,7 +80,8 @@ ROUTINE_NOT_FOUND = "Routine not found"
 JOIN_TO_READ = "Join this team to see what its experts do on their own."
 NOT_THE_EXPERTS = "Give the expert that connection first."
 ITS_ROUTINES = "the expert's routines"
-CHANGED = "Somebody has changed this routine meanwhile. Look at it again first."
+IT_REPEATS = "This routine repeats. Change its times instead."
+NOT_BOTH = "Give a new time or other changes, not both."
 GOES_ON = "It has a new name and goes on as before, for whoever is responsible for it."
 
 
@@ -223,6 +225,7 @@ async def change_team_routine(
     routine from the roster asks, and make *user_id* responsible for one that is on.
 
     Raises:
+        RoutineChangedError: it isn't the version any more that *wanted* was written on.
         NotFoundError: no such team, expert or routine, or *user_id* may not see it.
         NotAuthorizedError: they may not manage the team's experts.
         ValueError: its times don't work.
@@ -246,7 +249,15 @@ async def _changed(
     wanted: ChangeTeamExpertRoutineRequest,
     timezone: str,
 ) -> prisma.models.ExpertRoutine:
-    """The routine with what *wanted* names, for the caller, who is in *timezone*."""
+    """The routine with what *wanted* names, for the caller, who is in *timezone*. *row*
+    is locked, so of two changes written on one version the second is refused."""
+    try:
+        _still(wanted.version, row)
+    except RoutineChangedError:
+        # By this very change, sent again as its answer was lost.
+        if _is_saved(change, row, wanted, timezone):
+            return row
+        raise
     if not wanted.changed:
         return row
     data: ExpertRoutineUpdateInput = {"customizedAt": datetime.now(UTC)}
@@ -295,12 +306,14 @@ async def switch_team_routine_on(
     *,
     connection_ids: list[str] | None = None,
     version: str | None = None,
+    run_at: datetime | None = None,
 ) -> TeamExpertRoutineSwitchedOn:
     """Switch the routine on, with *user_id* responsible for it, also when somebody
     else had switched it on. Its runs may use *connection_ids* of the expert's
     connections; None keeps what it had. With *wanted*, change it first, or neither if
     either is refused; one that is on and gets only a new title goes on as it was.
-    *version* is the one they were shown, if the caller knows it.
+    *version* is the one they were shown, if the caller knows it. *run_at*, in place of
+    *wanted*, is a new time for one that runs once.
 
     Raises:
         RoutineChangedError: it isn't that version any more.
@@ -308,13 +321,19 @@ async def switch_team_routine_on(
         NotAuthorizedError: they may not manage the team's experts.
         RoutineUnansweredAsksError: what it asks isn't answered.
         ValueError: its times don't work, such as a single one that has passed, or
-            the expert doesn't have one of the connections.
+            the expert doesn't have one of the connections, or both *wanted* and
+            *run_at* are given.
     """
+    if wanted is not None and run_at is not None:
+        raise ValueError(NOT_BOTH)
     timezone = await _timezone(user_id)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         row = await _locked_routine(change, expert_id, routine_id)
-        if version not in (None, TeamExpertRoutine.of(row).version):
-            raise RoutineChangedError(CHANGED)
+        _still(version, row)
+        if run_at is not None:
+            if row.crons:
+                raise ValueError(IT_REPEATS)
+            wanted = ChangeTeamExpertRoutineRequest(run_at=run_at)
         before = row
         was_on = TeamExpertRoutine.of(row).enabled
         if wanted is not None:
@@ -427,15 +446,19 @@ async def remove_team_routine(
     team_id: str,
     expert_id: str,
     routine_id: str,
+    version: str | None = None,
 ) -> None:
-    """Remove the routine for good.
+    """Remove the routine for good. *version* is the one they were shown, if the caller
+    knows it.
 
     Raises:
+        RoutineChangedError: it isn't that version any more.
         NotFoundError: no such team, expert or routine, or *user_id* may not see it.
         NotAuthorizedError: they may not manage the team's experts.
     """
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         row = await _locked_routine(change, expert_id, routine_id)
+        _still(version, row)
         await change.tx.expertroutine.delete(where={"id": row.id})
         await change.record(
             "TEAM_EXPERT_ROUTINE_REMOVED",
@@ -531,6 +554,41 @@ async def _locked_routine(
     return row
 
 
+def _is_saved(
+    change: TeamExpertChange,
+    row: prisma.models.ExpertRoutine,
+    wanted: ChangeTeamExpertRoutineRequest,
+    timezone: str,
+) -> bool:
+    """Whether the routine is as *wanted* leaves it, for the caller too."""
+    if wanted.crons is not None:
+        seed = change.standing.team_id
+        try:
+            times = _times(wanted.crons, seed, row.key or row.id, timezone)
+        except ValueError:
+            return False
+        if (row.crons, row.timezone) != (times, timezone):
+            return False
+    # As the change leaves it: on, it is the caller's; off, nobody else's, and one that
+    # is off keeps who was responsible as it was paused.
+    nobodys = row.responsibleUserId is None and not TeamExpertRoutine.of(row).enabled
+    theirs = nobodys or row.responsibleUserId == change.user_id
+    return (
+        bool(wanted.changed)
+        and wanted.title in (None, row.title)
+        and wanted.prompt in (None, row.prompt)
+        and wanted.run_at in (None, row.runAt)
+        and (wanted.only_renames or (theirs and not row.asks))
+    )
+
+
+def _still(version: str | None, row: prisma.models.ExpertRoutine) -> None:
+    """Refuse what was decided on another *version* of the locked routine. None says
+    nothing about it."""
+    if version not in (None, TeamExpertRoutine.of(row).version):
+        raise RoutineChangedError()
+
+
 async def _write(
     change: TeamExpertChange,
     row: prisma.models.ExpertRoutine,
@@ -600,6 +658,9 @@ def _what_to_know(
     expert: prisma.models.Expert,
     organization: prisma.models.Organization,
 ) -> str:
+    # The frontend shows one sentence to a line. It knows where one begins by its
+    # first word (`splitNotice` in services/experts/routine-notice.ts): give it any
+    # other than It, Before, After, An and Its.
     uses = [given[id] for id in row.connectionIds if id in given]
     opens = addresses_in(row.prompt)
     return (
@@ -652,5 +713,5 @@ def _too_often(times: list[CronTrigger]) -> bool:
 
 def _future(at: datetime) -> datetime:
     if at <= datetime.now(UTC):
-        raise ValueError("That time has already passed. Give a future one.")
+        raise RoutineTimePassedError()
     return at

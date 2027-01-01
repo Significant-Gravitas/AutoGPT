@@ -1,63 +1,64 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 
 import {
   getGetV2GetWorkspaceDetailsQueryKey,
-  getGetV2ListWorkspacesQueryKey,
-  getV2ListWorkspaces,
-  usePostV2SelfJoinOpenWorkspace,
+  useGetV2ListWorkspaceMembers,
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { okData } from "@/app/api/helpers";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
-import { toast } from "@/components/molecules/Toast/use-toast";
-import { syncMemberTeams } from "@/services/org-team/member-teams";
+
+import { countLabel, isPrivate } from "../../../helpers";
+import { useTeamRights } from "../../../useTeamRights";
+import { countMembers } from "../../helpers";
+import { whomToAsk } from "../TeamMembersTab/helpers";
 
 interface Args {
   orgID: string;
+  orgName: string;
   team: TeamResponse;
+  // When the team was read.
+  readAt: number;
 }
 
-export function useNotInTeam({ orgID, team }: Args) {
+export function useNotInTeam({ orgID, orgName, team, readAt }: Args) {
+  const { userID, ownerID, isOrgAdmin } = useTeamRights(orgID);
+  const { data: members, dataUpdatedAt: membersReadAt } =
+    useGetV2ListWorkspaceMembers(orgID, team.id, { query: { select: okData } });
   const queryClient = useQueryClient();
-  const { mutateAsync: joinTeam, isPending: isJoining } =
-    usePostV2SelfJoinOpenWorkspace({
-      mutation: {
-        onError: (error) => {
-          toast({
-            title: "Couldn't join the team",
-            description:
-              error instanceof Error ? error.message : "Please try again.",
-            variant: "destructive",
-          });
-        },
-      },
+  // Somebody added them since the team was read: read it again, to open it. Of
+  // two answers that differ, the later one counts.
+  const isOpening =
+    userID !== null &&
+    membersReadAt > readAt &&
+    !!members?.some((member) => member.user_id === userID);
+  useEffect(() => {
+    if (!isOpening) return;
+    void queryClient.invalidateQueries({
+      queryKey: getGetV2GetWorkspaceDetailsQueryKey(orgID, team.id),
     });
+  }, [isOpening, queryClient, orgID, team.id]);
 
-  async function join() {
-    try {
-      await joinTeam({ orgId: orgID, wsId: team.id });
-    } catch {
-      // onError has told them.
-      return;
+  const isLookingIn = isPrivate(team);
+  const people = countMembers(team.member_count);
+  const isOne = team.member_count === 1;
+
+  function describeSharing() {
+    if (!isLookingIn) {
+      return `Its ${people} ${isOne ? "shares" : "share"} its workflows and experts`;
     }
-    toast({ title: `You joined ${team.name}`, variant: "success" });
-    try {
-      const teams = await getV2ListWorkspaces(orgID);
-      if (teams.status === 200) syncMemberTeams(orgID, teams.data);
-    } catch {
-      // They joined all the same; the list catches up on its next read.
-    } finally {
-      // The page becomes the member's own once the team reads back.
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: getGetV2GetWorkspaceDetailsQueryKey(orgID, team.id),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: getGetV2ListWorkspacesQueryKey(orgID),
-        }),
-      ]);
-    }
+    if (team.workflow_count == null) return people;
+    return `${people} ${isOne ? "shares" : "share"} ${countLabel(team.workflow_count, "workflow")}`;
   }
 
-  return { join, isJoining };
+  return {
+    isOpening,
+    isLookingIn,
+    isOrgAdmin,
+    isOwner: userID !== null && userID === ownerID,
+    askFor: members ? whomToAsk(members, orgName) : "a team admin",
+    sharing: describeSharing(),
+  };
 }

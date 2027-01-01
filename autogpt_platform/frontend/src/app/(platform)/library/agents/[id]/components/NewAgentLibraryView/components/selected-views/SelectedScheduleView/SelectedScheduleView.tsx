@@ -1,5 +1,7 @@
 "use client";
 
+import { pausedUntil } from "@/app/(platform)/components/PlanLine/plan-line-words";
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
@@ -8,7 +10,7 @@ import { humanizeCronExpression } from "@/lib/cron-expression-utils";
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { useUserTimezone } from "@/lib/hooks/useUserTimezone";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import {
   formatInTimezone,
   getTimezoneDisplayName,
@@ -19,7 +21,6 @@ import { LoadingSelectedContent } from "../LoadingSelectedContent";
 import { RunDetailCard } from "../RunDetailCard/RunDetailCard";
 import { RunDetailHeader } from "../RunDetailHeader/RunDetailHeader";
 import { SelectedViewLayout } from "../SelectedViewLayout";
-import { PausedScheduleNotice } from "./components/PausedScheduleNotice/PausedScheduleNotice";
 import { SelectedScheduleActions } from "./components/SelectedScheduleActions/SelectedScheduleActions";
 import { SkippedRunsNotice } from "./components/SkippedRunsNotice/SkippedRunsNotice";
 import { useSelectedScheduleView } from "./useSelectedScheduleView";
@@ -49,9 +50,9 @@ export function SelectedScheduleView({
   const viewerTimezone = getViewerTimezone(useUserTimezone());
   const scheduleTimezone = schedule?.timezone || "UTC";
   const { user } = useAuth();
-  const { readOnlyReason } = useOrgPlanStatus(
-    schedule?.organization_id ?? agent.organization_id ?? null,
-  );
+  const organizationID =
+    schedule?.organization_id ?? agent.organization_id ?? null;
+  const { stoppedPlan, orgName } = useOrgWork(organizationID);
 
   const breakpoint = useBreakpoint();
   const isLgScreenUp = isLargeScreen(breakpoint);
@@ -105,7 +106,7 @@ export function SelectedScheduleView({
               <RunDetailHeader
                 agent={agent}
                 run={undefined}
-                isSchedulePaused={readOnlyReason !== null}
+                isSchedulePaused={stoppedPlan !== null}
                 scheduleRecurrence={`${humanizeCronExpression(schedule.cron || "")} · ${getTimezoneDisplayName(scheduleTimezone)}`}
               />
               {!isLgScreenUp ? (
@@ -122,9 +123,11 @@ export function SelectedScheduleView({
               ) : null}
             </div>
 
-            {readOnlyReason ? (
-              <PausedScheduleNotice reason={readOnlyReason} />
-            ) : null}
+            <PlanLine
+              organizationID={organizationID}
+              place="schedule"
+              className="px-4"
+            />
 
             {schedule.skipped_runs ? (
               <SkippedRunsNotice
@@ -164,9 +167,9 @@ export function SelectedScheduleView({
                     <Text variant="large" weight="medium">
                       Next run
                     </Text>
-                    {readOnlyReason ? (
+                    {stoppedPlan ? (
                       <Text variant="body">
-                        Paused until the plan is renewed
+                        {pausedUntil(stoppedPlan, orgName)}
                       </Text>
                     ) : (
                       <div className="flex items-center gap-3">

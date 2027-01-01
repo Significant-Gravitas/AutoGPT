@@ -713,6 +713,7 @@ class DatabaseManager(AppService):
     team_routine_to_run = _(team_routine_runs.team_routine_to_run)
     start_team_routine_once = _(team_routine_runs.start_team_routine_once)
     team_routine_not_started = _(team_routine_runs.team_routine_not_started)
+    give_up_team_routine = _(team_routine_runs.give_up_team_routine)
     team_routine_result = _(team_routine_runs.team_routine_result)
     list_team_expert_connections = _(
         team_expert_connections.list_team_expert_connections
@@ -1474,6 +1475,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     team_routine_to_run = d.team_routine_to_run
     start_team_routine_once = d.start_team_routine_once
     team_routine_not_started = d.team_routine_not_started
+    give_up_team_routine = d.give_up_team_routine
     team_routine_result = d.team_routine_result
     list_team_expert_connections = d.list_team_expert_connections
     get_team_expert_connection = d.get_team_expert_connection

@@ -8,7 +8,6 @@ import { ProviderLimitDialog } from "./components/ProviderLimitDialog/ProviderLi
 import { RateLimitGate } from "./components/RateLimitResetDialog/RateLimitGate";
 import { RecordWorkflow } from "./components/RecordWorkflow/RecordWorkflow";
 import { useCopilotPage, useCopilotRuntimePage } from "./useCopilotPage";
-import { OrgPlanBanner } from "../components/OrgPlanBanner/OrgPlanBanner";
 import { ConversationOrganization } from "./components/ConversationOrganization/ConversationOrganization";
 import { ChatUsageOrganizationContext } from "./ChatUsageOrganizationContext";
 import { useShareShownChat } from "./shownChatStore";
@@ -17,6 +16,7 @@ import { FlaskConicalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useUsageExperience } from "@/services/usageExperience/useUsageExperience";
+import { useState } from "react";
 import { RoutineRunMedia } from "@/providers/known-pictures/known-pictures";
 import { useRateLimitRefresh } from "./components/RateLimitResetDialog/useRateLimitRefresh";
 
@@ -157,19 +157,15 @@ function ChatHostView({
     dismissRateLimit();
   }
 
+  // An open chat's message box tells of the plan once its line is on the page.
+  const [isToldInBox, setIsToldInBox] = useState(false);
+
   return (
     <ChatUsageOrganizationContext value={chatOrganizationId}>
       <CopilotTenantScopeProvider
         organizationId={sessionOrganizationId}
         teamId={sessionTeamId}
       >
-        {/* The chat's own organization's plan, as its composer reads it. Under
-          the page's other notices, or in their place, clearing the floating
-          controls, while there are none. */}
-        <OrgPlanBanner
-          organizationId={sessionOrganizationId}
-          className="mx-4 mt-3 peer-empty:mt-4 max-lg:peer-empty:mt-16"
-        />
         <ConversationOrganization organizationId={sessionOrganizationId} />
         {isLocalSession ? (
           <>
@@ -259,6 +255,8 @@ function ChatHostView({
                 onBackendTurn={followBackendTurn}
                 floatingControls={floatingControls}
                 isLocalSession={isLocalSession}
+                hasPlanLine={isToldInBox}
+                onPlanLineShownChange={setIsToldInBox}
               />
             </RoutineRunMedia>
           </InterviewSurfaceContext>

@@ -30,6 +30,10 @@ interface Props {
   // The chat's Expert, or null in a chat with Otto.
   expertName?: string | null;
   expert?: HomeExpert | null;
+  // Why nothing can be answered now; the answers are then off.
+  offReason?: string | null;
+  // What the cards wait for, where nothing else on the page says it.
+  planNote?: string | null;
   onAnswered: (turnFollows: boolean) => void;
   onContinued?: () => void;
 }
@@ -43,17 +47,26 @@ export function ApprovalQueue({
   answered,
   expertName = null,
   expert = null,
+  offReason = null,
+  planNote = null,
   onAnswered,
   onContinued,
 }: Props) {
   const queue = useApprovalQueue({ items, answered, onAnswered, onContinued });
-  const review = useChatReview({ queue, reviews, expert });
+  const review = useChatReview({
+    queue,
+    reviews,
+    expert,
+    canContinue: offReason === null,
+  });
   const { pending, receipts, leaving } = queue;
   const dialogOpen = review.carousel.open;
   if (pending.length === 0 && receipts.length === 0 && !dialogOpen) return null;
 
   const compact = pending.length >= COMPACT_FROM;
+  const canRejectAll = pending.length >= 2 && !offReason;
   const mode = pending.find((item) => item.mode)?.mode ?? null;
+  const asker = expertName ?? pending[0]?.asker ?? null;
   const showModeLine = pending.some((item) => item.reasonKind === "mode");
   const approvable = canApproveAll(pending, compact) ? pending : null;
   const anyBusy = pending.some(
@@ -81,6 +94,15 @@ export function ApprovalQueue({
           onReviewAll={null}
           onShow={queue.expand}
         />
+        {planNote ? (
+          <QueueFooter
+            rejectAll={null}
+            onContinue={null}
+            busy={anyBusy}
+            offReason={offReason}
+            planNote={planNote}
+          />
+        ) : null}
         {dialog}
       </section>
     );
@@ -101,6 +123,7 @@ export function ApprovalQueue({
             ? {
                 label: approveAllLabel(approvable),
                 busy: anyBusy,
+                offReason,
                 onClick: () => queue.answer(approvable, true),
               }
             : null
@@ -112,7 +135,7 @@ export function ApprovalQueue({
       />
       {showModeLine && pending.length > 0 && (
         <p className="border-b border-separator px-4 py-2 text-body text-foreground-tertiary">
-          {modeLine(mode)}
+          {modeLine(mode, asker)}
         </p>
       )}
       <ol className="divide-y divide-separator">
@@ -130,6 +153,7 @@ export function ApprovalQueue({
                 item={item}
                 bare={isBare(item)}
                 status={queue.statusOf(item.reviewId)}
+                offReason={offReason}
                 onOpen={() => queue.setOpenId(item.reviewId)}
                 onApprove={() => queue.answer([item], true)}
                 onReject={() => queue.answer([item], false)}
@@ -140,6 +164,7 @@ export function ApprovalQueue({
                 status={queue.statusOf(item.reviewId)}
                 failed={queue.hasFailed(item.reviewId)}
                 expertName={expertName}
+                offReason={offReason}
                 onApprove={(rule, scope) =>
                   queue.answer([item], true, rule, scope)
                 }
@@ -154,10 +179,10 @@ export function ApprovalQueue({
           <ReceiptLine key={receipt.item.reviewId} receipt={receipt} />
         ))}
       </ul>
-      {(pending.length >= 2 || queue.canContinue) && (
+      {(canRejectAll || queue.canContinue || planNote) && (
         <QueueFooter
           rejectAll={
-            pending.length >= 2
+            canRejectAll
               ? {
                   count: pending.length,
                   confirming: queue.confirmRejectAll,
@@ -169,6 +194,8 @@ export function ApprovalQueue({
           }
           onContinue={queue.canContinue ? queue.continueNow : null}
           busy={anyBusy || queue.isContinuing}
+          offReason={offReason}
+          planNote={planNote}
         />
       )}
       {dialog}

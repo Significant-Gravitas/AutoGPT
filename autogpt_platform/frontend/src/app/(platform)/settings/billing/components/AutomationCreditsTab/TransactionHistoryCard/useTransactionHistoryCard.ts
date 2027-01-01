@@ -4,13 +4,20 @@ import {
   getGetV1GetCreditHistoryQueryKey,
   getV1GetCreditHistory,
 } from "@/app/api/__generated__/endpoints/credits/credits";
+import type { GetV1GetCreditHistoryParams } from "@/app/api/__generated__/models/getV1GetCreditHistoryParams";
 import type { TransactionHistory } from "@/app/api/__generated__/models/transactionHistory";
 import { getOrgWalletRequest } from "@/services/org-team/org-wallet";
 import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import type { Transaction } from "./helpers";
 
-export function useTransactionHistoryCard() {
+// The part of the list asked for: a team's or a person's, or some days'.
+export type HistoryPart = Omit<
+  GetV1GetCreditHistoryParams,
+  "cursor" | "transaction_count_limit" | "transaction_type"
+>;
+
+export function useTransactionHistoryCard(part: HistoryPart = {}) {
   const wallet = useActiveOrgWallet();
   const request = getOrgWalletRequest(wallet);
   const history = useInfiniteQuery({
@@ -19,11 +26,12 @@ export function useTransactionHistoryCard() {
       "receipts",
       wallet.organizationID,
       request,
+      part,
     ],
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam, signal }) => {
       const response = await getV1GetCreditHistory(
-        { transaction_count_limit: 25, cursor: pageParam },
+        { ...part, transaction_count_limit: 25, cursor: pageParam },
         { ...request, signal },
       );
       if (response.status !== 200)

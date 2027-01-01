@@ -25,6 +25,7 @@ import {
   type MCPAuthScheme,
 } from "@/lib/mcp-auth";
 import { getErrorMessage } from "@/lib/mcp-errors";
+import { clearSignInFailure, showSignInFailure } from "@/lib/sign-in-failure";
 import { normalizeMcpUrl } from "@/lib/mcp-url";
 import { connectMCPOAuth } from "@/lib/mcp-oauth";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
@@ -359,6 +360,8 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
 
   async function connectOAuth(signal: AbortSignal) {
     const exchange = allProviders?.mcp?.mcpOAuthCallback;
+    let isSignedIn = false;
+    clearSignInFailure();
     try {
       const credential = await connectMCPOAuth({
         serverURL: serverUrl,
@@ -374,21 +377,19 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
         setError(credential.reason);
         return;
       }
+      isSignedIn = true;
+      clearSignInFailure();
       setForceDisconnected(false);
       await finish(credential.id);
     } catch (error: unknown) {
       if (signal.aborted) return;
       setConnected(false);
       setForceDisconnected(true);
-      const message = getErrorMessage(
-        error,
-        "Failed to complete sign-in. Please try again.",
-      );
-      setError(
-        message === "OAuth flow timed out"
-          ? "OAuth sign-in timed out. Please try again."
-          : message,
-      );
+      if (isSignedIn) {
+        setError(getErrorMessage(error));
+        return;
+      }
+      showSignInFailure(error, service, setError);
     }
   }
 

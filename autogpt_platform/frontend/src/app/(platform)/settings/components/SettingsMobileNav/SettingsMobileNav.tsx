@@ -2,8 +2,15 @@
 
 import { SectionMobileNav } from "@/components/layout/SectionNav/SectionMobileNav";
 import { useSettingsSidebar } from "../SettingsSidebar/useSettingsSidebar";
+import { useOrgAnswers } from "./useOrgAnswers";
 
 export function SettingsMobileNav() {
-  const { items } = useSettingsSidebar();
-  return <SectionMobileNav items={items} sectionName="Settings" />;
+  const { groups, org } = useSettingsSidebar(useOrgAnswers());
+  return (
+    <SectionMobileNav
+      groups={groups}
+      namedOwnerID={org?.id}
+      sectionName="Settings"
+    />
+  );
 }

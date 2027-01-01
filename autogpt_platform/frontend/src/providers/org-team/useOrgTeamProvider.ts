@@ -6,13 +6,24 @@ import {
   useAuthStore,
 } from "@/lib/auth/hooks/useAuthStore";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
-import { resetScopedQueries } from "@/services/org-team/scoped-queries";
+import {
+  resetQueriesForFirstOrganization,
+  resetScopedQueries,
+} from "@/services/org-team/scoped-queries";
 import {
   type Org,
   type Team,
   useOrgTeamStore,
 } from "@/services/org-team/store";
 import { useEffect, useRef, useState } from "react";
+import {
+  forgetLastOrganization,
+  keepUntilAnswered,
+  type LastOrganization,
+  readLastOrganization,
+} from "@/services/org-team/last-organization";
+import { tellOfLostOrganization } from "./tell-of-lost-organization";
+import { useLostOrganizationMessage } from "./useLostOrganizationMessage";
 import { useMemberTeams } from "./useMemberTeams";
 import { usePageChange } from "./usePageChange";
 import { useResetOnScopeSwitch } from "./useResetOnScopeSwitch";
@@ -62,8 +73,8 @@ export function useOrgTeamProvider() {
   const isSessionUnknown = useAuthStore(selectIsSessionUnknown);
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const awaitingPersonalOrg = useOrgTeamStore(
-    (state) => state.awaitingPersonalOrg,
+  const needsPersonalOrg = useOrgTeamStore(
+    (state) => state.awaitingPersonalOrg || state.missesPersonalOrg,
   );
   const otherOrgOpen = useOrgTeamStore(isOtherOrgActive);
   const retry = useOrgTeamStore((state) => state.lookupRetries);
@@ -74,6 +85,11 @@ export function useOrgTeamProvider() {
   const personalScope = useRef<PersonalScope | null>(null);
   // Whose workspace the store holds.
   const openedFor = useRef<string | null>(null);
+  // The page loaded signed in, as the person it still has, and no organization
+  // has been open on it.
+  const isUntouched = useRef(true);
+  // The organization the server was asked about on this page, once.
+  const askedAbout = useRef<string | null>(null);
   // One lookup of the personal workspace per user and retry, asked for as
   // soon as the user is known so it runs beside the flag request, not after.
   // With organizations on, only a device with nothing saved reads it, for the
@@ -102,16 +118,42 @@ export function useOrgTeamProvider() {
     return personalLookup.current.answer;
   }
 
+  // `last`: the organization this browser had open, which isn't the person's
+  // own nor in the list the server gave them.
+  function tellIfLost(last: LastOrganization, wasOpen: boolean) {
+    // Opening their own place forgot it. A page closed before the answer must
+    // not lose it.
+    keepUntilAnswered(last);
+    if (askedAbout.current === last.id) return;
+    askedAbout.current = last.id;
+    const { sessionEpoch } = useAuthStore.getState();
+    void tellOfLostOrganization({
+      last,
+      wasOpen,
+      // Not after a sign-out, even if the same person is back.
+      isStillWanted: () =>
+        openedFor.current === userID &&
+        useAuthStore.getState().sessionEpoch === sessionEpoch,
+    });
+  }
+
+  useEffect(() => {
+    if (activeOrgID !== null) isUntouched.current = false;
+  }, [activeOrgID]);
+
   useEffect(() => {
     // While the session is still hydrating, isLoggedIn is transiently false:
     // clearing context then would wipe the query cache mid-flight.
     if (isUserLoading) return;
     if (!isLoggedIn || !userID) {
+      isUntouched.current = false;
       personalScope.current = null;
       if (!isSessionUnknown) {
         // clearContext forgets the personal organization, so the next
         // sign-in asks for it afresh.
         personalLookup.current = null;
+        openedFor.current = null;
+        askedAbout.current = null;
         useOrgTeamStore.getState().clearContext();
       }
       return;
@@ -119,7 +161,9 @@ export function useOrgTeamProvider() {
     // Another account took over this tab with no sign-out in between: what is
     // open was the last one's, so it closes before anything is asked.
     if (openedFor.current !== null && openedFor.current !== userID) {
+      isUntouched.current = false;
       personalScope.current = null;
+      personalLookup.current = null;
       useOrgTeamStore.getState().dropScope();
       useOrgTeamStore.getState().clearContext();
     }
@@ -137,14 +181,17 @@ export function useOrgTeamProvider() {
     function failWorkspace(accountRefused: boolean) {
       personalScope.current = null;
       const store = useOrgTeamStore.getState();
+      const last = readLastOrganization();
       if (collaborationAnswered) store.clearContext();
+      // They are asked about it once the workspace opens.
+      if (last && !accountRefused) keepUntilAnswered(last);
       store.setLoaded(true);
       // A closed or banned account has no workspace: its own page (the
       // account-closed screen, or the sign-out) renders instead of the retry.
       if (!accountRefused) setFailedLookup(lookupKey);
     }
 
-    async function openPersonalScope(signedInID: string) {
+    async function openPersonalScope(signedInID: string, wasOpen: boolean) {
       const workspace = await lookUpPersonalWorkspace(lookupKey);
       if (cancelled) return;
       const team = workspace.ok ? workspace.value.defaultTeam : null;
@@ -156,10 +203,13 @@ export function useOrgTeamProvider() {
       // A timed-out flag may yet answer on, so the saved choice is kept, but
       // for the next page load: this one stays in the personal scope it opens
       // here, since chooseOrg prefers the organization already open.
+      const last = collaborationAnswered ? readLastOrganization() : null;
       if (collaborationAnswered) forgetSavedScope();
       personalScope.current = { userID: signedInID, org, team };
       useOrgTeamStore.getState().setPersonalScope(org, team);
       setFailedLookup(null);
+      if (last?.id === org.id) forgetLastOrganization(org.id);
+      else if (last) tellIfLost(last, wasOpen);
     }
 
     async function openListedOrg() {
@@ -171,8 +221,10 @@ export function useOrgTeamProvider() {
         store.setLoaded(true);
         return;
       }
-      store.setOrgs(list.value);
+      // Before anything opens: that keeps another one in its place.
+      const last = readLastOrganization();
       const saved = readSavedOrg();
+      store.setOrgs(list.value);
       const fallback = await fallbackOrgs(
         list.value,
         store.activeOrgID,
@@ -188,11 +240,16 @@ export function useOrgTeamProvider() {
         fallback.covering,
         fallback.personal,
       );
+      const isFirst = isUntouched.current;
+      if (target !== current) store.setActiveOrg(target);
+      if (last && !list.value.some((org) => org.id === last.id)) {
+        tellIfLost(last, last.id === current);
+      }
       if (target === current) return;
-      store.setActiveOrg(target);
       // What loaded before any workspace opened is the personal workspace's.
       if (current === null && !isUnscopedOrg(list.value, target)) {
-        resetScopedQueries();
+        if (isFirst) resetQueriesForFirstOrganization();
+        else resetScopedQueries();
       }
     }
 
@@ -209,10 +266,9 @@ export function useOrgTeamProvider() {
       const openOrgID = useOrgTeamStore.getState().activeOrgID;
       const isOwnPersonal =
         personal?.userID === userID && personal.org.id === openOrgID;
-      if (openOrgID !== null && !isOwnPersonal) {
-        useOrgTeamStore.getState().dropScope();
-      }
-      void openPersonalScope(userID);
+      const isLeavingOrg = openOrgID !== null && !isOwnPersonal;
+      if (isLeavingOrg) useOrgTeamStore.getState().dropScope();
+      void openPersonalScope(userID, isLeavingOrg);
     }
     return () => {
       cancelled = true;
@@ -250,14 +306,16 @@ export function useOrgTeamProvider() {
   ]);
 
   // A lost organization closed before the server had named the personal one
-  // (a device that never needed to ask): its answer opens it. A lookup that
-  // failed, the start-up's included, is asked once more rather than leaving
-  // the app waiting until a reload; not one that refused the account itself
+  // (a device that never needed to ask): its answer opens it. A menu can miss
+  // it the same way, and its answer lists it there; a lookup under way serves
+  // both, however often either asks. A lookup that failed, the start-up's
+  // included, is asked once more rather than leaving the app waiting until a
+  // reload; not one that refused the account itself
   // (closed or banned), which has no workspace to ask for. When that fails
   // too nothing is waited for any more, so the screens that need an
   // organization can say so and offer a retry.
   useEffect(() => {
-    if (!awaitingPersonalOrg || !isLoggedIn || !userID) return;
+    if (!needsPersonalOrg || !isLoggedIn || !userID) return;
     const answer = lookUpPersonalWorkspace(lookupKey);
     const lookup = personalLookup.current;
     void answer.then((workspace) => {
@@ -271,7 +329,7 @@ export function useOrgTeamProvider() {
         useOrgTeamStore.getState().stopAwaitingPersonalOrg();
       });
     });
-  }, [awaitingPersonalOrg, isLoggedIn, userID, lookupKey]);
+  }, [needsPersonalOrg, isLoggedIn, userID, lookupKey]);
 
   useMemberTeams({
     enabled:
@@ -282,6 +340,7 @@ export function useOrgTeamProvider() {
   });
   useResetOnScopeSwitch();
   usePageChange();
+  useLostOrganizationMessage();
 
   return {
     showWorkspaceError:

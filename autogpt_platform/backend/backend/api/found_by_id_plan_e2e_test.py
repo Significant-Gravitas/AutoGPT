@@ -77,8 +77,8 @@ Open = Literal["company", "personal", "second company"]
 # The copy of ruling 12-20: their personal organization's refusal, read with
 # the company's open.
 PERSONAL_FROM_THE_COMPANY = (
-    "This is in your personal organization, where a subscription is required "
-    "to use this feature. Upgrade to continue."
+    "This is in your personal account, where a subscription is required to "
+    "use this feature. Upgrade to continue."
 )
 # The same refusal with their personal organization open, as ever.
 PERSONAL_HERE = "A subscription is required to use this feature. Upgrade to continue."

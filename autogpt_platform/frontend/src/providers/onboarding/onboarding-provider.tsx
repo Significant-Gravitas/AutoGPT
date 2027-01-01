@@ -97,7 +97,7 @@ export function useOnboarding(
   return context;
 }
 
-// When `/login?next=/profile` is hit, useLoginPage/useSignupPage fires its own
+// When `/login?next=/profile` is hit, useLoginPage/useSignupForm fires its own
 // redirect to the requested target, so the provider must not race it. Sanitize
 // with the same helper the auth pages use — otherwise an unsafe value (e.g.
 // `?next=https://evil.site`) or a default landing (`?next=/home`) would defer

@@ -1,3 +1,4 @@
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Button } from "@/components/atoms/Button/Button";
 import {
   BubbleChatIcon,
@@ -12,6 +13,8 @@ interface Props {
   canRevert: boolean;
   revertTargetVersion: number | null;
   onRevert: () => void;
+  // Why reverting is off while the organization's plan has stopped.
+  revertOffReason?: string | null;
 }
 
 export function PanelHeader({
@@ -19,6 +22,7 @@ export function PanelHeader({
   canRevert,
   revertTargetVersion,
   onRevert,
+  revertOffReason = null,
 }: Props) {
   return (
     <div className="flex items-center justify-between border-b border-separator px-4 py-3">
@@ -36,20 +40,23 @@ export function PanelHeader({
       </div>
       <div className="flex items-center gap-1">
         {canRevert && (
-          <Button
-            variant="ghost"
-            size="small"
-            onClick={onRevert}
-            leftIcon={<Icon icon={RefreshIcon} size={14} />}
-            aria-label={
-              revertTargetVersion != null
-                ? `Revert to version ${revertTargetVersion}`
-                : "Revert to previous version"
-            }
-            title="Revert to the workflow version that was active before the last edit"
-          >
-            Revert
-          </Button>
+          <ReadOnlyReasonTooltip reason={revertOffReason}>
+            <Button
+              variant="ghost"
+              size="small"
+              onClick={onRevert}
+              disabled={revertOffReason !== null}
+              leftIcon={<Icon icon={RefreshIcon} size={14} />}
+              aria-label={
+                revertTargetVersion != null
+                  ? `Revert to version ${revertTargetVersion}`
+                  : "Revert to previous version"
+              }
+              title="Revert to the workflow version that was active before the last edit"
+            >
+              Revert
+            </Button>
+          </ReadOnlyReasonTooltip>
         )}
         <Button
           variant="ghost"

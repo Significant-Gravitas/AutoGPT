@@ -22,7 +22,11 @@ async function follow(path: string) {
       params,
       query: Object.fromEntries(url.searchParams),
     });
-    return compileNonPath(parsedDestination.pathname ?? "", params);
+    const query = new URLSearchParams(
+      parsedDestination.query as Record<string, string>,
+    ).toString();
+    const pathname = compileNonPath(parsedDestination.pathname ?? "", params);
+    return query ? `${pathname}?${query}` : pathname;
   }
   return null;
 }
@@ -31,7 +35,7 @@ describe("next.config.mjs redirects", () => {
   it.each([
     ["/team", "/experts"],
     ["/team/3f8b0f7e", "/experts/3f8b0f7e"],
-    ["/team/autopilot?tab=workflows", "/experts/autopilot"],
+    ["/team/autopilot?tab=workflows", "/experts/autopilot?tab=workflows"],
   ])("sends the old address %s to %s", async (from, to) => {
     expect(await follow(from)).toBe(to);
   });

@@ -1,5 +1,7 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { cn } from "@/lib/utils";
@@ -8,6 +10,7 @@ import {
   ArrowRight02Icon,
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useState } from "react";
 import {
   BEAT_KEYS,
@@ -33,6 +36,7 @@ interface Props {
 
 export function RaiseFlow({ userId }: Props) {
   const flow = useRaisePage(userId);
+  const { offReason } = useOrgWork();
   const {
     hasStarted,
     items,
@@ -63,7 +67,8 @@ export function RaiseFlow({ userId }: Props) {
     if (item.kind === "startButton") {
       return (
         <div key={item.id} className={`flex delay-700 ${STEP_ANIMATION}`}>
-          <Button
+          <WorkButton
+            offReason={hasStarted ? null : offReason}
             variant="secondary"
             size="small"
             className="-ml-3"
@@ -72,7 +77,7 @@ export function RaiseFlow({ userId }: Props) {
           >
             {hasStarted ? "Setting up expert now" : "Create Expert"}
             {hasStarted ? null : <Icon icon={ArrowRight02Icon} size={14} />}
-          </Button>
+          </WorkButton>
         </div>
       );
     }
@@ -106,6 +111,7 @@ export function RaiseFlow({ userId }: Props) {
             aria-label="Expert creation conversation"
             className="scrollbar-none flex flex-col gap-4 px-4 pt-6 pb-16 sm:px-6 lg:h-full lg:overflow-y-auto lg:px-8"
           >
+            <PlanLine className="mb-2" />
             {items.map(renderItem)}
           </div>
           <ScrollFade edge="top" isVisible={canScrollUp} />
@@ -127,7 +133,11 @@ export function RaiseFlow({ userId }: Props) {
               onClick={goBack}
               disabled={!canGoBack}
             >
-              <Icon icon={ArrowLeft02Icon} size={16} tone="emphasis" />
+              <Icon
+                icon={ArrowLeft02Icon}
+                size={16}
+                tone={canGoBack ? "emphasis" : undefined}
+              />
             </Button>
             <Button
               variant="icon"

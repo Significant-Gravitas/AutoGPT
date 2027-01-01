@@ -1,6 +1,12 @@
+import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, test } from "vitest";
 
-import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+} from "@/tests/integrations/test-utils";
 import { server } from "@/mocks/mock-server";
 import {
   getGetV1ListUserApiKeysMockHandler,
@@ -33,7 +39,58 @@ function makeKey(overrides: Partial<APIKeyInfo> = {}): APIKeyInfo {
 }
 
 afterEach(() => {
-  useOrgTeamStore.setState({ activeOrgID: null, activeTeamID: null });
+  useOrgTeamStore.setState({
+    activeOrgID: null,
+    activeTeamID: null,
+    isLoaded: false,
+  });
+});
+
+describe("SettingsApiKeysPage - while the workspace opens", () => {
+  test("asks for the keys once, when it is open, so a key's details stay open", async () => {
+    useOrgTeamStore.setState({ isLoaded: false });
+    const askedFor: (string | null)[] = [];
+    server.use(
+      http.get("*/api/api-keys", ({ request }) => {
+        askedFor.push(request.headers.get(ORG_HEADER_NAME));
+        return HttpResponse.json([makeKey({ name: "Prod Key" })]);
+      }),
+    );
+    render(<SettingsApiKeysPage />);
+    expect(screen.queryByText(/no api key found/i)).toBeNull();
+    expect(askedFor).toEqual([]);
+
+    act(() =>
+      useOrgTeamStore.setState({
+        activeOrgID: "org-1",
+        activeTeamID: "team-1",
+        isLoaded: true,
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "View details for Prod Key" }),
+    );
+
+    expect(await screen.findByText("Last used")).toBeDefined();
+    expect(askedFor).toEqual(["org-1"]);
+  });
+
+  test("still lists the person's own keys when no workspace could be found", async () => {
+    useOrgTeamStore.setState({ isLoaded: false });
+    const askedFor: (string | null)[] = [];
+    server.use(
+      http.get("*/api/api-keys", ({ request }) => {
+        askedFor.push(request.headers.get(ORG_HEADER_NAME));
+        return HttpResponse.json([makeKey({ name: "Prod Key" })]);
+      }),
+    );
+    render(<SettingsApiKeysPage />);
+
+    act(() => useOrgTeamStore.getState().setLoaded(true));
+
+    expect(await screen.findByText("Prod Key")).toBeDefined();
+    expect(askedFor).toEqual([null]);
+  });
 });
 
 describe("SettingsApiKeysPage - list rendering", () => {

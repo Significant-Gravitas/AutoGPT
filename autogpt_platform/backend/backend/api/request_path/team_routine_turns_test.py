@@ -22,6 +22,7 @@ from pydantic import SecretStr
 from pytest_mock import MockerFixture
 
 from backend.api.features.experts import team_routine_runs
+from backend.api.features.experts.team_expert_models import TeamExpertRoutine
 from backend.api.features.experts.team_routine_runs import (
     WAIT_FOR_A_CHAT,
     claim_due_team_routines,
@@ -332,7 +333,7 @@ async def test_one_that_runs_once_never_does_twice(
         assert refused.nextRunAt > datetime.now(UTC)
         # No empty chat is left, only that of the run nobody can tell of.
         assert await db.chatsession.count(where={"expertId": refused.expertId}) == 1
-    assert not await team_routine_runs.start_team_routine_once(unsure.id)
+    assert not await team_routine_runs.start_team_routine_once(unsure.id, unsure.runAt)
 
     # Another start was first, just before this one's turn is queued.
     mocker.patch.object(
@@ -445,6 +446,11 @@ async def test_none_starts_past_the_experts_limits(
             True,
         ),
         (
+            TurnRefusal(reason="paywalled", kind="no_plan"),
+            "It didn't run: the plan it runs on doesn't allow it now.",
+            True,
+        ),
+        (
             TurnRefusal(reason="'s plan has ended", kind="plan_ended"),
             "It didn't run: the plan it runs on doesn't allow it now.",
             False,
@@ -488,7 +494,11 @@ async def test_a_run_nothing_pays_for_is_skipped_and_said(
         [(scene.lead.user_id, None)] if tells else []
     )
     if tells:
-        assert "“Digest” didn't run" in str((chats[0].Messages or [])[0].content)
+        said = str((chats[0].Messages or [])[0].content)
+        assert "“Digest” didn't run" in said
+        org = await db.organization.find_unique_or_raise(where={"id": scene.org_id})
+        whose_plan = f"start again once {org.name} has a plan."
+        assert said.endswith(whose_plan) is (refusal.kind == "no_plan")
 
     # A single one is left out for good, as its person is told, unless it was our fault.
     once = await _on(api, scene, {"crons": None, "run_at": "2099-01-01T09:00:00Z"})
@@ -505,9 +515,47 @@ async def test_a_run_nothing_pays_for_is_skipped_and_said(
         await _due(once.id, minutes=1)
         await team_routines.start_due_team_routines()
     row = await _row(once.id)
-    assert ((row.firedAt is None), (row.nextRunAt is not None)) == (
+    assert ((row.enabledAt is not None), (row.nextRunAt is not None)) == (
         (refusal.transient,) * 2
     )
+    # Left out isn't run.
+    assert row.firedAt is None and TeamExpertRoutine.of(row).ran_at is None
+    assert (row.responsibleUserId is not None) is refusal.transient
+
+
+async def test_one_left_out_at_its_old_time_still_runs_at_its_new_one(
+    api: httpx.AsyncClient, scene: Scene, turns: Turns, mocker: MockerFixture
+) -> None:
+    routine = await _on(api, scene, {"crons": None, "run_at": "2099-01-01T09:00:00Z"})
+    old = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
+    new = datetime(2099, 1, 2, 9, tzinfo=UTC)
+    await db.expertroutine.update(where={"id": routine.id}, data={"runAt": old})
+    await _due(routine.id, minutes=1)
+    refusal = TurnRefusal(
+        reason="is rate-limited",
+        kind="usage",
+        window="weekly",
+        resets_at=datetime(2099, 1, 5, tzinfo=UTC),
+    )
+    mocker.patch.object(
+        team_routines,
+        "turn_refusal",
+        AsyncMock(return_value=TurnCheck(refusal=refusal)),
+    )
+
+    # It gets its new time just as its person is told that it was left out.
+    async def told(*_: Any, **__: Any) -> None:
+        await db.expertroutine.update(
+            where={"id": routine.id}, data={"runAt": new, "nextRunAt": new}
+        )
+
+    post = mocker.patch.object(team_routines, "post_notice", side_effect=told)
+    await team_routines.start_due_team_routines()
+
+    post.assert_awaited_once()
+    row = await _row(routine.id)
+    assert (row.firedAt, row.runAt, row.nextRunAt) == (None, new, new)
+    assert row.enabledAt is not None
 
 
 # ---------------------------------------------------------------- what it may do

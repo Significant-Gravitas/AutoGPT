@@ -8,6 +8,7 @@ import pytest
 from prisma.enums import GrantPrincipalType, OwnerType
 
 from backend.api.features.orgs import grant_db
+from backend.api.features.orgs.grant_model import ReceivedGrantResponse
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 OWNER_MAY_SHARE = "Only the workflow's owner, or an organization owner or admin"
@@ -224,24 +225,28 @@ class TestGrantResponses:
 
 
 class TestListReceivedGrants:
-    @pytest.mark.asyncio
-    async def test_a_grant_stored_as_owner_reads_as_consumer(self, mock_prisma):
+    def test_a_grant_stored_as_owner_reads_as_consumer(self):
         """The team a grant stored as OWNER was shared with runs it on its own
         connections, so the grant it receives says so."""
-        membership = MagicMock(teamId="team-1", isAdmin=False, isBillingManager=False)
-        mock_prisma.teammember.find_many = AsyncMock(return_value=[membership])
         stored = _grant_row()
         stored.credentialMode = "OWNER"
         stored.createdAt = datetime(2026, 12, 1, tzinfo=timezone.utc)
-        stored.AgentGraph = MagicMock(description=None)
-        stored.AgentGraph.name = "Shared workflow"
-        mock_prisma.agentgraphgrant.find_many = AsyncMock(return_value=[stored])
+        graph = MagicMock(description=None)
+        graph.name = "Shared workflow"
 
-        received = await grant_db.list_received_grants("org-1", "u1")
+        received = ReceivedGrantResponse.of(
+            stored,
+            graph,
+            shared_by=None,
+            from_team_id=None,
+            from_team_name=None,
+            has_external_trigger=False,
+        )
 
-        assert [(grant.graph_name, grant.credential_mode) for grant in received] == [
-            ("Shared workflow", "CONSUMER")
-        ]
+        assert (received.graph_name, received.credential_mode) == (
+            "Shared workflow",
+            "CONSUMER",
+        )
 
     @pytest.mark.asyncio
     async def test_no_team_memberships_short_circuits(self, mock_prisma):

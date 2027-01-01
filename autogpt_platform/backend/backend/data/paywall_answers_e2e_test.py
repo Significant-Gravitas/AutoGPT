@@ -12,7 +12,8 @@ app, served over HTTP, and the real database, with payments on and off:
 - every route the paywall guards as a route dependency, found in the app's
   own route table;
 - the routes that check the paywall in their handler (a chat's create, send,
-  queue and continue; usage and its reset; search; the subscription status);
+  queue and continue; usage and its reset; search; the subscription status; the
+  decision on a skill's proposed change);
 - the routes that check it after finding what they act on by id
   (``CHECKED_AFTER_THE_LOOKUP``: a chat, expert, webhook or scheduled chat),
   each on one of the account's own in the organization it works in, as with
@@ -453,7 +454,8 @@ def _signed_in(account: _Account) -> None:
 
 def _paywalled_routes() -> list[tuple[str, str]]:
     """Every route with the paywall among its dependencies, by method and
-    path. Found by the dependency's name, which the change kept."""
+    path. Found by the dependency's name, which the change kept, or that of the
+    one that lets a read-only organization read."""
     found = set()
     for route in app.routes:
         if isinstance(route, APIRoute) and _depends_on_the_paywall(route.dependant):
@@ -463,7 +465,8 @@ def _paywalled_routes() -> list[tuple[str, str]]:
 
 def _depends_on_the_paywall(dependant: Dependant) -> bool:
     return any(
-        getattr(dep.call, "__name__", "") == "enforce_payment_paywall"
+        getattr(dep.call, "__name__", "")
+        in ("enforce_payment_paywall", "enforce_payment_paywall_to_read")
         or _depends_on_the_paywall(dep)
         for dep in dependant.dependencies
     )
@@ -521,6 +524,16 @@ async def _handler_answers(
         label = f"{method} {path.replace(sid, '{session_id}')}"
         answers[label] = await _ask(
             client, method, path, headers=account.headers(), **kwargs
+        )
+    # Applying a skill's proposed change needs a plan, declining it doesn't.
+    decision = "/api/skill-learning/skills/{name}/decisions/{version_id}"
+    for action in ("apply", "keep_current"):
+        answers[f"POST {decision} ({action})"] = await _ask(
+            client,
+            "POST",
+            _filled(decision),
+            headers=account.headers(),
+            json={"action": action},
         )
     return answers
 

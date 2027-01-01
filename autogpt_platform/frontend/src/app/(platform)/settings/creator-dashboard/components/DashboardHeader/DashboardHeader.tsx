@@ -1,4 +1,6 @@
 "use client";
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { motion, useReducedMotion } from "framer-motion";
 
 import { Button } from "@/components/atoms/Button/Button";
@@ -25,6 +27,7 @@ export function DashboardHeader({
   onRequestEdit,
 }: Props) {
   const reduceMotion = useReducedMotion();
+  const { offReason } = useOrgWork();
 
   return (
     <motion.header
@@ -47,10 +50,21 @@ export function DashboardHeader({
         </Text>
       </div>
 
+      {offReason ? (
+        <WorkButton
+          offReason={offReason}
+          size="large"
+          leadingIcon={PlusSignIcon}
+        >
+          Submit workflow
+        </WorkButton>
+      ) : null}
+      {/* Kept while the button is off: an entry is read in it too. */}
       <PublishAgentModal
         targetState={publishState}
         onStateChange={onPublishStateChange}
-        onRequestEdit={onRequestEdit}
+        onRequestEdit={offReason ? undefined : onRequestEdit}
+        showTrigger={offReason === null}
         trigger={
           <Button
             data-testid="submit-agent-button"

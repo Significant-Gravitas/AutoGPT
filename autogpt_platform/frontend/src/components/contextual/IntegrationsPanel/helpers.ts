@@ -2,6 +2,11 @@ import type { ProviderMetadata } from "@/app/api/__generated__/models/providerMe
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { CredentialsMetaResponseType } from "@/app/api/__generated__/models/credentialsMetaResponseType";
 import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpers";
+import {
+  matchesSearchTerms,
+  normalizeSearchText,
+  serviceSearchAliases,
+} from "./service-search";
 
 export type CredentialType = CredentialsMetaResponseType;
 
@@ -60,6 +65,8 @@ const PROVIDER_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
   shipstation: "ShipStation",
   sam_gov: "SAM.gov",
   twitter: "X",
+  wordpress: "WordPress",
+  xai: "xAI",
   zerobounce: "ZeroBounce",
 };
 
@@ -67,13 +74,17 @@ const PROVIDER_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
 // named "mcp_<service>" whose display_name is what <service> formats to,
 // except for these. scripts/integration-logos.test.ts checks every entry.
 const MCP_DISPLAY_NAMES = new Map([
+  ["mcp_7shifts", "7shifts"],
   ["mcp_activecampaign", "ActiveCampaign"],
   ["mcp_agentmail", "AgentMail"],
   ["mcp_aimlapi", "AI/ML API"],
   ["mcp_apollo_io", "Apollo.io"],
   ["mcp_arize", "Arize Documentation"],
+  ["mcp_avalara_avatax", "Avalara AvaTax"],
   ["mcp_aws_databases", "AWS Knowledge"],
   ["mcp_azure_cosmos_db", "Azure Cosmos DB"],
+  ["mcp_bigcommerce", "BigCommerce"],
+  ["mcp_bsport", "bsport"],
   ["mcp_cal_com", "Cal.com"],
   ["mcp_clickup", "ClickUp"],
   ["mcp_companyenrich", "CompanyEnrich"],
@@ -81,14 +92,27 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_customer_io", "Customer.io (US)"],
   ["mcp_customer_io_eu", "Customer.io (EU)"],
   ["mcp_datarobot", "DataRobot"],
+  ["mcp_efax", "eFax"],
+  ["mcp_ergo_next", "ERGO NEXT Insurance"],
+  ["mcp_dsers", "DSers"],
+  ["mcp_fathom_finance", "Fathom (finance)"],
+  ["mcp_doorloop", "DoorLoop"],
   ["mcp_fieldcamp", "FieldCamp"],
   ["mcp_godaddy", "GoDaddy"],
   ["mcp_gojiberry_ai", "Gojiberry AI"],
+  ["mcp_highergov", "HigherGov"],
+  ["mcp_gorilladesk", "GorillaDesk"],
   ["mcp_highlevel", "HighLevel"],
+  ["mcp_honeybook", "HoneyBook"],
+  ["mcp_imanage", "iManage"],
   ["mcp_intercom", "Intercom (US)"],
   ["mcp_intercom_eu", "Intercom (EU)"],
+  ["mcp_jobtread", "JobTread"],
   ["mcp_launchdarkly", "LaunchDarkly"],
   ["mcp_lawnpro", "LawnPro"],
+  ["mcp_limble", "Limble CMMS"],
+  ["mcp_magicplan", "magicplan"],
+  ["mcp_maintainx", "MaintainX"],
   ["mcp_marginedge", "MarginEdge"],
   ["mcp_monday", "monday.com"],
   ["mcp_openseo", "OpenSEO"],
@@ -96,12 +120,17 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_parallel", "Parallel Search"],
   ["mcp_paypal", "PayPal"],
   ["mcp_posthog", "PostHog"],
+  ["mcp_quoteiq", "QuoteIQ"],
   ["mcp_recruit_crm", "Recruit CRM"],
   ["mcp_scalepad", "ScalePad"],
   ["mcp_seekout", "SeekOut"],
+  ["mcp_servicem8", "ServiceM8"],
   ["mcp_stack", "STACK IQ"],
   ["mcp_superme", "SuperMe"],
+  ["mcp_teamviewer", "TeamViewer"],
   ["mcp_tiktok_ads", "TikTok for Business"],
+  ["mcp_togal_ai", "Togal.AI"],
+  ["mcp_tutorcruncher", "TutorCruncher"],
   ["mcp_wisk", "WISK"],
   ["mcp_zoominfo", "ZoomInfo"],
 ]);
@@ -150,6 +179,11 @@ export function serviceKey(ref: ServiceRef): string {
 
 export function serviceName(ref: ServiceRef): string {
   return ref.service_name || formatProviderName(serviceKey(ref));
+}
+
+/** What people sign in with: for OpenAI that is a ChatGPT account. */
+export function signInNameOf(provider: string) {
+  return provider === "codex" ? "ChatGPT" : serviceName({ provider });
 }
 
 export function serviceIcon(ref: ServiceRef): string {
@@ -257,10 +291,6 @@ export function groupCredentialsByProvider(
   return groups;
 }
 
-function normalizeSearchText(value: string): string {
-  return value.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
-}
-
 export function filterProviders(
   providers: ProviderGroupView[],
   query: string,
@@ -270,7 +300,12 @@ export function filterProviders(
 
   const result: ProviderGroupView[] = [];
   for (const provider of providers) {
-    if (normalizeSearchText(provider.name).includes(q)) {
+    if (
+      matchesSearchTerms(
+        [provider.name, provider.id, ...serviceSearchAliases(provider.id)],
+        query,
+      )
+    ) {
       result.push(provider);
       continue;
     }
@@ -284,6 +319,17 @@ export function filterProviders(
     }
   }
   return result;
+}
+
+const MANAGED_IN_META_BUSINESS = ["facebook", "instagram"];
+
+/** What to add once a login is disconnected that only the business can end at Meta.
+ * It asks the person to do something, so show it until they close it. */
+export function getAccessLeftNotice(providers: string[]): string | undefined {
+  if (!providers.some((p) => MANAGED_IN_META_BUSINESS.includes(p))) {
+    return undefined;
+  }
+  return "Meta still allows the AutoGPT app for this business. To end that, remove it in Meta Business settings, under Connected apps. This also ends any other Facebook or Instagram connection of the business.";
 }
 
 /** What to add once a login is disconnected and a webhook of it is left. */

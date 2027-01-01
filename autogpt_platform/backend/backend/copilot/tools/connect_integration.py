@@ -9,10 +9,12 @@ without configured credentials.
 import json
 from typing import Any, cast
 
-from backend.copilot.model import ChatSession
+from backend.copilot.context import get_current_sandbox, get_execution_context
+from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.providers import SUPPORTED_PROVIDERS, get_provider_auth_types
 from backend.copilot.tools.models import (
     ErrorResponse,
+    NoResultsResponse,
     ResponseType,
     SetupInfo,
     SetupRequirementsResponse,
@@ -35,6 +37,8 @@ from .credential_gaps import annotate_credential_gaps, credentials_for_gaps
 from .expert_scope import annotate_expert_grants
 
 CONNECT_INTEGRATION_TOOL = "connect_integration"
+# ``name`` of the answer to a GitHub request for a shell that can't reach it.
+SHELL_WITHOUT_NETWORK = "shell_without_network"
 
 # Providers whose account AutoGPT holds: connecting shows the user a button to
 # link their own accounts to it, never a key or token field.  Kept out of
@@ -60,8 +64,14 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
     same rule. Read from the transcript, which already survives every turn.
     """
     found: dict[str, frozenset[str]] = {}
+    refused: set[str] = set()
     for message in reversed(session.messages if session else []):
+        if message.tool_call_id and _is_shell_refusal(message):
+            refused.add(message.tool_call_id)
         for call in reversed(message.tool_calls or []):
+            # It showed no card, so it asked the user for nothing.
+            if call.get("id") in refused:
+                continue
             function = call.get("function") or {}
             name = str(function.get("name") or call.get("name") or "")
             if name.rsplit("__", 1)[-1] != CONNECT_INTEGRATION_TOOL:
@@ -81,6 +91,22 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
             extra = [str(x).strip() for x in scopes] if isinstance(scopes, list) else []
             found[provider] = _merged_scopes(provider, extra)
     return found
+
+
+def _is_shell_refusal(message: ChatMessage) -> bool:
+    """Whether *message* is the ``SHELL_WITHOUT_NETWORK`` answer to a call."""
+    content = message.content or ""
+    if message.role != "tool" or SHELL_WITHOUT_NETWORK not in content:
+        return False
+    try:
+        result = json.loads(content)
+    except ValueError:
+        return False
+    return (
+        isinstance(result, dict)
+        and result.get("type") == ResponseType.NO_RESULTS
+        and result.get("name") == SHELL_WITHOUT_NETWORK
+    )
 
 
 class ConnectIntegrationTool(BaseTool):
@@ -109,15 +135,14 @@ class ConnectIntegrationTool(BaseTool):
             "on the agent's graph metadata. Using this tool for agent blocks "
             "risks requesting the WRONG provider. "
             "The `provider` parameter must match what the failing CLI/API "
-            "actually needs. Double-check that the provider is in the supported "
-            "list above before calling. "
+            "actually needs. "
             "The tool surfaces a credentials setup card in the chat so the user "
             "can authenticate without leaving the page. "
             "After the user connects the account, retry the operation. "
             "In E2B/cloud sandbox mode the token (GH_TOKEN/GITHUB_TOKEN) is "
             "automatically injected per-command in bash_exec — no manual export needed. "
-            "In local bubblewrap mode network is isolated so GitHub CLI commands "
-            "will still fail after connecting; inform the user of this limitation."
+            "For git or gh in a network-isolated shell, skip sign-in and suggest "
+            "a Local PC or E2B instead."
         )
 
     @property
@@ -132,6 +157,13 @@ class ConnectIntegrationTool(BaseTool):
                         "Must be one of the supported providers."
                     ),
                     "enum": _supported_providers(),
+                },
+                "for_shell": {
+                    "type": "boolean",
+                    "description": (
+                        "Set true when connecting for a shell command like "
+                        "git or gh. Omit for account setup."
+                    ),
                 },
                 "reason": {
                     "type": "string",
@@ -170,6 +202,7 @@ class ConnectIntegrationTool(BaseTool):
         provider: str = "",
         reason: str = "",
         scopes: list[str] | None = None,
+        for_shell: bool = False,
         **kwargs: Any,
     ) -> ToolResponseBase:
         """Build and return a :class:`SetupRequirementsResponse` for the requested provider.
@@ -183,6 +216,30 @@ class ConnectIntegrationTool(BaseTool):
         """
         session_id = session.session_id if session else None
         provider = (provider or "").strip().lower()
+        # Network isolation prevents git and gh from reaching GitHub. It
+        # doesn't prevent connecting the account for use outside the shell.
+        if (
+            for_shell
+            and provider == "github"
+            and get_current_sandbox() is None
+            and get_execution_context()[1] is not None
+        ):
+            # An expected limit of this shell, not a failed call: informational,
+            # so it is not shown as an error.
+            return NoResultsResponse(
+                message=(
+                    "This shell has no network access, so signing in to GitHub "
+                    "won't let it reach your repository. Use a Local PC chat with "
+                    "GitHub access or ask your administrator to enable a cloud sandbox."
+                ),
+                suggestions=[
+                    "Use a Local PC chat with GitHub access",
+                    "Ask your administrator to enable a cloud sandbox",
+                ],
+                name=SHELL_WITHOUT_NETWORK,
+                session_id=session_id,
+            )
+
         reason = (reason or "").strip()[:500]  # cap LLM-controlled text
         extra_scopes: list[str] = [
             str(s).strip() for s in (scopes or []) if str(s).strip()

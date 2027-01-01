@@ -21,6 +21,7 @@ export function normalizeOrg(org: OrgResponse): Org {
     avatarUrl: resolveOrgAvatarUrl(org.avatar_url ?? null),
     isPersonal: org.is_personal,
     memberCount: org.member_count,
+    createdAt: org.created_at,
   };
 }
 

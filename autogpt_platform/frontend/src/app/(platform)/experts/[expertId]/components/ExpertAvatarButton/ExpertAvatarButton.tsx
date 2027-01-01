@@ -8,6 +8,7 @@ import type { Expert } from "@/app/api/__generated__/models/expert";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { ExpertAvatarPicker } from "@/components/molecules/ExpertAvatarPicker/ExpertAvatarPicker";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useExpertAvatarButton } from "./useExpertAvatarButton";
 
 interface Props {
@@ -18,6 +19,7 @@ export function ExpertAvatarButton({ expert }: Props) {
   const { isOpen, setIsOpen, saveAvatar, isPending } = useExpertAvatarButton(
     expert.id,
   );
+  const { offReason } = useOrgWork();
   return (
     <>
       <button
@@ -59,6 +61,7 @@ export function ExpertAvatarButton({ expert }: Props) {
                   ) ?? "general"
                 }
                 avatarUrl={expert.avatar_url}
+                offReason={offReason}
                 onPick={saveAvatar}
               />
             </fieldset>

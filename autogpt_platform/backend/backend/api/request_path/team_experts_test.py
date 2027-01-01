@@ -9,7 +9,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator, Callable
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
 from backend.api.features.experts import (
+    spend_approval,
     team_expert_hiring,
     team_expert_workflows,
     team_expert_writes,
@@ -28,7 +29,7 @@ from backend.api.features.experts.avatar_catalog import (
     DEFAULT_AVATAR_URL,
     IDENTITIES_BY_NAME,
 )
-from backend.api.features.experts.errors import ACTIVE_EXPERT_LIMIT
+from backend.api.features.experts.errors import TEAM_EXPERT_LIMITS
 from backend.api.features.experts.tenancy import require_expert_request_scope
 from backend.api.features.library import db as library_db
 from backend.api.features.library import shared_entries
@@ -42,6 +43,7 @@ from backend.data.org_plan import forget_org_plan
 from backend.data.profile import ensure_profile
 from backend.util.exceptions import GraphInUseError
 from backend.util.json import SafeJson
+from backend.util.posthog_events import PostHogEvent
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -434,9 +436,11 @@ async def test_a_hire_takes_only_a_built_in_picture_from_its_template(
 
 
 async def test_the_limits_and_who_hired_it_are_for_the_team_and_the_organizations_admins(
-    api: httpx.AsyncClient, scene: Scene
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The profile is everyone's who may see the team, its prompts included."""
+    config = spend_approval.settings.config
+    monkeypatch.setattr(config, "expert_spend_approval_window", "day")
     expert_id = (await _hire(api, scene)).json()["expert"]["id"]
     await prisma.team.update(where={"id": scene.squad}, data={"joinPolicy": "OPEN"})
     await api.patch(
@@ -460,6 +464,7 @@ async def test_the_limits_and_who_hired_it_are_for_the_team_and_the_organization
         "daily": 500,
         "five_hour": None,
         "approval_threshold": 250,
+        "approval_window": "day",
     }
     assert budgets == {
         **dict.fromkeys(("lead", "member", "owner"), limits),
@@ -806,7 +811,10 @@ async def test_two_raises_at_once_take_one_last_place(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await prisma.expert.create_many(
-        data=[_team_row(scene, f"Expert {n}") for n in range(ACTIVE_EXPERT_LIMIT - 1)]
+        data=[
+            _team_row(scene, f"Expert {n}")
+            for n in range(TEAM_EXPERT_LIMITS["at_work"] - 1)
+        ]
     )
     _meet_at_the_room_check(monkeypatch)
 
@@ -825,12 +833,17 @@ async def test_two_raises_at_once_take_one_last_place(
     refused = next(answer for answer in answers if answer.status_code == 409)
     assert refused.json()["detail"] == {
         "code": "active_expert_limit",
-        "limit": ACTIVE_EXPERT_LIMIT,
+        "limit": TEAM_EXPERT_LIMITS["at_work"],
     }
-    # The team's cap, not the person's: the lead may still hire for themselves.
     assert (
-        await prisma.expert.count(where={"teamId": scene.squad}) == ACTIVE_EXPERT_LIMIT
+        await prisma.expert.count(where={"teamId": scene.squad})
+        == TEAM_EXPERT_LIMITS["at_work"]
     )
+    # The team's cap, not the person's: the lead may still make their own.
+    own = await api.post(
+        "/api/experts/raise", json={"name": "Cy"}, headers=scene.headers(scene.lead)
+    )
+    assert own.status_code == 200, own.text
 
 
 async def test_hiring_again_brings_the_archived_expert_back_at_work(
@@ -883,6 +896,33 @@ async def test_a_workflow_that_fails_to_install_is_named_and_retried(
     )
     assert (retried["id"], retried["setup_status"]) == (failed["id"], "ready")
     assert [workflow["name"] for workflow in retried["workflows"]] == ["Weekly brief"]
+
+
+async def test_a_teams_hire_is_counted_once_and_as_a_teams(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = MagicMock()
+    monkeypatch.setattr(team_expert_hiring, "emit_funnel_event", sent)
+    broken = AsyncMock(side_effect=RuntimeError("the marketplace is down"))
+    with monkeypatch.context() as down:
+        down.setattr(team_expert_workflows, "resolve_store_version_for_library", broken)
+        expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+
+    # Finishing its setup, or hiring one the team has, is no other hire.
+    for _ in range(2):
+        assert (await _hire(api, scene)).status_code == 200
+    archived = await api.delete(
+        scene.experts(f"/{expert_id}"), headers=scene.headers(scene.lead)
+    )
+    assert archived.status_code == 204, archived.text
+    assert (await _hire(api, scene)).status_code == 200
+
+    hire = {"expert_id": expert_id, "template_id": scene.template_id, "for_team": True}
+    lead = scene.lead.user_id
+    assert [call.args for call in sent.call_args_list] == [
+        (lead, PostHogEvent.EXPERT_HIRED, {**hire, "failed_preloads_count": 1}),
+        (lead, PostHogEvent.EXPERT_HIRED, {**hire, "failed_preloads_count": 0}),
+    ]
 
 
 async def test_only_a_workflow_the_team_owns_goes_on_its_expert(

@@ -10,6 +10,7 @@ export type DialogVariant = "default" | "compact";
 
 export interface DialogCtx {
   title: React.ReactNode;
+  screenReaderTitle: string;
   variant: DialogVariant;
   handleOpen: () => void;
   handleClose: () => void;
@@ -24,6 +25,7 @@ export interface DialogCtx {
 
 export const DialogCtx = createContext<DialogCtx>({
   title: "",
+  screenReaderTitle: "Dialog",
   variant: "default",
   isOpen: false,
   isForceOpen: false,

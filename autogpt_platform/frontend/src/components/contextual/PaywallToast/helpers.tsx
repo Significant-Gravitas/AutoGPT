@@ -32,30 +32,47 @@ export function isPaywallError(error: unknown): error is ApiError {
 }
 
 /** Shows the plan toast and returns true when `error` is a 402, so a caller
- *  can skip its own failure toast. */
-export function toastIfPlanRequired(error: unknown, title: string) {
+ *  can skip its own failure toast. `refusedOrgID` is the organization the request
+ *  went to, null for the person's own place: by the time it is refused, another
+ *  one can be open. Without it the message speaks of the open one. */
+export function toastIfPlanRequired(
+  error: unknown,
+  title: string,
+  refusedOrgID?: string | null,
+) {
   if (!isPaywallError(error)) return false;
   toast({
     title,
-    description: <PlanRequiredDescription detail={paywallDetail(error)} />,
+    description: (
+      <PlanRequiredDescription
+        detail={paywallDetail(error)}
+        organizationId={refusedOrgID}
+      />
+    ),
     variant: "destructive",
     duration: PAYWALL_TOAST_DURATION_MS,
     replaceKey: PAYWALL_TOAST_KEY,
-    action: <PaywallToastAction />,
+    action: <PaywallToastAction organizationId={refusedOrgID} />,
   });
   return true;
 }
 
 /** The plan toast for a refused connect. ChatGPT needs Max or higher, so
  *  "needs an active plan" would tell a paying user they have no plan; a
- *  named subscription says which one was refused. */
-export function toastIfConnectPlanRequired(error: unknown, provider: string) {
+ *  named subscription says which one was refused. `refusedOrgID` is as in
+ *  `toastIfPlanRequired`, and has to be said: a sign-in takes minutes. */
+export function toastIfConnectPlanRequired(
+  error: unknown,
+  provider: string,
+  refusedOrgID: string | null,
+) {
   if (provider !== CHATGPT_PROVIDER) {
     return toastIfPlanRequired(
       error,
       Object.hasOwn(NAMED_CONNECT_TITLES, provider)
         ? NAMED_CONNECT_TITLES[provider]
         : "Connecting a service needs an active plan",
+      refusedOrgID,
     );
   }
   if (!isPaywallError(error)) return false;

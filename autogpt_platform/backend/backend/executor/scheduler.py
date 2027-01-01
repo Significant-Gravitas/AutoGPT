@@ -123,7 +123,9 @@ from backend.copilot.permissions import (
     routine_disabled_tools,
 )
 from backend.copilot.scheduled_chats.notices import (
+    PLAN_RENEWAL_WAIT_DAYS,
     SkippedRun,
+    plan_organization,
     post_notice,
     schedule_title,
     skip_notice,
@@ -1289,6 +1291,11 @@ async def _admit_scheduled_turn(
             if waits
             else "the one-shot is retried"
         )
+    elif (
+        refusal.kind == "plan_ended"
+        and job_args.plan_ended_wait_count >= _MAX_PLAN_ENDED_WAITS
+    ):
+        run, outcome = "waited_out", "the one-shot is dropped"
     else:
         run, outcome = "dropped", "the one-shot is dropped"
     # A one-shot moved to the window's reset is held back; any other fire
@@ -1337,6 +1344,7 @@ async def _tell_owner_why_skipped(
             if routine is not None
             else [args.cron] if args.cron else None
         ),
+        organization=await plan_organization(refusal, args.organization_id, run=run),
     )
     if notice is None:
         return
@@ -1403,9 +1411,10 @@ _MAX_USAGE_WAITS = 2
 # firing them all on the stroke of midnight.
 _USAGE_WAIT_SPREAD_SECONDS = 300
 # A one-shot whose organization's plan has ended checks again hourly, so it
-# runs within the hour of the renewal; it gives up after 90 days.
+# runs within the hour of the renewal; it gives up after 90 days, and its chat
+# is told.
 _PLAN_ENDED_RECHECK = timedelta(hours=1)
-_MAX_PLAN_ENDED_WAITS = 24 * 90
+_MAX_PLAN_ENDED_WAITS = 24 * PLAN_RENEWAL_WAIT_DAYS
 # A one-shot Otto turn the organization rollout refused (organizations off for
 # its owner there, `background_start_refusal`) checks again hourly too, so it
 # runs within the hour of organizations coming back on; it gives up after 90

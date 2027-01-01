@@ -32,16 +32,10 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
   toast: vi.fn(),
   useToast: () => ({ toast: vi.fn(), dismiss: vi.fn(), toasts: [] }),
 }));
-vi.mock("@/lib/oauth-popup", () => ({
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   openOAuthPopup: vi.fn(),
   preOpenOAuthPopup: vi.fn(() => null),
-  OAUTH_ERROR_WINDOW_CLOSED: "Sign-in window was closed",
-  OAUTH_ERROR_FLOW_CANCELED: "OAuth flow was canceled",
-  OAUTH_ERROR_FLOW_TIMED_OUT: "OAuth flow timed out",
-  OAUTH_ERROR_POPUP_BLOCKED:
-    "Popup blocked — the sign-in window opened in a new tab instead. If you don't see it, allow popups for this site and retry.",
-  OAUTH_ERROR_POPUP_BLOCKED_NO_TAB:
-    "Popup blocked. Allow popups for this site and retry.",
 }));
 vi.mock("@/app/api/__generated__/endpoints/mcp/mcp", () => ({
   postV2InitiateOauthLoginForAnMcpServer: vi.fn(),
@@ -349,7 +343,7 @@ describe("CredentialsInput – OAuth flow", () => {
 
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Popup blocked" }),
+        expect.objectContaining({ title: "The sign-in opened in a new tab" }),
       ),
     );
     // The waiting modal must direct the user to the fallback tab instead of
@@ -1413,6 +1407,61 @@ describe("CredentialsInput – a removed connection", () => {
     resolveDelete({ deleted: true, revoked: null });
     await waitFor(() => expect(screen.queryByText(/was removed/i)).toBeNull());
   });
+
+  it.each([
+    { result: { deleted: true, revoked: false }, told: true },
+    {
+      result: { deleted: false, need_confirmation: true, message: "In use" },
+      told: false,
+    },
+  ])(
+    "says how to end Facebook's access only once it is deleted: $told",
+    async ({ result, told }) => {
+      const connection = {
+        ...codexCredential,
+        provider: "facebook",
+        title: "Maple Florist",
+      };
+      const deleteCredentials = vi.fn().mockResolvedValue(result);
+      mockUseCredentials.mockReturnValue(
+        makeCredentialsReturn({
+          provider: "facebook",
+          providerName: "Facebook",
+          savedCredentials: [connection],
+          allProviderCredentials: [connection],
+          deleteCredentials,
+        }),
+      );
+      render(
+        <StatefulCredentialsInput
+          initial={{ ...connection, type: "oauth2" }}
+        />,
+      );
+
+      const menuTrigger = screen
+        .getAllByRole("button")
+        .find((button) => button.getAttribute("aria-haspopup") === "menu");
+      if (!menuTrigger) throw new Error("expected the credential actions menu");
+      fireEvent.pointerDown(menuTrigger, { button: 0 });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+
+      if (told) {
+        await waitFor(() =>
+          expect(mockToast).toHaveBeenCalledWith({
+            title: "Disconnected",
+            description: expect.stringContaining(
+              "remove it in Meta Business settings",
+            ),
+            duration: Infinity,
+          }),
+        );
+      } else {
+        expect(await screen.findByText("In use")).toBeDefined();
+        expect(mockToast).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("stays quiet while the provider list is still loading", async () => {
     mockUseCredentials.mockReturnValue(null);

@@ -1,7 +1,9 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { getRaisedExpertAccent } from "@/app/(platform)/marketplace/components/ExpertsSection/helpers";
-import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
@@ -31,6 +33,7 @@ import { expertToChatTarget } from "../components/ExpertChatDrawer/helpers";
 import { FireExpertDialog } from "../components/FireExpertDialog/FireExpertDialog";
 import { ExpertResetSection } from "./components/ExpertResetSection/ExpertResetSection";
 import { SoulDrawer } from "../components/SoulDrawer/SoulDrawer";
+import { UnsavedSoulLine } from "../components/SoulDrawer/UnsavedSoulLine";
 import {
   getExpertCover,
   getLastRun,
@@ -72,12 +75,11 @@ export default function ExpertDetailPage() {
   const { expertId } = useParams<{ expertId: string }>();
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { offReason } = useOrgWork();
   const requestedTab = searchParams.get("tab");
   const initialTab = TABS.some((tab) => tab.value === requestedTab)
     ? (requestedTab as (typeof TABS)[number]["value"])
     : "basics";
-  const requestedSkill = searchParams.get("skill");
-  const requestedVersion = searchParams.get("version");
 
   const {
     expert,
@@ -98,7 +100,9 @@ export default function ExpertDetailPage() {
     closeFire,
     isSoulOpen,
     soulDrawerKey,
-    toggleSoul,
+    keptSoul,
+    isSoulWaiting,
+    openSoul,
     closeSoul,
     isChatOpen,
     chatDrawerKey,
@@ -106,8 +110,16 @@ export default function ExpertDetailPage() {
     toggleChat,
     openChatWithPrompt,
     closeChat,
+    tab,
+    setTab,
+    openSkill,
+    openSkillDrawer,
+    closeSkill,
   } = useExpertDetailPage({
     expertId,
+    initialTab,
+    requestedSkill: searchParams.get("skill"),
+    requestedVersion: searchParams.get("version"),
   });
 
   if (isLoading) {
@@ -141,29 +153,32 @@ export default function ExpertDetailPage() {
         <BackToTeamLink />
         <ExpertDetailHeader
           expert={expert}
-          onEditSoul={toggleSoul}
+          isSoulWaiting={isSoulWaiting}
+          onEditSoul={openSoul}
           onChat={toggleChat}
         />
+        <PlanLine startsOnSaved />
 
         {isPaused ? (
           <div className="flex items-center justify-between gap-2 rounded-lg bg-warning-surface px-4 py-2.5 ring-1 ring-warning-border ring-inset">
             <Text variant="small" tone="warning">
               Schedules paused
             </Text>
-            <Button
+            <WorkButton
+              offReason={offReason}
               variant="secondary"
               size="small"
               loading={isResuming}
               onClick={resumeSchedules}
             >
               Resume schedules
-            </Button>
+            </WorkButton>
           </div>
         ) : null}
 
         <ExpertNeedsYouSection expert={expert} />
 
-        <TabsLine variant="compact" defaultValue={initialTab}>
+        <TabsLine variant="compact" value={tab} onValueChange={setTab}>
           <TabsLineList
             flush={false}
             // oxlint-disable-next-line design-system/require-static-classes -- the pill tabs share their classes with team/autopilot; TabsLine has no pill variant (src/components is P9's)
@@ -251,8 +266,9 @@ export default function ExpertDetailPage() {
               accentClassName={
                 getRaisedExpertAccent(expert.role, expert.color).pill
               }
-              initialSkill={requestedSkill}
-              initialVersionId={requestedVersion}
+              openSkill={openSkill}
+              onOpenSkill={openSkillDrawer}
+              onCloseSkill={closeSkill}
             />
           </TabsLineContent>
 
@@ -285,6 +301,7 @@ export default function ExpertDetailPage() {
       <SoulDrawer
         key={soulDrawerKey}
         expert={isSoulOpen ? expert : null}
+        keptSoul={keptSoul}
         onClose={closeSoul}
       />
       <ExpertChatDrawer
@@ -293,6 +310,11 @@ export default function ExpertDetailPage() {
         seedPrompt={chatSeed}
         onClose={closeChat}
         resumeLatest={false}
+        notice={
+          isSoulWaiting ? (
+            <UnsavedSoulLine expertName={expert.name} onBack={openSoul} />
+          ) : null
+        }
       />
     </div>
   );

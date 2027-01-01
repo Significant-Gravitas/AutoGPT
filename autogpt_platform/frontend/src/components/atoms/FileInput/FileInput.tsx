@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { Button } from "../Button/Button";
+import { ReadOnlyReasonTooltip } from "../Tooltip/ReadOnlyReasonTooltip";
 import { formatFileSize, getFileLabel } from "./helpers";
 import { cn } from "@/lib/utils";
 import { parseWorkspaceURI } from "@/lib/workspace-uri";
@@ -113,6 +114,9 @@ interface BaseProps {
   showStorageNote?: boolean;
   organizationId?: string | null;
   teamId?: string | null;
+  // Why no file can be uploaded now. One already there stays, to see and to
+  // clear.
+  uploadOffReason?: string | null;
 }
 
 interface UploadModeProps extends BaseProps {
@@ -143,7 +147,9 @@ export function FileInput(props: Props) {
     mode = "upload",
     organizationId,
     teamId,
+    uploadOffReason = null,
   } = props;
+  const isUploadOff = uploadOffReason !== null;
 
   const onUploadFile =
     mode === "upload" ? (props as UploadModeProps).onUploadFile : undefined;
@@ -330,7 +336,7 @@ export function FileInput(props: Props) {
   function handleFileDrop(event: React.DragEvent<HTMLDivElement>) {
     event.preventDefault();
     const file = event.dataTransfer.files[0];
-    if (file) uploadFile(file);
+    if (file && !isUploadOff) uploadFile(file);
   }
 
   function handleClear() {
@@ -446,22 +452,27 @@ export function FileInput(props: Props) {
               data-slot="file-input-upload-row"
               className="flex items-center gap-2"
             >
-              <Button
-                data-slot="file-input-upload"
-                variant="outline"
-                size="small"
-                onClick={() => inputRef.current?.click()}
-                className="flex-1 text-caption leading-4"
-                disabled={isUploading}
-                type="button"
+              <ReadOnlyReasonTooltip
+                reason={uploadOffReason}
+                className="flex-1"
               >
-                <Icon
-                  data-slot="file-input-upload-icon"
-                  icon={Upload01Icon}
-                  className="mr-1.5 h-3.5 w-3.5"
-                />
-                {`Upload ${displayName}`}
-              </Button>
+                <Button
+                  data-slot="file-input-upload"
+                  variant="outline"
+                  size="small"
+                  onClick={() => inputRef.current?.click()}
+                  className="flex-1 text-caption leading-4"
+                  disabled={isUploading || isUploadOff}
+                  type="button"
+                >
+                  <Icon
+                    data-slot="file-input-upload-icon"
+                    icon={Upload01Icon}
+                    className="mr-1.5 h-3.5 w-3.5"
+                  />
+                  {`Upload ${displayName}`}
+                </Button>
+              </ReadOnlyReasonTooltip>
             </div>
           )}
           <input
@@ -612,14 +623,17 @@ export function FileInput(props: Props) {
               Choose a file or drag and drop it here
             </div>
 
-            <Button
-              data-slot="file-input-browse"
-              onClick={() => inputRef.current?.click()}
-              className="min-w-40"
-              type="button"
-            >
-              Browse File
-            </Button>
+            <ReadOnlyReasonTooltip reason={uploadOffReason}>
+              <Button
+                data-slot="file-input-browse"
+                onClick={() => inputRef.current?.click()}
+                disabled={isUploadOff}
+                className="min-w-40"
+                type="button"
+              >
+                Browse File
+              </Button>
+            </ReadOnlyReasonTooltip>
           </div>
 
           {uploadError && (

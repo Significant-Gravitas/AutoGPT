@@ -116,7 +116,8 @@ async def test_who_may_act_on_a_teams_and_an_organizations_rows(
             )
 
     # Once in the team, their role there decides, as it does for anyone in
-    # it, and the owner and admins still remove its connections.
+    # it, except that the owner and admins manage its connections whatever
+    # that role is.
     await prisma.models.TeamMember.prisma().create(
         data={"teamId": team, "userId": owner}
     )
@@ -128,10 +129,11 @@ async def test_who_may_act_on_a_teams_and_an_organizations_rows(
         SharedAction.EDIT,
         SharedAction.RUN,
         SharedAction.USE_CONNECTION,
+        SharedAction.MANAGE_CONNECTIONS,
         SharedAction.REMOVE_CONNECTION,
     ):
         assert await refusal(owner, team, action) is ALLOWED
-    for action in (SharedAction.DELETE, SharedAction.MANAGE_CONNECTIONS):
+    for action in (SharedAction.DELETE, SharedAction.SHARE):
         assert await refusal(owner, team, action) == ownership.ROLE_REFUSES
     for action in SharedAction:
         assert await refusal(admin, team, action) is ALLOWED

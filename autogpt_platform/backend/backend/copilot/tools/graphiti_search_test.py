@@ -17,6 +17,7 @@ from backend.copilot.graphiti.client import derive_memory_group_id
 from backend.copilot.graphiti.memory_model import MemoryEnvelope, MemoryKind, SourceKind
 from backend.copilot.graphiti.scope import MemoryScope
 from backend.copilot.graphiti.tiers import MemoryTier, TierTarget
+from backend.copilot.graphiti.usage import MemoryUsageSink
 from backend.copilot.model import ChatSession
 from backend.copilot.tools import graphiti_search as search_mod
 from backend.copilot.tools.graphiti_search import MemorySearchTool
@@ -462,6 +463,43 @@ class TestMemorySearchTiers:
             is not None
         )
         assert clients["org_org-1"].search_.await_args.kwargs["config"].limit == 50
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tier", ["all", "org"])
+    async def test_shared_tier_search_is_metered_to_the_member(self, tier) -> None:
+        target = TierTarget(
+            group_id="org_org-1", tier=MemoryTier.org, label="org memory"
+        )
+        client = _tier_client([])
+        payers: list = []
+
+        async def _search(**_kwargs):
+            payers.append(MemoryUsageSink("org_org-1")._scope_for_report())
+            return SimpleNamespace(edges=[])
+
+        client.search_.side_effect = _search
+
+        with (
+            patch.object(
+                search_mod,
+                "resolve_search_targets",
+                new_callable=AsyncMock,
+                return_value=[target],
+            ),
+            patch.object(
+                search_mod,
+                "get_graphiti_client",
+                new_callable=AsyncMock,
+                return_value=client,
+            ),
+        ):
+            await MemorySearchTool()._execute(
+                "user-1", _org_session(), query="fact", tier=tier
+            )
+
+        assert [(p.owner_user_id, p.organization_id) for p in payers] == [
+            ("user-1", "org-1")
+        ]
 
     @pytest.mark.asyncio
     async def test_shared_tier_drops_non_active_edges(self) -> None:
