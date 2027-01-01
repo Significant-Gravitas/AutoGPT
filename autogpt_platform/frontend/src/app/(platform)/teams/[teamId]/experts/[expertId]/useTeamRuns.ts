@@ -8,6 +8,7 @@ import {
 } from "@/app/api/__generated__/endpoints/experts/experts";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertRun } from "@/app/api/__generated__/models/teamExpertRun";
+import type { TeamExpertRunCount } from "@/app/api/__generated__/models/teamExpertRunCount";
 import { okData } from "@/app/api/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useInfiniteQuery } from "@tanstack/react-query";
@@ -15,6 +16,7 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 // Whatever draws what these read stands inside `RoutineRunMedia`.
 
 export type Run = TeamExpertRun;
+export type RunCount = TeamExpertRunCount;
 
 const PAGE = 20;
 const MESSAGES_PAGE = 50;

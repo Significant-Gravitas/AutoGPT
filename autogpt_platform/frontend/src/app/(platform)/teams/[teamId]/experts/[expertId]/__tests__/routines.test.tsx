@@ -1,4 +1,5 @@
 import { getListTeamExpertConnectionsMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import { getGetV2ListWorkspaceMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";

@@ -1,6 +1,5 @@
 import type { UIMessage } from "ai";
 
-import type { TeamExpertRunCount } from "@/app/api/__generated__/models/teamExpertRunCount";
 import {
   toChainRow,
   type ChainRow,
@@ -9,7 +8,7 @@ import { stripMarkdownForSpeech } from "@/app/(platform)/copilot/voice/stripMark
 import type { ExpertsLabels } from "@/services/experts/experts-label";
 
 import type { Named } from "../../useReader";
-import type { Run } from "../../useTeamRuns";
+import type { Run, RunCount } from "../../useTeamRuns";
 
 /** A run without a chat has nothing to open: it never got that far, or its chat
  *  was deleted later. Only a reason tells that it didn't run. */
@@ -40,7 +39,7 @@ export function nameRun(run: Run) {
 }
 
 /** Under the Overview's figure. */
-export function describeWeek({ runs, did_not_run }: TeamExpertRunCount) {
+export function describeWeek({ runs, did_not_run }: RunCount) {
   if (runs === 0) return "None yet";
   return did_not_run === 0 ? "All ran" : `${did_not_run} didn't run`;
 }
