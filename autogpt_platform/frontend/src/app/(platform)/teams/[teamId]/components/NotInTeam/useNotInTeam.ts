@@ -19,23 +19,27 @@ interface Args {
   orgID: string;
   orgName: string;
   team: TeamResponse;
+  // When the team was read.
+  readAt: number;
 }
 
-export function useNotInTeam({ orgID, orgName, team }: Args) {
+export function useNotInTeam({ orgID, orgName, team, readAt }: Args) {
   const { userID, ownerID } = useTeamRights(orgID);
-  const { data: members } = useGetV2ListWorkspaceMembers(orgID, team.id, {
-    query: { select: okData },
-  });
+  const { data: members, dataUpdatedAt: membersReadAt } =
+    useGetV2ListWorkspaceMembers(orgID, team.id, { query: { select: okData } });
   const queryClient = useQueryClient();
-  // Somebody added them since the team was read: read it again, to open it.
-  const wasAdded =
-    userID !== null && !!members?.some((member) => member.user_id === userID);
+  // Somebody added them since the team was read: read it again, to open it. Of
+  // two answers that differ, the later one counts.
+  const isOpening =
+    userID !== null &&
+    membersReadAt > readAt &&
+    !!members?.some((member) => member.user_id === userID);
   useEffect(() => {
-    if (!wasAdded) return;
+    if (!isOpening) return;
     void queryClient.invalidateQueries({
       queryKey: getGetV2GetWorkspaceDetailsQueryKey(orgID, team.id),
     });
-  }, [wasAdded, queryClient, orgID, team.id]);
+  }, [isOpening, queryClient, orgID, team.id]);
 
   const isLookingIn = isPrivate(team);
   const people = countMembers(team.member_count);
@@ -50,7 +54,7 @@ export function useNotInTeam({ orgID, orgName, team }: Args) {
   }
 
   return {
-    wasAdded,
+    isOpening,
     isLookingIn,
     isOwner: userID !== null && userID === ownerID,
     askFor: members ? whomToAsk(members, orgName) : "a team admin",

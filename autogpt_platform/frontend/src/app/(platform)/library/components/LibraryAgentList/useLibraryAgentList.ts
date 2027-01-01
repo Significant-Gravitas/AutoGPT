@@ -500,19 +500,29 @@ export function useLibraryAgentList({
 
   // Pages read while schedules were unknown say nothing about the Scheduled
   // and Idle filters, so their count starts over once the scheduler answers.
+  // Another tab has pages of its own.
   useEffect(() => {
     setConsecutiveEmptyPages(0);
     prevFilteredLengthRef.current = 0;
     prevAgentsLengthRef.current = 0;
-  }, [statusFilter, schedulesUnknown]);
+  }, [statusFilter, schedulesUnknown, activeTab]);
 
   const filteredExhausted =
     statusFilter !== "all" && consecutiveEmptyPages >= FILTER_EXHAUST_THRESHOLD;
 
   // When a filter is active, show the filtered count instead of the API total.
   // Null until the list has answered: 0 would say the library is empty.
+  // It is All's, whichever tab is open.
   const loadedCount =
-    statusFilter === "all" ? allAgentsCount : filteredAgents.length;
+    statusFilter === "all"
+      ? allAgentsCount
+      : filterAgentsByStatus(
+          allAgentsList,
+          statusFilter,
+          activeGraphIds,
+          errorGraphIds,
+          completedGraphIds,
+        ).length;
   const displayedCount = agentsQueryData ? loadedCount : null;
 
   function retrySchedules() {

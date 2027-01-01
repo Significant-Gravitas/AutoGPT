@@ -43,6 +43,8 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
     isLoading,
     isUnavailable,
     isError,
+    readAt,
+    isStale,
     refetch,
     canChange,
     dialog,
@@ -148,6 +150,9 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
           orgID={orgID}
           orgName={orgName}
           team={team}
+          readAt={readAt}
+          isStale={isStale}
+          onReadAgain={() => void refetch()}
           onAddPeople={() => setDialog("add-people")}
         />
       )}
