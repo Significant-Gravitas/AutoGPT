@@ -162,7 +162,9 @@ describe("ConnectToolsPanel — recommendations", () => {
 
     await userEvent.click(screen.getByRole("button", { name: /Shiprocket/ }));
 
-    expect(await screen.findByText("Sign in with your API user.")).toBeDefined();
+    expect(
+      await screen.findByText("Sign in with your API user."),
+    ).toBeDefined();
     expect(screen.getByRole("button", { name: "Connect" })).toBeDefined();
   });
 
