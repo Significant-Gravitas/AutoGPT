@@ -104,17 +104,11 @@ export function useOrgTeamProvider() {
 
   // The list of organizations, asked for beside the flags where a company was
   // open last. Nothing reads it until they say that organizations are on, and
-  // then once: whoever looks later asks for it anew.
+  // then the lookup that ends with it drops it: a later one asks anew.
   const earlyList = useRef<{
     key: string;
     answer: ReturnType<typeof fetchOrgList>;
   } | null>(null);
-
-  function takeOrgList(key: string) {
-    const early = earlyList.current;
-    earlyList.current = null;
-    return early?.key === key ? early.answer : fetchOrgList();
-  }
 
   function lookUpPersonalWorkspace(key: string) {
     if (personalLookup.current?.key !== key) {
@@ -237,8 +231,12 @@ export function useOrgTeamProvider() {
     }
 
     async function openListedOrg() {
-      const list = await takeOrgList(lookupKey);
+      const early = earlyList.current;
+      const list = await (early?.key === lookupKey
+        ? early.answer
+        : fetchOrgList());
       if (cancelled) return;
+      earlyList.current = null;
       const store = useOrgTeamStore.getState();
       if (!list.ok || list.value.length === 0) {
         if (list.ok) store.setOrgs([]);
@@ -283,6 +281,7 @@ export function useOrgTeamProvider() {
       collaborationAnswered ||
       !isOtherOrgActive(useOrgTeamStore.getState())
     ) {
+      earlyList.current = null;
       // Organizations just turned off with another workspace open (a shared
       // one, say): the API refuses anything but the personal scope now, so it
       // closes at once rather than once the personal lookup answers.

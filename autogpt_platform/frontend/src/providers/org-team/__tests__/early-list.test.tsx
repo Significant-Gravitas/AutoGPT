@@ -1,3 +1,4 @@
+import { getGetFeatureFlagsQueryKey } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags";
 import { Providers } from "@/app/providers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { getQueryClient } from "@/lib/react-query/queryClient";
@@ -47,6 +48,8 @@ const askedFor: string[] = [];
 const seen = new Set<string>();
 let stopWatching = () => {};
 let answerFlags: (areOrganizationsOn: boolean) => void;
+let holdList: () => void;
+let answerList: () => void;
 
 function organization(id: string, isPersonal: boolean) {
   return {
@@ -107,6 +110,13 @@ beforeEach(() => {
     answerFlags = resolve;
     held.push(() => resolve(false));
   });
+  let isListOut = Promise.resolve();
+  holdList = () => {
+    isListOut = new Promise((resolve) => {
+      answerList = resolve;
+      held.push(resolve);
+    });
+  };
   server.use(
     http.get("*/api/feature-flags", async () =>
       HttpResponse.json({
@@ -114,9 +124,10 @@ beforeEach(() => {
         configured: true,
       }),
     ),
-    http.get("*/api/orgs", () => {
+    http.get("*/api/orgs", async () => {
       const who = useAuthStore.getState().user?.id ?? "nobody";
       askedFor.push(who);
+      await isListOut;
       return HttpResponse.json(who === "sam" ? [OWN, ACME] : [OWN]);
     }),
     http.get("*/api/orgs/default", () =>
@@ -209,4 +220,55 @@ it("is never used for somebody else who takes over the tab meanwhile", async () 
   );
   expect(askedFor.at(-1)).toBe("alex");
   expect(seen).toEqual(new Set([OWN.id]));
+});
+
+it("is still used where the lookup starts over while it is on its way", async () => {
+  rememberAcme();
+  holdList();
+  await openPage();
+  await waitFor(() => expect(askedFor).toEqual(["sam"]));
+  act(() => answerFlags(true));
+  // The lookup waits for the list from here on.
+  await waitFor(() =>
+    expect(
+      getQueryClient()
+        .getQueriesData({ queryKey: getGetFeatureFlagsQueryKey() })
+        .filter(([, flags]) => flags),
+    ).toHaveLength(1),
+  );
+
+  act(() => useAuthStore.setState({ isUserLoading: true }));
+  act(() => useAuthStore.setState({ isUserLoading: false }));
+  act(() => answerList());
+
+  await waitFor(() =>
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.id),
+  );
+  expect(askedFor).toEqual(["sam"]);
+});
+
+it("is asked for anew where organizations are turned on later", async () => {
+  rememberAcme();
+  await openPage();
+  await waitFor(() => expect(askedFor).toEqual(["sam"]));
+  act(() => answerFlags(false));
+  await waitFor(() =>
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(OWN.id),
+  );
+
+  server.use(
+    http.get("*/api/feature-flags", () =>
+      HttpResponse.json({
+        flags: { SHOW_ORG_SETTINGS: true },
+        configured: true,
+      }),
+    ),
+  );
+  await act(() =>
+    getQueryClient().invalidateQueries({
+      queryKey: getGetFeatureFlagsQueryKey(),
+    }),
+  );
+
+  await waitFor(() => expect(askedFor).toEqual(["sam", "sam"]));
 });
