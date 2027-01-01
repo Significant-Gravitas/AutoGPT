@@ -20,15 +20,15 @@ function fillStorage() {
       throw new DOMException("full", "QuotaExceededError");
     },
   };
-  function use(value: unknown) {
+  function install(value: unknown) {
     Object.defineProperty(window, "sessionStorage", {
       value,
       configurable: true,
     });
   }
-  use(full);
-  onTestFinished(() => use(real));
-  return () => use(real);
+  install(full);
+  onTestFinished(() => install(real));
+  return () => install(real);
 }
 
 describe("heldFollowUps", () => {
