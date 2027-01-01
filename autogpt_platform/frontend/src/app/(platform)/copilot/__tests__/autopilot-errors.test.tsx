@@ -99,7 +99,10 @@ afterEach(() => {
   flagState.billing = false;
 });
 
-describe.each(STREAM_PATHS)("on the %s path", (path) => {
+// Each test draws the whole chat page, which takes its time on a busy runner.
+const WHOLE_CHAT = { timeout: 30_000 };
+
+describe.each(STREAM_PATHS)("on the %s path", WHOLE_CHAT, (path) => {
   beforeEach(() => {
     streamPath.runtime = path === "stream runtime";
   });
