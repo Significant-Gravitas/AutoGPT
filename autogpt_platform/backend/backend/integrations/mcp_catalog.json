@@ -1510,21 +1510,6 @@
     }
   },
   {
-    "name": "mcp_harmonic",
-    "display_name": "Harmonic",
-    "description": "Research companies, people, and investors, and manage research lists.",
-    "mcp_server": {
-      "server_url": "https://mcp.api.harmonic.ai",
-      "documentation_url": "https://support.harmonic.ai/en/articles/12785899-harmonic-mcp-server-getting-started-guide",
-      "setup_instructions": "Sign in to Harmonic to research companies and people. Account usage limits apply; higher API-credit usage and optional Scout tools require admin or account-team enablement.",
-      "connection_mode": "hosted",
-      "auth_methods": [
-        "oauth"
-      ],
-      "icon_id": "harmonic"
-    }
-  },
-  {
     "name": "mcp_handoff",
     "display_name": "Handoff",
     "description": "Create construction projects, itemized estimates, change orders, proposals and invoices in Handoff, and log payments.",
@@ -1537,6 +1522,21 @@
         "oauth"
       ],
       "icon_id": "handoff"
+    }
+  },
+  {
+    "name": "mcp_harmonic",
+    "display_name": "Harmonic",
+    "description": "Research companies, people, and investors, and manage research lists.",
+    "mcp_server": {
+      "server_url": "https://mcp.api.harmonic.ai",
+      "documentation_url": "https://support.harmonic.ai/en/articles/12785899-harmonic-mcp-server-getting-started-guide",
+      "setup_instructions": "Sign in to Harmonic to research companies and people. Account usage limits apply; higher API-credit usage and optional Scout tools require admin or account-team enablement.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "harmonic"
     }
   },
   {
