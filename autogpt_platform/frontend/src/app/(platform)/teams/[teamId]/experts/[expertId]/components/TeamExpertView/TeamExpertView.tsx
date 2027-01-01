@@ -11,6 +11,7 @@ import { notFound, usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { TeamSoulDrawer } from "@/app/(platform)/experts/components/SoulDrawer/TeamSoulDrawer";
@@ -76,6 +77,7 @@ export function TeamExpertView({
   const {
     expert,
     permissions,
+    limitsUsed,
     team,
     isTeamHidden,
     isHidden,
@@ -99,6 +101,7 @@ export function TeamExpertView({
         orgName={orgName}
         expert={expert}
         permissions={permissions}
+        limitsUsed={limitsUsed}
         team={team}
       />
     );
@@ -136,10 +139,11 @@ interface ShownProps {
   orgName: string;
   expert: TeamExpert;
   permissions: TeamExpertPermissions;
+  limitsUsed: TeamExpertLimitsUsed | null;
   team: TeamResponse;
 }
 
-function Shown({ orgName, expert, permissions, team }: ShownProps) {
+function Shown({ orgName, expert, permissions, limitsUsed, team }: ShownProps) {
   const router = useRouter();
   const pathname = usePathname();
   const { tab, openTab } = useTeamExpertTab();
@@ -166,6 +170,7 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
       expert={expert}
       team={team}
       canManage={permissions.can_manage}
+      limitsUsed={limitsUsed}
       onReadSoul={openSoul}
       onOpenTab={isInTeam ? openTab : undefined}
     />
@@ -179,6 +184,7 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
           expert={expert}
           team={team}
           permissions={permissions}
+          limitsUsed={limitsUsed}
           isSoulWaiting={keptSoul.kept !== null && !isSoulOpen}
           onEditSoul={openSoul}
           onFired={leave}
@@ -221,7 +227,7 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
               />
             </TabsLineContent>
             <TabsLineContent value="limits">
-              <LimitsTab expert={expert} team={team} />
+              <LimitsTab expert={expert} team={team} used={limitsUsed} />
             </TabsLineContent>
           </TabsLine>
         ) : (

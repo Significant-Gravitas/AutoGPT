@@ -26,6 +26,7 @@ from backend.api.features.experts.models import (
     WEEKLY_BUDGET_MAX_CREDITS,
     ExpertBudgetUpdate,
     ExpertSetupStatus,
+    ExpertSoulUpdate,
     ExpertWorkflowRef,
     RaisedExpertProfile,
     strip_expert_name,
@@ -197,6 +198,11 @@ class TeamExpert(BaseModel):
     identity: str
     voice_preferences: str
     boundaries: str
+    soul_version: str = Field(
+        description="Changes with its name, identity, voice and boundaries, and with "
+        "nothing else. Sent along when saving those, a save that would replace "
+        "somebody else's is refused.",
+    )
     workflows: list[ExpertWorkflowRef]
     budgets: TeamExpertBudgets | None = Field(
         description="Null for someone who only looks at the team."
@@ -263,6 +269,7 @@ class TeamExpert(BaseModel):
             identity=expert.identity,
             voice_preferences=expert.voice_preferences,
             boundaries=expert.boundaries,
+            soul_version=soul_version(row),
             workflows=[
                 workflow.model_copy(
                     update={"integration_scopes": workflow_scopes.get(workflow.id)}
@@ -290,6 +297,46 @@ class TeamExpert(BaseModel):
                 None if only_looks else needs_someone_responsible
             ),
         )
+
+
+def soul_version(row: prisma.models.Expert) -> str:
+    return _soul_hash(row.name, row.identity, row.voicePreferences, row.boundaries)
+
+
+def _soul_hash(*said: str | None) -> str:
+    return hashlib.sha256(
+        json.dumps([text or "" for text in said]).encode()
+    ).hexdigest()
+
+
+class TeamExpertProfileUpdate(ExpertSoulUpdate):
+    soul_version: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The expert's `soul_version` as these texts were written. The save "
+        "is refused with 409 if somebody saved others since.",
+    )
+
+    @field_validator("soul_version")
+    @classmethod
+    def one_that_is_empty_is_none(cls, value: str | None) -> str | None:
+        return value or None
+
+    def is_saved_in(self, row: prisma.models.Expert) -> bool:
+        return soul_version(row) == _soul_hash(
+            self.name, self.identity, self.voice_preferences, self.boundaries
+        )
+
+    def was_written_on(self, row: prisma.models.Expert) -> bool:
+        """Whether its writer saw the texts that *row* has. Yes, if they don't say."""
+        return self.soul_version in (None, soul_version(row))
+
+
+class TeamExpertProfileRefusal(BaseModel):
+    """Why nothing was saved."""
+
+    detail: str
+    code: Literal["soul_changed"] | None = None
 
 
 class TeamExpertDetail(BaseModel):
