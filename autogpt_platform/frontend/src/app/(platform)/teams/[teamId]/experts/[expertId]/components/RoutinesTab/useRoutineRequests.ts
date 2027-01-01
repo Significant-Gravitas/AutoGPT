@@ -117,9 +117,10 @@ export function useRoutineRequests(expert: TeamExpert) {
       ask(id, async () =>
         okData(await updateTeamExpertRoutine(...place, id, wanted, request)),
       ),
-    remove: async ({ id, title }: TeamExpertRoutine) => {
+    /** Only as long as it is the routine that was shown. */
+    remove: async ({ id, title, version }: TeamExpertRoutine) => {
       const removed = await ask(id, () =>
-        removeTeamExpertRoutine(...place, id, request),
+        removeTeamExpertRoutine(...place, id, { version }, request),
       );
       if (removed) toast({ title: `“${title}” was removed` });
       return removed !== null;

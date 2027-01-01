@@ -1379,6 +1379,51 @@ describe("Managing the routines of a team's expert", () => {
     expect(await findSwitch("Two")).toBeDefined();
   });
 
+  it("removes only the one that was shown, and says so when it has changed", async () => {
+    const asked: (string | null)[] = [];
+    server.use(
+      http.delete(`${ROUTINES_URL}/:id`, ({ request }) => {
+        const { searchParams, pathname } = new URL(request.url);
+        const now = routines.find(({ id }) => pathname.endsWith(`/${id}`));
+        asked.push(searchParams.get("version"));
+        if (asked.at(-1) !== now?.version) {
+          return HttpResponse.json(
+            {
+              detail: "Somebody has changed this routine meanwhile.",
+              code: "routine_changed",
+              routine: now,
+            },
+            { status: 409 },
+          );
+        }
+        routines = [];
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    routines = [routine("Links")];
+    renderPage("?tab=routines&routine=Links");
+    await userEvent.click(
+      within(await findDialog("Links")).getByRole("button", { name: "Remove" }),
+    );
+    const dialog = within(await findDialog("Remove “Links”?"));
+    put("Links", { version: "v2" });
+    await userEvent.click(dialog.getByRole("button", { name: "Remove" }));
+    expect(
+      await screen.findByText("Somebody has changed this routine meanwhile."),
+    ).toBeDefined();
+    expect(await findDialog("Remove “Links”?")).toBeDefined();
+
+    // By now the page has read it again.
+    await waitFor(() =>
+      expect(
+        dialog.getByRole("button", { name: "Remove" }).hasAttribute("disabled"),
+      ).toBe(false),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Remove" }));
+    expect(await screen.findByText("“Links” was removed")).toBeDefined();
+    expect(asked).toEqual(["v1", "v2"]);
+  });
+
   it("switches off, but starts nothing once the plan has stopped, and says why", async () => {
     work.offReason = "Acme's plan has ended.";
     work.stoppedPlan = { state: "ended" };
