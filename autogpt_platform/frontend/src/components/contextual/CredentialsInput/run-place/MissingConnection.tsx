@@ -16,6 +16,8 @@ interface Props {
   provider: string;
   serviceName: string;
   isOptional: boolean;
+  /** What the one that is there lacks. */
+  short: string | undefined;
   onAdd: () => void;
 }
 
@@ -26,24 +28,34 @@ export function MissingConnection({
   provider,
   serviceName,
   isOptional,
+  short,
   onAdd,
 }: Props) {
   const people = useWhoConnects(place);
   const owner = place.team
     ? teamInSentence(place.team.name, "The team")
     : place.orgName;
-  const who = !people
-    ? ""
-    : people.length > 0 && people.length < 3
-      ? ` ${joinNames(people.map(personName), "or")} can.`
-      : " A team admin can.";
+  const who =
+    people && people.length > 0 && people.length < 3
+      ? joinNames(people.map(personName), "or")
+      : people && place.team
+        ? "A team admin"
+        : null;
+  const can = short
+    ? `can connect another ${serviceName} account that allows everything.`
+    : "can.";
 
   return (
     <MissingService
       provider={provider}
       mark={isOptional ? "Optional" : "Missing"}
       isNeeded={!isOptional}
-      sentence={`${owner} hasn't connected it.${who}`}
+      sentence={[
+        short ?? `${owner} hasn't connected it.`,
+        who && `${who} ${can}`,
+      ]
+        .filter(Boolean)
+        .join(" ")}
     >
       <div className="flex flex-col items-start gap-1.5">
         <Button

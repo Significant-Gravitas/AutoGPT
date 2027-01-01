@@ -28,7 +28,13 @@ import type {
 import { getCredentialDisplayName } from "../helpers";
 import { MissingConnection } from "./MissingConnection";
 import { OwnerMark } from "./OwnerMark";
-import { whoseIs, whoseLabel, type RunPlace } from "./helpers";
+import {
+  whatFallsShort,
+  whoseIs,
+  whoseLabel,
+  type Offered,
+  type RunPlace,
+} from "./helpers";
 import { useWhoConnects } from "./useWhoConnects";
 
 interface PickedConnection
@@ -44,6 +50,10 @@ interface Props {
   provider: string;
   serviceName: string;
   connections: PickedConnection[];
+  /** Also the ones that don't allow what is needed. */
+  allConnections: Offered[];
+  /** What the connection has to allow. */
+  scopes: string[] | undefined;
   selected: CredentialsMetaInput | undefined;
   isOptional: boolean;
   onSelect: (id: string) => void;
@@ -61,12 +71,21 @@ export function ConnectionPicker({
   provider,
   serviceName,
   connections,
+  allConnections,
+  scopes,
   selected,
   isOptional,
   onSelect,
   onClear,
   onAdd,
 }: Props) {
+  const short = whatFallsShort({
+    all: allConnections,
+    fitting: connections,
+    scopes,
+    serviceName,
+    place,
+  });
   if (connections.length === 0)
     return (
       <MissingConnection
@@ -74,6 +93,7 @@ export function ConnectionPicker({
         provider={provider}
         serviceName={serviceName}
         isOptional={isOptional}
+        short={short?.sentence}
         onAdd={onAdd}
       />
     );
@@ -140,7 +160,10 @@ export function ConnectionPicker({
               return whose === "team" && place.team && !hasTeams ? (
                 <DropdownMenuGroup key={whose} aria-label={label}>
                   <DropdownMenuLabel>{label}</DropdownMenuLabel>
-                  <TeamHasNone place={place} />
+                  <TeamHasNone
+                    place={place}
+                    short={short?.whose === "team" ? short.sentence : null}
+                  />
                 </DropdownMenuGroup>
               ) : null;
             return (
@@ -204,7 +227,13 @@ function isActedAs({ type, owner_type }: PickedConnection) {
   return type === "oauth2" && Boolean(owner_type);
 }
 
-function TeamHasNone({ place }: { place: RunPlace }) {
+interface TeamHasNoneProps {
+  place: RunPlace;
+  /** What its own one lacks, where it has one. */
+  short: string | null;
+}
+
+function TeamHasNone({ place, short }: TeamHasNoneProps) {
   const people = useWhoConnects(place);
   const who = !people
     ? null
@@ -215,8 +244,8 @@ function TeamHasNone({ place }: { place: RunPlace }) {
     <div className="flex items-center gap-2 px-2 py-1.5 opacity-60">
       <OwnerMark whose="team" place={place} />
       <Text variant="small" tone="secondary">
-        {teamInSentence(place.team?.name ?? "", "The team")} has none.
-        {who ? ` ${who} can connect it.` : null}
+        {short ??
+          `${teamInSentence(place.team?.name ?? "", "The team")} has none.${who ? ` ${who} can connect it.` : ""}`}
       </Text>
     </div>
   );

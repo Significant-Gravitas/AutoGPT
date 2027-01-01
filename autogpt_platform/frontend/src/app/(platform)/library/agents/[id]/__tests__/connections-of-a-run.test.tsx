@@ -74,10 +74,11 @@ const MY_GOOGLE = {
   is_system: false,
 };
 
-function field(provider: string, type: string) {
+function field(provider: string, type: string, scopes?: string[]) {
   return {
     credentials_provider: [provider],
     credentials_types: [type],
+    credentials_scopes: scopes,
     title: "Credentials",
     type: "object",
     properties: {
@@ -277,6 +278,58 @@ describe("Whose connection a run uses", () => {
     expect(
       await within(await screen.findByRole("menu")).findByText(
         "Design has none. Nadia can connect it.",
+      ),
+    ).toBeDefined();
+  });
+
+  const GMAIL = "https://www.googleapis.com/auth/gmail.readonly";
+  const CALENDAR = "https://www.googleapis.com/auth/calendar";
+
+  it("starts on the team's where the person's own doesn't allow enough", async () => {
+    const started = await openRunForm({
+      needs: { google: field("google", "oauth2", [GMAIL, CALENDAR]) },
+      mine: [{ ...MY_GOOGLE, scopes: [GMAIL] }],
+      shared: [{ ...GOOGLE, scopes: [GMAIL, CALENDAR] }],
+    });
+    expect(
+      await screen.findByRole("button", {
+        name: "Google: Design's, design@acme.test",
+      }),
+    ).toBeDefined();
+    const start = await screen.findByRole("button", { name: "Start Task" });
+    await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(start);
+    await waitFor(() => expect(started).toHaveLength(1));
+    expect(started[0].credentials_inputs?.google.id).toBe(GOOGLE.id);
+  });
+
+  it("says what the team's lacks, and not that there is none", async () => {
+    await openRunForm({
+      needs: { google: field("google", "oauth2", [GMAIL, CALENDAR]) },
+      shared: [{ ...GOOGLE, scopes: [GMAIL] }],
+    });
+    const missing = within(
+      await screen.findByRole("region", { name: "Google" }),
+    );
+    expect(
+      await missing.findByText(
+        "Design's Google is connected without Calendar. Nadia Rahman can connect another Google account that allows everything.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("says it in the list too, where the person's own is used", async () => {
+    await openRunForm({
+      needs: { google: field("google", "oauth2", [GMAIL, CALENDAR]) },
+      mine: [{ ...MY_GOOGLE, scopes: [GMAIL, CALENDAR] }],
+      shared: [{ ...GOOGLE, scopes: [CALENDAR] }],
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Google: Yours/ }),
+    );
+    expect(
+      await within(await screen.findByRole("menu")).findByText(
+        "Design's Google is connected without Gmail.",
       ),
     ).toBeDefined();
   });

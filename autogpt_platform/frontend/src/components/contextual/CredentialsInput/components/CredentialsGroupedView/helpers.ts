@@ -14,6 +14,7 @@ type SavedCredential = {
   type: string;
   title?: string | null;
   username?: string | null;
+  owner_type?: string;
 };
 
 export function hasRequiredScopes(
@@ -212,9 +213,7 @@ export function findSavedCredentialByProviderAndType(
     }
 
     if (matchingCredentials.length === 0) {
-      const allCredentials = ownBeforeShared(
-        providerData.savedCredentials ?? [],
-      );
+      const allCredentials = providerData.savedCredentials ?? [];
       for (const credential of allCredentials) {
         const typeMatches =
           credentialTypes.length === 0 ||
@@ -233,12 +232,10 @@ export function findSavedCredentialByProviderAndType(
       }
     }
 
-    if (matchingCredentials.length === 1) {
-      return matchingCredentials[0];
-    }
-    if (matchingCredentials.length > 1) {
-      return undefined;
-    }
+    // The team's only where none of the person's own fits.
+    const candidates = ownBeforeShared(matchingCredentials);
+    if (candidates.length === 1) return candidates[0];
+    if (candidates.length > 1) return undefined;
   }
 
   return undefined;
@@ -255,8 +252,8 @@ export function findSavedUserCredentialByProviderAndType(
     const providerData = allProviders?.[providerName];
     if (!providerData) continue;
 
-    const userCredentials = ownBeforeShared(
-      filterSystemCredentials(providerData.savedCredentials ?? []),
+    const userCredentials = filterSystemCredentials(
+      providerData.savedCredentials ?? [],
     );
 
     const matchingCredentials: SavedCredential[] = [];
@@ -278,12 +275,10 @@ export function findSavedUserCredentialByProviderAndType(
       matchingCredentials.push(credential as SavedCredential);
     }
 
-    if (matchingCredentials.length === 1) {
-      return matchingCredentials[0];
-    }
-    if (matchingCredentials.length > 1) {
-      return undefined;
-    }
+    // The team's only where none of the person's own fits.
+    const candidates = ownBeforeShared(matchingCredentials);
+    if (candidates.length === 1) return candidates[0];
+    if (candidates.length > 1) return undefined;
   }
 
   return undefined;

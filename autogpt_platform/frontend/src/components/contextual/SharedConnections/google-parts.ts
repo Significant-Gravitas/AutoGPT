@@ -144,6 +144,14 @@ export function lackingFor(connection: Connection, gaps: Gap[]) {
   );
 }
 
+/** "Drive and Calendar": what this one doesn't allow of these permissions.
+ *  Null where nothing of Google is missing. */
+export function namePartsLacking(connection: Connection, scopes: string[]) {
+  const allowed = allowedBy(connection);
+  const missing = allowed ? missingFrom(allowed, scopes) : [];
+  return missing.length > 0 ? namePartsInSentence(missing) : null;
+}
+
 /** "Google Drive", "sending in Gmail", each once. What is missing as a whole
  *  somewhere is named as a whole. */
 export function namesOf(parts: MissingPart[]) {

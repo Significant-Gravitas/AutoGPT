@@ -301,8 +301,8 @@ export function isSystemCredential(credential: {
   );
 }
 
-/** What a field may start on by itself: the team's or the organization's
- *  connections only where there is nothing else. */
+/** What a field may start on by itself, of the ones that fit it: the team's or
+ *  the organization's only where there is nothing else. */
 export function ownBeforeShared<T extends { owner_type?: string }>(
   credentials: T[],
 ): T[] {

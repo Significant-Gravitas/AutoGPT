@@ -27,6 +27,7 @@ type Credential = {
   is_managed?: boolean;
   is_system?: boolean;
   owner_type?: "TEAM" | "ORG";
+  scopes?: string[];
 };
 
 function ProviderConnectRow({
@@ -150,6 +151,8 @@ export function CredentialsFlatView({
         provider={provider}
         serviceName={serviceLabelFromIcon(provider)}
         connections={credentials}
+        allConnections={allProviderCredentials}
+        scopes={schema.credentials_scopes}
         selected={selectedCredential}
         isOptional={isOptional}
         onSelect={onSelectCredential}

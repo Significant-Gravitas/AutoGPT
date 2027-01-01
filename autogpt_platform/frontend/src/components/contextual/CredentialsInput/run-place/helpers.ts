@@ -1,5 +1,6 @@
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { teamInSentence } from "@/app/(platform)/teams/helpers";
+import { namePartsLacking } from "@/components/contextual/SharedConnections/google-parts";
 import type { CredentialsMetaResponse } from "@/lib/autogpt-server-api/types";
 import type { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
 
@@ -40,6 +41,58 @@ export function whoseLabel(whose: Whose, place: RunPlace) {
     default:
       return "Yours";
   }
+}
+
+export interface Offered extends Owned {
+  id: string;
+  provider: string;
+  type: string;
+  scopes?: string[];
+}
+
+interface ShortArgs {
+  /** All that are connected for the service, and the ones that fit. */
+  all: Offered[];
+  fitting: { id: string }[];
+  scopes: string[] | undefined;
+  serviceName: string;
+  place: RunPlace;
+}
+
+/** "Design's Google is connected without Calendar.", for a sign-in that is
+ *  there and doesn't allow what the workflow needs: the team's before the
+ *  organization's. Null without one. */
+export function whatFallsShort({
+  all,
+  fitting,
+  scopes = [],
+  serviceName,
+  place,
+}: ShortArgs) {
+  const short = all.filter(
+    (each) =>
+      each.owner_type &&
+      // One to another MCP server, not one that allows too little.
+      each.type === "oauth2" &&
+      each.provider !== "mcp" &&
+      !fitting.some(({ id }) => id === each.id),
+  );
+  const nearest = short.find((each) => whoseIs(each) === "team") ?? short[0];
+  if (!nearest) return null;
+  const whose = whoseIs(nearest);
+  const parts = namePartsLacking(
+    {
+      id: nearest.id,
+      provider: nearest.provider,
+      type: "oauth2",
+      scopes: nearest.scopes ?? null,
+    },
+    scopes,
+  );
+  return {
+    whose,
+    sentence: `${whoseLabel(whose, place)} ${serviceName} is connected without ${parts ?? "a permission this workflow needs"}.`,
+  };
 }
 
 /** The person's connections with the team's and the organization's behind
