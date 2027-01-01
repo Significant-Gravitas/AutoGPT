@@ -89,6 +89,8 @@ export interface ApprovalItem {
   unjudged: boolean;
   // Who a held read's bytes reach: the chat's Expert, or Otto.
   reader: string;
+  // Who asks: the chat's Expert or Otto, null for an Expert without a name.
+  asker: string | null;
   chatRulesAllowed: ChatRule[];
   // The main button is a yes for the rest of the chat, not for this one call.
   approveCoversChat: boolean;
@@ -142,6 +144,7 @@ export function toApprovalItem(review: PendingHumanReviewModel): ApprovalItem {
     spend: toSpend(payload.spend),
     unjudged: payload.judged === false,
     reader: str(payload, "reader") ?? AUTOPILOT_NAME,
+    asker: review.expert_name || (review.expert_id ? null : AUTOPILOT_NAME),
     chatRulesAllowed: asArray(payload.chat_rules_allowed).filter(
       (r): r is ChatRule => r === "allow" || r === "judge",
     ),
@@ -260,10 +263,15 @@ export function modeLabel(mode: string | null) {
   return null;
 }
 
-export function modeLine(mode: string | null) {
+// `asker` is the chat's expert or Otto; null for an expert whose name isn't known.
+export function modeLine(mode: string | null, asker: string | null) {
   if (mode === "ask_first")
-    return `Ask First is on, so ${AUTOPILOT_NAME} asks before he changes anything outside his workspace.`;
-  return `${AUTOPILOT_NAME} asks before anything that reaches outside the platform.`;
+    return asker
+      ? `Ask First is on, so ${asker} asks before changing anything outside the workspace.`
+      : "Ask First is on, so you're asked before anything outside the workspace changes.";
+  return asker
+    ? `${asker} asks before anything that reaches outside the platform.`
+    : "You're asked before anything that reaches outside the platform.";
 }
 
 export function shownFieldKeys(item: ApprovalItem) {

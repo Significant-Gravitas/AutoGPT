@@ -59,6 +59,17 @@ export function organizationRefusalMessage(status: number, body: unknown) {
 }
 
 /**
+ * Asked as a request goes out: whether a refusal of it may close the
+ * organization it names. Not while another one is open: the person can be
+ * back in this one, and have it open, before the answer comes. Before any is
+ * open, the first requests name the one that opens.
+ */
+export function isSentFromOpenOrganization(orgID: string | undefined) {
+  const { activeOrgID } = useOrgTeamStore.getState();
+  return activeOrgID === null || activeOrgID === orgID;
+}
+
+/**
  * A refused request from the browser, with the organization and team it
  * named. When the server no longer lets the caller act in that organization
  * and it is the open one, the personal one opens in its place at once, before
