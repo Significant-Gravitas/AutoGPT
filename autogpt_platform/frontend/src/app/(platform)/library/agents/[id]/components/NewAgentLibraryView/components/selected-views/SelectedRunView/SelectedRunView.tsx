@@ -105,9 +105,8 @@ export function SelectedRunView({
             <RunDetailHeader agent={agent} run={run} />
             <PlanLine
               className="px-4"
-              organizationID={
-                run?.organization_id ?? agent.organization_id ?? null
-              }
+              // The workflow's, as for the actions: a rerun runs there.
+              organizationID={agent.organization_id ?? null}
             />
 
             {!isLgScreenUp ? (

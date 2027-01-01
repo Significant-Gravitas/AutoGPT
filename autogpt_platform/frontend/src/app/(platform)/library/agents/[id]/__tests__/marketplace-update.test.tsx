@@ -28,6 +28,7 @@ import {
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   ACME,
+  PERSONAL,
   planStatus,
   workInAcme,
 } from "@/tests/integrations/org-plan-status";
@@ -86,6 +87,7 @@ interface ServeOptions {
   withRun?: boolean;
   submittedVersion?: number;
   organizationID?: string | null;
+  runOrganizationID?: string | null;
 }
 
 function serveMarketplaceCopy({
@@ -94,6 +96,7 @@ function serveMarketplaceCopy({
   withRun = false,
   submittedVersion,
   organizationID = null,
+  runOrganizationID = organizationID,
 }: ServeOptions) {
   const updateRequests = vi.fn();
   const isCreator = submittedVersion !== undefined;
@@ -132,6 +135,7 @@ function serveMarketplaceCopy({
     getGetV1GetExecutionDetailsMockHandler(() => ({
       ...getGetV1GetExecutionDetailsResponseMock(),
       ...run,
+      organization_id: runOrganizationID,
       inputs: {},
       outputs: {},
       node_executions: [],
@@ -263,6 +267,25 @@ test.each(STOPPED)(
     expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
   },
 );
+
+test("a task's line goes by the workflow's organization, as its buttons do", async () => {
+  workInAcme(planStatus({ state: "none" }));
+  servePlan("canceled");
+  serveMarketplaceCopy({
+    listedVersions: ["1"],
+    withRun: true,
+    organizationID: ACME.id,
+    runOrganizationID: PERSONAL.id,
+  });
+  renderPage();
+
+  expect(
+    await screen.findByText(/^Acme's plan was canceled\. Chats and workflows/),
+  ).toBeDefined();
+  expect(
+    await screen.findByRole("button", { name: "Rerun task" }),
+  ).toHaveProperty("disabled", true);
+});
 
 test("a workflow with runs offers the newer Marketplace version too", async () => {
   const { updateRequests } = serveMarketplaceCopy({
