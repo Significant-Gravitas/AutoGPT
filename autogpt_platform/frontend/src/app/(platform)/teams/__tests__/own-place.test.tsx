@@ -145,7 +145,16 @@ function inOwnPlace({
         team_plan_ready: isPlanReady,
         team_plan_organization_name: null,
         team_plan_about: null,
-        team_plan_terms: null,
+        // As the server does: there whenever a plan is.
+        team_plan_terms: isPlanReady
+          ? {
+              tier: "BUSINESS",
+              seats: 15,
+              ends_at: null,
+              credits: 0,
+              version: "as-shown",
+            }
+          : null,
       }),
     ),
   );
@@ -197,7 +206,11 @@ beforeEach(() => {
   payment.current = null;
   window.history.replaceState(null, "", "/teams");
   useAuthStore.setState({
-    user: { id: "user-sam", email: "sam@acme.com" } as never,
+    user: {
+      id: "user-sam",
+      email: "sam@acme.com",
+      user_metadata: { name: "Sam Okafor" },
+    },
     hasLoadedUser: true,
     isUserLoading: false,
   });
