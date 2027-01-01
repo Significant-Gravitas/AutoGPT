@@ -769,18 +769,38 @@ describe("Managing the routines of a team's expert", () => {
       );
     });
 
-    it("shows a colleague's other change first, and replaces none of it", async () => {
-      const { form, prompt, save, isSaving } = await openForm({
+    it("shows a colleague's other change first, also when the list can't be read again", async () => {
+      const { form, save, isSaving } = await openForm({
         crons: [],
         run_at: new Date("2099-07-16T08:30:00Z"),
       });
-      await retype(prompt, "Follow the links on the site.");
       await userEvent.click(
         form.getByRole("button", { name: "Change the time" }),
       );
-      put("Links", { title: "Broken links", version: "v2" });
+      await userEvent.click(form.getByRole("tab", { name: "Repeats" }));
+      await pickHour("10");
+      const now = put("Links", { title: "Broken links", version: "v2" });
+      server.use(
+        http.patch(
+          `${ROUTINES_URL}/:id`,
+          () =>
+            HttpResponse.json(
+              {
+                detail: MEANWHILE,
+                code: "routine_changed",
+                // As the server writes it.
+                routine: { ...now, run_at: "2099-07-16T08:30:00Z" },
+              },
+              { status: 409 },
+            ),
+          { once: true },
+        ),
+        http.get(ROUTINES_URL, () =>
+          HttpResponse.json({ detail: "Down" }, { status: 500 }),
+        ),
+      );
       await save();
-      // Neither its text nor its time is newer.
+      // The time is the one they saw, so nothing of theirs replaces a newer one.
       expect(
         await form.findByText(`${CHANGED} Here is how it is now.`),
       ).toBeDefined();
@@ -796,7 +816,7 @@ describe("Managing the routines of a team's expert", () => {
         expect(sent).toEqual([
           {
             what: "change",
-            body: { version: "v2", prompt: "Follow the links on the site." },
+            body: { version: "v2", crons: ["0 10 * * *"] },
           },
         ]),
       );
