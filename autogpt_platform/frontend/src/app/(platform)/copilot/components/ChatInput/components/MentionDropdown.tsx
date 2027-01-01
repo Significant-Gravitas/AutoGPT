@@ -15,7 +15,11 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import type { IntegrationMention, SkillCommand } from "../helpers";
-import type { MentionOption, MentionTrigger } from "../useChatMentions";
+import {
+  isOffOption,
+  type MentionOption,
+  type MentionTrigger,
+} from "../useChatMentions";
 
 import { Text } from "@/components/atoms/Text/Text";
 
@@ -70,7 +74,7 @@ export function MentionDropdown({
     ariaLabel?: string,
   ) {
     const isHighlighted = index === highlightedIndex;
-    const isOff = option.kind === "connect" && Boolean(option.offReason);
+    const isOff = isOffOption(option);
     return (
       <button
         key={mentionOptionKey(option)}

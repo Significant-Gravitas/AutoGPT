@@ -302,7 +302,7 @@ export function useChatMentions({
     // list can momentarily leave it pointing past the end — guard against the
     // out-of-bounds `undefined` before touching the option.
     if (!active || !option) return;
-    if (option.kind === "connect" && option.offReason) return;
+    if (isOffOption(option)) return;
     if (option.kind === "skill") {
       const next = insertSkillCommand(value, active, option.skill);
       setValue(next.value);
@@ -370,9 +370,12 @@ export function useChatMentions({
       return true;
     }
     if (highlightedIndex < 0) return false;
+    const option = options[highlightedIndex];
+    // Nothing to take there, so Tab moves on, which closes the list.
+    if (isKey(e, "Tab") && option && isOffOption(option)) return false;
     if (isKey(e, "Enter", "Tab")) {
       e.preventDefault();
-      accept(options[highlightedIndex]);
+      accept(option);
       return true;
     }
     return false;
@@ -405,6 +408,10 @@ export function useChatMentions({
     cancelConnect,
     resumeAfterConnect,
   };
+}
+
+export function isOffOption(option: MentionOption) {
+  return option.kind === "connect" && Boolean(option.offReason);
 }
 
 function matchFolders(
