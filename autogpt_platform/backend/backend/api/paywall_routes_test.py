@@ -527,12 +527,17 @@ CLOSED_SAMPLES = [
     "POST /api/review/action",
     "GET /api/search/global?q=weekly report",
     "POST /api/skill-learning/run",
+    "POST /api/skill-learning/skills/digest/decisions/v-1",
     "POST /api/skills",
     "POST /api/store/skills/submissions",
     "POST /api/store/submissions/media",
     "POST /api/workspace/files/upload",
     "GET /api/workspace/files/f-1/preview",
 ]
+# What one is sent when its handler checks, which reads the body first.
+SAMPLE_BODIES = {
+    "POST /api/skill-learning/skills/digest/decisions/v-1": {"action": "apply"},
+}
 
 
 def test_every_route_checks_the_paywall_or_is_listed_open():
@@ -611,7 +616,9 @@ def test_an_account_without_a_plan_gets_402_from_a_closed_route(
     app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     try:
         method, path = call.split(" ", 1)
-        response = fastapi.testclient.TestClient(app).request(method, path)
+        response = fastapi.testclient.TestClient(app).request(
+            method, path, json=SAMPLE_BODIES.get(call)
+        )
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(previous)
