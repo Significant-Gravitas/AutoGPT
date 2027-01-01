@@ -74,16 +74,15 @@ export function reviewTally(rows: AttentionListRow[]) {
   return [...counts].map(([label, n]) => `${n} ${label}`).join(" · ");
 }
 
-// The organization whose plan an item needs to be settled, null for credits,
-// which can be added without one. What its button opens can be read, but the
-// server refuses the last step: an answer in the chat, a connection or a
-// schedule for an expert's setup, Resume for what is paused. An item that names
-// no organization is of the one that is open: the list holds no other's.
+// The organization whose plan an item waits for once it has stopped. What its
+// button opens can be read, but nothing moves on from there: the server refuses
+// the answer in the chat, the connection or schedule for an expert's setup and
+// Resume, and workflows don't run on added credits. An item that names no
+// organization is of the one that is open: the list holds no other's.
 export function planOwnerOf(
-  { kind, review, team_expert }: HomeAttentionItem,
+  { review, team_expert }: HomeAttentionItem,
   openOrgID: string | null,
 ) {
-  if (kind === "credits") return null;
   if (team_expert) return team_expert.organization_id;
   return review ? (review.organization_id ?? null) : openOrgID;
 }

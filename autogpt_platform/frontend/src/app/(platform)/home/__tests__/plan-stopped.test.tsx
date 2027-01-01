@@ -117,7 +117,6 @@ const QUESTION: HomeAttentionItem = {
   primary_action: { label: "Answer", href: "/copilot?sessionId=q" },
 };
 
-// Credits can be added without a plan.
 const CREDITS: HomeAttentionItem = {
   id: "credits",
   kind: "credits",
@@ -177,6 +176,7 @@ describe("Needs you while the plan has stopped", () => {
       show(state, [
         held("a", "Alpha"),
         run("one"),
+        held("own", "Own", PERSONAL.id),
         CREDITS,
         SETUP,
         PAUSED,
@@ -189,13 +189,14 @@ describe("Needs you while the plan has stopped", () => {
       const titles = [
         "Alpha",
         "Step one",
+        CREDITS.title,
         SETUP.title,
         PAUSED.title,
         QUESTION.title,
         "Ada is paused",
       ];
-      expect(listed(...titles, CREDITS.title, line)).toEqual([
-        CREDITS.title,
+      expect(listed(...titles, "folder Own", line)).toEqual([
+        "folder Own",
         line,
         ...titles,
       ]);
@@ -214,10 +215,15 @@ describe("Needs you while the plan has stopped", () => {
 
       // Opening is never off, and every row counts.
       expect(screen.getByRole("link", { name: "Review" })).toBeDefined();
-      for (const name of ["Answer", "Finish setup", "Review budget"])
+      for (const name of [
+        "Answer",
+        "Finish setup",
+        "Review budget",
+        "Add credits",
+      ])
         expect(screen.getByRole("link", { name })).toBeDefined();
       expect(
-        screen.getByRole("status", { name: "7 items need your attention" }),
+        screen.getByRole("status", { name: "8 items need your attention" }),
       ).toBeDefined();
     },
   );
@@ -244,8 +250,8 @@ describe("Needs you while the plan has stopped", () => {
 
   test("counts the rows a filter leaves, and says nothing where none waits", async () => {
     show("none", [
-      run("one"),
-      run("two"),
+      held("own", "Own", PERSONAL.id),
+      SETUP,
       CREDITS,
       teamExpert("resume", "Ada is paused"),
     ]);
@@ -259,9 +265,9 @@ describe("Needs you while the plan has stopped", () => {
     }
     await filterBy("Paused");
     expect(await screen.findByText(`This waits ${WAITS.none}`)).toBeDefined();
-    await filterBy("Credits");
+    await filterBy("Approvals");
     await waitFor(() => expect(screen.queryByText(/ until Acme/)).toBeNull());
-    expect(screen.getByText(CREDITS.title)).toBeDefined();
+    expect(screen.getByText(/folder/)).toBeDefined();
   });
 
   test("moves the focus on in the order that is shown, past what waits", async () => {
