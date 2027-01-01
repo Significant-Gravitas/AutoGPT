@@ -752,9 +752,12 @@ describe("One team's experts on the Experts page", () => {
           within(dialog).getByRole("button", { name: confirm }),
         );
       }
-      await waitFor(() =>
-        expect(queryClient.getQueryState(own)?.isInvalidated).toBe(true),
-      );
+      // Of a fired one nothing is kept that its page could still show.
+      await waitFor(() => {
+        const left = queryClient.getQueryState(own);
+        if (item === "Fire Maria") expect(left).toBeUndefined();
+        else expect(left?.isInvalidated).toBe(true);
+      });
     },
   );
 

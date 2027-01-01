@@ -238,6 +238,23 @@ describe("useDeviceAuthConnect", () => {
     expect(poll.mock.calls.length).toBe(callsAfterTerminal);
   });
 
+  it.each([
+    ["denied", "The Stripe Link sign-in wasn't finished"],
+    ["expired", "The Stripe Link sign-in wasn't finished in time"],
+  ])("says so in plain words when it was %s", async (status, title) => {
+    initiate.mockResolvedValue(initiated());
+    poll.mockResolvedValue({ status: 200, data: { status } } as never);
+    const { result } = render();
+    await act(async () => {
+      await result.current.connect();
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title })),
+    );
+    expect(toast).toHaveBeenCalledTimes(1);
+  });
+
   it("works again after a remount", async () => {
     // The unmount ref survives a remount, so a stale `true` would silently
     // no-op every callback and the flow would appear dead the second time.

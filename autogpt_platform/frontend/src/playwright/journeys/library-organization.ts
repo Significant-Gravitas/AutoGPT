@@ -7,6 +7,8 @@ import {
   type TestInfo,
 } from "@playwright/test";
 import { authHeaders, signIn, type JourneyUser } from "./journey-user";
+import { loadWithList } from "./library-reads";
+import type { Org } from "./organizations";
 
 // The Library organization journey's steps: workflows made through the API,
 // as other journeys make them, then folders, favorites, search and sort in
@@ -276,6 +278,17 @@ export async function openLibrary(page: Page) {
     page.getByRole("button", { name: "Open profile menu" }),
   ).toBeAttached();
   await expect(allTab(page)).toBeVisible();
+}
+
+/** `openLibrary`, for a test that checks what the list holds: see
+ * `loadWithList`. */
+export async function openLibraryList(page: Page, org?: Org) {
+  await loadWithList(page, () => openLibrary(page), org);
+}
+
+/** The same for loading the page again. */
+export async function reloadLibraryList(page: Page, org?: Org) {
+  await loadWithList(page, () => page.reload(), org);
 }
 
 /** Opens the Library from inside the app, as a person does: the global
