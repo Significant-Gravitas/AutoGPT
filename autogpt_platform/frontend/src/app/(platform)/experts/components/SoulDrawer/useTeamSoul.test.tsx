@@ -72,6 +72,11 @@ function getMessages() {
 
 beforeEach(() => {
   forgetKeptSouls();
+  server.use(
+    http.get("*/api/orgs/org-acme/workspaces/design/experts/maria", () =>
+      HttpResponse.json({ expert: MARIA, permissions: {} }),
+    ),
+  );
   toast.mockClear();
 });
 

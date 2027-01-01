@@ -1,7 +1,4 @@
-import {
-  getListExpertSetupItemsMockHandler,
-  getListExpertsMockHandler,
-} from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import { getListExpertSetupItemsMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import {
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspaceMembersMockHandler,
@@ -75,6 +72,13 @@ const TEAM_EXPERT: TeamExpert = {
   setup_failures: [],
 };
 
+const MANAGER = {
+  access: "team_admin",
+  can_manage: true,
+  can_stop: true,
+  can_chat: false,
+};
+
 function renderPage() {
   return render(
     <NuqsTestingAdapter hasMemory>
@@ -103,7 +107,13 @@ async function type(name: string, text: string) {
   await userEvent.type(identity(), text);
 }
 
+let asked: string[];
+// As they are by now, which the lists don't know.
+let saved: Record<string, string>;
+
 beforeEach(() => {
+  asked = [];
+  saved = {};
   window.localStorage.clear();
   openCompany();
   useOrgTeamStore.setState({
@@ -120,7 +130,26 @@ beforeEach(() => {
   });
   setLastUsedTeam("org-acme", "design");
   server.use(
-    getListExpertsMockHandler([ownExpert("Maria"), ownExpert("Zara")]),
+    http.get("*/api/experts", () => {
+      asked.push("yours");
+      return HttpResponse.json([ownExpert("Maria"), ownExpert("Zara")]);
+    }),
+    ...["Maria", "Zara"].map((name) =>
+      http.get(`*/api/experts/own-${name}`, () => {
+        asked.push(name);
+        return HttpResponse.json({
+          ...ownExpert(name),
+          identity: saved[name] ?? SOUL.identity,
+        });
+      }),
+    ),
+    http.get("*/api/orgs/org-acme/workspaces/design/experts/team-Robin", () => {
+      asked.push("Robin");
+      return HttpResponse.json({
+        expert: { ...TEAM_EXPERT, identity: saved.Robin ?? SOUL.identity },
+        permissions: MANAGER,
+      });
+    }),
     getListExpertSetupItemsMockHandler([]),
     getGetV1ListExecutionSchedulesForAUserMockHandler([]),
     getGetPlatformConfigMockHandler({ payment_enabled: false }),
@@ -129,17 +158,13 @@ beforeEach(() => {
     http.get("*/api/chat/sessions", () =>
       HttpResponse.json({ sessions: [], total: 0 }),
     ),
-    http.get("*/api/orgs/org-acme/workspaces/design/experts", () =>
-      HttpResponse.json({
+    http.get("*/api/orgs/org-acme/workspaces/design/experts", () => {
+      asked.push("the team's");
+      return HttpResponse.json({
         experts: [TEAM_EXPERT],
-        permissions: {
-          access: "team_admin",
-          can_manage: true,
-          can_stop: true,
-          can_chat: false,
-        },
-      }),
-    ),
+        permissions: MANAGER,
+      });
+    }),
   );
 });
 
@@ -217,6 +242,31 @@ describe("Text in a Soul that isn't saved, on the Experts page", () => {
     );
     await waitFor(() => expect(identity().value).toBe("Crisp."));
   });
+
+  it.each([
+    ["one's own expert", "Maria"],
+    ["a team's", "Robin"],
+  ])(
+    "reads only %s again when the Soul opens, and says who changed it",
+    async (_, name) => {
+      renderPage();
+      await type(name, "Crisp.");
+      await userEvent.click(
+        screen.getByRole("button", { name: "Close Soul panel" }),
+      );
+      saved[name] = "Somebody else's.";
+      asked = [];
+      const card = await findCard(name);
+      await userEvent.click(card.getByRole("button", { name: WAITING }));
+      expect(
+        await screen.findByText(
+          new RegExp(`^${name}'s Soul has changed since you wrote this`),
+        ),
+      ).toBeDefined();
+      expect(identity().value).toBe("Crisp.");
+      expect(asked).toEqual([name]);
+    },
+  );
 
   it("is still there after another page, and not in another organization", async () => {
     const page = renderPage();

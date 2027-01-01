@@ -7,7 +7,7 @@ import { useKeptSoul } from "./useKeptSoul";
 interface Args {
   expert: ExpertSoulUpdate & { id: string };
   send: (soul: ExpertSoulUpdate) => Promise<unknown>;
-  /** Has everything that shows the expert read it anew. */
+  /** Has everything that shows the expert read it anew, after a save. */
   readAgain: () => Promise<unknown>;
   onClose: () => void;
 }
@@ -22,11 +22,8 @@ export function useSoulForm({ expert, send, readAgain, onClose }: Args) {
   // Each opening is a panel of its own: one that was closed while it saved must
   // not close the next.
   const isCurrent = useRef(true);
-  const readAtOpening = useRef(readAgain);
   useEffect(() => {
     isCurrent.current = true;
-    // Another manager may have saved it since the page read it.
-    void readAtOpening.current();
     return () => {
       isCurrent.current = false;
     };
@@ -37,11 +34,6 @@ export function useSoulForm({ expert, send, readAgain, onClose }: Args) {
     saving.startSave(soul);
     try {
       await send(soul);
-      await readAgain();
-      saving.endSave(soul);
-      toast({ title: "Soul saved", variant: "success" });
-      // It stays open for what was typed since.
-      if (isCurrent.current && !read()) onClose();
     } catch {
       saving.failSave();
       toast({
@@ -49,7 +41,14 @@ export function useSoulForm({ expert, send, readAgain, onClose }: Args) {
         description: describeFailure(),
         variant: "destructive",
       });
+      return;
     }
+    // It is saved, also when it can't be read again.
+    await readAgain().catch(() => undefined);
+    saving.endSave(soul);
+    toast({ title: "Soul saved", variant: "success" });
+    // It stays open for what was typed since.
+    if (isCurrent.current && !read()) onClose();
   }
 
   function describeFailure() {

@@ -40,7 +40,16 @@ export function typedFields(kept: KeptSoul | null) {
   return Object.entries(kept?.typed ?? {}) as [SoulField, TypedField][];
 }
 
-// The server saves a field without the spaces around it.
-function isSavedAs(sent: string, saved: string) {
+/** The server saves a field without the spaces around it. */
+export function isSavedAs(sent: string, saved: string) {
   return sent.trim() === saved.trim();
+}
+
+/** What a query was answered since its panel opened. Before that, and when it
+ *  couldn't be read, the page has it as new. */
+export function newestOf<T>(
+  query: { isFetchedAfterMount: boolean; isError: boolean },
+  answer: T,
+) {
+  return query.isFetchedAfterMount && !query.isError ? answer : undefined;
 }

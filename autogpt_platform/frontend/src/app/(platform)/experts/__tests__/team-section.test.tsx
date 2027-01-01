@@ -192,6 +192,14 @@ beforeEach(() => {
     getGetV1ListExecutionSchedulesForAUserMockHandler([]),
     getGetPlatformConfigMockHandler({ payment_enabled: false }),
     getGetV2ListOrganizationMembersMockHandler([]),
+    http.get(`${EXPERTS_URL}/:expertID`, ({ params }) =>
+      HttpResponse.json({
+        expert: experts[String(params.teamID)]?.find(
+          ({ id }) => id === params.expertID,
+        ),
+        permissions,
+      }),
+    ),
     http.get(EXPERTS_URL, ({ params }) =>
       HttpResponse.json({
         experts: experts[String(params.teamID)] ?? [],

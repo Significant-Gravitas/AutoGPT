@@ -86,6 +86,7 @@ beforeEach(() => {
     getListExpertCredentialsMockHandler([]),
     getGetV2ListLibraryAgentsMockHandler200(),
     getListExpertsMockHandler([maria]),
+    http.get(`*/api/experts/${maria.id}`, () => HttpResponse.json(maria)),
   );
 });
 

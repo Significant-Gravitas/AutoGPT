@@ -115,6 +115,7 @@ function getStatValue(card: HTMLElement, label: string) {
 
 beforeEach(() => {
   server.use(
+    http.get("*/api/experts/expert-maria", () => HttpResponse.json(hiredMaria)),
     getGetV1ListExecutionSchedulesForAUserMockHandler([]),
     getListExpertPodsMockHandler([]),
     getListExpertCredentialsMockHandler([]),
@@ -762,6 +763,9 @@ describe("TeamPage", () => {
       getListExpertsMockHandler([
         { ...hiredMaria, voice_preferences: pickedVoice },
       ]),
+      http.get("*/api/experts/expert-maria", () =>
+        HttpResponse.json({ ...hiredMaria, voice_preferences: pickedVoice }),
+      ),
       getUpdateExpertSoulMockHandler(async ({ request }) => {
         requestBody = await request.json();
         return { ...hiredMaria, voice_preferences: pickedVoice };

@@ -8,7 +8,7 @@ import {
   useKeptSoulStore,
 } from "@/services/experts/kept-souls";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { isWaiting, soulOf, typedFields } from "./helpers";
+import { isSavedAs, isWaiting, soulOf, typedFields } from "./helpers";
 
 type Expert = ExpertSoulUpdate & { id: string };
 
@@ -35,7 +35,7 @@ export function useKeptSoul(expert: Expert) {
   /** Drops the fields that read as the server has them. */
   function settle(server: ExpertSoulUpdate) {
     const typed = typedFields(read()).filter(
-      ([field, { text }]) => text !== server[field],
+      ([field, { text }]) => !isSavedAs(text, server[field]),
     );
     keepSoul(key, { typed: Object.fromEntries(typed), isSaving: false });
   }

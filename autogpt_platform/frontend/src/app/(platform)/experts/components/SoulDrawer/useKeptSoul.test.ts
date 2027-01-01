@@ -41,3 +41,14 @@ describe("useIsSoulWaiting", () => {
     expect(result.current).toBe(false);
   });
 });
+
+describe("useKeptSoul", () => {
+  it("has nothing left once the server saved the text without its spaces", () => {
+    const { result } = renderHook(() => useKeptSoul(MARIA));
+    act(() => result.current.type("voice_preferences", " Crisp. "));
+    act(() =>
+      result.current.endSave({ ...MARIA, voice_preferences: "Crisp." }),
+    );
+    expect(result.current.read()).toBeNull();
+  });
+});

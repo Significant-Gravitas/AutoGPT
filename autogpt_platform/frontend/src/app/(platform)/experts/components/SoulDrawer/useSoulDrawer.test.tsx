@@ -64,6 +64,7 @@ function getMessages() {
 
 beforeEach(() => {
   forgetKeptSouls();
+  server.use(http.get("*/api/experts/maria", () => HttpResponse.json(MARIA)));
   toast.mockClear();
 });
 

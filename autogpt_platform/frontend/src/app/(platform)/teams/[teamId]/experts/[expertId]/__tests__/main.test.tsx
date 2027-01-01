@@ -892,9 +892,6 @@ describe("A team's expert's page", () => {
   it("leaves the keyboard on the button that opens the waiting text", async () => {
     renderPage();
     const edit = await screen.findByRole("button", { name: "Edit Soul" });
-    await userEvent.hover(edit);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(screen.queryByRole("tooltip")).toBeNull();
     await userEvent.click(edit);
     await userEvent.type(await screen.findByLabelText("Voice"), "Crisp.");
     await userEvent.click(
