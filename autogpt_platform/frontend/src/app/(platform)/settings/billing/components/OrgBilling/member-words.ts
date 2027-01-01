@@ -1,4 +1,3 @@
-import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import {
@@ -97,10 +96,4 @@ export function describeStoppedPlan(
     message:
       "Workflows and chats are read-only until it's renewed. Nothing was deleted, and you don't need a plan of your own.",
   };
-}
-
-export function roleName(member: OrgMemberResponse) {
-  if (member.is_owner) return "Owner";
-  if (!member.is_billing_manager) return "Admin";
-  return member.is_admin ? "Admin & billing" : "Billing manager";
 }
