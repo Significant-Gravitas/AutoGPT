@@ -442,6 +442,25 @@ class TestHandshake:
             ack = json.loads(ws.receive_text())
         assert "access_token_expires_at" not in ack["payload"]
 
+    @pytest.mark.parametrize("asks", [True, False])
+    def test_hello_ack_says_how_long_a_command_may_wait_to_a_companion_that_asks(
+        self, _patched_introspect, _fresh_manager, asks: bool
+    ):
+        """An older companion refuses a payload field it does not know."""
+        offers = ["shell", *(["command_wait"] if asks else [])]
+        client = TestClient(_make_app())
+        with client.websocket_connect(
+            "/ws/local-executor/sess-1", headers=_AUTH_HEADERS
+        ) as ws:
+            ws.send_text(_reauth_hello(offers))
+            ack = json.loads(ws.receive_text())
+            stored = _fresh_manager.get_hello("sess-1")
+        assert ack["payload"]["granted_capabilities"] == offers
+        assert ack["payload"].get("command_wait_seconds") == (30 if asks else None)
+        assert ("command_wait_seconds" in ack["payload"]) is asks
+        # What the platform goes by when it waits for a command's result.
+        assert stored is not None and stored.capabilities == offers
+
     def test_reauth_keeps_a_connection_open_past_its_first_token(
         self, _patched_introspect, _fresh_manager
     ):

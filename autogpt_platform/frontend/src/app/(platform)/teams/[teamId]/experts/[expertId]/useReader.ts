@@ -1,8 +1,7 @@
-import { useGetV1GetUserTimezone } from "@/app/api/__generated__/endpoints/auth/auth";
 import { useGetV2ListOrganizationMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
-import { getViewerTimezone } from "@/lib/timezone-utils";
+import { useReaderTimeZone } from "@/services/experts/useReaderTimeZone";
 
 /** Somebody the page names: the reader, or a full name. */
 export type Named = "you" | { name: string };
@@ -10,11 +9,7 @@ export type Named = "you" | { name: string };
 /** Where the reader is, and how the page names people to them. */
 export function useReader(orgID: string) {
   const { user } = useAuth();
-  const zone = useGetV1GetUserTimezone({
-    query: { select: (response) => okData(response)?.timezone },
-  });
-  // The browser's own until theirs is known, and when it can't be read.
-  const timeZone = getViewerTimezone(zone.data);
+  const zone = useReaderTimeZone();
   const { data: members } = useGetV2ListOrganizationMembers(orgID, {
     query: { select: okData },
   });
@@ -29,7 +24,8 @@ export function useReader(orgID: string) {
   }
 
   return {
-    timeZone,
+    timeZone: zone.timeZone,
+    zone,
     /** Before that, nothing should be asked that depends on it. */
     isTimeZoneKnown: !zone.isPending,
     nameOf,

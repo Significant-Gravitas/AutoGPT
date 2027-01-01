@@ -13,7 +13,7 @@ app, served over HTTP, and the real database, with payments on and off:
   own route table;
 - the routes that check the paywall in their handler (a chat's create, send,
   queue and continue; usage and its reset; search; the subscription status; the
-  decision on a skill's proposed change);
+  decision on a skill's proposed change; a change of a preset);
 - the routes that check it after finding what they act on by id
   (``CHECKED_AFTER_THE_LOOKUP``: a chat, expert, webhook or scheduled chat),
   each on one of the account's own in the organization it works in, as with
@@ -534,6 +534,15 @@ async def _handler_answers(
             _filled(decision),
             headers=account.headers(),
             json={"action": action},
+        )
+    # Switching a trigger off doesn't either, any other change of it does.
+    preset = "/api/library/presets/{preset_id}"
+    for change, body in (
+        ("another name", {"name": "Orders"}),
+        ("switched off", {"is_active": False}),
+    ):
+        answers[f"PATCH {preset} ({change})"] = await _ask(
+            client, "PATCH", _filled(preset), headers=account.headers(), json=body
         )
     return answers
 

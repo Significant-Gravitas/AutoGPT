@@ -60,6 +60,7 @@ _HARMLESS_MODULES = frozenset(
         "backend.util.mock",
         "backend.util.prompt",
         "backend.util.request",
+        "backend.util.request_body",
         "backend.util.retry",
         "backend.util.sandbox_files",
         "backend.util.sandbox_metadata",
