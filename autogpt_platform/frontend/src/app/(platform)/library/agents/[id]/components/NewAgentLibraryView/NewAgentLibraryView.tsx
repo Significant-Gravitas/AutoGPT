@@ -3,7 +3,6 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { PublishAgentModal } from "@/components/contextual/PublishAgentModal/PublishAgentModal";
 import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
-import { OrgPlanBanner } from "@/app/(platform)/components/OrgPlanBanner/OrgPlanBanner";
 import { Breadcrumbs } from "@/components/molecules/Breadcrumbs/Breadcrumbs";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { cn } from "@/lib/utils";
@@ -109,23 +108,17 @@ export function NewAgentLibraryView() {
 
   function renderBanners() {
     return (
-      <>
-        <OrgPlanBanner
-          className="mb-4"
-          organizationId={agent?.organization_id ?? null}
-        />
-        <MarketplaceBanners
-          hasUpdate={!!hasMarketplaceUpdate}
-          latestVersion={latestMarketplaceVersion}
-          hasUnpublishedChanges={!!hasAgentMarketplaceUpdate}
-          currentVersion={agent?.graph_version}
-          isUpdating={isUpdating}
-          onUpdate={handleUpdateToLatest}
-          onPublish={handlePublishUpdate}
-          publishOffReason={offReason}
-          onViewChanges={() => setChangelogOpen(true)}
-        />
-      </>
+      <MarketplaceBanners
+        hasUpdate={!!hasMarketplaceUpdate}
+        latestVersion={latestMarketplaceVersion}
+        hasUnpublishedChanges={!!hasAgentMarketplaceUpdate}
+        currentVersion={agent?.graph_version}
+        isUpdating={isUpdating}
+        onUpdate={handleUpdateToLatest}
+        onPublish={handlePublishUpdate}
+        publishOffReason={offReason}
+        onViewChanges={() => setChangelogOpen(true)}
+      />
     );
   }
 

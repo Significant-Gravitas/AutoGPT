@@ -115,9 +115,8 @@ function MainArea({
         >
           {/* max-lg:pt-16 clears the floating inset-header controls (sidebar
               toggle + workspace-files trigger) that overlay the top-left
-              corner. The chat's plan banner, in the chat host, takes that
-              place when this holds nothing (peer). */}
-          <div className="peer flex flex-col gap-3 px-4 pt-4 empty:hidden max-lg:pt-16">
+              corner. */}
+          <div className="flex flex-col gap-3 px-4 pt-4 empty:hidden max-lg:pt-16">
             <LowCreditBanner />
             {sessionId ? <NotificationBanner /> : <HomeNotices />}
           </div>

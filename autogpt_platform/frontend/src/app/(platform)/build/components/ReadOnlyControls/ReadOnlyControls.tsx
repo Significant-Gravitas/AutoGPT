@@ -44,7 +44,7 @@ export function ReadOnlyControls({ startsFromTrigger }: Props) {
       ) : stoppedPlan ? (
         // The toolbar's own line, where there is no toolbar.
         <div className="absolute bottom-20 left-1/2 z-canvas-toolbar w-max -translate-x-1/2 sm:bottom-4">
-          <BuilderPlanNotice organizationID={organizationId} status={null} />
+          <BuilderPlanNotice organizationID={organizationId} />
         </div>
       ) : null}
     </>

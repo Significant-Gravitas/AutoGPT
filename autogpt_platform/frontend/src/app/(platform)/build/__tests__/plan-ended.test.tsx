@@ -12,7 +12,6 @@ import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import OnboardingProvider from "@/providers/onboarding/onboarding-provider";
-import { RENEW_PLAN_URL } from "@/services/org-team/plan-status";
 import {
   PlanStateProbe,
   planStatus,
@@ -294,20 +293,17 @@ test("a workflow that starts from a trigger, which has no toolbar, has the line 
   await waitFor(() => expect(notice.textContent).toBe(UNSAVED));
 });
 
-test("in the grace days it says until when everything works", async () => {
+test("in the grace days it still listens, and nothing is said of the plan", async () => {
   openWorkflowInAcme(
     { state: "grace", full_access_until: new Date("2027-01-23T00:00:00Z") },
     startsFromTrigger,
   );
 
-  expect(
-    await screen.findByText(
-      /^The plan ended on Jan 15\. Full access until Jan 22\./,
-      undefined,
-      LOAD_WAIT,
-    ),
-  ).toBeDefined();
-  expect(screen.getByText(LISTENS)).toBeDefined();
+  expect(await screen.findByText(LISTENS, undefined, LOAD_WAIT)).toBeDefined();
+  await waitFor(() =>
+    expect(screen.getByTestId("plan-state").textContent).toBe("grace"),
+  );
+  expect(screen.queryByTestId("builder-plan-notice")).toBeNull();
 });
 
 const DRAFT = {
@@ -481,60 +477,27 @@ test("a run already going when the plan ends can still be stopped", async () => 
   expect((stop as HTMLButtonElement).disabled).toBe(false);
 });
 
-test("before the end date a member's builder runs as usual, with no notice", async () => {
-  openWorkflowInAcme({ state: "ending" });
-
-  await waitFor(() => {
-    expect(screen.getByTestId("plan-state").textContent).toBe("ending");
-    expect(button("Run workflow").disabled).toBe(false);
-  }, LOAD_WAIT);
-  expect(screen.queryByTestId("builder-plan-notice")).toBeNull();
-  expect(button("Simulate workflow").disabled).toBe(false);
-  expect(button("Schedule Workflow").disabled).toBe(false);
-});
-
-// The banner's notice, as the banner gives it to each reader (its helpers'
-// own tests cover the words): the warning to those who can renew, the grace
-// days to everyone.
-const GRACE_UNTIL = new Date("2027-01-23T00:00:00Z");
+// Home and Billing warn of the end; the builder speaks once the plan has stopped.
 test.each([
-  {
-    state: "ending",
-    can_renew: true,
-    says: "Acme's plan ends on Jan 15. Contact us to renew.",
-    link: "Contact us",
-    runs: true,
-  },
-  {
-    state: "grace",
-    can_renew: true,
-    says: "The plan ended on Jan 15. Full access until Jan 22. Renew",
-    link: "Renew",
-    runs: true,
-  },
-  {
-    state: "grace",
-    can_renew: false,
-    says: "The plan ended on Jan 15. Full access until Jan 22.",
-    link: null,
-    runs: true,
-  },
+  ["ending", false],
+  ["ending", true],
+  ["grace", false],
+  ["grace", true],
 ] as const)(
-  "the builder shows the banner's notice: $state, can renew: $can_renew",
-  async ({ state, can_renew, says, link, runs }) => {
-    openWorkflowInAcme({ state, can_renew, full_access_until: GRACE_UNTIL });
+  "before the plan stops the builder runs as usual, with no notice (%s, can renew: %s)",
+  async (state, can_renew) => {
+    openWorkflowInAcme({
+      state,
+      can_renew,
+      full_access_until: new Date("2027-01-23T00:00:00Z"),
+    });
 
-    const notice = await screen.findByTestId(
-      "builder-plan-notice",
-      undefined,
-      LOAD_WAIT,
-    );
-
-    expect(notice.textContent).toBe(says);
-    const links = within(notice).queryAllByRole("link");
-    expect(links.map((each) => each.textContent)).toEqual(link ? [link] : []);
-    if (link) expect(links[0].getAttribute("href")).toBe(RENEW_PLAN_URL);
-    expect(button("Run workflow").disabled).toBe(!runs);
-    expect(button("Schedule Workflow").disabled).toBe(!runs);
+    await waitFor(() => {
+      expect(screen.getByTestId("plan-state").textContent).toBe(state);
+      expect(button("Run workflow").disabled).toBe(false);
+    }, LOAD_WAIT);
+    expect(screen.queryByTestId("builder-plan-notice")).toBeNull();
+    expect(button("Simulate workflow").disabled).toBe(false);
+    expect(button("Schedule Workflow").disabled).toBe(false);
   },
 );

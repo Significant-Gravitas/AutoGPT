@@ -99,9 +99,6 @@ export function workInAcme(
   );
 }
 
-export const READ_ONLY_REASON =
-  "Acme's plan ended on Jan 15. Workflows and chats are read-only until it's renewed.";
-
 // Shows the plan state the app has read, so a test can wait until it is known
 // before saying something is not shown, stays on, or was never asked:
 // "unknown" until the install's payment setting is in and no status is on its
