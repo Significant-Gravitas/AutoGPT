@@ -12,10 +12,12 @@ interface Args {
   // The chat's waiting cards, oldest first.
   reviews: PendingHumanReviewModel[];
   expert: HomeExpert | null;
+  // False while the organization's plan has stopped.
+  canContinue: boolean;
 }
 
 // Home's review dialog over this chat's queue, so the box and the dialog share one set of answers.
-export function useChatReview({ queue, reviews, expert }: Args) {
+export function useChatReview({ queue, reviews, expert, canContinue }: Args) {
   // Every card this chat has shown, so an answered one keeps its row.
   const [seen, setSeen] = useState<
     ReadonlyMap<string, PendingHumanReviewModel>
@@ -61,7 +63,7 @@ export function useChatReview({ queue, reviews, expert }: Args) {
   function close() {
     carousel.close();
     queue.setReviewing(false);
-    if (answeredHere.current > 0 && queue.pending.length > 0)
+    if (canContinue && answeredHere.current > 0 && queue.pending.length > 0)
       void queue.continueNow();
   }
 

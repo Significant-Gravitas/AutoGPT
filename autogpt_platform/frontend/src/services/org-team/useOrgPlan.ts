@@ -1,4 +1,7 @@
-import { useGetV2GetOrganizationPlan } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import {
+  type getV2GetOrganizationPlanResponse,
+  useGetV2GetOrganizationPlan,
+} from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 
 import { msUntilPlanStatusChanges } from "./plan-status";
@@ -25,20 +28,10 @@ export function useOrgPlan(organizationOverride?: string | null) {
     organization === undefined &&
     organizationOverride !== null;
   const { data, isLoading, refetch, dataUpdatedAt } =
-    useGetV2GetOrganizationPlan(organizationID ?? "", {
-      request: getTenantRequestInit(organizationID, null),
-      query: {
-        enabled: organization !== undefined && !organization.isPersonal,
-        select: (response) =>
-          response.status === 200 ? response.data : undefined,
-        refetchInterval: (query) => {
-          const response = query.state.data;
-          return msUntilPlanStatusChanges(
-            response?.status === 200 ? response.data : null,
-          );
-        },
-      },
-    });
+    useGetV2GetOrganizationPlan(
+      organizationID ?? "",
+      orgPlanRequest(organizationID, organization),
+    );
 
   return {
     plan: data,
@@ -46,5 +39,28 @@ export function useOrgPlan(organizationOverride?: string | null) {
     updatedAt: dataUpdatedAt,
     isLoading: isLoading || isUnknown,
     retry: refetch,
+  };
+}
+
+// How a plan is asked for, for one organization here or several at once.
+export function orgPlanRequest(
+  organizationID: string | null,
+  organization: { isPersonal: boolean } | undefined,
+) {
+  return {
+    request: getTenantRequestInit(organizationID, null),
+    query: {
+      enabled: organization !== undefined && !organization.isPersonal,
+      select: (response: getV2GetOrganizationPlanResponse) =>
+        response.status === 200 ? response.data : undefined,
+      refetchInterval: (query: {
+        state: { data: getV2GetOrganizationPlanResponse | undefined };
+      }) => {
+        const response = query.state.data;
+        return msUntilPlanStatusChanges(
+          response?.status === 200 ? response.data : null,
+        );
+      },
+    },
   };
 }

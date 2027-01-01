@@ -2480,6 +2480,7 @@ async def update_library_agent(
             team_id_restriction=current.teamId,
             organization_ids=organization_ids,
             owner_where=shared_entries.entry_owner_where(current),
+            is_shared=ownership.is_shared(current.ownerType),
         )
 
 
@@ -2620,6 +2621,7 @@ async def _update_library_agent_locked(
     team_id_restriction: str | None = None,
     organization_ids: Optional[frozenset[str | None]] = None,
     owner_where: prisma.types.LibraryAgentWhereInput | None = None,
+    is_shared: bool = False,
 ) -> library_model.LibraryAgent:
     """
     Updates the specified LibraryAgent record.
@@ -2635,6 +2637,8 @@ async def _update_library_agent_locked(
         folder_id: Folder ID to move agent to (None to skip).
         organization_ids: With ``graph_version``, the organizations whose
             entries the change may touch; see ``update_agent_version_in_library``.
+        owner_where: The owner the entry had when the change was allowed.
+        is_shared: That owner is a team or an organization.
 
     Returns:
         The updated LibraryAgent.
@@ -2707,11 +2711,7 @@ async def _update_library_agent_locked(
             extra_fields=update_fields or None,
             settings=settings,
             organization_ids=organization_ids,
-            shared_entry=(
-                owner_where
-                if owner_where and owner_where.get("userId") is None
-                else None
-            ),
+            shared_entry=owner_where if is_shared else None,
         )
 
     # Otherwise, just update the simple fields

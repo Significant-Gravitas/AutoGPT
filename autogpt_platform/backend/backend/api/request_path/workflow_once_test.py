@@ -14,6 +14,7 @@ from pytest_mock import MockerFixture
 
 from backend.api.features.experts import scheduling, workflow_once
 from backend.api.features.library import db as library_db
+from backend.api.features.library import shared_entries
 from backend.api.request_path.conftest import Account, Accounts
 from backend.api.request_path.team_experts_test import (
     Scene,
@@ -81,7 +82,7 @@ async def test_another_version_installs_nothing_and_says_so(
     again = await owner.installs(api, store_listing_version_id=newer)
     same = await owner.installs(api, store_listing_version_id=scene.listing_id)
 
-    assert again["already_there"] == "another_version"
+    assert again["already_there"] == "older_version"
     assert same["already_there"] == "this_version"
     assert _id(again) == _id(same) == _id(first)
     assert await owner.has() == [(graph_id, version)]
@@ -166,7 +167,7 @@ async def test_one_from_the_library_is_the_same_workflow(
 
     again = await owner.installs(api, library_agent_id=older)
 
-    assert (again["already_there"], _id(again)) == ("another_version", row.id)
+    assert (again["already_there"], _id(again)) == ("newer_version", row.id)
     assert len(await owner.has()) == 1
 
 
@@ -199,11 +200,113 @@ async def test_two_versions_at_once_make_one(
         )
     )
 
+    # By which of them was first: the older or the newer one.
     there = [answer["already_there"] for answer in answers]
-    assert sorted(there, key=str) == [None, "another_version"]
+    assert there in ([None, "older_version"], ["newer_version", None])
     assert len({_id(answer) for answer in answers}) == 1
     assert len(await owner.has()) == 1
     assert await owner.library() == kept + 1
+
+
+@pytest.mark.parametrize(
+    "kinds",
+    [
+        ("a person's own", "another person's"),
+        ("a person's own", "a team's"),
+        ("raised", "a person's own"),
+        ("raised", "raised by another"),
+    ],
+    ids=" and ".join,
+)
+async def test_two_experts_get_the_same_workflow_at_once(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    kinds: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each has written its library entry before the other writes its expert's row, if
+    nothing holds one of them back. Writing that row locks the workflow."""
+    both = asyncio.Barrier(2)
+
+    def together(write: Any) -> Any:
+        async def written(*args: Any, **asked: Any) -> Any:
+            entry = await write(*args, **asked)
+            try:
+                await asyncio.wait_for(both.wait(), 2)
+            except (TimeoutError, asyncio.BrokenBarrierError):
+                pass
+            return entry
+
+        return written
+
+    for where, name in (
+        (library_db, "add_store_agent_to_library_in_transaction"),
+        (shared_entries, "keep_listing_for_team"),
+    ):
+        monkeypatch.setattr(where, name, together(getattr(where, name)))
+
+    async def gets_it(kind: str) -> str:
+        if not kind.startswith("raised"):
+            owner = await _owner(scene, kind)
+            await owner.installs(api, store_listing_version_id=scene.listing_id)
+            return owner.expert_id
+        person = scene.member if kind == "raised" else scene.outsider
+        raised = await api.post(
+            "/api/experts/raise",
+            json={
+                "name": "Ada",
+                "attachments": [
+                    {
+                        "kind": "workflow",
+                        "source": "marketplace",
+                        "id": scene.listing_id,
+                    }
+                ],
+            },
+            headers=person.headers(),
+        )
+        assert raised.status_code == 200, raised.text
+        assert raised.json()["failed_attachments"] == []
+        return raised.json()["expert"]["id"]
+
+    for expert_id in await asyncio.gather(*(gets_it(kind) for kind in kinds)):
+        assert await db.expertworkflow.count(where={"expertId": expert_id}) == 1
+
+
+async def test_a_listing_withdrawn_since_returns_the_one_there(
+    api: httpx.AsyncClient, scene: Scene, kind: str
+) -> None:
+    """It may not be installed any more, which only a new one is asked for. Who doesn't
+    manage the expert hears no more than before."""
+    owner = await _owner(scene, kind)
+    first = await owner.installs(api, store_listing_version_id=scene.listing_id)
+    for listing_id in (scene.listing_id, scene.other_listing_id):
+        await db.storelistingversion.update(
+            where={"id": listing_id}, data={"isAvailable": False}
+        )
+
+    again = await owner.installs(api, store_listing_version_id=scene.listing_id)
+
+    assert (_id(again), again["already_there"]) == (_id(first), "this_version")
+    new = await api.post(
+        f"{owner.path}/workflows",
+        json={"store_listing_version_id": scene.other_listing_id},
+        headers=owner.headers,
+    )
+    assert new.status_code == 404, new.text
+    for person in (scene.member, scene.outsider, scene.stranger):
+        told = [
+            await api.post(
+                f"{owner.path}/workflows",
+                json={"store_listing_version_id": listing_id},
+                headers=person.headers(),
+            )
+            for listing_id in (scene.listing_id, scene.other_listing_id)
+        ]
+        assert told[0].status_code in (403, 404), told[0].text
+        assert told[0].json() == told[1].json()
+        assert told[0].status_code == told[1].status_code
+    assert len(await owner.has()) == 1
 
 
 async def test_once_removed_the_newer_version_can_be_installed(
@@ -449,7 +552,7 @@ async def _owner(scene: Scene, kind: str) -> Owner:
             expert_id=made.id,
             entries={"teamId": scene.squad, "userId": None},
         )
-    person = scene.lead
+    person = scene.owner if kind == "another person's" else scene.lead
     made = await db.expert.create(
         data={
             "name": "Mine",

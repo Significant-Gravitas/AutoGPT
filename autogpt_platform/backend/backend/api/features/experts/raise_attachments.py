@@ -29,7 +29,10 @@ from backend.copilot.tools.skills import (
 from backend.data.db import transaction
 from backend.data.expert_access import owned_rows_where
 from backend.data.skill_scope import resolve_skill_registry_scope
-from backend.data.tenancy import agent_graph_attachment_barrier
+from backend.data.tenancy import (
+    agent_graph_attachment_barrier,
+    lock_agent_graph_rows,
+)
 from backend.util.exceptions import ExpertNotFoundError, NotFoundError
 
 logger = logging.getLogger(__name__)
@@ -206,10 +209,11 @@ async def install_marketplace_workflow(
 ) -> None:
     """Install a marketplace listing and attach it to the expert.
 
-    A concurrent or retried raise can win the ExpertWorkflow insert; that row
-    is the same attachment, so a unique violation counts as success. The
-    re-check runs after the failed transaction has rolled back, never inside
-    it — Postgres aborts a transaction on the first failed statement.
+    One that is there already stays (`workflow_once`). Only a server that still runs
+    the code from before that, during a deployment, can win the insert; its row is the
+    same attachment, so a unique violation counts as success. The re-check runs after
+    the failed transaction has rolled back, never inside it — Postgres aborts a
+    transaction on the first failed statement.
     """
     try:
         await _install_marketplace_workflow_once(
@@ -234,16 +238,15 @@ async def _install_marketplace_workflow_once(
             "workflow", "marketplace", store_listing_version_id
         )
     async with agent_graph_attachment_barrier(version.agentGraphId):
-        await _install_marketplace_workflow_once_locked(
-            user_id, expert_id, store_listing_version_id
-        )
+        await _install_marketplace_workflow_once_locked(user_id, expert_id, version)
 
 
 async def _install_marketplace_workflow_once_locked(
     user_id: str,
     expert_id: str,
-    store_listing_version_id: str,
+    listing: prisma.models.StoreListingVersion,
 ) -> None:
+    store_listing_version_id = listing.id
     await resolve_skill_registry_scope(user_id, expert_id)
     async with transaction() as tx:
         is_installable = (
@@ -268,13 +271,12 @@ async def _install_marketplace_workflow_once_locked(
         if expert is None or expert.organizationId is None:
             raise ExpertNotFoundError(expert_id)
         await hold_workflows(tx, expert_id)
-        listing = await tx.storelistingversion.find_unique(
-            where={"id": store_listing_version_id}
-        )
-        if listing is not None and await find_workflow(
+        if await find_workflow(
             tx, expert_id, listing.agentGraphId, listing.agentGraphVersion
         ):
             return
+        # First, as in `attach_marketplace_workflow`.
+        await lock_agent_graph_rows(tx, listing.agentGraphId)
         library_agent = await library_db.add_store_agent_to_library_in_transaction(
             store_listing_version_id,
             user_id,

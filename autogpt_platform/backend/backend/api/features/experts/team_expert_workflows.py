@@ -41,12 +41,16 @@ async def add_marketplace_workflow(
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         await change.lock_team()
         await change.expert(expert_id)
+        asked = await change.tx.storelistingversion.find_unique(
+            where={"id": store_listing_version_id}
+        )
+        # Before whether it may be installed: its listing may have been withdrawn since.
+        if asked and (there := await _there(change, expert_id, asked)):
+            return there
         listing = await resolve_store_version_for_library(
             store_listing_version_id, admin=False, tx=change.tx
         )
         await lock_agent_graph_shared(change.tx, listing.agentGraphId)
-        if there := await _there(change, expert_id, listing):
-            return there
         entry = await shared_entries.keep_listing_for_team(
             change.tx, listing, organization_id=organization_id, team_id=team_id
         )

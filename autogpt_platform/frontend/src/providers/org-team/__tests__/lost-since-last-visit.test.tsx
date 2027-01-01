@@ -438,6 +438,35 @@ describe("the organization this browser had open the last time", () => {
     },
   );
 
+  it("stays open, with no message, if they joined it again before the answer came", async () => {
+    openedAcmeLastTime();
+    organizationsAre(true);
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      http.get(`*/api/orgs/${ACME}`, async () => {
+        await held;
+        return HttpResponse.json({ detail: REMOVED }, { status: 403 });
+      }),
+    );
+    try {
+      await openTheApp();
+      await waitFor(() => expect(tellOfLostOrganization).toHaveBeenCalled());
+      act(() => {
+        const { orgs, setOrgs, setActiveOrg } = useOrgTeamStore.getState();
+        setOrgs([...orgs, { ...ACME_OPEN, id: ACME, name: "Acme" }]);
+        setActiveOrg(ACME);
+      });
+    } finally {
+      answer();
+    }
+    await theAnswerIsIn();
+
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME);
+    expect(screen.queryByText(LOST)).toBeNull();
+    expect(kept()).toEqual({ id: ACME, name: "Acme" });
+  });
+
   it("is still kept if the page closes before the server has answered", async () => {
     openedAcmeLastTime();
     organizationsAre(true);

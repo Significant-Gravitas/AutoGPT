@@ -360,9 +360,9 @@ class TeamExpertWorkflowAdded(TeamExpertDetail):
         description="Of the expert's workflows, the one that was added or was there."
     )
     already_there: AlreadyThere | None = Field(
-        description="The expert had this workflow already, in this version or in "
-        "another, and nothing was added. Its update in the library moves the expert "
-        "to a newer version.",
+        description="The expert had this workflow already, and nothing was added. It "
+        "has the version that was asked for, an older or a newer one. Its update in the "
+        "library moves the expert to another version.",
     )
 
 

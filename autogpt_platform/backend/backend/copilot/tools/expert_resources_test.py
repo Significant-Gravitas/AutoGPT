@@ -103,7 +103,8 @@ async def test_expert_installs_out_of_the_accounts_library_onto_itself(experts):
     [
         (None, "Installed 'Digest'"),
         ("this_version", "had 'Digest' already, so nothing was installed"),
-        ("another_version", "in another version, so nothing was installed"),
+        ("older_version", "in an older version, so nothing was installed"),
+        ("newer_version", "in a newer version, so nothing was installed"),
     ],
 )
 async def test_the_answer_says_whether_something_was_installed(

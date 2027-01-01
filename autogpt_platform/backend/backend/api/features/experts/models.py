@@ -158,14 +158,15 @@ class ExpertWorkflowRef(BaseModel):
     )
 
 
-AlreadyThere = Literal["this_version", "another_version"]
+# The version the expert has, against the one that was asked for.
+AlreadyThere = Literal["this_version", "older_version", "newer_version"]
 
 
 class InstalledExpertWorkflow(ExpertWorkflowRef):
     already_there: AlreadyThere | None = Field(
-        description="The expert had this workflow already, in this version or in "
-        "another, and nothing was added: this is the one it has. Its update in the "
-        "library moves the expert to a newer version.",
+        description="The expert had this workflow already, and nothing was added: this "
+        "is the one it has, in the version that was asked for, an older or a newer one. "
+        "Its update in the library moves the expert to another version.",
     )
 
 
