@@ -175,7 +175,7 @@ export function ExpertTeamCard({
       />
 
       <div className="flex items-center gap-2 px-4 pb-4">
-        <ReadOnlyReasonTooltip reason={chatOffReason} isWide>
+        <ReadOnlyReasonTooltip reason={chatOffReason} className="flex-1">
           <Button
             variant="secondary"
             size="small"
@@ -187,7 +187,7 @@ export function ExpertTeamCard({
             Chat
           </Button>
         </ReadOnlyReasonTooltip>
-        <ReadOnlyReasonTooltip reason={offReason} isWide>
+        <ReadOnlyReasonTooltip reason={offReason} className="flex-1">
           <Button
             variant="secondary"
             size="small"
