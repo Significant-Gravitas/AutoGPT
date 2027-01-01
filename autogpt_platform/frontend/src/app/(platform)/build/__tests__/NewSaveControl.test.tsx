@@ -78,6 +78,7 @@ function setupMock(overrides: {
       : null,
     isReady: true,
     savedLine: null,
+    offReason: null,
   });
 
   return form;

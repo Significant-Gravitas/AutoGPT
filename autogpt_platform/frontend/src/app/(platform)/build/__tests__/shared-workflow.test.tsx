@@ -14,6 +14,7 @@ import { getBuilderHref } from "@/services/org-team/builder";
 import {
   ACME,
   PERSONAL,
+  planOf,
   planStatus,
   workInAcme,
 } from "@/tests/integrations/org-plan-status";
@@ -204,16 +205,16 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** The plan's status, held back until `letGo`. */
+/** The plan itself, held back until `letGo`. */
 function heldPlan(state: "ended" | "none") {
   const told = heldBack();
   let isAsked = false;
   return {
     isAsked: () => isAsked,
-    answer: http.get("/api/proxy/api/orgs/:orgID/plan-status", async () => {
+    answer: http.get("/api/proxy/api/orgs/:orgID/plan", async () => {
       isAsked = true;
       await told;
-      return HttpResponse.json(planStatus({ state }));
+      return HttpResponse.json(planOf(planStatus({ state })));
     }),
   };
 }

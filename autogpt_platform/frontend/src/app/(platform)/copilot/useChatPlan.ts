@@ -1,4 +1,4 @@
-import type { StoppedPlan } from "@/services/org-team/plan-status";
+import { startsWhen } from "@/app/(platform)/components/PlanLine/plan-line-words";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 interface Args {
@@ -10,20 +10,14 @@ interface Args {
 
 // The plan that keeps an open chat from taking anything new, if one does.
 export function useChatPlan({ organizationID, needsPlan }: Args) {
-  const { stoppedPlan, orgName, isLoading } = useOrgWork(organizationID);
+  const { stoppedPlan, orgName, isLoading, offReason } =
+    useOrgWork(organizationID);
   const isOff =
     stoppedPlan !== null && (stoppedPlan.state === "ended" || needsPlan);
   return {
     isOff,
-    hint: isOff ? hintFor(stoppedPlan, orgName) : null,
+    offReason: isOff ? offReason : null,
+    hint: isOff ? startsWhen("Chats start", stoppedPlan, orgName) : null,
     isLoading,
   };
-}
-
-// "Again" only where there was a plan before.
-function hintFor({ state }: StoppedPlan, orgName: string) {
-  if (state === "ended") return "Chats start again when the plan is renewed";
-  if (state === "canceled")
-    return `Chats start again when ${orgName} has a plan`;
-  return `Chats start when ${orgName} has a plan`;
 }

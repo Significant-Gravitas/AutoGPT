@@ -11,7 +11,7 @@ import { useId } from "react";
 
 import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";

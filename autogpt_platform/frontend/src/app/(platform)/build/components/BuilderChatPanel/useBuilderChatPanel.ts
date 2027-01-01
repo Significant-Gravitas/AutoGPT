@@ -20,6 +20,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import { useEffect, useRef, useState } from "react";
 import { useHydratedChatSession } from "@/hooks/useHydratedChatSession";
+import { useChatPlan } from "@/app/(platform)/copilot/useChatPlan";
 import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
 import { useGetV2GetSession } from "@/app/api/__generated__/endpoints/chat/chat";
 import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
@@ -102,6 +103,13 @@ export function useBuilderChatPanel({
   const queryClient = useQueryClient();
   const tenantScope = useBuilderTenantScope();
   const newWork = useNewWorkScope(tenantScope.organizationId);
+  // The builder chat only runs on the platform's own models, so it always
+  // needs the plan. Without it the server refuses to open one as well.
+  const chatPlan = useChatPlan({
+    organizationID: tenantScope.organizationId,
+    needsPlan: true,
+  });
+  const isPlanStopped = chatPlan.isOff;
 
   // Checked before anything is created: with no model the chat can never
   // answer, so neither the blank agent nor the session below is worth making.
@@ -292,6 +300,7 @@ export function useBuilderChatPanel({
   useEffect(() => {
     if (!isOpen || !tenantScope.isReady) return;
     if (!flowID) return;
+    if (isPlanStopped) return;
     if (isWaitingForModel) return;
     // A failed bind waits for Retry (which clears it) or a new graph, not for
     // the next transports refetch to re-run this effect.
@@ -348,6 +357,7 @@ export function useBuilderChatPanel({
     flowID,
     sessionId,
     bindRetryToken,
+    isPlanStopped,
     isWaitingForModel,
     bindError,
     createBuilderSession,
@@ -362,6 +372,7 @@ export function useBuilderChatPanel({
   useEffect(() => {
     if (!isOpen || !newWork.isReady || flowID || isBootstrappingRef.current)
       return;
+    if (isPlanStopped) return;
     if (!canCreateAgent) return;
     // Likewise, a failed attempt waits for Retry.
     if (bootstrapError) return;
@@ -404,6 +415,7 @@ export function useBuilderChatPanel({
     flowID,
     bootstrapRetryToken,
     newWork.isReady,
+    isPlanStopped,
     canCreateAgent,
     bootstrapError,
     createNewGraph,
@@ -535,7 +547,7 @@ export function useBuilderChatPanel({
   }
 
   async function handleRevert() {
-    if (!flowID || revertTargetVersion == null) return;
+    if (!flowID || revertTargetVersion == null || isPlanStopped) return;
     try {
       const response = (await setActiveVersion({
         graphId: flowID,
@@ -617,6 +629,7 @@ export function useBuilderChatPanel({
     isTurnSettling: isReconnecting || isFinishProbing || hasActiveStream,
     isBootstrapping,
     hasNoModel,
+    chatPlan,
     revertTargetVersion,
     handleRevert,
     bindError,
