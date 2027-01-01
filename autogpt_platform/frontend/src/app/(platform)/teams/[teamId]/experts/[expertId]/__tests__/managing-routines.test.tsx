@@ -1641,6 +1641,29 @@ describe("Managing the routines of a team's expert", () => {
       expect(await screen.findByText("“Links” was removed")).toBeDefined();
     });
 
+    it("doesn't tell them of their own removal when the page sees it first", async () => {
+      let arrive = () => {};
+      const isHeld = new Promise<void>((resolve) => {
+        arrive = resolve;
+      });
+      onTestFinished(() => arrive());
+      const { readAgain, remove } = await openRemove();
+      server.use(
+        http.delete(`${ROUTINES_URL}/:id`, async () => {
+          routines = routines.slice(1);
+          await isHeld;
+          return new HttpResponse(null, { status: 204 });
+        }),
+      );
+      await remove();
+      await waitFor(() => expect(routines).toHaveLength(1));
+      await readAgain();
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(screen.queryByText(/was removed/)).toBeNull();
+      arrive();
+      expect(await screen.findByText("“Links” was removed")).toBeDefined();
+    });
+
     it("is as they wanted it when it is gone already", async () => {
       const { remove } = await openRemove();
       routines = routines.slice(1);
