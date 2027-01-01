@@ -446,6 +446,11 @@ async def test_none_starts_past_the_experts_limits(
             True,
         ),
         (
+            TurnRefusal(reason="paywalled", kind="no_plan"),
+            "It didn't run: the plan it runs on doesn't allow it now.",
+            True,
+        ),
+        (
             TurnRefusal(reason="'s plan has ended", kind="plan_ended"),
             "It didn't run: the plan it runs on doesn't allow it now.",
             False,
@@ -489,7 +494,11 @@ async def test_a_run_nothing_pays_for_is_skipped_and_said(
         [(scene.lead.user_id, None)] if tells else []
     )
     if tells:
-        assert "“Digest” didn't run" in str((chats[0].Messages or [])[0].content)
+        said = str((chats[0].Messages or [])[0].content)
+        assert "“Digest” didn't run" in said
+        org = await db.organization.find_unique_or_raise(where={"id": scene.org_id})
+        whose_plan = f"start again once {org.name} has a plan."
+        assert said.endswith(whose_plan) is (refusal.kind == "no_plan")
 
     # A single one is left out for good, as its person is told, unless it was our fault.
     once = await _on(api, scene, {"crons": None, "run_at": "2099-01-01T09:00:00Z"})

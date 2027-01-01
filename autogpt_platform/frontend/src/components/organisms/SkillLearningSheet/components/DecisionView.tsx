@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { DecisionRequestAction } from "@/app/api/__generated__/models/decisionRequestAction";
 import { SkillVersionSummary } from "@/app/api/__generated__/models/skillVersionSummary";
 import { Button } from "@/components/atoms/Button/Button";
@@ -32,6 +34,7 @@ export function DecisionView({
   onDraftChange,
   onDecide,
 }: Props) {
+  const { offReason } = useOrgWork();
   const changes = stepChanges(current?.body ?? "", proposal.body ?? "");
   return (
     <section
@@ -105,30 +108,33 @@ export function DecisionView({
         data-slot="skill-learning-sheet-decision-actions"
         className="flex flex-wrap gap-2"
       >
-        <Button
+        <WorkButton
+          offReason={offReason}
           variant="secondary"
           size="small"
           disabled={isBusy}
           onClick={() => onDecide(proposal.id, "keep_current")}
         >
           Keep current
-        </Button>
-        <Button
+        </WorkButton>
+        <WorkButton
+          offReason={offReason}
           variant="primary"
           size="small"
           disabled={isBusy}
           onClick={() => onDecide(proposal.id, "apply")}
         >
           Apply change
-        </Button>
-        <Button
+        </WorkButton>
+        <WorkButton
+          offReason={offReason}
           variant="ghost"
           size="small"
           disabled={isBusy || !draft.trim()}
           onClick={() => onDecide(proposal.id, "apply_edited")}
         >
           Apply edited alternative
-        </Button>
+        </WorkButton>
       </div>
     </section>
   );

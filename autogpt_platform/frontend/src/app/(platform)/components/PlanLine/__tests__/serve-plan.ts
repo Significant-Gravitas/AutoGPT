@@ -53,14 +53,22 @@ export const OWN: AIConnectionOffer = {
 /** What the person's next chat runs on: AutoGPT's own models, or an AI
  *  connection of their own. */
 export function serveChatConnections(hasOwnConnection: boolean) {
+  const asked = vi.fn();
   server.use(
-    getGetV2ListChatConnectionsMockHandler200({
-      offers: hasOwnConnection
-        ? [{ ...PLATFORM, is_default: false }, OWN]
-        : [PLATFORM],
+    getGetV2ListChatConnectionsMockHandler200(() => {
+      asked();
+      return {
+        offers: hasOwnConnection
+          ? [{ ...PLATFORM, is_default: false }, OWN]
+          : [PLATFORM],
+      };
     }),
   );
+  return asked;
 }
+
+// By what `servePlan` returned: what has to be asked for besides the plan.
+const askedAfterPlan = new WeakMap<Mock, Mock>();
 
 /** Acme's plan, and what the person's chats run on: AutoGPT's own models
  *  unless `hasOwnConnection`. Returns what is called each time the plan is asked
@@ -86,17 +94,29 @@ export function servePlan(
       };
     }),
   );
-  serveChatConnections(hasOwnConnection);
+  const askedForConnections = serveChatConnections(hasOwnConnection);
+  // Somebody's own one counts only while a plan is missing.
+  if (hasOwnConnection && (state === "none" || state === "canceled"))
+    askedAfterPlan.set(asked, askedForConnections);
   return asked;
 }
 
 /** Waits until the plan, and all that is asked for once it is known, has come and
  *  is drawn. Before that nothing is off in any state, so a test that looks earlier
- *  passes whatever the page does. */
+ *  passes whatever the page does. It does too where the person's own connection was
+ *  never asked for, or couldn't be read, since chats stay on then: that fails here. */
 export async function untilPlanDrawn(asked: Mock, queryClient: QueryClient) {
   await waitFor(() => expect(asked).toHaveBeenCalled());
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   // What the chats run on is asked for only after the plan is drawn.
   await act(() => new Promise((resolve) => setTimeout(resolve)));
+  const askedForConnections = askedAfterPlan.get(asked);
+  if (askedForConnections)
+    await waitFor(() => expect(askedForConnections).toHaveBeenCalled());
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  const unread = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ["/api/chat/connections"] })
+    .filter(({ state }) => state.status === "error");
+  expect(unread).toEqual([]);
 }
