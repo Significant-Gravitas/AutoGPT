@@ -326,6 +326,50 @@ describe("Expert skills — learning", () => {
     );
   });
 
+  test.each([
+    ["Edit Soul", "Alex's Soul"],
+    ["Chat", "Chat with Alex"],
+  ])(
+    "%s closes a skill, whose draft is still there on coming back, and the other way round",
+    async (button, drawer) => {
+      searchParams.set("tab", "skills");
+      searchParams.set("skill", "csv-import-checks");
+      searchParams.set("version", "ver-2");
+      render(<ExpertDetailPage />);
+      const findSkill = async () =>
+        within(
+          await screen.findByRole("complementary", {
+            name: "csv-import-checks",
+          }),
+        );
+      const skill = await findSkill();
+      await userEvent.click(
+        await skill.findByRole("button", { name: "Edit skill" }),
+      );
+      const body = skill.getByLabelText("Procedure (Markdown)");
+      await userEvent.clear(body);
+      await userEvent.type(body, "My draft");
+
+      await userEvent.click(screen.getByRole("button", { name: button }));
+      await screen.findByRole("complementary", { name: drawer });
+      await waitFor(() =>
+        expect(screen.getAllByRole("complementary")).toHaveLength(1),
+      );
+
+      await userEvent.click(
+        screen.getByRole("button", {
+          name: "Learning details for csv-import-checks",
+        }),
+      );
+      expect(
+        (await findSkill()).getByLabelText("Procedure (Markdown)"),
+      ).toHaveProperty("value", "My draft");
+      await waitFor(() =>
+        expect(screen.getAllByRole("complementary")).toHaveLength(1),
+      );
+    },
+  );
+
   test("keeps the edit draft when the server answers 200 with a domain rejection", async () => {
     server.use(
       getEditLearnedSkillMockHandler200(() => ({

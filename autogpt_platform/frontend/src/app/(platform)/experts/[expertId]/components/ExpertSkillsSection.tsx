@@ -17,21 +17,23 @@ import { SectionEmptyState } from "../../components/SectionEmptyState";
 import { ToolbarSearch } from "../../components/ToolbarSearch";
 import { AddSkillDialog } from "./AddSkillDialog";
 import { ExpertSkillListItem } from "./ExpertSkillListItem";
-import { useExpertLearning } from "./useExpertLearning";
+import { type OpenSkill, useExpertLearning } from "./useExpertLearning";
 import { useExpertSkills } from "./useExpertSkills";
 
 interface Props {
   expert: Expert;
   accentClassName?: string;
-  initialSkill?: string | null;
-  initialVersionId?: string | null;
+  openSkill: OpenSkill | null;
+  onOpenSkill: (skill: OpenSkill) => void;
+  onCloseSkill: () => void;
 }
 
 export function ExpertSkillsSection({
   expert,
   accentClassName,
-  initialSkill = null,
-  initialVersionId = null,
+  openSkill,
+  onOpenSkill,
+  onCloseSkill,
 }: Props) {
   const {
     query,
@@ -55,7 +57,7 @@ export function ExpertSkillsSection({
     isSaving,
   } = useExpertSkills(expert);
   const { offReason } = useOrgWork();
-  const learning = useExpertLearning(expert, initialSkill, initialVersionId);
+  const learning = useExpertLearning(expert, onOpenSkill);
 
   return (
     <section>
@@ -182,10 +184,10 @@ export function ExpertSkillsSection({
             avatarUrl: expert.avatar_url,
             color: expert.color,
           }}
-          skillName={learning.openSkill?.name ?? null}
-          initialVersionId={learning.openSkill?.versionId ?? null}
+          skillName={openSkill?.name ?? null}
+          initialVersionId={openSkill?.versionId ?? null}
           onChanged={learning.refreshHistory}
-          onClose={learning.closeSkill}
+          onClose={onCloseSkill}
         />
       ) : null}
     </section>

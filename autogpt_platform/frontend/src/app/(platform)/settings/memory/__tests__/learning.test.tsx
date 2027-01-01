@@ -279,10 +279,16 @@ describe("Settings memory page — learning", () => {
       name: "csv-import-checks",
     });
     // Nothing is laid out here: what takes it out of the page's column is the
-    // frame around it, and the page under that frame can still be clicked.
+    // frame around it. That lets clicks through to the page, but not the
+    // drawer's own.
     const frame = drawer.parentElement!;
     expect(frame.className.split(" ")).toEqual(
-      expect.arrayContaining(["fixed", "inset-0", "pointer-events-none"]),
+      expect.arrayContaining([
+        "fixed",
+        "inset-0",
+        "pointer-events-none",
+        "*:pointer-events-auto",
+      ]),
     );
   });
 

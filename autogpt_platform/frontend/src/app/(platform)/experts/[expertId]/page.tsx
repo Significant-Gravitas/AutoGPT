@@ -79,8 +79,6 @@ export default function ExpertDetailPage() {
   const initialTab = TABS.some((tab) => tab.value === requestedTab)
     ? (requestedTab as (typeof TABS)[number]["value"])
     : "basics";
-  const requestedSkill = searchParams.get("skill");
-  const requestedVersion = searchParams.get("version");
 
   const {
     expert,
@@ -111,8 +109,13 @@ export default function ExpertDetailPage() {
     toggleChat,
     openChatWithPrompt,
     closeChat,
+    openSkill,
+    openSkillDrawer,
+    closeSkill,
   } = useExpertDetailPage({
     expertId,
+    requestedSkill: searchParams.get("skill"),
+    requestedVersion: searchParams.get("version"),
   });
 
   if (isLoading) {
@@ -259,8 +262,9 @@ export default function ExpertDetailPage() {
               accentClassName={
                 getRaisedExpertAccent(expert.role, expert.color).pill
               }
-              initialSkill={requestedSkill}
-              initialVersionId={requestedVersion}
+              openSkill={openSkill}
+              onOpenSkill={openSkillDrawer}
+              onCloseSkill={closeSkill}
             />
           </TabsLineContent>
 
