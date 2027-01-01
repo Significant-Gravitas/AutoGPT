@@ -9,7 +9,7 @@ import { StaffDialog } from "../../StaffDialog";
 import { ORGANIZATION_NAME_MAX_LENGTH } from "../../CustomerSetups/helpers";
 import { nameInTitle } from "../../CustomerSetups/names";
 import { describeState } from "../../CustomerSetups/states";
-import { formatDollars } from "../../TeamPlans/helpers";
+import { formatDollars } from "../../../dollars";
 import { describeDestination, toDestinationTerms } from "../destination";
 import { type OnSaved, useSaveSetup } from "../useSaveSetup";
 import { AboutSetup } from "./AboutSetup";
@@ -69,7 +69,7 @@ export function RenameDialog({ setup, terms, onSaved, onClose }: Props) {
       />
       <Text variant="small" tone="muted">
         {[
-          "Created now, with everything above.",
+          "May be created at once, with everything above.",
           setup.credits
             ? `The ${formatDollars(setup.credits)} can't be taken back here.`
             : null,

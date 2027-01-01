@@ -34,7 +34,7 @@ export function useAddedWorkflowScope() {
     toast({
       title: "Failed to add workflow to library",
       description: isMissingTeams
-        ? "We couldn't load your teams."
+        ? "Couldn't load your teams."
         : "Your workflow is still loading. Try again in a moment.",
       variant: "destructive",
     });

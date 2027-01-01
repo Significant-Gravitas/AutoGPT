@@ -1,14 +1,16 @@
 "use client";
 
-import { UserRemove01Icon } from "@hugeicons/core-free-icons";
+import { CrownIcon, UserRemove01Icon } from "@hugeicons/core-free-icons";
 
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { theOwner } from "@/components/contextual/PlanContact/message";
 
-import { getRole } from "../../../../OrgRoleSelect/roleAccess";
-import { firstName, memberRoleLabel } from "../../../helpers";
+import { getRole } from "../../../../../roleAccess";
+import { memberRoleLabel, wordsFor } from "../../../helpers";
+import { ActionRow } from "../../ActionRow";
 import { RoleChoices } from "../../RoleChoices";
 import { OWNER_DESCRIPTION } from "../helpers";
 import { useManagePerson } from "./useManagePerson";
@@ -17,8 +19,9 @@ interface Props {
   org: OrgResponse;
   member: OrgMemberResponse;
   isOwner: boolean;
-  ownerName: string;
+  ownerName: string | null;
   onRoleSaved: () => void;
+  onHandOver: () => void;
   onRemove: () => void;
 }
 
@@ -30,6 +33,7 @@ export function ManagePerson({
   isOwner,
   ownerName,
   onRoleSaved,
+  onHandOver,
   onRemove,
 }: Props) {
   const { role, chosen, isSaving, setChosen, handleSave } = useManagePerson({
@@ -37,7 +41,7 @@ export function ManagePerson({
     member,
     onRoleSaved,
   });
-  const name = firstName(member);
+  const { them } = wordsFor(member);
   const isPlain = role === "member" && !member.is_owner;
 
   return (
@@ -66,8 +70,8 @@ export function ManagePerson({
             </div>
             <Text variant="small" tone="muted">
               {isPlain
-                ? `Only ${ownerName} can change roles.`
-                : `Only ${ownerName} can change roles or remove someone with a role.`}
+                ? `Only ${theOwner(ownerName)} can change roles.`
+                : `Only ${theOwner(ownerName)} can change roles or remove someone with a role.`}
             </Text>
           </>
         )}
@@ -75,7 +79,7 @@ export function ManagePerson({
       {chosen !== role ? (
         <div className="flex flex-col gap-2 border-t border-separator pt-4">
           <Button className="w-full" loading={isSaving} onClick={handleSave}>
-            Make {name} {getRole(chosen).withArticle}
+            Make {them} {getRole(chosen).withArticle}
           </Button>
           <Button
             variant="secondary"
@@ -87,17 +91,35 @@ export function ManagePerson({
           </Button>
         </div>
       ) : isOwner || isPlain ? (
-        <div className="border-t border-separator pt-4">
-          <Button
-            variant="link-quiet"
-            size="inline"
-            tone="error-strong"
-            leadingIcon={UserRemove01Icon}
-            onClick={onRemove}
-          >
-            Remove {name} from {org.name}
-          </Button>
-        </div>
+        <>
+          {isOwner ? (
+            <ActionRow
+              icon={CrownIcon}
+              title={`Make ${them} the owner`}
+              detail="You become an admin. See what changes first."
+              action={onHandOver}
+            />
+          ) : null}
+          <div className="border-t border-separator pt-4">
+            <Button
+              variant="link-quiet"
+              size="inline"
+              tone="error-strong"
+              leadingIcon={UserRemove01Icon}
+              onClick={onRemove}
+            >
+              <Text
+                as="span"
+                variant="body"
+                weight="medium"
+                tone="inherit"
+                className="text-left whitespace-normal"
+              >
+                Remove {them} from {org.name}
+              </Text>
+            </Button>
+          </div>
+        </>
       ) : null}
     </>
   );

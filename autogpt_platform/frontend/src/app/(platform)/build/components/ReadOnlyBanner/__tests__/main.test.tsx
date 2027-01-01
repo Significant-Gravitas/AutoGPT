@@ -72,7 +72,7 @@ describe("ReadOnlyBanner duplicate into team", () => {
       expect(duplicateBtn.hasAttribute("disabled")).toBe(false),
     );
     expect(
-      screen.queryByRole("combobox", { name: "Duplicate into team" }),
+      screen.queryByRole("button", { name: "Change the team" }),
     ).toBeNull();
   });
 
@@ -134,7 +134,7 @@ describe("ReadOnlyBanner duplicate into team", () => {
       expect(duplicateBtn.hasAttribute("disabled")).toBe(false),
     );
     expect(
-      screen.queryByRole("combobox", { name: "Duplicate into team" }),
+      screen.queryByRole("button", { name: "Change the team" }),
     ).toBeNull();
     fireEvent.click(duplicateBtn);
 

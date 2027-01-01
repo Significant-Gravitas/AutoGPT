@@ -2,13 +2,20 @@
 
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { useState } from "react";
+import { describeFailure, describeRefusal } from "../../failures";
 import { normalizeAddress } from "./checkAddress";
 import { useCheckedAccount } from "./useCheckedAccount";
 
 /** An address staff type and check before anything is saved for it. */
-export function useAddressCheck(setups: PendingCustomerSetup[]) {
-  const [address, setAddress] = useState("");
-  const [checked, setChecked] = useState<string | null>(null);
+export function useAddressCheck(
+  setups: PendingCustomerSetup[],
+  /** Filled in, and checked at once. */
+  initialAddress = "",
+) {
+  const [address, setAddress] = useState(initialAddress);
+  const [checked, setChecked] = useState<string | null>(
+    normalizeAddress(initialAddress) || null,
+  );
   const [confirmedID, setConfirmedID] = useState<string | null>(null);
   const query = useCheckedAccount(checked);
   const account = query.data ?? null;
@@ -40,6 +47,10 @@ export function useAddressCheck(setups: PendingCustomerSetup[]) {
     waiting,
     isChecking: query.isFetching,
     isFailed: query.isError && !query.isFetching,
+    /** Checking the same address again gets the same answer. */
+    isRefused: describeRefusal(query.error) !== null,
+    /** The server's own reason, if it gave one. */
+    failure: describeFailure(query.error, "Couldn't check this address."),
     isKnown: query.isSuccess && !query.isFetching,
     isConfirmed,
     confirm: () => setConfirmedID(account?.user.id ?? null),

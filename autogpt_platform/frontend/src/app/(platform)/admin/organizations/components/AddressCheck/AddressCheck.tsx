@@ -8,6 +8,7 @@ import { AccountCard, getCheckedFacts } from "./AccountCard";
 import { AccountQuestion } from "./AccountQuestion";
 import { AddressField, CheckFailed } from "./AddressField";
 import { AlreadyWaiting } from "./AlreadyWaiting";
+import { describeBlocked } from "./timing";
 import type { AddressCheckState } from "./useAddressCheck";
 
 interface Props {
@@ -15,6 +16,8 @@ interface Props {
   label: string;
   check: AddressCheckState;
   disabled?: boolean;
+  /** In the question whose account it is. */
+  nothingYet?: string;
   /** After the check itself keeps that it is theirs. */
   onConfirm?: () => void;
   /** Opens the setup that waits for the address already. */
@@ -26,6 +29,7 @@ export function AddressCheck({
   label,
   check,
   disabled = false,
+  nothingYet,
   onConfirm,
   onShowWaiting,
 }: Props) {
@@ -48,7 +52,12 @@ export function AddressCheck({
       />
       <div aria-live="polite" className="flex flex-col gap-3">
         {check.isFailed ? (
-          <CheckFailed onRetry={check.check} disabled={disabled} />
+          <CheckFailed
+            onRetry={check.isRefused ? undefined : check.check}
+            disabled={disabled}
+          >
+            {check.failure}
+          </CheckFailed>
         ) : null}
         {check.isKnown && !check.account ? (
           <NoAccount address={check.checked ?? ""} />
@@ -58,7 +67,7 @@ export function AddressCheck({
             email={check.account.user.email}
             name={check.account.user.name}
             image={check.account.user.image}
-            isBanned={check.account.user.banned}
+            blocked={describeBlocked(check.account)}
             facts={getCheckedFacts(check.account)}
           />
         ) : null}
@@ -68,6 +77,7 @@ export function AddressCheck({
         {check.isKnown && check.account && !waiting && !check.isConfirmed ? (
           <AccountQuestion
             disabled={disabled}
+            nothingYet={nothingYet}
             onConfirm={() => {
               check.confirm();
               onConfirm?.();

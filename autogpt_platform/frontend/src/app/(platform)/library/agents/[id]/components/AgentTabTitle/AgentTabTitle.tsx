@@ -1,6 +1,7 @@
 "use client";
 
 import { useGetV2GetLibraryAgent } from "@/app/api/__generated__/endpoints/library/library";
+import { SpokenTitle } from "@/app/(platform)/components/SpokenTitle/SpokenTitle";
 import { okData } from "@/app/api/helpers";
 import { PLAIN_TITLE_ATTRIBUTE } from "@/services/analytics/page-title";
 import { useParams } from "next/navigation";
@@ -31,11 +32,7 @@ export function AgentTabTitle({ isAnnounced = false }: Props) {
   return (
     <>
       <title {...plainTitle}>{title}</title>
-      {isAnnounced ? (
-        <span role="alert" className="sr-only">
-          {title}
-        </span>
-      ) : null}
+      {isAnnounced ? <SpokenTitle title={title} /> : null}
     </>
   );
 }

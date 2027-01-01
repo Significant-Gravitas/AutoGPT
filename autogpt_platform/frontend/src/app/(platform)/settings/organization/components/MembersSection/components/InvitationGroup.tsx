@@ -4,7 +4,6 @@ import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
-import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
@@ -16,11 +15,18 @@ const FIRST_SHOWN = 5;
 interface Props {
   title: string;
   invitations: InvitationResponse[];
-  teams: TeamResponse[];
+  teamNamesOf: (invitation: InvitationResponse) => string[];
   showAll: boolean;
+  onOpen: (invitation: InvitationResponse) => void;
 }
 
-export function InvitationGroup({ title, invitations, teams, showAll }: Props) {
+export function InvitationGroup({
+  title,
+  invitations,
+  teamNamesOf,
+  showAll,
+  onOpen,
+}: Props) {
   const [isExpanded, setIsExpanded] = useState(false);
   const shown =
     isExpanded || showAll ? invitations : invitations.slice(0, FIRST_SHOWN);
@@ -38,7 +44,8 @@ export function InvitationGroup({ title, invitations, teams, showAll }: Props) {
           <InvitationRow
             key={invitation.id}
             invitation={invitation}
-            teams={teams}
+            teamNames={teamNamesOf(invitation)}
+            onOpen={() => onOpen(invitation)}
           />
         ))}
       </ul>

@@ -15,7 +15,7 @@ export function ReviewStep({ customer }: { customer: SetUpCustomerState }) {
       <dl className="flex flex-col divide-y divide-separator rounded-xl border border-border-base px-4">
         {getReviewLines(
           check.checked ?? "",
-          check.account,
+          customer.account,
           customer.serverAccount,
           form,
         ).map((line) => (

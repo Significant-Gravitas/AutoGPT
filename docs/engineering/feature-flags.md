@@ -96,8 +96,9 @@ the country must target `country`. A read of a flag in `EXPERIMENT_FLAGS`
 which is how PostHog counts an experiment's exposure; no other read sends it.
 `chat-connection-upsell` is there, and is read only for someone the ChatGPT
 upsell could reach. So is `copilot-gate-judge`, read only when a judge is about
-to decide a call for the enforcing approval gate, and never in a chat that works
-on the person's own computer or for another chat.
+to decide a call for the enforcing approval gate, or an outward call that Auto
+would ask about, and never in a chat that works on the person's own computer or
+for another chat, or that other people can write in.
 
 **The `environment` property.** Every PostHog flag read the backend makes, its
 own and the browser's, carries the person property `environment`: the

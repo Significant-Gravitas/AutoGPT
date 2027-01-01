@@ -786,6 +786,26 @@ describe("TeamPage", () => {
     );
   });
 
+  test("keeps an open Soul, and what was typed, when it is asked for again", async () => {
+    const user = userEvent.setup();
+    server.use(getListExpertsMockHandler([hiredMaria]));
+    render(<TeamPage />);
+
+    const editSoul = await screen.findByRole("button", { name: "Edit Soul" });
+    await user.click(editSoul);
+    const voice = () =>
+      screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Voice" });
+    await user.clear(voice());
+    await user.type(voice(), "Crisp.");
+    await user.click(editSoul);
+    expect(voice().value).toBe("Crisp.");
+
+    // Closed, it opens anew.
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(editSoul);
+    expect(voice().value).toBe(hiredMaria.voice_preferences);
+  });
+
   test("preserves Soul edits and shows feedback when saving fails", async () => {
     const user = userEvent.setup();
     server.use(

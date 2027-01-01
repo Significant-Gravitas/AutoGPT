@@ -26,6 +26,7 @@ export function useOrganizationPlaces() {
   const isAlone =
     !isOn ||
     (orgs.length > 0 && ownPlaceID !== null && organizations.length === 0);
+  const listState = orgs.length > 0 ? "ready" : isLoaded ? "failed" : "loading";
   return {
     isOn,
     isAlone,
@@ -39,7 +40,10 @@ export function useOrganizationPlaces() {
       ? active.id === ownPlaceID
       : isLoaded && activeOrgID === null,
     isOwnPlaceMissing: orgs.length > 0 && ownPlaceID === null,
-    listState: orgs.length > 0 ? "ready" : isLoaded ? "failed" : "loading",
+    listState,
+    // The row that starts an organization, with a plan that waits say, comes
+    // with the list of places. The dot speaks of the plan only then.
+    hasStartRow: listState === "ready",
   } as const;
 }
 

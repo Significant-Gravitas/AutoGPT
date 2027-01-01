@@ -12,6 +12,7 @@ import { ORG_HEADER_NAME } from "@/services/org-team/header-names";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { planOf } from "@/tests/integrations/org-plan";
 
 import {
   closeOrgBilling,
@@ -24,7 +25,6 @@ import {
   openOrgBilling,
   PEOPLE,
   planForMember,
-  planOf,
   PRIYA,
   SAM,
   TODAY,
@@ -169,7 +169,7 @@ describe("An organization's plan, for those who look after it", () => {
     },
   );
 
-  it("tells an admin who sees the balance, and never asks for it", async () => {
+  it("tells an admin who sees the balance, once the server refuses it", async () => {
     const balanceAsked = vi.fn();
     openOrgBilling({
       viewer: NADIA,
@@ -183,12 +183,37 @@ describe("An organization's plan, for those who look after it", () => {
       ],
     });
 
-    expect(await fact("Credits left")).toEqual([
-      "Shown to Nicholas, Priya and Jonas",
-      "Only Acme's owner and billing managers see the balance. You see where it went, below.",
-    ]);
+    await waitFor(async () =>
+      expect(await fact("Credits left")).toEqual([
+        "Shown to Nicholas, Priya and Jonas",
+        "Only Acme's owner and billing managers see the balance. You see where it went, below.",
+      ]),
+    );
     expect(screen.queryByText("Used this month")).toBeNull();
-    expect(balanceAsked).not.toHaveBeenCalled();
+    expect(balanceAsked).toHaveBeenCalled();
+  });
+
+  it("shows the balance while the members are still on their way", async () => {
+    const members = Promise.withResolvers<void>();
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      spend: SPEND,
+      handlers: [
+        http.get("*/api/orgs/:orgId/members", async () => {
+          await members.promise;
+          return HttpResponse.json(PEOPLE);
+        }),
+      ],
+    });
+    try {
+      const card = await planCard();
+      expect(await card.findByText("$2,174.40")).toBeDefined();
+      expect(card.queryByText("1 of 15 free")).toBeNull();
+    } finally {
+      members.resolve();
+    }
+    expect(await screen.findByText("1 of 15 free")).toBeDefined();
   });
 
   it("names three who see the balance, then counts", async () => {
@@ -445,7 +470,12 @@ describe("An organization's plan, for those who look after it", () => {
     [
       "mostly the organization's own work",
       spendOf(usedBy(null, 500), usedBy("Sales", 100)),
-      ["$6.00"],
+      ["$6.00", "Company-wide used the most"],
+    ],
+    [
+      "the organization's own work alone",
+      spendOf(usedBy(null, 500)),
+      ["$5.00", "All company-wide"],
     ],
   ];
   it.each(USES)("says who used %s this month", async (_, spend, words) => {
@@ -643,7 +673,7 @@ describe("An organization's plan that needs something", () => {
     });
     expect(
       (await planCard()).getByText(
-        /plan ends in 8 days\. After Sun, Jan 3, 2027, workflows and chats are read-only/,
+        /plan ends in 8 days\. After Sun, Jan 3, workflows and chats are read-only/,
       ),
     ).toBeDefined();
   });
@@ -703,7 +733,9 @@ describe("An organization's plan that needs something", () => {
     expect(screen.queryByText("Credits left")).toBeNull();
     expect(screen.queryByRole("region", { name: "Latest charges" })).toBeNull();
     expect(
-      screen.getByText("A plan of your own lives in your personal account."),
+      await screen.findByText(
+        "A plan of your own lives in your personal account.",
+      ),
     ).toBeDefined();
   });
 
@@ -876,15 +908,5 @@ describe("A member's Billing", () => {
     expect(screen.queryByRole("tab")).toBeNull();
     expect(screen.queryByText("Seats")).toBeNull();
     expect(screen.queryByText("Credits left")).toBeNull();
-  });
-
-  it("says when the plan has ended", async () => {
-    openOrgBilling({ viewer: SAM, plan: planForMember(ENDED) });
-
-    expect(
-      (await planCard()).getByText(/^Acme's plan ended on Dec 20\./),
-    ).toBeDefined();
-    expect(screen.queryByRole("button", { name: /^Email/ })).toBeNull();
-    expect(screen.queryByRole("region", { name: "Your allowance" })).toBeNull();
   });
 });

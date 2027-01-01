@@ -1,6 +1,8 @@
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
+import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { render, screen } from "@/tests/integrations/test-utils";
+import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useControlPanelStore } from "../../../../stores/controlPanelStore";
@@ -44,7 +46,11 @@ describe("NewSaveControl's team choice, through its real hook", () => {
           memberCount: 3,
         },
       ],
-      teams: [team("team-home", "Acme", true), team("team-a", "Growth")],
+      teams: [
+        team("team-home", "Acme", true),
+        { ...team("team-a", "Growth"), memberCount: 5 },
+        { ...team("team-b", "Research"), memberCount: 1 },
+      ],
       isLoaded: true,
     });
     useControlPanelStore.setState({ saveControlOpen: true });
@@ -59,12 +65,62 @@ describe("NewSaveControl's team choice, through its real hook", () => {
     renderSaveControl("?flowID=graph-1&flowVersion=1");
 
     expect(await screen.findByTestId("save-control-name-input")).toBeDefined();
-    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Change the team" }),
+    ).toBeNull();
   });
 
   it("offers the team choice when saving a new workflow", async () => {
     renderSaveControl("");
 
-    expect(await screen.findByRole("combobox", { name: "Team" })).toBeDefined();
+    expect(
+      await screen.findByRole("button", { name: "Change the team" }),
+    ).toBeDefined();
   });
+
+  it.each([
+    {
+      whose: "a team",
+      owner_type: "TEAM",
+      team_id: "team-a",
+      line: "In Growth. Its 5 members can run and change it.",
+    },
+    {
+      whose: "a team of one",
+      owner_type: "TEAM",
+      team_id: "team-b",
+      line: "In Research. You're the only one in it so far.",
+    },
+    {
+      whose: "the company",
+      owner_type: "ORG",
+      team_id: null,
+      line: "For all of Acme. Anyone here can run and change it.",
+    },
+    { whose: "one person", owner_type: "USER", team_id: "team-a", line: null },
+  ])(
+    "says who can change a saved workflow of $whose",
+    async ({ owner_type, team_id, line }) => {
+      server.use(
+        http.get("*/api/graphs/graph-1", () =>
+          HttpResponse.json({
+            id: "graph-1",
+            version: 1,
+            name: "Digest",
+            description: "",
+            organization_id: "org-1",
+            owner_type,
+            team_id,
+          }),
+        ),
+      );
+      renderSaveControl("?flowID=graph-1&flowVersion=1");
+
+      await waitFor(() =>
+        expect(screen.getByLabelText("Name")).toHaveProperty("value", "Digest"),
+      );
+      const shown = screen.queryByText(/^(In|For all of) .*\.$/);
+      expect(shown?.textContent ?? null).toBe(line);
+    },
+  );
 });

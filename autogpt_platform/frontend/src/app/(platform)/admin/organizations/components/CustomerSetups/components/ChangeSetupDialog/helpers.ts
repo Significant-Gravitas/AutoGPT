@@ -2,7 +2,7 @@ import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/change
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { formatCreditCount } from "../../../../dollars";
 import { getPlanName } from "../../../../../users/helpers";
-import { formatDollars } from "../../../TeamPlans/helpers";
+import { formatDollars } from "../../../../dollars";
 import { describeEnd, describePlan } from "../../helpers";
 
 /** What the setup gives once it is saved, each line with what it was. */

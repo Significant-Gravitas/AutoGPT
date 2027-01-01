@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -98,6 +99,26 @@ describe("Whose billing the page shows", () => {
       await screen.findByRole("tab", { name: "Subscription" }),
     ).toBeDefined();
     expect(document.body.textContent).not.toMatch(PERSONAL_OFFER);
+  });
+
+  it("shows no credits tab of a personal account while the organizations load", async () => {
+    openWith(NOTHING_OPEN);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("tab", { name: "Automation Credits" }));
+    await waitFor(() =>
+      expect(document.querySelector('[data-slot="skeleton"]')).not.toBeNull(),
+    );
+    expect(screen.queryByText(/balance|auto-refill/i)).toBeNull();
+
+    act(() =>
+      useOrgTeamStore.setState({
+        activeOrgID: PERSONAL.id,
+        orgs: [PERSONAL, ACME],
+        isLoaded: true,
+      }),
+    );
+    expect((await screen.findAllByText(/balance/i)).length).toBeGreaterThan(0);
   });
 
   it.each([

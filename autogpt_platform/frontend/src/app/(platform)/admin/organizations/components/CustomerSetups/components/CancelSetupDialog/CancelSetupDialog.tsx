@@ -8,7 +8,7 @@ import { useState } from "react";
 import { describeFailure } from "../../../../failures";
 import { useSending } from "../../../../useSending";
 import { StaffDialog } from "../../../StaffDialog";
-import { refreshSetups } from "../../helpers";
+import { refreshSetups } from "../../../../refresh";
 import { useStaffToast } from "../../../../useStaffToast";
 
 interface Props {

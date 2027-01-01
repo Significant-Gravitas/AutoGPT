@@ -79,6 +79,7 @@ const MEMBER = {
   is_owner: false,
   is_admin: false,
   is_billing_manager: false,
+  is_you: true,
   joined_at: new Date("2026-03-03T10:00:00Z"),
 };
 
@@ -97,7 +98,11 @@ async function switchFrom(path: string, name: RegExp) {
   window.history.replaceState(null, "", path);
   render(
     <>
-      <SwitchToList person={{ name: "Sam Okafor" }} onSwitch={() => {}} />
+      <SwitchToList
+        person={{ name: "Sam Okafor" }}
+        onSwitch={() => {}}
+        onStart={() => {}}
+      />
       <Toaster />
     </>,
   );
@@ -130,6 +135,7 @@ beforeEach(() => {
 afterEach(() => {
   delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
   sonner.dismiss();
+  getQueryClient().clear();
   vi.clearAllMocks();
   useAuthStore.setState({ user: null });
   window.history.replaceState(null, "", "/");
@@ -310,31 +316,26 @@ test.each([
   ["", false],
   [", even once you are back there", true],
 ])(
-  "a message that comes late doesn't replace a newer one%s",
+  "a switch overtaken while your role is read says nothing%s",
   async (_, isBack) => {
     const members = holdMembersOf(NORTHWIND.id);
     await switchFrom("/library", /^Northwind/);
     arrive();
     await waitFor(() => expect(members.asked()).toBe(1));
+    // This ends the read, and with it the first switch's wait.
     await userEvent.click(screen.getByRole("button", { name: /^Sam Okafor/ }));
-    arrive();
-    const newer = await screen.findByText(
-      "You're in your personal account now",
-    );
-    if (isBack) {
+    if (isBack)
       act(() => useOrgTeamStore.getState().setActiveOrg(NORTHWIND.id));
-      arrive();
+    arrive();
+    if (!isBack) {
+      await screen.findByText("You're in your personal account now");
     }
-
-    vi.mocked(roleOf).mockClear();
     members.release();
-    // The late answer has been read; the message would come right after.
-    await waitFor(() => expect(roleOf).toHaveBeenCalled());
     await act(() => new Promise((resolve) => setTimeout(resolve)));
 
-    expect(titlesSaid()).toEqual(["You're in your personal account now"]);
-    expect(newer.isConnected).toBe(true);
-    expect(screen.queryByText("You're in Northwind now")).toBeNull();
+    expect(titlesSaid()).toEqual(
+      isBack ? [] : ["You're in your personal account now"],
+    );
   },
 );
 

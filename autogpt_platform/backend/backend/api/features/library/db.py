@@ -464,7 +464,7 @@ async def list_library_agents(
                 can_delete=deletable.get(agent.id),
             )
             valid_library_agents.append(
-                _with_settings_that_count(library_agent, agent, user_id)
+                _as_its_reader_has_it(library_agent, agent, user_id)
             )
         except Exception as e:
             # Skip this agent if there was an error
@@ -942,23 +942,14 @@ async def get_library_agent_refs_by_graph_ids(
     )
     agents.sort(
         key=lambda agent: (
+            not shared_entries.is_usable_entry(agent, user_id),
             agent.isDeleted,
             *graph_db.nearest_entry_first(agent, user_id),
         )
     )
     newest_by_scope = {
         (agent.agentGraphId, agent.organizationId, agent.teamId): (
-            library_model.LibraryAgentRef(
-                id=agent.id,
-                graph_id=agent.agentGraphId,
-                name=library_model.library_display_name(
-                    agent.name, agent.AgentGraph.name if agent.AgentGraph else None
-                ),
-                image_url=agent.imageUrl,
-                is_deleted=agent.isDeleted,
-                organization_id=agent.organizationId,
-                team_id=agent.teamId,
-            )
+            _ref_of(agent, user_id)
         )
         # The last one for a graph stays.
         for agent in reversed(agents)
@@ -966,16 +957,60 @@ async def get_library_agent_refs_by_graph_ids(
     return list(newest_by_scope.values())
 
 
-def _with_settings_that_count(
+def _ref_of(
+    entry: prisma.models.LibraryAgent, user_id: str
+) -> library_model.LibraryAgentRef:
+    """How *user_id* names and opens *entry*'s workflow. A teammate's own entry only
+    lends the workflow's name: they can't open it, and its picture and the name it was
+    given are the teammate's."""
+    opens = shared_entries.is_usable_entry(entry, user_id)
+    return library_model.LibraryAgentRef(
+        id=entry.id if opens else None,
+        graph_id=entry.agentGraphId,
+        name=library_model.library_display_name(
+            entry.name if opens else None,
+            entry.AgentGraph.name if entry.AgentGraph else None,
+        ),
+        image_url=entry.imageUrl if opens else None,
+        is_deleted=entry.isDeleted,
+        organization_id=entry.organizationId,
+        team_id=entry.teamId,
+    )
+
+
+def _as_its_reader_has_it(
     shown: library_model.LibraryAgent,
     entry: prisma.models.LibraryAgent,
     user_id: str,
 ) -> library_model.LibraryAgent:
-    """*entry* as *user_id* sees it. Nobody runs with a teammate's settings: theirs
-    are the ones a workflow has without any."""
-    if entry.userId in (None, user_id):
+    """*entry* as *user_id* sees it. What a teammate did with their own is theirs: its
+    name, picture and description, its folder, its marks, when they added and last ran
+    it. Nor does anybody run with a teammate's settings. Each is as a workflow has it
+    without any."""
+    if shared_entries.is_usable_entry(entry, user_id):
         return shown
-    return shown.model_copy(update={"settings": GraphSettings()})
+    workflow = entry.AgentGraph
+    return shown.model_copy(
+        update={
+            "settings": GraphSettings(),
+            "image_url": None,
+            "folder_id": None,
+            "folder_name": None,
+            "is_favorite": False,
+            "is_hidden": False,
+            "last_run_at": None,
+            "name": (workflow and workflow.name) or "",
+            "description": (workflow and workflow.description) or "",
+            **(
+                {
+                    "created_at": workflow.createdAt,
+                    "updated_at": workflow.updatedAt or workflow.createdAt,
+                }
+                if workflow
+                else {}
+            ),
+        }
+    )
 
 
 async def get_library_agent_by_graph_id(
@@ -1125,7 +1160,7 @@ async def get_library_agent_by_graph_id(
             organization_id,
             team_id_restriction,
         )
-    return _with_settings_that_count(result, agent, user_id)
+    return _as_its_reader_has_it(result, agent, user_id)
 
 
 async def add_generated_agent_image(

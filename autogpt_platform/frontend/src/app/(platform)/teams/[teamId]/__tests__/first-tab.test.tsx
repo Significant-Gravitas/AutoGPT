@@ -3,18 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getGetV2GetOrganizationPlanStatusMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
-import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import { SESSION_LIST_REFETCH_INTERVAL_MS } from "@/app/(platform)/copilot/useSessionList";
 import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
-import {
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@/tests/integrations/test-utils";
+import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
 
 import { DESIGN, GENERAL, ORG_ID, SECRET } from "../../__tests__/fixtures";
+import { renderPage } from "../../__tests__/render-page";
 import TeamPlacePage from "../page";
 import {
   ELENA,
@@ -100,29 +96,96 @@ describe("Only you", () => {
       ],
       files: [file("logo.png"), file("notes.txt"), file("agent.json")],
     });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(box.getByText("Your chats and files in Design")).toBeDefined();
-    const first = await box.findByRole("link", { name: /Launch page copy/ });
+    const first = await box.findByRole("link", { name: /^Launch page copy/ });
     expect(within(first).getByText("Otto")).toBeDefined();
     expect(within(first).getByText("2h")).toBeDefined();
     expect(first.getAttribute("href")).toContain("sessionId=a");
-    const second = box.getByRole("link", { name: /Untitled chat/ });
+    const second = box.getByRole("link", { name: /^Untitled chat/ });
     expect(await within(second).findByText("Alex")).toBeDefined();
     expect(within(second).getByText("1d")).toBeDefined();
     expect(
-      within(box.getByRole("link", { name: /Old posts/ })).getByText("Working"),
+      within(box.getByRole("link", { name: /^Old posts/ })).getByText(
+        "Working",
+      ),
     ).toBeDefined();
     expect(box.queryByText("With others")).toBeNull();
-    const files = box.getByRole("link", { name: /Your files here/ });
+    const files = box.getByRole("link", { name: /^Your files here/ });
     expect(within(files).getByText("2")).toBeDefined();
     expect(files.getAttribute("href")).toBe("/artifacts?teamId=team-design");
   });
 
+  it("asks for the latest chats, pinned or not, and again while one works", async () => {
+    vi.useFakeTimers({ now: NOW, shouldAdvanceTime: true });
+    const asked: URLSearchParams[] = [];
+    let isWorking = true;
+    serveTeam();
+    server.use(
+      http.get("/api/proxy/api/chat/sessions", ({ request }) => {
+        asked.push(new URL(request.url).searchParams);
+        return HttpResponse.json({
+          sessions: [chat({ id: "a", title: "Q1", is_processing: isWorking })],
+          total: 1,
+        });
+      }),
+    );
+    renderPage(<TeamPlacePage />);
+
+    const box = await openBox("Only you");
+    expect(await box.findByText("Working")).toBeDefined();
+    expect(asked[0].get("pinned_first")).toBe("false");
+
+    isWorking = false;
+    act(() => {
+      vi.advanceTimersByTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+    });
+    await waitFor(() => expect(box.queryByText("Working")).toBeNull());
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * SESSION_LIST_REFETCH_INTERVAL_MS);
+    });
+    expect(asked).toHaveLength(2);
+  });
+
+  it("links to the files even when the newest ones are all hidden", async () => {
+    serveTeam({ files: [file("agent.json")], hasMoreFiles: true });
+    renderPage(<TeamPlacePage />);
+
+    const box = await openBox("Only you");
+    expect(
+      (await box.findByRole("link", { name: /^Your files here/ })).textContent,
+    ).toBe("Your files here");
+    expect(box.queryByText(/Nothing here yet/)).toBeNull();
+  });
+
+  it("says the person's experts couldn't be read, and reads them again", async () => {
+    let failures = 1;
+    serveTeam({ experts: [expert("Alex")] });
+    server.use(
+      http.get("/api/proxy/api/experts", () => {
+        if (failures-- > 0) {
+          return HttpResponse.json({ detail: "no" }, { status: 500 });
+        }
+      }),
+    );
+    renderPage(<TeamPlacePage />);
+
+    const box = await openBox("Only you");
+    expect(
+      await box.findByText("We couldn't load your experts in Design."),
+    ).toBeDefined();
+    expect(box.getByRole("button", { name: "Otto" })).toBeDefined();
+    await userEvent.click(box.getByRole("button", { name: "Try again" }));
+
+    expect(await box.findByText("Alex")).toBeDefined();
+  });
+
   it("shows four chats, and the rest when asked", async () => {
     serveTeam({ chats: chats(23) });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     const all = await box.findByRole("button", {
@@ -141,7 +204,7 @@ describe("Only you", () => {
 
   it("says where the chats are that one answer doesn't hold", async () => {
     serveTeam({ chats: chats(5), chatTotal: 140 });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     await userEvent.click(
@@ -156,7 +219,7 @@ describe("Only you", () => {
       chats: [chat({ id: "s", title: "With others", is_multiplayer: true })],
       chatTotal: 140,
     });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(await box.findByText(/your most recent chats/)).toBeDefined();
@@ -166,7 +229,7 @@ describe("Only you", () => {
   it("is empty for a new member, with somebody to start a chat with", async () => {
     signInAs(GRACE);
     serveTeam();
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(
@@ -180,7 +243,7 @@ describe("Only you", () => {
 
   it("starts a chat in the team, with Otto or one of the person's own experts", async () => {
     serveTeam({ experts: [expert("Alex")] });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(getLastUsedTeam(ORG_ID)).toBeNull();
@@ -201,10 +264,10 @@ describe("Only you", () => {
       expertsTeamID: null,
       chats: [chat({ id: "a", title: "Old one", expert_id: "expert-alex" })],
     });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
-    const row = await box.findByRole("link", { name: /Old one/ });
+    const row = await box.findByRole("link", { name: /^Old one/ });
     expect(await within(row).findByText("Alex")).toBeDefined();
     expect(box.getByRole("button", { name: "Otto" })).toBeDefined();
     expect(box.queryByRole("button", { name: "Alex" })).toBeNull();
@@ -216,7 +279,7 @@ describe("Only you", () => {
       new DOMRect(0, 0, 100, 40),
     );
     serveTeam({ experts: ["Alex", "Frankie", "Casey"].map(expert) });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     const more = await box.findByRole("button", { name: "More experts" });
@@ -238,39 +301,6 @@ describe("Only you", () => {
     );
   });
 
-  it("starts nothing while the organization's plan is over, and says why", async () => {
-    serveTeam({
-      experts: [expert("Alex")],
-      chats: [chat({ id: "a", title: "Launch page copy" })],
-    });
-    server.use(
-      getGetPlatformConfigMockHandler({ payment_enabled: true }),
-      getGetV2GetOrganizationPlanStatusMockHandler({
-        state: "ended",
-        ends_at: new Date("2026-12-21T00:00:00Z"),
-        full_access_until: new Date("2026-12-21T00:00:00Z"),
-        org_id: ORG_ID,
-        org_name: "Acme",
-        owner_name: "Nicholas",
-        can_renew: true,
-      }),
-    );
-    render(<TeamPlacePage />);
-
-    const box = await openBox("Only you");
-    expect(
-      await box.findByText(
-        "Acme's plan ended on Dec 20. Workflows and chats are read-only until it's renewed.",
-      ),
-    ).toBeDefined();
-    expect(
-      box.getByRole<HTMLButtonElement>("button", { name: "Otto" }).disabled,
-    ).toBe(true);
-    expect(
-      await box.findByRole("link", { name: /Launch page copy/ }),
-    ).toBeDefined();
-  });
-
   it("says the chats couldn't be read, and reads them again", async () => {
     let failures = 1;
     serveTeam({ files: [file("logo.png")] });
@@ -284,7 +314,7 @@ describe("Only you", () => {
             }),
       ),
     );
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(
@@ -295,7 +325,7 @@ describe("Only you", () => {
     await userEvent.click(box.getByRole("button", { name: "Try again" }));
 
     expect(
-      await box.findByRole("link", { name: /Launch page copy/ }),
+      await box.findByRole("link", { name: /^Launch page copy/ }),
     ).toBeDefined();
   });
 
@@ -309,7 +339,7 @@ describe("Only you", () => {
           : HttpResponse.json({ files: [file("logo.png")], has_more: true }),
       ),
     );
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Only you");
     expect(
@@ -319,13 +349,13 @@ describe("Only you", () => {
 
     await userEvent.click(box.getByRole("button", { name: "Try again" }));
 
-    const files = await box.findByRole("link", { name: /Your files here/ });
+    const files = await box.findByRole("link", { name: /^Your files here/ });
     expect(within(files).getByText("1+")).toBeDefined();
   });
 
   it("leaves a long team name out of its sentence", async () => {
     serveTeam({ team: { ...DESIGN, name: LONG_NAME } });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     expect(
       await screen.findByRole("heading", { level: 1, name: LONG_NAME }),
@@ -357,7 +387,7 @@ describe("Everyone in the team", () => {
 
   it("lists three workflows and opens the tab with all of them", async () => {
     serveTeam({ workflows: WORKFLOWS, workflowTotal: 7 });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Design");
     expect(await box.findByText("Nadia Rahman · ran yesterday")).toBeDefined();
@@ -384,7 +414,7 @@ describe("Everyone in the team", () => {
         HttpResponse.json({ detail: "no" }, { status: 500 }),
       ),
     );
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
     await screen.findByText("We couldn't load Design's workflows.");
 
     await userEvent.click(screen.getByRole("tab", { name: "Workflows" }));
@@ -400,7 +430,7 @@ describe("Everyone in the team", () => {
       team: { ...DESIGN, member_count: 1, is_team_admin: true },
       members: [teamMember(NICHOLAS, { is_admin: true })],
     });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Design");
     expect(await box.findByText("No workflows yet")).toBeDefined();
@@ -420,7 +450,7 @@ describe("Everyone in the team", () => {
   ])("lets %s change the team", async (_who, person, fields, admins) => {
     signInAs(person);
     serveTeam({ team: { ...DESIGN, ...fields } });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Design");
     expect(
@@ -436,8 +466,9 @@ describe("Everyone in the team", () => {
   ])("tells %s whom to ask", async (_who, person) => {
     signInAs(person);
     serveTeam();
+    servePlan("active");
     const queryClient = new QueryClient();
-    render(<TeamPlacePage />, { queryClient });
+    renderPage(<TeamPlacePage />, { queryClient });
 
     const box = await openBox("Everyone in Design");
     expect(
@@ -458,14 +489,12 @@ describe("Everyone in the team", () => {
         ),
       ),
     });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Design");
-    const row = await box.findByRole("button", { name: /8 members/ });
-    expect(within(row).getByText("+3")).toBeDefined();
-    expect(
-      within(row).getByText("Team admins: Person and 2 others"),
-    ).toBeDefined();
+    const row = await box.findByRole("button", { name: "8 members" });
+    expect(box.getByText("+3")).toBeDefined();
+    expect(box.getByText("Team admins: Person and 2 others")).toBeDefined();
 
     await userEvent.click(row);
 
@@ -476,7 +505,7 @@ describe("Everyone in the team", () => {
 
   it("marks a private team, and nothing else about who sees it", async () => {
     serveTeam({ team: { ...SECRET, id: DESIGN.id, is_member: true } });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Secret");
     expect(box.getByText("Private")).toBeDefined();
@@ -488,7 +517,7 @@ describe("Everyone in the team", () => {
       team: { ...GENERAL, id: DESIGN.id },
       members: [teamMember(NICHOLAS, { is_admin: true })],
     });
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Everyone in General");
     expect(box.getByText("All 12 members of Acme share these")).toBeDefined();
@@ -511,7 +540,7 @@ describe("Everyone in the team", () => {
         }
       }),
     );
-    render(<TeamPlacePage />);
+    renderPage(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Design");
     expect(

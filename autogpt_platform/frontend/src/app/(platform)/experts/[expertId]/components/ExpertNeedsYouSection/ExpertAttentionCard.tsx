@@ -20,6 +20,8 @@ import { useState } from "react";
 interface Props {
   item: HomeAttentionItem;
   isProcessing: boolean;
+  // Why it can't be answered now; its answers are then off.
+  offReason: string | null;
   onDecision: (item: HomeAttentionItem, approved: boolean) => void;
 }
 
@@ -33,7 +35,12 @@ const ICONS: Record<HomeAttentionItem["kind"], IconSvgElement> = {
 
 /** Compact card version of the home page's AttentionRow, styled like the
  *  chat sidebar's mini cards. */
-export function ExpertAttentionCard({ item, isProcessing, onDecision }: Props) {
+export function ExpertAttentionCard({
+  item,
+  isProcessing,
+  offReason,
+  onDecision,
+}: Props) {
   const [confirmDecline, setConfirmDecline] = useState(false);
   const reason = attentionReason(item.review);
 
@@ -92,8 +99,11 @@ export function ExpertAttentionCard({ item, isProcessing, onDecision }: Props) {
         <AttentionRowActions
           item={item}
           isProcessing={isProcessing}
+          offReason={offReason}
           confirmDecline={confirmDecline}
-          onApprove={() => onDecision(item, true)}
+          onApprove={
+            reason?.needsCard ? undefined : () => onDecision(item, true)
+          }
           onDecline={handleDecline}
           onDeclineBlur={() => setConfirmDecline(false)}
         />

@@ -5,16 +5,12 @@ import {
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspacesMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
-import {
-  getGetV2ListPendingInvitationsForCurrentUserMockHandler,
-  getGetV2ListPendingInvitationsMockHandler,
-} from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
+import { getGetV2ListPendingInvitationsMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
-import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
@@ -40,13 +36,6 @@ export const PERSONAL_ORG: OrgResponse = {
   member_count: 1,
 };
 
-export const OTHER_ORG: OrgResponse = {
-  ...TEAM_ORG,
-  id: "org-other",
-  name: "Other Corp",
-  slug: "other-corp",
-};
-
 export const OWNER_MEMBER: OrgMemberResponse = {
   id: "m-1",
   user_id: OWNER_USER_ID,
@@ -55,6 +44,7 @@ export const OWNER_MEMBER: OrgMemberResponse = {
   is_owner: true,
   is_admin: true,
   is_billing_manager: false,
+  is_you: true,
   joined_at: new Date("2026-01-01T00:00:00Z"),
 };
 
@@ -66,6 +56,7 @@ export const PLAIN_MEMBER: OrgMemberResponse = {
   name: "Bob",
   is_owner: false,
   is_admin: false,
+  is_you: false,
 };
 
 export const BILLING_MEMBER: OrgMemberResponse = {
@@ -125,6 +116,14 @@ export const ENGINEERING_TEAM: TeamResponse = {
   is_default: false,
 };
 
+// The teams of an invitation, as the server names them to whoever may list it.
+export function invitedTo(...teams: Pick<TeamResponse, "id" | "name">[]) {
+  return {
+    team_ids: teams.map(({ id }) => id),
+    teams: teams.map(({ id, name }) => ({ id, name, is_private: false })),
+  };
+}
+
 // As the server answers the owner, an admin or a billing manager. A member's
 // answer has no seats.
 export const TEAM_PLAN: OrgPlanResponse = {
@@ -144,17 +143,6 @@ export const MEMBERS_TEAM_PLAN: OrgPlanResponse = {
   seats: null,
   seats_in_use: null,
   can_renew: false,
-};
-
-export const PENDING_INVITATION_FROM_OTHER_ORG: UserInvitationResponse = {
-  id: "inv-9",
-  org_id: OTHER_ORG.id,
-  org_name: OTHER_ORG.name,
-  org_slug: OTHER_ORG.slug,
-  is_admin: false,
-  is_billing_manager: false,
-  expires_at: new Date("2026-08-01T00:00:00Z"),
-  created_at: new Date("2026-07-01T00:00:00Z"),
 };
 
 export function storeOrg(org: OrgResponse) {
@@ -181,7 +169,6 @@ export function seedActiveOrg(org: OrgResponse = TEAM_ORG) {
 interface MockOrgArgs {
   org?: OrgResponse;
   members?: OrgMemberResponse[];
-  myInvitations?: UserInvitationResponse[];
   orgInvitations?: InvitationResponse[];
   canCreateOrganization?: boolean;
   plan?: OrgPlanResponse;
@@ -190,7 +177,6 @@ interface MockOrgArgs {
 export function mockOrg({
   org = TEAM_ORG,
   members = [OWNER_MEMBER, PLAIN_MEMBER],
-  myInvitations = [],
   orgInvitations = [],
   canCreateOrganization = true,
   plan = TEAM_PLAN,
@@ -201,7 +187,6 @@ export function mockOrg({
     getGetV2ListOrganizationMembersMockHandler(members),
     getGetV2ListWorkspacesMockHandler([]),
     getGetV2ListPendingInvitationsMockHandler(orgInvitations),
-    getGetV2ListPendingInvitationsForCurrentUserMockHandler(myInvitations),
   );
 }
 
@@ -229,8 +214,13 @@ export function membersViewedAs(
   others: OrgMemberResponse[] = [],
 ): OrgMemberResponse[] {
   return [
-    { ...OWNER_MEMBER, user_id: "someone-else", name: "Olivia" },
-    { ...viewer, user_id: OWNER_USER_ID },
+    {
+      ...OWNER_MEMBER,
+      user_id: "someone-else",
+      name: "Olivia",
+      is_you: false,
+    },
+    { ...viewer, user_id: OWNER_USER_ID, is_you: true },
     ...others,
   ];
 }

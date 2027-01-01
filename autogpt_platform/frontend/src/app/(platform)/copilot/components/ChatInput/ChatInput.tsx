@@ -128,6 +128,8 @@ interface Props {
   /** Card composer: the text always keeps its own row above the controls,
    *  instead of sharing a single pill row until it wraps. Empty state only. */
   stacked?: boolean;
+  /** A strip on top of the card composer's box, inside its border. */
+  topStrip?: ReactNode;
   /** Starts voice mode from the + menu. Absent when the flag is off. */
   voiceMode?: { onStart: () => void; disabled?: boolean };
   /** The chat's approval-mode selector. Absent when the flag is off. */
@@ -189,6 +191,7 @@ export const ChatInput = memo(function ChatInput({
   describedBy,
   recipientPicker,
   stacked = false,
+  topStrip,
   voiceMode,
   modeSelector,
   voiceBar,
@@ -345,8 +348,10 @@ export const ChatInput = memo(function ChatInput({
     inputId,
     isStreaming,
   });
-  // The mic button is also the Stop control, so Record again follows it.
-  const isMicDisabled = disabled || isTranscribing || isStreaming;
+  // The mic button is also the Stop control, so it stays on while it records,
+  // even once the box is off. Record again follows it.
+  const isMicDisabled =
+    isTranscribing || (!isRecording && (disabled || isStreaming));
 
   const { isGlowing: isMicGlowing, dismissGlow } = useOnboardingMicGlow({
     isTranscribing,
@@ -526,6 +531,11 @@ export const ChatInput = memo(function ChatInput({
             "border-error ring-1 ring-error has-[[data-slot=input-group-control]:focus-visible]:border-error has-[[data-slot=input-group-control]:focus-visible]:ring-error",
         )}
       >
+        {topStrip && (
+          <div className="-mx-3.5 -mt-3 self-stretch border-b border-separator bg-surface-muted px-3.5 py-3 empty:hidden">
+            {topStrip}
+          </div>
+        )}
         {voiceBar}
         {!voiceBar && transcriptionError && hasFailedRecording && (
           <TranscriptionErrorBar

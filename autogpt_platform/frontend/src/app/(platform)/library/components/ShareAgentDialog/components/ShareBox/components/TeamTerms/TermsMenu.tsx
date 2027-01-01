@@ -6,6 +6,7 @@ import {
 } from "@hugeicons/core-free-icons";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { GrantCapability } from "@/services/org-team/grants";
 import {
   DropdownMenuContent,
   DropdownMenuItem,
@@ -14,7 +15,6 @@ import {
   DropdownMenuSeparator,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 
-import { GrantCapability } from "../../../../helpers";
 import {
   keptIfNotEveryChange,
   sendChangesWords,

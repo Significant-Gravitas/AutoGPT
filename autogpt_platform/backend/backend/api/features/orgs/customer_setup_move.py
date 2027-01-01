@@ -12,13 +12,12 @@ from backend.data.db import transaction
 from backend.data.org_access import forget_org_access_best_effort
 from backend.data.org_customer_setup import audit, known_tier
 from backend.data.organization_access import forget_members_best_effort
+from backend.data.setup_refusals import SetupConflictError, SetupGoneError
 from backend.data.user import is_user_refused
-from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.text_limits import MAX_EMAIL_LENGTH, MAX_ID_LENGTH, MAX_NAME_LENGTH
 
 from .customer_setup_account import account_signing_in_with, refuse_another_account
 from .customer_setup_admin import (
-    GONE,
     CustomerSetupResult,
     applied_or_pending,
     hold_account,
@@ -87,7 +86,9 @@ async def move_setup(
     """
     setup = await waiting_setup(setup_id)
     if setup.email == request.email:
-        raise ConflictError("This setup is for that address already.")
+        raise SetupConflictError(
+            "This setup is for that address already.", "setup_has_that_address"
+        )
     terms = _what_was_sold(setup, request)
     refuse_a_past_end(terms)
     account = await account_signing_in_with(request.email)
@@ -118,13 +119,14 @@ async def move_setup(
             await refuse_another_account(tx, request.email, account)
             before = await hold_setup(tx, setup_id)
             if before is None:
-                raise NotFoundError(GONE)
+                raise SetupGoneError()
             # What was sold goes along as it was read, so any change of it counts, not
             # only another address or account as when staff save the terms anew.
             if before != setup:
-                raise ConflictError(
+                raise SetupConflictError(
                     "This setup changed while it was being moved: the customer signed "
-                    "in, or somebody else saved it. Reload to see where it stands."
+                    "in, or somebody else saved it. Reload to see where it stands.",
+                    "setup_changed",
                 )
             if not is_the_same:
                 switched = await take_back_access(tx, before, admin_user_id)
@@ -157,8 +159,9 @@ async def move_setup(
             }
             await audit(tx, admin_user_id, setup_id, "move", how)
     except UniqueViolationError as error:
-        raise ConflictError(
-            "A setup for that address is already waiting. Change or cancel that one."
+        raise SetupConflictError(
+            "A setup for that address is already waiting. Change or cancel that one.",
+            "setup_already_waiting",
         ) from error
     if before_id is not None and not is_the_same:
         await forget_org_access_best_effort(before_id)
@@ -184,9 +187,10 @@ def _what_was_sold(
 ) -> ChangedCustomerSetup:
     tier = known_tier(setup)
     if tier is None:
-        raise ConflictError(
+        raise SetupConflictError(
             "This setup's plan isn't known to this version of AutoGPT. Try again in "
-            "a few minutes."
+            "a few minutes.",
+            "plan_not_known",
         )
     name = request.organization_name
     if name is None and request.organization_id is None:

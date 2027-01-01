@@ -1,7 +1,7 @@
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import Avatar, { AvatarFallback } from "@/components/atoms/Avatar/Avatar";
 
-import { flagsToRole } from "../../OrgRoleSelect/roleAccess";
+import { flagsToRole } from "../../../roleAccess";
 import {
   formatDate,
   memberRoleLabel,

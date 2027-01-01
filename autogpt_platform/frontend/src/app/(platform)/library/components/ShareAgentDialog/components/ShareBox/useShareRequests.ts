@@ -70,16 +70,14 @@ export function useShareRequests(orgId: string, graphId: string) {
     await updateGrants((grants) => grants.filter(({ id }) => id !== grant.id));
   }
 
-  /** Whether the list, as last read, still has this share. */
-  function isListed(grant: GrantResponse) {
+  /** This share as the list has it now. Null when it's gone, and when the
+   *  list couldn't be read: the one it had before proves nothing. */
+  function listed(grant: GrantResponse) {
     const query =
       queryClient.getQueryState<getV2ListGrantsOnAGraphResponse>(queryKey);
-    return (
-      query?.status === "success" &&
-      query.data?.status === 200 &&
-      query.data.data.grants.some(({ id }) => id === grant.id)
-    );
+    if (query?.status !== "success" || query.data?.status !== 200) return null;
+    return query.data.data.grants.find(({ id }) => id === grant.id) ?? null;
   }
 
-  return { put, remove, isListed };
+  return { put, remove, listed };
 }

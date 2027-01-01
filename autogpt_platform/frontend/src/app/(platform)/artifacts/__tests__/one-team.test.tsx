@@ -2,8 +2,13 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
+import {
+  STOPPED,
+  servePlan,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { getGetWorkspaceStorageUsageMockHandler } from "@/app/api/__generated__/endpoints/workspace/workspace.msw";
+import { useTeamFileCount } from "@/app/(platform)/teams/useTeamFileCount";
 import { server } from "@/mocks/mock-server";
 import { environment } from "@/services/environment";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -88,7 +93,7 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => useOrgTeamStore.setState({ teams: [] }));
+afterEach(() => useOrgTeamStore.setState({ teams: [], orgs: [] }));
 
 test("lists, and adds to, the team the address names", async () => {
   resetNavigation("teamId=team-design");
@@ -104,6 +109,84 @@ test("lists, and adds to, the team the address names", async () => {
   expect(asked).toContain("files team-design");
   expect(asked).toContain("folders team-design");
   expect(asked.filter((each) => each.endsWith("home"))).toEqual([]);
+});
+
+function CountOnTheTeamPage() {
+  const { count, isLoading } = useTeamFileCount({
+    orgID: "org-acme",
+    teamID: "team-design",
+  });
+  return <p>{isLoading ? "Counting" : `${count} counted`}</p>;
+}
+
+test("a file added here is counted on the team's page", async () => {
+  let files = [{ id: "f1", name: "a.txt", path: "/a.txt" }];
+  server.use(
+    http.get("/api/proxy/api/workspace/files", () =>
+      HttpResponse.json({ files, offset: 0, has_more: false }),
+    ),
+  );
+  resetNavigation("teamId=team-design");
+  render(
+    <>
+      <ArtifactsPage />
+      <CountOnTheTeamPage />
+    </>,
+  );
+  expect(await screen.findByText("1 counted")).toBeDefined();
+
+  files = [...files, { id: "new-1", name: "note.txt", path: "/note.txt" }];
+  fireEvent.change(screen.getByTestId("artifacts-upload-input"), {
+    target: { files: [new File(["abc"], "note.txt", { type: "text/plain" })] },
+  });
+
+  expect(await screen.findByText("2 counted")).toBeDefined();
+});
+
+test.each([
+  ["the team the address names", "team-design"],
+  ["every team", "all"],
+])("a search in %s names a file's folder", async (_where, teamId) => {
+  useOrgTeamStore.setState({ activeTeamID: "team-ops" });
+  const inFolder = {
+    id: "f1",
+    name: "a.txt",
+    path: "/a.txt",
+    folder_id: "folder-1",
+    organization_id: "org-acme",
+    team_id: "team-design",
+  };
+  server.use(
+    http.get("/api/proxy/api/workspace/files", ({ request }) =>
+      HttpResponse.json({
+        files:
+          new URL(request.url).searchParams.get("q") === "a.txt"
+            ? [inFolder]
+            : [],
+        offset: 0,
+        has_more: false,
+      }),
+    ),
+    http.get("/api/proxy/api/workspace/folders", ({ request }) =>
+      HttpResponse.json({
+        folders:
+          request.headers.get("X-Team-Id") === "team-design"
+            ? [{ id: "folder-1", name: "Logos", file_count: 1 }]
+            : [],
+      }),
+    ),
+  );
+  resetNavigation(`teamId=${teamId}`);
+  render(<ArtifactsPage />);
+  await screen.findByTestId("artifacts-new-menu");
+
+  fireEvent.change(await screen.findByPlaceholderText(/search/i), {
+    target: { value: "a.txt" },
+  });
+
+  expect(
+    (await screen.findByTestId("artifacts-source-folder")).textContent,
+  ).toBe("in Logos");
 });
 
 test("shows every file when asked, even with a team open in the app", async () => {
@@ -174,3 +257,43 @@ test("waits for the person's teams, and ignores one they aren't in", async () =>
   await waitFor(() => expect(asked).toContain("files home"));
   expect(screen.queryByText(/Your files in/)).toBeNull();
 });
+
+test.each(STOPPED)(
+  "takes no file once the plan has stopped (%s), but still makes folders",
+  async (state, reason) => {
+    useOrgTeamStore.setState({
+      orgs: [
+        {
+          id: "org-acme",
+          name: "Acme",
+          slug: "acme",
+          avatarUrl: null,
+          isPersonal: false,
+          memberCount: 3,
+        },
+      ],
+    });
+    servePlan(state);
+    resetNavigation("teamId=team-design");
+    render(<ArtifactsPage />);
+
+    expect(
+      await screen.findAllByRole("button", { name: /^Ask Nicholas/ }),
+    ).toHaveLength(1);
+    expect(
+      (
+        await screen.findByRole<HTMLButtonElement>("button", {
+          name: "Upload a file",
+        })
+      ).disabled,
+    ).toBe(true);
+
+    await userEvent.click(screen.getByTestId("artifacts-new-menu"));
+    const upload = await screen.findByRole("menuitem", {
+      name: `Upload file ${reason}`,
+    });
+    expect(upload.getAttribute("aria-disabled")).toBe("true");
+    await userEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
+    expect(await screen.findByRole("dialog")).toBeDefined();
+  },
+);

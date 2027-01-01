@@ -2,6 +2,7 @@
 
 import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { useExpertMap } from "@/app/(platform)/copilot/useExpertMap";
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import type { Variants } from "framer-motion";
@@ -133,6 +134,7 @@ export default function ArtifactsPage() {
           />
         </motion.div>
       </div>
+      <PlanLine />
       {team ? (
         <div className="flex flex-wrap items-center gap-3">
           <Text variant="body" weight="medium">

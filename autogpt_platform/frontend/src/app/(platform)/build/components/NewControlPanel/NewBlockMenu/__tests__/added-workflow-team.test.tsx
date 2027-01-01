@@ -126,7 +126,7 @@ it("adds nothing while the teams can't be loaded, and asks for them again", asyn
   useOrgTeamStore.setState({ teams: [] });
   await addFromMarketplace();
 
-  expect(await screen.findByText("We couldn't load your teams.")).toBeDefined();
+  expect(await screen.findByText("Couldn't load your teams.")).toBeDefined();
   expect(sent).toEqual([]);
   expect(useOrgTeamStore.getState().teamRetries).toBe(1);
 });

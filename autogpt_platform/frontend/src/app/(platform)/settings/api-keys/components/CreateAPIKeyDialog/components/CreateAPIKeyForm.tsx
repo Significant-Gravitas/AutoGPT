@@ -15,7 +15,7 @@ import {
 import { PermissionsCheckboxGroup } from "@/components/molecules/PermissionsCheckboxGroup/PermissionsCheckboxGroup";
 
 import { PERMISSION_GROUPS, type CreateAPIKeyFormValues } from "../schema";
-import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { TeamField } from "@/components/contextual/TeamPicker/TeamField";
 import type { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 
 interface Props {
@@ -71,11 +71,15 @@ export function CreateAPIKeyForm({
         )}
       />
 
-      <TeamPicker
+      <TeamField
+        label="This key works in"
         selection={teamSelection}
-        organizationOption="unrestricted"
-        label="Restrict to team"
-        wrapperClassName="!mb-0"
+        organizationDetail={(organization) =>
+          `Anything you can do at ${organization}.`
+        }
+        teamHint={(team, organization) =>
+          `Only what you can do in ${team}. Nothing else at ${organization}.`
+        }
       />
 
       <FormField
@@ -107,7 +111,7 @@ export function CreateAPIKeyForm({
         }
         loading={isPending}
       >
-        Create Key
+        Create key
       </Button>
     </Form>
   );

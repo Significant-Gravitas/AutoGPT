@@ -5,7 +5,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 
-import { ORG_ROLES, type OrgRole } from "../../OrgRoleSelect/roleAccess";
+import { ORG_ROLES, type OrgRole } from "../../../roleAccess";
 
 interface Props {
   value: OrgRole;

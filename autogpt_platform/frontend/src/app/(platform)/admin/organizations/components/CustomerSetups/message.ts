@@ -4,7 +4,7 @@ import { PendingCustomerSetupState } from "@/app/api/__generated__/models/pendin
 import { SubscriptionTier } from "@/app/api/__generated__/models/subscriptionTier";
 import type { User } from "@/lib/auth/types";
 import { getPlanName, pluralize } from "../../../users/helpers";
-import { formatDollars } from "../TeamPlans/helpers";
+import { formatDollars } from "../../dollars";
 import { getLastDay } from "../../dates";
 
 // What the buyer has to do next, which is what the message tells them.

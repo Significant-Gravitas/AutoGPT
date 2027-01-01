@@ -4,6 +4,8 @@ import { Text } from "@/components/atoms/Text/Text";
 import { NamedRow, TeamRow } from "@/components/molecules/TeamRow/TeamRow";
 import type { Team } from "@/services/org-team/store";
 
+const PRIVATE_TEAM = "A private team";
+
 interface Props {
   /** Null for a private team the person can't see: it isn't named to them. */
   team: Team | null;
@@ -30,6 +32,7 @@ export function SharedTeamRow({
       <div className="flex min-h-10 items-center gap-3">
         <div
           role="group"
+          aria-label={team?.name ?? PRIVATE_TEAM}
           aria-disabled={isGone || undefined}
           className="group min-w-0 flex-1"
         >
@@ -60,7 +63,7 @@ export function SharedTeamWords({
   ) : (
     <NamedRow
       mark={<span className="size-6" />}
-      name="A private team"
+      name={PRIVATE_TEAM}
       detail={detail}
       isPrivate
     />

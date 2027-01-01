@@ -28,6 +28,7 @@ interface Args {
 export function useRemoveMemberDialog({ org, member, onRemoved }: Args) {
   const queryClient = useQueryClient();
   const [isRemoving, setIsRemoving] = useState(false);
+  const [isRemoved, setIsRemoved] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [teamsToHandOver, setTeamsToHandOver] = useState<TeamResponse[]>([]);
   const { mutateAsync: removeMember } =
@@ -50,11 +51,12 @@ export function useRemoveMemberDialog({ org, member, onRemoved }: Args) {
       return;
     }
     toast({ title: `Removed ${personName(member)}`, variant: "success" });
+    setIsRemoved(true);
     onRemoved();
     void refreshPeople(queryClient, org.id);
   }
 
-  return { isRemoving, refusal, teamsToHandOver, handleRemove };
+  return { isRemoving, isRemoved, refusal, teamsToHandOver, handleRemove };
 }
 
 // General is left out: its admins are the organization's.

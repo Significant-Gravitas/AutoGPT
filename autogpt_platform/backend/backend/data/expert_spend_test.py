@@ -299,6 +299,16 @@ async def test_a_reset_reports_a_redis_failure(mocker) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_failed_read_holds_up_no_work_and_is_shown_as_unknown(mocker) -> None:
+    mocker.patch.object(
+        expert_spend, "get_redis_async", AsyncMock(side_effect=ConnectionError("down"))
+    )
+
+    assert await expert_spend.get_spend("e", "day") == 0
+    assert await expert_spend.read_spend("e", "day") is None
+
+
+@pytest.mark.asyncio
 async def test_get_spend_reads_the_requested_window_and_clamps(mocker) -> None:
     redis = MagicMock(get=AsyncMock(return_value=b"-3"))
     mocker.patch.object(expert_spend, "get_redis_async", AsyncMock(return_value=redis))

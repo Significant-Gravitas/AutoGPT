@@ -10,17 +10,21 @@ import { JUST_YOU, type Person, rowLine } from "../helpers";
 import { useAskForOwnPlace } from "../useAskForOwnPlace";
 import { useOrganizationPlaces } from "../useOrganizationPlaces";
 import { useSwitchPlace } from "../useSwitchPlace";
-import { CreateOrganizationRow } from "./CreateOrganizationRow";
+import { StartOrganizationRow } from "./StartOrganizationRow";
+import { InvitationRows } from "./InvitationRows";
 import { PlaceRow } from "./PlaceRow";
 
 interface Props {
   person: Person;
   /** A place was picked: what holds the list closes. */
   onSwitch: () => void;
+  /** Opens the dialog that starts an organization. */
+  onStart: () => void;
 }
 
-/** Every place to switch to: the other organizations, then the person's own. */
-export function SwitchToList({ person, onSwitch }: Props) {
+/** Every place to switch to: those the person is invited to, the other
+ *  organizations, then their own. */
+export function SwitchToList({ person, onSwitch, onStart }: Props) {
   const labelID = useId();
   const { switchToOrganization, switchToOwnPlace } = useSwitchPlace();
   const { organizations, ownPlace, active, listState } =
@@ -45,48 +49,51 @@ export function SwitchToList({ person, onSwitch }: Props) {
       >
         Switch to
       </Text>
+      <InvitationRows onPick={onSwitch} />
       {listState === "loading" ? <LoadingRows /> : null}
       {listState === "failed" ? <CouldNotLoad /> : null}
-      {listState === "ready" ? (
-        <div className="flex flex-col gap-0.5">
-          {organizations
-            .filter((org) => org.id !== active?.id)
-            .map((org) => (
+      <div className="flex flex-col gap-0.5">
+        {listState === "ready" ? (
+          <>
+            {organizations
+              .filter((org) => org.id !== active?.id)
+              .map((org) => (
+                <PlaceRow
+                  key={org.id}
+                  data-org-id={org.id}
+                  picture={
+                    <OrgTile
+                      name={org.name}
+                      letters={getOrgLetters(org.name, names)}
+                      avatarUrl={org.avatarUrl}
+                      size="medium"
+                    />
+                  }
+                  name={org.name}
+                  line={rowLine(org, organizations)}
+                  onClick={() => handleSwitch(switchToOrganization, org)}
+                />
+              ))}
+            {ownPlace && ownPlace.id !== active?.id ? (
               <PlaceRow
-                key={org.id}
-                data-org-id={org.id}
+                data-org-id={ownPlace.id}
                 picture={
-                  <OrgTile
-                    name={org.name}
-                    letters={getOrgLetters(org.name, names)}
-                    avatarUrl={org.avatarUrl}
-                    size="medium"
+                  <InitialAvatar
+                    src={person.avatarSrc}
+                    name={person.name}
+                    username={person.handle}
+                    className="h-8 w-8"
                   />
                 }
-                name={org.name}
-                line={rowLine(org, organizations)}
-                onClick={() => handleSwitch(switchToOrganization, org)}
+                name={person.name ?? ownPlace.name}
+                line={JUST_YOU}
+                onClick={() => handleSwitch(switchToOwnPlace, ownPlace)}
               />
-            ))}
-          {ownPlace && ownPlace.id !== active?.id ? (
-            <PlaceRow
-              data-org-id={ownPlace.id}
-              picture={
-                <InitialAvatar
-                  src={person.avatarSrc}
-                  name={person.name}
-                  username={person.handle}
-                  className="h-8 w-8"
-                />
-              }
-              name={person.name ?? ownPlace.name}
-              line={JUST_YOU}
-              onClick={() => handleSwitch(switchToOwnPlace, ownPlace)}
-            />
-          ) : null}
-          <CreateOrganizationRow />
-        </div>
-      ) : null}
+            ) : null}
+          </>
+        ) : null}
+        <StartOrganizationRow onStart={onStart} />
+      </div>
     </div>
   );
 }

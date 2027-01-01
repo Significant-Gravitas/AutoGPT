@@ -34,6 +34,8 @@ class HomeTeamExpertAction(BaseModel):
     expert_id: str
     # The routine to take over.
     routine_id: str | None = None
+    # It was to run a single time, which has passed: taking it over takes a new one.
+    needs_a_new_time: bool = False
     # Somebody wanted it paused, so resuming asks first.
     paused_by_a_person: bool = False
 

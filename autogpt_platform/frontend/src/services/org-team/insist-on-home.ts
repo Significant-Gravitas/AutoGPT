@@ -39,6 +39,8 @@ export function insistOnHome({ isWanted, goHome }: Args) {
 }
 
 interface LostArgs {
+  // The same person is still signed in.
+  isWanted: () => boolean;
   homePath: string;
   goHome: () => void;
 }
@@ -50,10 +52,14 @@ interface LostArgs {
  * there, another organization is opened, or the person does something
  * themselves. Answers how to stop it.
  */
-export function insistOnHomeAfterLoss({ homePath, goHome }: LostArgs) {
+export function insistOnHomeAfterLoss({
+  isWanted,
+  homePath,
+  goHome,
+}: LostArgs) {
   let { state } = window.history;
   const stop = checkUntilTheyAct(() => {
-    if (window.location.pathname === homePath) return stop();
+    if (!isWanted() || window.location.pathname === homePath) return stop();
     if (window.history.state === state) return;
     state = window.history.state;
     goHome();

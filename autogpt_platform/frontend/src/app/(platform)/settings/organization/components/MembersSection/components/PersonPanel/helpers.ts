@@ -1,7 +1,7 @@
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 
-import { flagsToRole, type OrgRole } from "../../../OrgRoleSelect/roleAccess";
-import { firstName } from "../../helpers";
+import { flagsToRole, type OrgRole } from "../../../../roleAccess";
+import { wordsFor } from "../../helpers";
 
 export const OWNER_DESCRIPTION =
   "Everything, including roles and the plan. One person.";
@@ -14,23 +14,25 @@ export function whatTheyDo(
   viewer: OrgMemberResponse,
   orgName: string,
 ) {
-  const name = firstName(member);
+  const { They, verb } = wordsFor(member);
   const isPlainViewer = flagsToRole(viewer) === "member";
   if (member.is_owner)
-    return `${name} owns ${orgName}. Ask about roles, the plan, or anything an admin can't do.`;
+    return `${They} ${verb("owns", "own")} ${orgName}. Ask about roles, the plan, or anything an admin can't do.`;
   switch (flagsToRole(member)) {
     case "admin":
       return isPlainViewer
-        ? `${name} can invite people, add you to a private team, start a team and remove you from ${orgName}.`
-        : `${name} can invite people, add you to a private team and start a team.`;
+        ? `${They} can invite people, add you to a private team, start a team and remove you from ${orgName}.`
+        : `${They} can invite people, add you to a private team and start a team.`;
     case "admin_billing":
-      return `${name} can invite people, add you to a private team and start a team, and looks after seats and credits.`;
+      return isPlainViewer
+        ? `${They} can invite people, add you to a private team, start a team and remove you from ${orgName}, and ${verb("looks", "look")} after seats and credits.`
+        : `${They} can invite people, add you to a private team and start a team, and ${verb("looks", "look")} after seats and credits.`;
     case "billing_manager":
-      return `${name} looks after seats, credits and what things cost.`;
+      return `${They} ${verb("looks", "look")} after seats, credits and what things cost.`;
     case "member":
       return isPlainViewer
-        ? `${name} is a member, like you.`
-        : `${name} is a member.`;
+        ? `${They} ${verb("is", "are")} a member, like you.`
+        : `${They} ${verb("is", "are")} a member.`;
   }
 }
 

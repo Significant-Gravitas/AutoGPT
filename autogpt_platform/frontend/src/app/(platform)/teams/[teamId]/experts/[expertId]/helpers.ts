@@ -1,0 +1,257 @@
+import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertDetail } from "@/app/api/__generated__/models/teamExpertDetail";
+import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
+import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import type { UsedOfALimit } from "@/app/api/__generated__/models/usedOfALimit";
+import {
+  formatResetTime,
+  msUntilSoonestReset,
+} from "@/app/(platform)/experts/helpers";
+import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
+import { CREDITS_PER_USD } from "@/lib/credits";
+import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
+
+const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
+
+/** "Thu, Dec 31" within two weeks of today, "Nov 12" past that, and with its
+ *  year when that is another one. */
+export function formatDay(date: Date, now = new Date()) {
+  const isNear = Math.abs(date.getTime() - now.getTime()) < TWO_WEEKS_MS;
+  return date.toLocaleDateString("en-US", {
+    ...(isNear && { weekday: "short" }),
+    month: "short",
+    day: "numeric",
+    ...(date.getFullYear() !== now.getFullYear() && { year: "numeric" }),
+  });
+}
+
+interface ArrivalArgs {
+  expert: Pick<
+    TeamExpert,
+    "name" | "created_at" | "created_by_user_id" | "source_template_id"
+  >;
+  userID: string | null;
+  members: OrgMemberResponse[];
+}
+
+/** Who brought the expert to the team, and when. */
+export function describeArrival({ expert, userID, members }: ArrivalArgs) {
+  const verb = expert.source_template_id ? "hired" : "created";
+  const date = formatDay(new Date(expert.created_at));
+  if (expert.created_by_user_id && expert.created_by_user_id === userID) {
+    return `You ${verb} ${expert.name} on ${date}.`;
+  }
+  const member = members.find(
+    ({ user_id }) => user_id === expert.created_by_user_id,
+  );
+  const who = member?.name?.trim() || member?.email;
+  return who
+    ? `${who} ${verb} ${expert.name} on ${date}.`
+    : `${verb === "hired" ? "Hired" : "Created"} on ${date}.`;
+}
+
+/** Dollars with two places, as a limit is written. */
+function formatMoney(credits: number) {
+  return (credits / CREDITS_PER_USD).toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+  });
+}
+
+/** The one rule for when a limit is used up: from its last cent on. */
+export function isLimitReached(used: number | null, limit: number | null) {
+  return used !== null && limit !== null && used >= limit;
+}
+
+interface LimitShown {
+  name: string;
+  value: string;
+  /** Left out for one that isn't set, and while what is used isn't known. */
+  meter?: { used: number; limit: number; period: string; isReached: boolean };
+  /** Under the bar of one that is reached. */
+  note?: string;
+}
+
+/** The four limits of an expert as the Limits tab lists them. */
+export function describeLimits(
+  budgets: NonNullable<TeamExpert["budgets"]>,
+  used: TeamExpertLimitsUsed | null,
+  askedAt: number,
+): LimitShown[] {
+  const { approval_threshold: threshold } = budgets;
+  return [
+    describeLimit(budgets.weekly, used?.weekly, askedAt, {
+      name: "Weekly budget",
+      within: "a week",
+      period: "this week",
+    }),
+    describeLimit(budgets.daily, used?.daily, askedAt, {
+      name: "Daily limit",
+      within: "a day",
+      period: "today",
+      startsAnewByItself: true,
+    }),
+    describeLimit(budgets.five_hour, used?.five_hour, askedAt, {
+      name: "5-hour limit",
+      within: "in 5 hours",
+      period: "in this 5-hour window",
+      startsAnewByItself: true,
+    }),
+    {
+      name: "Approval needed",
+      value:
+        threshold === null
+          ? "Never"
+          : `Past ${formatMoney(threshold)} in a ${budgets.approval_window ?? "week"}`,
+    },
+  ];
+}
+
+function describeLimit(
+  limit: number | null,
+  window: UsedOfALimit | undefined,
+  askedAt: number,
+  words: {
+    name: string;
+    within: string;
+    period: string;
+    /** Not the week's: reaching it pauses the expert until somebody resumes. */
+    startsAnewByItself?: boolean;
+  },
+): LimitShown {
+  const { name, within, period } = words;
+  if (limit === null) return { name, value: "No limit" };
+  if (!window || window.used === null) {
+    return { name, value: `${formatMoney(limit)} ${within}` };
+  }
+  const { used, from_zero_at } = window;
+  const isReached = isLimitReached(used, limit);
+  return {
+    name,
+    value: `${formatMoney(used)} of ${formatMoney(limit)}`,
+    meter: { used, limit, period, isReached },
+    note:
+      words.startsAnewByItself && isReached
+        ? describeFromZero(from_zero_at, new Date(askedAt))
+        : undefined,
+  };
+}
+
+/** On the reader's clock, and never more than a day ahead. Nothing once that has
+ *  passed: the page then still shows what was counted before. */
+function describeFromZero(at: Date | string, now: Date) {
+  const time = formatResetTime(at, now.getTime());
+  if (!time) return undefined;
+  const isToday = new Date(at).toDateString() === now.toDateString();
+  return `Counts from zero again ${isToday ? "" : "tomorrow "}at ${time}.`;
+}
+
+/** The next moments that change what the page says of an expert read at
+ *  `readAt`: the end of the week, which the cover and the Overview count, that of
+ *  the day or the 5 hours of a limit that is set, and, under a limit that is
+ *  reached, the reader's own midnight, which turns "tomorrow" into today. */
+function momentsThatChangeIt(detail: TeamExpertDetail | null, readAt: number) {
+  const budgets = detail?.expert.budgets;
+  const used = detail?.limits_used;
+  if (!budgets || !used) return [];
+  const saysWhen = describeLimits(budgets, used, readAt).some(
+    ({ note }) => note,
+  );
+  const midnight = new Date(readAt);
+  midnight.setHours(24, 0, 0, 0);
+  return [
+    used.weekly.from_zero_at,
+    budgets.daily === null ? null : used.daily.from_zero_at,
+    budgets.five_hour === null ? null : used.five_hour.from_zero_at,
+    saysWhen ? midnight : null,
+  ].flatMap((at) => (at ? [new Date(at)] : []));
+}
+
+/** How long until the page should read the expert again. */
+export function msUntilItChanges(
+  detail: TeamExpertDetail | null,
+  readAt: number,
+) {
+  return msUntilSoonestReset(momentsThatChangeIt(detail, readAt));
+}
+
+/** Whether one of those moments has passed since it was read. */
+export function hasChangedSince(
+  detail: TeamExpertDetail | null,
+  readAt: number,
+  now = Date.now(),
+) {
+  return momentsThatChangeIt(detail, readAt).some(
+    (at) => at.getTime() > readAt && at.getTime() <= now,
+  );
+}
+
+/** The Overview's tile about the week's money. */
+export function describeSpentTile(
+  budgets: TeamExpert["budgets"],
+  used: TeamExpertLimitsUsed | null,
+) {
+  const spent = used?.weekly.used ?? null;
+  if (!budgets || spent === null)
+    return { value: null, detail: "Couldn't load" };
+  const { weekly } = budgets;
+  const isReached = isLimitReached(spent, weekly);
+  return {
+    value: formatMoney(spent),
+    // It pauses the expert.
+    isWarning: isReached,
+    detail:
+      weekly === null
+        ? "No weekly budget"
+        : isReached
+          ? "The whole weekly budget"
+          : `Of a weekly budget of ${formatMoney(weekly)}`,
+  };
+}
+
+export function describeSharedLimits(teamName: string, memberCount: number) {
+  const team = nameInSentence(teamName);
+  return memberCount > 1
+    ? `For workflow runs and paid tools. All ${memberCount} members of ${team} share these limits.`
+    : `For workflow runs and paid tools. Everyone in ${team} shares these limits.`;
+}
+
+interface OutsideArgs {
+  name: string;
+  teamName: string;
+  isPaused: boolean;
+  canStop: boolean;
+  /** Null when they aren't known. */
+  managers: string | null;
+}
+
+/** What somebody who isn't in the team may do. Without a detail there is
+ *  nothing but to join it. */
+export function describeOutside({
+  name,
+  teamName,
+  isPaused,
+  canStop,
+  managers,
+}: OutsideArgs) {
+  const team = nameInSentence(teamName);
+  if (!canStop) {
+    return { title: `Join ${team} to see what ${name} does.`, detail: null };
+  }
+  const state = isPaused
+    ? `${name} is paused.`
+    : `A pause stops ${name} for everyone in ${team}. Work already running goes on.`;
+  return {
+    title: `You're not in ${team}, so you can pause or fire its experts and nothing more.`,
+    detail: managers ? `${state} ${managers} can resume ${name}.` : state,
+  };
+}
+
+/** Experts, or the team for somebody from outside it: they don't see its experts
+ *  there. */
+export function getWayBack(team: TeamResponse | null, isInTeam: boolean) {
+  return team !== null && !isInTeam
+    ? { team, href: getTeamExpertsHref(team.id) }
+    : { team: null, href: "/experts" };
+}

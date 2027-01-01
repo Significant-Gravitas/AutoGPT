@@ -171,9 +171,19 @@ export function sortByPopularity(
   );
 }
 
+export function hasPresetServerURL(
+  server: ProviderMetadata["mcp_server"],
+): boolean {
+  if (!server) return false;
+  return (
+    server.connection_mode === "hosted" ||
+    Boolean(server.server_url_options?.length)
+  );
+}
+
 function connectsInOneStep(provider: ConnectableProvider): boolean {
   if (provider.supportedAuthTypes.length > 0) return true;
-  return provider.mcpServer?.connection_mode === "hosted";
+  return hasPresetServerURL(provider.mcpServer);
 }
 
 export function popularProviders(

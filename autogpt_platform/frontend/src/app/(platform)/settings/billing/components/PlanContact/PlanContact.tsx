@@ -3,12 +3,14 @@
 import { Mail01Icon } from "@hugeicons/core-free-icons";
 
 import { Button } from "@/components/atoms/Button/Button";
+import { hasStopped } from "@/services/org-team/plan-status";
 
-import { AskOwnerDialog } from "./components/AskOwnerDialog";
-import { EmailAutoGPTDialog } from "./components/EmailAutoGPTDialog";
-import { emailButton, needsAttention } from "./email-button";
-import { firstName } from "./message";
-import { displayName, hasPlanEnded } from "./owner-message";
+import { AskOwner } from "@/components/contextual/PlanContact/AskOwner";
+import { EmailAutoGPTDialog } from "@/components/contextual/PlanContact/components/EmailAutoGPTDialog";
+import {
+  emailButton,
+  needsAttention,
+} from "@/components/contextual/PlanContact/email-button";
 import { usePlanContact } from "./usePlanContact";
 
 interface Props {
@@ -21,91 +23,47 @@ interface Props {
 export function PlanContact({ isPlanCardShown }: Props) {
   const {
     plan,
+    isEmailReady,
     orgName,
-    memberCount,
-    viewer,
-    canSeeBalance,
-    credits,
-    recipients,
+    writer,
     need,
     seatCount,
     openEmail,
     closeEmail,
-    isAsking,
-    askOwner,
-    stopAsking,
   } = usePlanContact();
 
-  if (!plan) return null;
+  if (!plan || plan.state === "not_required") return null;
+  if (!plan.can_renew) return hasStopped(plan) ? null : <AskOwner />;
+  if (!isEmailReady) return null;
 
-  if (plan.can_renew) {
-    const { label, need: usualNeed } = emailButton(plan);
-    // An empty balance decides only for the button that says nothing of its own.
-    const isOutOfCredits =
-      !needsAttention(plan) && credits !== null && credits.balanceCents <= 0;
-    return (
-      <>
-        {needsAttention(plan) && isPlanCardShown ? null : (
-          <ContactButton
-            label={label}
-            onClick={() => openEmail(isOutOfCredits ? "credits" : usualNeed)}
-          />
-        )}
-        <EmailAutoGPTDialog
-          need={need}
-          seatCount={seatCount}
-          plan={plan}
-          orgName={orgName}
-          memberCount={memberCount}
-          sender={viewer}
-          credits={credits}
-          canSeeBalance={canSeeBalance}
-          onNeedChange={openEmail}
-          onClose={closeEmail}
-        />
-      </>
-    );
-  }
-
-  const owner = recipients[0]
-    ? displayName(recipients[0])
-    : firstName(plan.owner_name);
-  if (!owner) return null;
+  const { label, need: usualNeed } = emailButton(plan);
+  const { credits } = writer;
+  // An empty balance decides only for the button that says nothing of its own.
+  const isOutOfCredits =
+    !needsAttention(plan) && credits !== null && credits.balanceCents <= 0;
   return (
     <>
-      <ContactButton
-        label={hasPlanEnded(plan) ? `Ask ${owner} to renew` : `Ask ${owner}`}
-        onClick={askOwner}
+      {needsAttention(plan) && isPlanCardShown ? null : (
+        <Button
+          variant="secondary"
+          size="small"
+          leadingIcon={Mail01Icon}
+          className="shrink-0"
+          onClick={() => openEmail(isOutOfCredits ? "credits" : usualNeed)}
+        >
+          {label}
+        </Button>
+      )}
+      <EmailAutoGPTDialog
+        need={need}
+        seatCount={seatCount}
+        plan={plan}
+        orgName={orgName}
+        isOnBilling
+        {...writer}
+        onNeedChange={openEmail}
+        onClose={closeEmail}
       />
-      {recipients.length > 0 ? (
-        <AskOwnerDialog
-          isOpen={isAsking}
-          plan={plan}
-          orgName={orgName}
-          recipients={recipients}
-          sender={viewer}
-          onClose={stopAsking}
-        />
-      ) : null}
     </>
-  );
-}
-
-function ContactButton({
-  label,
-  onClick,
-}: {
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <Button
-      variant="secondary"
-      size="small"
-      leadingIcon={Mail01Icon}
-      onClick={onClick}
-    >
-      {label}
-    </Button>
   );
 }

@@ -1,6 +1,8 @@
 """Which routines of a team's experts are on with nobody responsible for them, so that
 none of their runs starts until somebody who manages the experts takes them over."""
 
+import asyncio
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -31,15 +33,30 @@ class Managers:
             )
         return self._known[key]
 
+    async def ask_of_responsible(
+        self, routines: Iterable[tuple[prisma.models.ExpertRoutine, str]]
+    ) -> None:
+        """Ask at once about all who are responsible for *routines*, each with its team,
+        so that `why_nobody` asks for none of them by itself."""
+        people = {
+            (routine.responsibleUserId, team_id)
+            for routine, team_id in routines
+            if routine.responsibleUserId is not None
+        }
+        await asyncio.gather(*(self.has(*person) for person in people))
+
+
+def time_has_passed(routine: prisma.models.ExpertRoutine) -> bool:
+    """Whether it was to run a single time, which is over, so that it can only be
+    switched on, or taken over, with a new one."""
+    return routine.runAt is not None and routine.runAt <= datetime.now(UTC)
+
 
 async def why_nobody(
     routine: prisma.models.ExpertRoutine, team_id: str, managers: Managers
 ) -> WhyNobody | None:
     """Why *routine*, one that is `STILL_ON`, needs someone responsible; None when it
-    doesn't. One that runs a single time and whose time has passed needs nobody: it
-    can't be switched on again before it has a new time."""
-    if routine.runAt is not None and routine.runAt <= datetime.now(UTC):
-        return None
+    doesn't. One that runs a single time may need a new time too (`time_has_passed`)."""
     if routine.responsibleUserId is None:
         return "nobody_responsible"
     if await managers.has(routine.responsibleUserId, team_id):

@@ -49,9 +49,29 @@ function startOfDay(date: Date) {
   ).getTime();
 }
 
+/** The day typed in a date field, as when a plan with that last day stops. */
+export function parseLastDay(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const lastDay = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(lastDay.getTime())) return null;
+  return new Date(lastDay.getTime() + DAY_MS);
+}
+
+/** *endsAt*'s last day as a date field holds it. */
+export function toDateField(endsAt: Date | string) {
+  return getLastDay(endsAt).toISOString().slice(0, 10);
+}
+
+/** When a plan stops whose last day is moved a year on. */
+export function addYear(endsAt: Date | string) {
+  const next = new Date(endsAt);
+  next.setUTCFullYear(next.getUTCFullYear() + 1);
+  return next;
+}
+
 /** Days from *endsAt*'s last day to today, both as UTC days. */
 export function countDaysPast(endsAt: Date | string, now = new Date()) {
-  const lastDay = getLastDay(endsAt).toISOString().slice(0, 10);
+  const lastDay = toDateField(endsAt);
   const today = now.toISOString().slice(0, 10);
   return Math.round((Date.parse(today) - Date.parse(lastDay)) / DAY_MS);
 }

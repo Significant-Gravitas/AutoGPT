@@ -131,6 +131,10 @@ def _patch_clearing_their_part(mocker):
         mocker.patch(
             f"backend.api.features.orgs.member_removal.{step}", new_callable=AsyncMock
         )
+    mocker.patch(
+        "backend.api.features.orgs.member_removal.assert_somebody_takes_over",
+        new=AsyncMock(),
+    )
 
 
 def _configure_membership_lock(mocker):
@@ -3170,7 +3174,7 @@ class TestOrgDbListMembers:
         )
         self.prisma.orgmember.find_many = AsyncMock(return_value=[m])
 
-        result = await list_org_members(ORG_ID)
+        result = await list_org_members(ORG_ID, None)
 
         assert len(result) == 1
         assert result[0].user_id == "u1"
@@ -3186,7 +3190,7 @@ class TestOrgDbListMembers:
         m.User = None
         self.prisma.orgmember.find_many = AsyncMock(return_value=[m])
 
-        result = await list_org_members(ORG_ID)
+        result = await list_org_members(ORG_ID, None)
 
         assert result[0].email == ""
         assert result[0].name is None

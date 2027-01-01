@@ -40,6 +40,9 @@ class CheckedAccount(BaseModel):
         description="What to send as `confirmed_account_id` once it is the buyer's."
     )
     name: str | None
+    image: str | None = Field(
+        default=None, description="The picture of the account they signed up with."
+    )
     created_at: datetime
     sign_in_methods: list[str] = Field(description="`credential` is a password.")
     last_signed_in_at: datetime | None = Field(
@@ -78,8 +81,8 @@ async def check_address(email: str) -> CheckedAddress:
 
 
 async def _checked(account: ExistingAccount) -> CheckedAccount:
-    names, proven, banned, closed, grant, organizations = await asyncio.gather(
-        query_raw_with_schema(_NAME, account.id),
+    shown, proven, banned, closed, grant, organizations = await asyncio.gather(
+        query_raw_with_schema(_NAME_AND_IMAGE, account.id),
         accounts_with_proven_email([account.id]),
         is_auth_user_banned(account.id),
         is_account_closed(account.id),
@@ -88,7 +91,8 @@ async def _checked(account: ExistingAccount) -> CheckedAccount:
     )
     return CheckedAccount(
         id=account.id,
-        name=(names[0]["name"] or None) if names else None,
+        name=(shown[0]["name"] or None) if shown else None,
+        image=(shown[0]["image"] or None) if shown else None,
         created_at=account.created_at,
         sign_in_methods=account.sign_in_methods,
         last_signed_in_at=account.last_signed_in_at,
@@ -100,7 +104,12 @@ async def _checked(account: ExistingAccount) -> CheckedAccount:
     )
 
 
-_NAME = 'SELECT "name" FROM {schema_prefix}"User" WHERE "id" = $1'
+_NAME_AND_IMAGE = """
+    SELECT account."name", sign_in."image"
+    FROM {schema_prefix}"User" account
+    LEFT JOIN {schema_prefix}"UserAuthIdentity" sign_in ON sign_in."id" = account."id"
+    WHERE account."id" = $1
+"""
 _ORGANIZATIONS = """
     SELECT o."id", o."name", member."isOwner" AS is_owner,
         plan."planTier" IS NOT NULL AS has_plan

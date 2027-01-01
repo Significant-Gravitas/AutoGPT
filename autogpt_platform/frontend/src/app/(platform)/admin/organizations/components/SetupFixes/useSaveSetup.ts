@@ -10,7 +10,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { describeFailure } from "../../failures";
 import { useSending } from "../../useSending";
-import { refreshSetups } from "../CustomerSetups/helpers";
+import { refreshSetups } from "../../refresh";
 
 export type OnSaved = (
   result: CustomerSetupResult,

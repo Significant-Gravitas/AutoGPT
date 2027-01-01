@@ -447,7 +447,7 @@ describe("The blank workflow the builder chat makes", () => {
     fireEvent.change(await screen.findByLabelText("Name"), {
       target: { value: "Morning digest" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save Workflow" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Save to/ }));
     await waitFor(() =>
       expect(useControlPanelStore.getState().saveControlOpen).toBe(false),
     );

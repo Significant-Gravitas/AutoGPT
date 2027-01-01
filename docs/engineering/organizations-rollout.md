@@ -15,9 +15,10 @@ Shared memory and shared chats stay off even then (see
    for development and tests only: it shows or hides the organization screens
    without asking the backend, so with it on and the backend's gate off for an
    account, those screens show and their requests fail with a 403.
-2. **An admin's grant.** **Admin → Team customers** turns organizations on
-   for one account, found by its sign-in email, with an optional note such as the
-   plan. The Users page shows the same switch for the account being looked up.
+2. **An admin's grant.** **Admin → Team customers → No plan → Turn on without a
+   plan** turns organizations on for one account, found by its sign-in email,
+   with a reason that is kept as the grant's note. The Users page asks the same
+   for the account being looked up. A buyer gets the grant with their plan.
    The account may then create team organizations. Each one it creates, or
    converts from its personal organization, is switched on
    (`OrganizationAccess`) and passes access on to its active members and to
@@ -29,7 +30,9 @@ Shared memory and shared chats stay off even then (see
    on: its members need the flag too.
 
 Every grant and revoke writes an `AuditLog` row (`entityType` `OrgAccessGrant`,
-actor = the admin), and so does every organization an admin's switch turns on
+actor = the admin). So does an admin turning on an account that a customer's setup
+had given organizations (`org_access.confirm`), which makes the grant the admin's
+(`OrgAccessGrant.fromSetup`). And so does every organization an admin's switch turns on
 or off (`entityType` `OrganizationAccess`, with the organization's id). An
 organization switched on as it is created records the grant's admin and the
 account on its own row instead. Each account's answer is cached in Redis for up
@@ -77,7 +80,8 @@ It works before or after the buyer signs up, and they never hold an organization
   organization all ask the same function (`customer_setup_destination.place_of`).
 - **Any other organization they own is never touched:** one with a plan, ended
   or canceled ones included, or one that someone else created and handed over.
-  The form refuses and points to **Team plans**, unless it names a new one.
+  The form refuses and points to that organization's record, unless it names a
+  new one.
 
 What isn't applied yet waits in `OrgCustomerSetup`, one row per address, listed
 on the page with what it waits for. An admin can change or cancel it; canceling
@@ -86,7 +90,7 @@ the account since, and turns off the team organizations they own that got it
 through the account and have no plan (one switched on by itself stays on), so nobody can create or use an organization that has no plan. Applying or canceling deletes the row, so a setup applies once and no
 address is kept after it. The applying code locks the account, then the row
 (`backend/data/org_customer_setup.py`), then the organization's plan, which
-**Team plans** locks too: a plan set by hand meanwhile stays, and the setup waits.
+setting a plan by hand locks too: one set meanwhile stays, and the setup waits.
 
 - **Proof of the address.** A setup applies only to the address an account
   signs in with and has proved is its own, the rule for an invitation that makes
@@ -140,7 +144,11 @@ address is kept after it. The applying code locks the account, then the row
   account, also if its address changes or loses its proof later. The proof
   decides who may take a setup, not who keeps it.
 - **Creating it from "Your team plan is ready"** either starts the plan or
-  creates nothing, and says so (`for_team_plan` in `POST /api/orgs`). A creation
+  creates nothing, and says so (`for_team_plan` in `POST /api/orgs`). A page
+  that sends `team_plan_version`, the version of the terms it showed, starts the
+  plan on those only: one that staff changed meanwhile is refused
+  (`team_plan_changed`). Without it, the plan starts on the terms it has by then.
+  A creation
   that rests on an admin's grant asks for the grant again as it is written.
 - **During a rollout, save no setup until every server runs this version.** An
   older one doesn't know the table: it would erase an account without its setup,
@@ -167,19 +175,22 @@ address is kept after it. The applying code locks the account, then the row
 For an account that needs something else, such as access without a plan or a
 change to a running plan:
 
-1. Turn organizations on for the buyer's account on **Admin → Organization
-   Access**, with a note such as the invoice. Only an account with its own grant
-   (or the installation override forced on, or the PostHog flag for that account)
-   can create a team organization or convert its personal one. Access inherited
-   through someone else's organization lets an invitee join, not start one;
+1. Turn organizations on for the buyer's account on **Admin → Team customers**,
+   under **No plan → Turn on without a plan**, with a reason such as the invoice.
+   Only an account with its own grant (or the installation override forced on, or
+   the PostHog flag for that account) can create a team organization or convert
+   its personal one. Access inherited through someone else's organization lets an
+   invitee join, not start one;
    `GET /api/orgs/default` says which with `can_create_organization`.
 2. The buyer creates the team organization.
-3. Find it with `GET /api/admin/org-plans/orgs?email=<buyer>` and set its plan with
-   `PUT /api/admin/org-plans/orgs/{org_id}`: `tier` (BASIC, PRO, MAX, BUSINESS or
-   ENTERPRISE), `seats`, `ends_at` (optional), `status` (`active` or `canceled`)
-   and a `note`.
-4. Add the credits the invoice bought with
-   `POST /api/admin/org-plans/orgs/{org_id}/credits` (`amount`, `reference`,
+3. Find it on the same page: choose **All** and type the buyer's whole address
+   in the search box
+   (`GET /api/admin/org-plans/orgs?email=<buyer>`), and set its plan in its record
+   with **More → Set only a plan…** (`PUT /api/admin/org-plans/orgs/{org_id}`):
+   `tier` (BASIC, PRO, MAX, BUSINESS or ENTERPRISE), `seats`, `ends_at`
+   (optional), `status` (`active` or `canceled`) and a `note`.
+4. Add the credits the invoice bought with **Add credits** in the record
+   (`POST /api/admin/org-plans/orgs/{org_id}/credits`: `amount`, `reference`,
    `note`). The reference, such as the invoice number, makes it safe to repeat:
    sending the same reference again adds nothing and answers `granted: false`.
    Runs in the organization spend its wallet, not the members' own.
@@ -369,14 +380,30 @@ and converting a personal organization, drop the cached copy at once.
   features to everyone in the organization at once. Memberships, data and the
   wallet are kept, and the organization stays visible: the plan decides paid
   features, the switch below decides who sees organizations.
-- Turning an account off (**Admin → Team customers**, or
+- Turning an account off (**Admin → Users**, the tab **No plan**, or
   `DELETE /api/admin/org-access/users/{user_id}`) hides organizations for that
   account and switches off the team organizations it owns at that moment, for
   everyone whose only access came through them. Organizations it only belongs
   to, or has handed to someone else, stay on. Turning it back on switches the
   ones it owns then back on.
+- Taking back a setup that reached the wrong account
+  (`POST /api/admin/org-access/users/{user_id}/take-back` with the organization's
+  id) turns the owner off in the same way, but only when nothing else needs it: they
+  own no other team organization, no setup waits for them that can still be applied,
+  and no admin turned them on by hand. Otherwise nothing changes and the answer says
+  why (`kept_because`:
+  `other_organization`, `setup_waiting`, `turned_on_by_admin`). It is decided under
+  the account's lock, so an organization or a setup saved at the same moment counts.
+  With `was_off` the account had no grant and nothing changes either: an organization
+  that was turned on by itself stays on, and has its own switch (below).
+  Whether an admin turned on by hand an account a setup had given it is recorded from
+  2026-12-31 on; before that it counts as the setup's. While the release with
+  that column deploys, a server from before it doesn't record it: staff don't turn
+  organizations on by hand meanwhile, or do it again afterwards.
 - To turn one organization off whoever owns it, for example after its buyer
-  handed it to a colleague, use the switch on its **Team plans** row
+  handed it to a colleague, search the list on **Admin → Team customers** for
+  its name or for somebody's address in it, and choose **More → Turn
+  organizations off** in its record
   (`DELETE /api/admin/org-access/orgs/{org_id}`; `PUT` turns it back on and
   `GET` reads it).
 - A transfer of ownership changes nobody's access. The organization stays on

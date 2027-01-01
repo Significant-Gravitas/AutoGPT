@@ -31,6 +31,7 @@ from backend.copilot.rate_limit import UserPaywalledError
 from backend.integrations.webhooks.graph_lifecycle_hooks import GraphActivationError
 from backend.util.clients import SCHEDULER_SUSTAINED_OUTAGE_SECONDS
 from backend.util.exceptions import (
+    CodedError,
     ConflictError,
     MissingConfigError,
     NewChatUnavailableError,
@@ -63,7 +64,9 @@ REQUEST_SLOT_UNAVAILABLE_DETAIL = "The server is busy. Try again in a moment."
 
 class CodedHTTPException(fastapi.HTTPException):
     """A refusal whose body has a stable `code` beside its `detail`: the sentence
-    is for a person to read, the code for a page to tell refusals apart by."""
+    is for a person to read, the code for a page to tell refusals apart by. For the
+    API's own code; what the data layer refuses is a `CodedError`
+    (`backend.util.exceptions`), as it knows no HTTP."""
 
     def __init__(
         self,
@@ -203,6 +206,7 @@ def _error_handler(status_code: int, log_error: bool, server_error_detail: bool)
                     else "Internal server error"
                 ),
                 "hint": hint,
+                **({"code": exc.code} if isinstance(exc, CodedError) else {}),
             },
             status_code=status_code,
         )

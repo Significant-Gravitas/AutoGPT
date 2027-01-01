@@ -5,6 +5,8 @@ import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 import { buttonWithName } from "@/services/org-team/invitation-words";
 
+import { DeclineConfirm } from "./DeclineConfirm";
+
 interface Props {
   orgName: string;
   /** Until when it stays open, under the buttons. */
@@ -36,15 +38,13 @@ export function InvitationAnswer({
   onDecline,
   onKeep,
 }: Props) {
-  const confirmRef = useRef<HTMLDivElement>(null);
   const footRef = useRef<HTMLDivElement>(null);
   const wasDeclining = useRef(false);
 
-  // The button that was pressed goes with what it opens or closes, so the
-  // focus moves on to the confirmation, and back to where that came from.
+  // The confirmation takes the focus when it opens. Once it closes, the focus
+  // goes back to the button it came from.
   useEffect(() => {
-    if (isDeclining) confirmRef.current?.focus();
-    else if (wasDeclining.current) {
+    if (wasDeclining.current && !isDeclining) {
       footRef.current?.querySelector("button")?.focus();
     }
     wasDeclining.current = isDeclining;
@@ -52,36 +52,11 @@ export function InvitationAnswer({
 
   if (isDeclining) {
     return (
-      <div
-        ref={confirmRef}
-        role="group"
-        aria-label="Decline this invitation? To join later you would need a new one."
-        tabIndex={-1}
-        className="flex flex-col gap-3 rounded-lg bg-surface-muted p-4 outline-none"
-      >
-        <Text variant="body">
-          Decline this invitation? To join later you would need a new one.
-        </Text>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="secondary"
-            size="small"
-            loading={isSendingDecline}
-            onClick={onDecline}
-          >
-            Decline
-          </Button>
-          <Button
-            variant="ghost"
-            size="small"
-            tone="secondary"
-            disabled={isSendingDecline}
-            onClick={onKeep}
-          >
-            Keep it
-          </Button>
-        </div>
-      </div>
+      <DeclineConfirm
+        isSending={isSendingDecline}
+        onDecline={onDecline}
+        onKeep={onKeep}
+      />
     );
   }
 

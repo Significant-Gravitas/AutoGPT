@@ -4,9 +4,9 @@ import { type ReactNode, useId } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { GrantCapability } from "@/services/org-team/grants";
 import { TeamChoice } from "@/components/molecules/TeamRow/TeamChoice";
 
-import { GrantCapability } from "../../../../helpers";
 import {
   keptIfNotEveryChange,
   sendChangesWords,
@@ -55,7 +55,7 @@ export function TermsDrawer({
             <TeamChoice
               isSelected={capability === GrantCapability.Execute}
               tabIndex={capability === GrantCapability.Execute ? 0 : -1}
-              isDrawer={false}
+              isDrawer
               onSelect={() =>
                 choose(capability !== GrantCapability.Execute, () =>
                   onChangeLevel(GrantCapability.Execute),
@@ -67,7 +67,7 @@ export function TermsDrawer({
             <TeamChoice
               isSelected={capability === GrantCapability.View}
               tabIndex={capability === GrantCapability.View ? 0 : -1}
-              isDrawer={false}
+              isDrawer
               onSelect={() =>
                 choose(capability !== GrantCapability.View, () =>
                   onChangeLevel(GrantCapability.View),
@@ -91,7 +91,7 @@ export function TermsDrawer({
                 <TeamChoice
                   isSelected={!getsEveryChange}
                   tabIndex={!getsEveryChange ? 0 : -1}
-                  isDrawer={false}
+                  isDrawer
                   onSelect={() =>
                     choose(getsEveryChange, () => onChangeKept(false))
                   }
@@ -104,7 +104,7 @@ export function TermsDrawer({
                 <TeamChoice
                   isSelected={getsEveryChange}
                   tabIndex={getsEveryChange ? 0 : -1}
-                  isDrawer={false}
+                  isDrawer
                   onSelect={() =>
                     choose(!getsEveryChange, () => onChangeKept(true))
                   }

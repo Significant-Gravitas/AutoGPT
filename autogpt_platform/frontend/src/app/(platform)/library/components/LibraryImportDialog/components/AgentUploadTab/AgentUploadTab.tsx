@@ -1,9 +1,7 @@
 "use client";
 import { Text } from "@/components/atoms/Text/Text";
-import { Button } from "@/components/atoms/Button/Button";
 import { FileInput } from "@/components/atoms/FileInput/FileInput";
 import { Input } from "@/components/atoms/Input/Input";
-import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import {
   Form,
   FormControl,
@@ -13,7 +11,7 @@ import {
 } from "@/components/molecules/Form/Form";
 import { TabsLineContent } from "@/components/molecules/TabsLine/TabsLine";
 import { useLibraryUploadAgentDialog } from "../../../LibraryUploadAgentDialog/useLibraryUploadAgentDialog";
-import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { TeamActionButton } from "@/components/contextual/TeamPicker/TeamActionButton";
 
 type AgentUploadTabProps = {
   upload: ReturnType<typeof useLibraryUploadAgentDialog>;
@@ -86,30 +84,13 @@ export default function AgentUploadTab({ upload }: AgentUploadTabProps) {
             </FormItem>
           )}
         />
-        <TeamPicker
+        <TeamActionButton
+          action="import"
           selection={upload.teamSelection}
-          organizationOption="company-wide"
-          wrapperClassName="!mb-4"
+          isBusy={upload.isUploading}
+          isDisabled={!upload.agentObject}
+          isInDialog
         />
-        <Button
-          type="submit"
-          variant="primary"
-          className="w-full"
-          disabled={
-            !upload.agentObject ||
-            upload.isUploading ||
-            !upload.teamSelection.isReady
-          }
-        >
-          {upload.isUploading ? (
-            <div className="flex items-center gap-2">
-              <LoadingSpinner size="small" />
-              <span>Uploading...</span>
-            </div>
-          ) : (
-            "Upload"
-          )}
-        </Button>
       </Form>
     </TabsLineContent>
   );

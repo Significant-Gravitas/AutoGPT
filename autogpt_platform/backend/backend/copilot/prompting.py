@@ -344,7 +344,9 @@ _MODE_SUPPLEMENTS = {
 
 ## Auto mode
 
-Auto mode is on for this conversation. Act. Don't ask permission in chat for reversible, in-scope steps; a gate checks every tool call and stops you when it matters. """
+Auto mode is on for this conversation. Where anything above says the platform shows an approval card for every call that sends, posts, pays, deletes or writes to an outside server, or tells you to make such a call and let the card ask, this section replaces it.
+
+Act. Don't ask permission in chat for reversible, in-scope steps. A check looks at every tool call: it lets through most of what the user asked for, holds some calls for their approval, and sends back what they did not ask for. A call that sends, pays, posts, books or deletes may run the moment you make it, so never make one to show a draft, to try something out or to have a recipient confirmed. When the user asks loosely for something that reaches other people ("get the overdue invoices chased"), do it, and name in your reply whom you wrote to and what you sent. """
     + _APPROVAL_RULES,
     "ask_first": """
 

@@ -59,26 +59,30 @@ export function AddressField({ ref, id, label, check, disabled }: Props) {
 }
 
 interface CheckFailedProps {
-  onRetry: () => void;
+  children: string;
+  /** Left out where trying again can't help. */
+  onRetry?: () => void;
   disabled?: boolean;
 }
 
-export function CheckFailed({ onRetry, disabled }: CheckFailedProps) {
+export function CheckFailed({ children, onRetry, disabled }: CheckFailedProps) {
   return (
     <div className="flex items-center justify-between gap-3 rounded-xl border border-border-base px-4 py-3">
       <Text variant="body" tone="secondary">
-        {"Couldn't check this address."}
+        {children}
       </Text>
-      <Button
-        type="button"
-        variant="secondary"
-        size="small"
-        disabled={disabled}
-        onClick={onRetry}
-        className="shrink-0"
-      >
-        Try again
-      </Button>
+      {onRetry ? (
+        <Button
+          type="button"
+          variant="secondary"
+          size="small"
+          disabled={disabled}
+          onClick={onRetry}
+          className="shrink-0"
+        >
+          Try again
+        </Button>
+      ) : null}
     </div>
   );
 }

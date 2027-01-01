@@ -106,6 +106,7 @@ const OWNER: OrgMemberResponse = {
   is_owner: true,
   is_admin: true,
   is_billing_manager: false,
+  is_you: false,
   joined_at: new Date("2026-01-01T00:00:00Z"),
 };
 const JANE = {
@@ -699,6 +700,7 @@ describe("one step before someone with a role joins", () => {
     answer = new Promise((resolve) => {
       finish = resolve;
     });
+    onTestFinished(() => finish());
     await userEvent.click(button("I've confirmed my address"));
     await waitFor(() =>
       expect(button("I've confirmed my address").hasAttribute("disabled")).toBe(

@@ -1,3 +1,4 @@
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Toaster } from "@/components/molecules/Toast/toaster";
@@ -12,6 +13,7 @@ import {
 } from "@/tests/integrations/test-utils";
 import type { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
+import { useState } from "react";
 import { ShareAgentDialog } from "../ShareAgentDialog";
 
 export const NOW = new Date(2026, 11, 22, 12);
@@ -98,22 +100,37 @@ const HISTORY = [
   version(1, day(11, 2)),
 ];
 
-function member(id: string, name: string) {
+function member(id: string, name: string, isAdmin = false) {
   return {
     id: `m-${id}`,
     user_id: id,
     email: `${id}@acme.com`,
     name,
     is_owner: id === "nicholas",
-    is_admin: false,
+    is_admin: isAdmin,
     is_billing_manager: false,
     joined_at: day(3, 3),
   };
 }
 
+/** Somebody in a team, who may be one of its admins. */
+export const inTeam = (id: string, name: string | null, isAdmin = false) => ({
+  id: `tm-${id}`,
+  user_id: id,
+  email: `${id}@acme.com`,
+  name,
+  is_admin: isAdmin,
+  is_billing_manager: false,
+  joined_at: day(3, 3),
+});
+
 export const MEMBERS = [
   member("nicholas", "Nicholas"),
   member("lee", "Lee Chen"),
+  member("nadia", "Nadia Rahman", true),
+  member("mo", "Mo Haddad"),
+  member("lee-b", "Lee Brown"),
+  member("sam", "Sam Okafor"),
 ];
 
 type Failure = { failsWith: number; detail?: string };
@@ -132,9 +149,18 @@ export class ShareServer {
   grants: ReturnType<typeof grant>[] = [];
   teams = TEAMS;
   versions: unknown = HISTORY;
+  /** Who is in the workflow's team. */
+  teamMembers: unknown = [
+    inTeam("mo", "Mo Haddad"),
+    inTeam("nicholas", "Nicholas"),
+    inTeam("lee", "Lee Chen", true),
+  ];
   /** What it says beside the list, when they may not share. */
   standing: Record<string, unknown> = {};
   listing: Failure | null = null;
+  members: unknown = MEMBERS;
+  /** Holds the organization's members back until they're let go. */
+  holdMembers: Promise<void> | null = null;
   /** Holds the list back until it's let go. */
   holdListing: Promise<void> | null = null;
   share: Failure | "lost" | null = null;
@@ -147,13 +173,20 @@ export class ShareServer {
   requests: string[] = [];
 
   listen() {
+    servePlan("active");
     server.use(
       http.all(`${API}/*`, ({ request }) => {
         if (/\/(orgs|graphs)\//.test(request.url))
           this.requests.push(request.url);
       }),
       http.get(`${API}/orgs/org-1/workspaces`, () => reply(this.teams)),
-      http.get(`${API}/orgs/org-1/members`, () => reply(MEMBERS)),
+      http.get(`${API}/orgs/org-1/members`, async () => {
+        await this.holdMembers;
+        return reply(this.members);
+      }),
+      http.get(`${API}/orgs/org-1/workspaces/platform/members`, () =>
+        reply(this.teamMembers),
+      ),
       http.get(`${API}/graphs/graph-1/versions`, () => reply(this.versions)),
       http.get(GRANTS_URL, async () => {
         await this.holdListing;
@@ -205,6 +238,7 @@ export const WORKFLOW = {
   graph_version: 3,
   name: "Release notes draft",
   owner_type: "TEAM",
+  organization_id: "org-1",
   team_id: "platform",
   creator_name: "Unknown",
   can_access_graph: true,
@@ -249,6 +283,15 @@ export async function openTerms(name: string) {
   });
   if (window.innerWidth < 1024) fireEvent.click(trigger);
   else fireEvent.keyDown(trigger, { key: "Enter" });
+  return trigger;
+}
+
+/** The box as its callers hold it: open until it closes itself. */
+function Box({ agent }: { agent: LibraryAgent }) {
+  const [isOpen, setIsOpen] = useState(true);
+  return (
+    <ShareAgentDialog agent={agent} isOpen={isOpen} setIsOpen={setIsOpen} />
+  );
 }
 
 export function openBox(
@@ -257,7 +300,7 @@ export function openBox(
 ) {
   return render(
     <>
-      <ShareAgentDialog agent={agent} isOpen setIsOpen={() => {}} />
+      <Box agent={agent} />
       <Toaster />
     </>,
     { queryClient },

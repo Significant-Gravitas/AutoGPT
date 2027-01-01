@@ -18,6 +18,7 @@ import {
   getStaffName,
 } from "../CustomerSetups/message";
 import { useCopyMessage } from "../CustomerSetups/useCopyMessage";
+import type { CustomerJob } from "../CustomerRecord/components/CustomerDialogs";
 import { CustomerPanel } from "../CustomerPanel";
 import { FactLine } from "../FactLine";
 import {
@@ -32,12 +33,18 @@ import {
 
 interface Props {
   saved: Saved;
-  /** The setup as it is in the list now, while it waits. */
+  /** The setup as it is in the list, once that was loaded after the save. */
   setup?: PendingCustomerSetup;
   /** It left the list: they have their plan, or somebody canceled it. */
   isGone: boolean;
   onChange: (setup: PendingCustomerSetup) => void;
   onCancel: (setup: PendingCustomerSetup) => void;
+  /** Opens the record of an organization that has its plan, with a dialog. */
+  onOpen: (
+    organization: { id: string; name: string },
+    job: CustomerJob,
+    invoice?: string,
+  ) => void;
   onClose: () => void;
 }
 
@@ -49,6 +56,7 @@ export function Receipt({
   isGone,
   onChange,
   onCancel,
+  onOpen,
   onClose,
 }: Props) {
   const { user } = useAuth();
@@ -57,6 +65,7 @@ export function Receipt({
 
   if (organization) {
     const terms = getGivenTerms(organization, saved);
+    const opened = { id: organization.org_id, name: organization.name };
     return (
       <ReceiptPanel
         title={`${organization.name} is ready for ${saved.email}`}
@@ -75,6 +84,28 @@ export function Receipt({
         lastDay={describeEnd(terms.endsAt)}
         credits={describeCredits(terms.credits, terms.invoice)}
         onClose={onClose}
+        somethingWrong={
+          <>
+            <Button
+              variant="ghost"
+              size="small"
+              tone="quiet"
+              onClick={() => onOpen(opened, "change-plan")}
+            >
+              Change plan
+            </Button>
+            <Button
+              variant="ghost"
+              size="small"
+              tone="quiet"
+              onClick={() =>
+                onOpen(opened, "take-back", terms.invoice ?? undefined)
+              }
+            >
+              Take it back
+            </Button>
+          </>
+        }
       />
     );
   }

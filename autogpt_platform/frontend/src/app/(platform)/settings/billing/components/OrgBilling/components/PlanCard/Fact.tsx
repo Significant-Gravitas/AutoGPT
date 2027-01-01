@@ -14,6 +14,8 @@ interface Props {
   // What the retry reads again, where it isn't the label.
   subject?: string;
   isWide?: boolean;
+  // Goes to the card the number comes from.
+  onOpen?: () => void;
   children?: ReactNode;
 }
 
@@ -25,6 +27,7 @@ export function Fact({
   onRetry,
   subject = label.toLowerCase(),
   isWide = false,
+  onOpen,
   children,
 }: Props) {
   return (
@@ -60,7 +63,18 @@ export function Fact({
       ) : (
         <>
           <Text variant="body" weight="medium" as="dd" tabular>
-            {value}
+            {onOpen ? (
+              <Button
+                variant="link-quiet"
+                size="inline"
+                aria-label={`${value}, see where it went`}
+                onClick={onOpen}
+              >
+                {value}
+              </Button>
+            ) : (
+              value
+            )}
           </Text>
           {line ? (
             <Text variant="small" tone="secondary" as="dd">

@@ -15,16 +15,22 @@ function answerWithPlainTitle() {
   Object.defineProperty(document, "title", {
     configurable: true,
     enumerable: true,
-    // The first one in the document is the tab's.
     get: () =>
-      document.querySelector("title")?.getAttribute(PLAIN_TITLE_ATTRIBUTE) ??
+      findTabTitle()?.getAttribute(PLAIN_TITLE_ATTRIBUTE) ??
       native.get?.call(document),
     set: (text: string) => {
-      const title = document.querySelector(`title[${PLAIN_TITLE_ATTRIBUTE}]`);
-      title?.setAttribute(PLAIN_TITLE_ATTRIBUTE, text);
+      const title = findTabTitle();
+      if (title?.hasAttribute(PLAIN_TITLE_ATTRIBUTE)) {
+        title.setAttribute(PLAIN_TITLE_ATTRIBUTE, text);
+      }
       native.set?.call(document, text);
     },
   });
+}
+
+/** The one the tab shows: the first in the document. */
+function findTabTitle() {
+  return document.querySelector("title");
 }
 
 function findTitleProperty() {

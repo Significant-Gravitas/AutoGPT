@@ -56,6 +56,7 @@ describe("formatProviderName", () => {
     expect(formatProviderName("sam_gov")).toBe("SAM.gov");
     expect(formatProviderName("callrail")).toBe("CallRail");
     expect(formatProviderName("shipstation")).toBe("ShipStation");
+    expect(formatProviderName("xai")).toBe("xAI");
   });
 
   test("title-cases unknown snake_case slugs", () => {
@@ -73,8 +74,14 @@ describe("formatProviderName", () => {
   });
 
   test("keeps the brand's own spelling for MCP servers whose names don't title-case", () => {
+    expect(formatProviderName("mcp_avalara_avatax")).toBe("Avalara AvaTax");
+    expect(formatProviderName("mcp_bigcommerce")).toBe("BigCommerce");
     expect(formatProviderName("mcp_cal_com")).toBe("Cal.com");
+    expect(formatProviderName("mcp_dsers")).toBe("DSers");
+    expect(formatProviderName("mcp_bsport")).toBe("bsport");
+    expect(formatProviderName("mcp_doorloop")).toBe("DoorLoop");
     expect(formatProviderName("mcp_godaddy")).toBe("GoDaddy");
+    expect(formatProviderName("mcp_teamviewer")).toBe("TeamViewer");
     expect(formatProviderName("mcp_highlevel")).toBe("HighLevel");
     expect(formatProviderName("mcp_recruit_crm")).toBe("Recruit CRM");
     expect(formatProviderName("mcp_stack")).toBe("STACK IQ");
@@ -264,6 +271,16 @@ describe("filterProviders", () => {
   test("returns the full list when query is blank", () => {
     expect(filterProviders(providers, "")).toEqual(providers);
     expect(filterProviders(providers, "   ")).toEqual(providers);
+  });
+
+  test("keeps a connected xAI key when searching for Grok", () => {
+    const xai = {
+      id: "xai",
+      name: "xAI",
+      credentials: [makeView({ id: "x1", title: "Work" })],
+    };
+
+    expect(filterProviders([...providers, xai], "grok")).toEqual([xai]);
   });
 
   test("matches by provider name case-insensitively", () => {

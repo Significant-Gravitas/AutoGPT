@@ -1,5 +1,4 @@
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
-import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
@@ -11,24 +10,26 @@ import { InvitationGroup } from "./InvitationGroup";
 interface Props {
   waiting: InvitationResponse[];
   expired: InvitationResponse[];
-  teams: TeamResponse[];
+  teamNamesOf: (invitation: InvitationResponse) => string[];
   isLoading: boolean;
   hasFailed: boolean;
   isRetrying: boolean;
   onRetry: () => void;
   // A search looks through every invitation, so none is held back.
   showAll: boolean;
+  onOpen: (invitation: InvitationResponse) => void;
 }
 
 export function InvitationGroups({
   waiting,
   expired,
-  teams,
+  teamNamesOf,
   isLoading,
   hasFailed,
   isRetrying,
   onRetry,
   showAll,
+  onOpen,
 }: Props) {
   if (isLoading)
     return (
@@ -67,14 +68,16 @@ export function InvitationGroups({
       <InvitationGroup
         title="Invited"
         invitations={waiting}
-        teams={teams}
+        teamNamesOf={teamNamesOf}
         showAll={showAll}
+        onOpen={onOpen}
       />
       <InvitationGroup
         title="Expired"
         invitations={expired}
-        teams={teams}
+        teamNamesOf={teamNamesOf}
         showAll={showAll}
+        onOpen={onOpen}
       />
     </>
   );

@@ -38,7 +38,19 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
 
+from pydantic import BaseModel
+
 from backend.copilot.context import get_workspace_manager
+from backend.copilot.gate import seen_page
+from backend.copilot.gate.browser_acts import Act, moves_about, presses_keys
+from backend.copilot.gate.browser_subject import (
+    MARK,
+    browser_subject,
+    focus_after,
+    mark_of,
+    still_open,
+)
+from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
 from backend.data.db_accessors import workspace_db
 from backend.data.workspace_internal import WORKING_FILE_METADATA
@@ -48,7 +60,7 @@ from backend.util.egress_proxy import egress_proxy_url
 from backend.util.request import parse_url, validate_url_host
 from backend.util.workspace import WorkspaceManager
 
-from .base import BaseTool
+from .base import GATE_DECIDED, BaseTool
 from .models import (
     BrowserActResponse,
     BrowserNavigateResponse,
@@ -204,17 +216,61 @@ async def _reap(proc: asyncio.subprocess.Process | None) -> None:
         pass
 
 
-async def _snapshot(session_name: str) -> str:
-    """Return the current page's interactive accessibility tree, truncated."""
-    rc, stdout, stderr = await _run(session_name, "snapshot", "-i", "-c")
-    if rc != 0:
-        return f"[snapshot failed: {stderr[:300]}]"
-    text = stdout.strip()
+class _Snapshot(BaseModel):
+    """The page's interactive accessibility tree, truncated, and what has a ref in it."""
+
+    text: str
+    # Each ref's role and name, by agent-browser's own map.
+    refs: dict[str, Any] = {}
+
+
+async def _snapshot(session_name: str) -> _Snapshot:
+    rc, stdout, stderr = await _run(session_name, "snapshot", "-i", "-c", "--json")
+    try:
+        shown = json.loads(stdout)["data"] if rc == 0 else {}
+        text, refs = shown["snapshot"].strip(), shown["refs"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        # With --json, agent-browser says on stdout what went wrong.
+        why = (stderr.strip() or stdout.strip())[:300]
+        return _Snapshot(text=f"[snapshot failed: {why}]")
     if len(text) > _MAX_SNAPSHOT_CHARS:
         suffix = "\n\n[Snapshot truncated — use tool:browser_act to navigate further]"
         keep = max(0, _MAX_SNAPSHOT_CHARS - len(suffix))
         text = text[:keep] + suffix
-    return text
+    return _Snapshot(text=text, refs=refs if isinstance(refs, dict) else {})
+
+
+def _labels(stdout: str) -> dict[str, Any]:
+    """What each number on an annotated screenshot stands for, by ref."""
+    try:
+        labels = json.loads(stdout)["data"]["annotations"]
+        return {label["ref"]: label for label in labels}
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
+async def _keep_page(
+    session_name: str,
+    refs: dict[str, Any] | None,
+    act: Act | None = None,
+    before: seen_page.SeenPage | None = None,
+) -> seen_page.SeenPage:
+    """Keep for the gate what the browser shows once *act* was done on the page *before*.
+    No *refs* where a call failed, so nobody looked again: it may have typed something,
+    moved the focus or gone to another page all the same."""
+    _, url_out, _ = await _run(session_name, "get", "url", timeout=10)
+    url, acts = url_out.strip(), [act] if act else []
+    focus = focus_after(acts, before, url)
+    if refs is None and before and focus != before.focus:
+        focus = None
+    return await seen_page.keep(
+        seen_page.chat_key(session_name),
+        url,
+        refs,
+        typed_at=(url,) if act and act.types else (),
+        focus=focus,
+        opened=before.opened if before and still_open(acts, before, url) else "",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -490,6 +546,8 @@ async def _ensure_session(
         if await _has_local_session(session_name):
             _alive_sessions.add(session_name)
             return
+        # What was filled in on the page is gone, and with it what a yes was given to.
+        await seen_page.forget(seen_page.chat_key(session_name))
         if await _restore_browser_state(session_name, user_id, session):
             _alive_sessions.add(session_name)
 
@@ -642,6 +700,8 @@ class BrowserNavigateTool(BaseTool):
     → browser_act to submit → browser_navigate to the target page.
     """
 
+    writes_files = True  # As ``browser_act``: the next call acts on this page.
+
     @property
     def name(self) -> str:
         return "browser_navigate"
@@ -727,6 +787,7 @@ class BrowserNavigateTool(BaseTool):
             logger.warning(
                 "[browser_navigate] open failed for %s: %s", url, stderr[:300]
             )
+            await _keep_page(session_name, None)
             # X answers a headless browser with an error status.
             notice = refused_page_notice(
                 url, content_withheld="ERR_HTTP_RESPONSE_CODE_FAILURE" in stderr
@@ -758,6 +819,7 @@ class BrowserNavigateTool(BaseTool):
         )
 
         snapshot = await _snapshot(session_name)
+        await seen_page.keep(seen_page.chat_key(session_name), final_url, snapshot.refs)
 
         result = BrowserNavigateResponse(
             message=(
@@ -765,9 +827,9 @@ class BrowserNavigateTool(BaseTool):
             ),
             url=final_url,
             title=title_out.strip(),
-            snapshot=snapshot,
+            snapshot=snapshot.text,
             session_id=session_name,
-        ).from_outside(snapshot, title_out.strip(), final_url)
+        ).from_outside(snapshot.text, title_out.strip(), final_url)
 
         # Persist browser state to cloud for cross-pod continuity
         if user_id:
@@ -807,6 +869,18 @@ _TARGET_VALUE_ACTIONS = frozenset({"fill", "type", "select"})
 _WAIT_ACTIONS = frozenset({"wait"})
 
 
+def _act(args: dict[str, Any]) -> Act:
+    """The call as the gate reads it. An action that takes no target runs without one,
+    whatever the call says."""
+    action = str(args.get("action") or "").strip()
+    takes_one = action in _TARGET_ONLY_ACTIONS | _TARGET_VALUE_ACTIONS
+    return Act(
+        verb=action,
+        target=str(args.get("target") or "").strip() if takes_one else "",
+        text=str(args.get("value") or "").strip(),
+    )
+
+
 class BrowserActTool(BaseTool):
     """Perform an action on the current browser page and return the updated snapshot.
 
@@ -814,6 +888,10 @@ class BrowserActTool(BaseTool):
     The LLM orchestrates multi-step flows by chaining browser_navigate and
     browser_act calls across turns of the Claude Agent SDK conversation.
     """
+
+    has_gate_subject = True
+    # One at a time: the next call in the message acts on the page that this one leaves.
+    writes_files = True
 
     @property
     def name(self) -> str:
@@ -882,6 +960,25 @@ class BrowserActTool(BaseTool):
     def is_available(self) -> bool:
         return shutil.which("agent-browser") is not None
 
+    async def gate_subject(
+        self, user_id: str, session: ChatSession, args: dict[str, Any]
+    ) -> Subject | None:
+        """The page, and what it calls the thing that this clicks or types into."""
+        act = _act(args)
+        if presses_keys(act):
+            return NO_OP  # refused as it runs, with what to do instead
+        page = await seen_page.last(seen_page.chat_key(session.session_id))
+        return browser_subject(self.name, [act], page)
+
+    async def bind_args(
+        self, user_id: str | None, session: ChatSession, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        """With a mark of the page and of the thing on it, so that a yes to "@e5" is one
+        to that button, not to whatever has its number when the call runs."""
+        page = await seen_page.last(seen_page.chat_key(session.session_id))
+        mark = mark_of(_act(args), page)
+        return {**args, MARK: mark} if mark else args
+
     async def _execute(
         self,
         user_id: str | None,
@@ -908,6 +1005,17 @@ class BrowserActTool(BaseTool):
             return ErrorResponse(
                 message="Please specify an action.",
                 error="missing_action",
+                session_id=session_name,
+            ).from_outside()
+
+        act = _act({"action": action, "target": target, "value": value})
+        if presses_keys(act):
+            return ErrorResponse(
+                message=(
+                    "Nothing was typed: 'type' presses a key for each character, so a "
+                    "line break would press Enter. Use 'fill' for this text."
+                ),
+                error="type_presses_keys",
                 session_id=session_name,
             ).from_outside()
 
@@ -968,9 +1076,18 @@ class BrowserActTool(BaseTool):
         if user_id:
             await _ensure_session(session_name, user_id, session)
 
+        before = await seen_page.last(seen_page.chat_key(session_name))
+        if kwargs.get(GATE_DECIDED) and kwargs.get(MARK) and not moves_about(act):
+            changed = await _changed_since(session_name, act, before, kwargs[MARK])
+            if changed is not None:
+                return changed
+        if act.types:
+            where = before.url if before else ""
+            await seen_page.note_typing(seen_page.chat_key(session_name), where)
         rc, _, stderr = await _run(session_name, *cmd_args)
         if rc != 0:
             logger.warning("[browser_act] %s failed: %s", action, stderr[:300])
+            await _keep_page(session_name, None, act, before)
             return ErrorResponse(
                 message=f"Action '{action}' failed.",
                 error="action_failed",
@@ -987,21 +1104,41 @@ class BrowserActTool(BaseTool):
             )
 
         snapshot = await _snapshot(session_name)
-        _, url_out, _ = await _run(session_name, "get", "url")
+        page = await _keep_page(session_name, snapshot.refs, act, before)
 
         result = BrowserActResponse(
             message=f"Performed '{action}'" + (f" on '{target}'" if target else ""),
             action=action,
-            current_url=url_out.strip(),
-            snapshot=snapshot,
+            current_url=page.url,
+            snapshot=snapshot.text,
             session_id=session_name,
-        ).from_outside(snapshot, url_out.strip())
+        ).from_outside(snapshot.text, page.url)
 
         # Persist browser state to cloud for cross-pod continuity
         if user_id:
             _fire_and_forget_save(session_name, user_id, session)
 
         return result
+
+
+async def _changed_since(
+    session_name: str, act: Act, before: seen_page.SeenPage | None, mark: str
+) -> ErrorResponse | None:
+    """What a call gets that was decided on another page or another thing. It looks at the
+    page once more: a button can get another name and keep its number."""
+    look = await _snapshot(session_name)
+    now = await _keep_page(session_name, look.refs, before=before)
+    if mark_of(act, now) == mark:
+        return None
+    return ErrorResponse(
+        message=(
+            "Nothing ran: the page has changed since this call was checked. Its snapshot "
+            "now is in details; make the call that it needs."
+        ),
+        error="page_changed",
+        details={"snapshot": look.text},
+        session_id=session_name,
+    ).from_outside(look.text)
 
 
 # ---------------------------------------------------------------------------
@@ -1011,6 +1148,10 @@ class BrowserActTool(BaseTool):
 
 class BrowserScreenshotTool(BaseTool):
     """Capture a screenshot of the current browser page and save it to the workspace."""
+
+    # An annotated one gives the things on the page new numbers, and a click beside it
+    # goes by those of the last look.
+    writes_files = True
 
     @property
     def name(self) -> str:
@@ -1086,12 +1227,19 @@ class BrowserScreenshotTool(BaseTool):
         try:
             cmd_args = ["screenshot"]
             if annotate:
-                cmd_args.append("--annotate")
+                cmd_args += ["--annotate", "--json"]
             cmd_args.append(tmp_path)
 
-            rc, _, stderr = await _run(session_name, *cmd_args)
+            rc, stdout, stderr = await _run(session_name, *cmd_args)
+            if annotate:
+                before = await seen_page.last(seen_page.chat_key(session_name))
+                # A failed one may have given new numbers all the same.
+                refs = _labels(stdout) or (await _snapshot(session_name)).refs
+                await _keep_page(session_name, refs, before=before)
             if rc != 0:
-                logger.warning("[browser_screenshot] failed: %s", stderr[:300])
+                logger.warning(
+                    "[browser_screenshot] failed: %s", (stderr or stdout)[:300]
+                )
                 return ErrorResponse(
                     message="Failed to take screenshot.",
                     error="screenshot_failed",
