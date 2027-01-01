@@ -7,7 +7,7 @@ import { useCopilotUIStore, type CopilotLlmModel } from "../../../../store";
 import {
   isSelectable,
   lockedForLocalPC,
-  matchesSelection,
+  nextChatConnection,
   tierLock,
   visibleOffers,
 } from "./helpers";
@@ -52,10 +52,9 @@ export function useChatConnections(
   const onChatProvider = choosable.filter(
     (offer) => offer.auth_provider === chatAuthProvider,
   );
-  const selected =
+  const ofThisChat =
     onChatProvider.find((offer) => offer.credential_id === chatCredentialId) ??
-    onChatProvider[0] ??
-    choosable.find((offer) => matchesSelection(offer, copilotLlmAuth));
+    onChatProvider[0];
 
   // Nothing chosen yet, or the chosen connection is gone: show the one the
   // server marks default. Showing it is all this does -- writing it into the
@@ -65,8 +64,7 @@ export function useChatConnections(
   // Settings could never take over, and the create call would always name a
   // route, which makes the server skip its own default. Deciding where a chat
   // starts is the server's job, so an unmade choice stays unmade.
-  const fallback = choosable.find((offer) => offer.is_default) ?? choosable[0];
-  const active = selected ?? fallback;
+  const active = ofThisChat ?? nextChatConnection(offers, copilotLlmAuth);
   // The person's choice, or Balanced where the server locks Advanced. The
   // choice itself is kept: another organization's plan may include it.
   const tier: CopilotLlmModel = tierLock(active, "advanced")

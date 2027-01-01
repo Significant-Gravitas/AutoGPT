@@ -1,5 +1,6 @@
 import React from "react";
 import { Button } from "@/components/atoms/Button/Button";
+import { ReadOnlyReasonTooltip } from "../../../../ReadOnlyReasonTooltip";
 import { RunVariant } from "../../useAgentRunModal";
 import { FlaskConicalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -11,8 +12,8 @@ interface Props {
   isExecuting?: boolean;
   isSettingUpTrigger?: boolean;
   isRunReady?: boolean;
-  /** The organization can't run anything now: its plan has ended. */
-  isBlocked?: boolean;
+  /** Why nothing can run now; the actions are then off. */
+  offReason?: string | null;
   scheduleButton?: React.ReactNode;
 }
 
@@ -23,9 +24,10 @@ export function RunActions({
   isExecuting = false,
   isSettingUpTrigger = false,
   isRunReady = true,
-  isBlocked = false,
+  offReason = null,
   scheduleButton,
 }: Props) {
+  const isOff = offReason !== null;
   const isTrigger =
     defaultRunType === "automatic-trigger" ||
     defaultRunType === "manual-trigger";
@@ -34,29 +36,31 @@ export function RunActions({
     // On a narrow screen, Simulate wraps above the grouped main actions
     <div className="flex flex-wrap items-center justify-end gap-3">
       {!isTrigger && onSimulate && (
-        <Button
-          variant="ghost"
-          tone="quiet-warning"
-          onClick={onSimulate}
-          disabled={isExecuting || isSettingUpTrigger || isBlocked}
-          loading={isExecuting}
-        >
-          <Icon icon={FlaskConicalIcon} size={16} />
-          Simulate
-        </Button>
+        <ReadOnlyReasonTooltip reason={offReason}>
+          <Button
+            variant="ghost"
+            tone="quiet-warning"
+            onClick={onSimulate}
+            disabled={isExecuting || isSettingUpTrigger || isOff}
+            loading={isExecuting}
+          >
+            <Icon icon={FlaskConicalIcon} size={16} />
+            Simulate
+          </Button>
+        </ReadOnlyReasonTooltip>
       )}
       <div className="flex flex-wrap justify-end gap-3">
         {scheduleButton}
-        <Button
-          variant="primary"
-          onClick={onRun}
-          disabled={
-            !isRunReady || isExecuting || isSettingUpTrigger || isBlocked
-          }
-          loading={isExecuting || isSettingUpTrigger}
-        >
-          {isTrigger ? "Set up Trigger" : "Start Task"}
-        </Button>
+        <ReadOnlyReasonTooltip reason={offReason}>
+          <Button
+            variant="primary"
+            onClick={onRun}
+            disabled={!isRunReady || isExecuting || isSettingUpTrigger || isOff}
+            loading={isExecuting || isSettingUpTrigger}
+          >
+            {isTrigger ? "Set up Trigger" : "Start Task"}
+          </Button>
+        </ReadOnlyReasonTooltip>
       </div>
     </div>
   );

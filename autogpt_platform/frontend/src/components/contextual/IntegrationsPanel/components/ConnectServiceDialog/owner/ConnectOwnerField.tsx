@@ -13,15 +13,17 @@ import { NamedRow, TeamRow } from "@/components/molecules/TeamRow/TeamRow";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 
 import { JUST_YOU, useConnectOwner } from "./ConnectOwner";
-import { whatItMeans, whoInOrgCanUseIt } from "./helpers";
+import { whatItAsks, whatItMeans, whoInOrgCanUseIt } from "./helpers";
 
 interface Props {
   isSignIn: boolean;
+  /** The service that is signed in to, to say what it is going to ask for. */
+  provider?: string;
 }
 
 /** "Which team?", above the button of a form that connects a service. Nothing
  *  where it isn't asked. */
-export function ConnectOwnerField({ isSignIn }: Props) {
+export function ConnectOwnerField({ isSignIn, provider }: Props) {
   const choice = useConnectOwner();
   const headingID = useId();
   const { user } = useAuth();
@@ -37,6 +39,7 @@ export function ConnectOwnerField({ isSignIn }: Props) {
     orgName,
   } = choice;
   const meaning = whatItMeans(owner, isSignIn, user?.email);
+  const asks = provider ? whatItAsks(choice.askOf(provider), owner) : null;
 
   return (
     <div className="flex flex-col gap-3">
@@ -145,10 +148,15 @@ export function ConnectOwnerField({ isSignIn }: Props) {
         </div>
       )}
       {meaning ? (
-        <div className="rounded-xl bg-surface-muted p-3">
+        <div className="flex flex-col gap-2 rounded-xl bg-surface-muted p-3">
           <Text variant="small" tone="secondary">
             {meaning}
           </Text>
+          {asks ? (
+            <Text variant="small" tone="secondary">
+              {asks}
+            </Text>
+          ) : null}
         </div>
       ) : null}
       {meaning && !isSignIn ? (

@@ -52,6 +52,7 @@ function show(item: HomeAttentionItem, beside?: ReactNode) {
       <AttentionRowActions
         item={item}
         isProcessing={false}
+        offReason={null}
         confirmDecline={false}
         onApprove={() => undefined}
         onDecline={() => undefined}

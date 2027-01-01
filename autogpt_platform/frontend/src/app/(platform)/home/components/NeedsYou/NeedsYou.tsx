@@ -1,14 +1,18 @@
 "use client";
 
 import { AlertCircleIcon } from "@hugeicons/core-free-icons";
+import { Fragment } from "react";
+import { PlanNote } from "@/app/(platform)/components/PlanLine/PlanNote";
 import type { HomeDashboardResponse } from "@/app/api/__generated__/models/homeDashboardResponse";
 import { Text } from "@/components/atoms/Text/Text";
+import { waitsUntil } from "@/services/org-team/plan-status";
 import { HomeTileFilter } from "../HomeTileFilter/HomeTileFilter";
 import { HomeTile } from "../HomeTile/HomeTile";
 import { AttentionRow } from "./components/AttentionRow";
 import { HeldCall } from "./components/HeldCall";
 import { HeldReviewDialog } from "./components/HeldReviewDialog";
 import { isHeldCall } from "./helpers";
+import type { AttentionListRow } from "./useHeldReview";
 import { useNeedsYou } from "./useNeedsYou";
 
 interface Props {
@@ -18,7 +22,8 @@ interface Props {
 
 export function NeedsYou({ dashboard, className }: Props) {
   const {
-    visibleRows,
+    working,
+    waiting,
     pendingCount,
     filterOptions,
     hasFilters,
@@ -29,6 +34,32 @@ export function NeedsYou({ dashboard, className }: Props) {
     held,
     carousel,
   } = useNeedsYou({ items: dashboard.attention });
+
+  function renderRow(
+    { item, receipt }: AttentionListRow,
+    offReason: string | null,
+  ) {
+    return isHeldCall(item) ? (
+      <HeldCall
+        key={item.id}
+        item={item}
+        receipt={receipt}
+        status={held.statusOf(item.id)}
+        failed={held.hasFailed(item.id)}
+        offReason={offReason}
+        onOpen={() => carousel.openAt(item.id)}
+        onDecide={(approved) => held.decide([item], approved)}
+      />
+    ) : (
+      <AttentionRow
+        key={item.id}
+        item={item}
+        isProcessing={pendingIDs.has(item.id)}
+        offReason={offReason}
+        onDecision={decide}
+      />
+    );
+  }
 
   return (
     <HomeTile
@@ -63,26 +94,15 @@ export function NeedsYou({ dashboard, className }: Props) {
       }
     >
       <div className="divide-y divide-separator">
-        {visibleRows.map(({ item, receipt }) =>
-          isHeldCall(item) ? (
-            <HeldCall
-              key={item.id}
-              item={item}
-              receipt={receipt}
-              status={held.statusOf(item.id)}
-              failed={held.hasFailed(item.id)}
-              onOpen={() => carousel.openAt(item.id)}
-              onDecide={(approved) => held.decide([item], approved)}
-            />
-          ) : (
-            <AttentionRow
-              key={item.id}
-              item={item}
-              isProcessing={pendingIDs.has(item.id)}
-              onDecision={decide}
-            />
-          ),
-        )}
+        {working.map((row) => renderRow(row, null))}
+        {waiting.map(({ organizationID, plan, orgName, offReason, rows }) => (
+          <Fragment key={organizationID}>
+            <PlanNote className="px-4 py-2">
+              {waitsUntil(plan, orgName, rows.length)}
+            </PlanNote>
+            {rows.map((row) => renderRow(row, offReason))}
+          </Fragment>
+        ))}
       </div>
       <span className="sr-only" aria-live="polite">
         {held.announcement}
