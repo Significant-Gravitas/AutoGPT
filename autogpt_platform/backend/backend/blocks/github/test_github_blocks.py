@@ -1834,6 +1834,36 @@ async def test_comments_go_to_the_repository_in_the_url(issue_url, repo):
 
 
 @pytest.mark.parametrize(
+    "commit_url, repo, ref",
+    [
+        ("https://github.com/owner/repo/commits/main", "owner/repo", "main"),
+        (
+            "https://api.github.com/repos/owner/repo/commits/7fd1a60",
+            "owner/repo",
+            "7fd1a60",
+        ),
+        (
+            "https://github.com/owner/pull-tool/commits/7fd1a60",
+            "owner/pull-tool",
+            "7fd1a60",
+        ),
+    ],
+)
+async def test_comments_can_go_to_a_commit(commit_url, repo, ref):
+    async def call():
+        await issues.GithubCommentBlock.post_comment(TEST_CREDENTIALS, commit_url, "Hi")
+
+    _, sent = await _via_requests(call, [{"id": 1, "html_url": commit_url}])
+    comments = f"https://api.github.com/repos/{repo}/commits/{ref}/comments"
+    assert sent == [("POST", comments, {"body": "Hi"})]
+
+
+def test_labels_still_refuse_a_commit():
+    with pytest.raises(ValueError, match="issue or pull request URL"):
+        issues._issue_endpoint("https://github.com/owner/repo/commits/main", "labels")
+
+
+@pytest.mark.parametrize(
     "label, encoded",
     [
         ("urgent#1", "urgent%231"),

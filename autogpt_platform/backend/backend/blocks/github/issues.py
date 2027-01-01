@@ -29,6 +29,7 @@ def _issue_endpoint(issue_url: str, resource: Literal["comments", "labels"]) -> 
 
     GitHub serves both under `issues/{number}`, also for pull requests.
     A query, fragment or anything after the number is dropped.
+    Comments can also go to a commit, under `commits/{ref}`.
     Raises ValueError for any other URL, one on another host included: the
     request always goes to GitHub, so it would change a repository the URL
     doesn't name.
@@ -39,17 +40,20 @@ def _issue_endpoint(issue_url: str, resource: Literal["comments", "labels"]) -> 
     dots = {".", ".."} & {unquote(part) for part in url.path.split("/")}
     # Requests reads a backslash as a slash, so it could hide a dot segment.
     if prefix is None or dots or "\\" in text:
-        found = None
+        found = commit = None
     else:
         found = re.match(
             rf"({prefix}/[^/]+/[^/]+)/(?:pulls?|issues)/([0-9]+)(?:/|$)", url.path
         )
+        commit = re.fullmatch(rf"({prefix}/[^/]+/[^/]+/commits/[^/]+)/?", url.path)
+    host = (url.hostname or "").removeprefix("www.")
+    if commit and resource == "comments":
+        return f"https://{host}{commit[1]}/comments"
     if not found:
         # Without any user name, password or query, which could hold a secret.
         raise ValueError(
             f"Not a GitHub issue or pull request URL: {url.hostname or ''}{url.path}"
         )
-    host = (url.hostname or "").removeprefix("www.")
     return f"https://{host}{found[1]}/issues/{found[2]}/{resource}"
 
 
