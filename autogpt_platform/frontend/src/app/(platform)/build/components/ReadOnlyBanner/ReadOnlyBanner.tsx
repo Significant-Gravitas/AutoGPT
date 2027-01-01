@@ -1,7 +1,11 @@
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
+import { Button } from "@/components/atoms/Button/Button";
 import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
 import { useDuplicateGraph } from "../../hooks/useDuplicateGraph";
+import { ACTION_WORDS } from "@/components/contextual/TeamPicker/teamActions";
 import { TeamActionButton } from "@/components/contextual/TeamPicker/TeamActionButton";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { BannerShell } from "./components/BannerShell";
 
 export const READ_ONLY_TITLE =
@@ -10,6 +14,7 @@ export const READ_ONLY_TITLE =
 export function ReadOnlyBanner() {
   const { organizationId } = useBuilderTenantScope();
   const teamSelection = useCreateTeamSelection(organizationId);
+  const { offReason } = useOrgWork(organizationId);
   const { duplicate, isDuplicating, canDuplicate, isCheckingLibrary } =
     useDuplicateGraph(teamSelection.teamId);
 
@@ -26,17 +31,24 @@ export function ReadOnlyBanner() {
           : "Add it to your library to enable duplication."
       }
     >
-      {showDuplicate && (
-        <TeamActionButton
-          action="duplicate"
-          selection={teamSelection}
-          onClick={duplicate}
-          isBusy={isDuplicating}
-          isDisabled={!canDuplicate}
-          size="small"
-          className="max-sm:order-last max-sm:w-full sm:max-w-96"
-        />
-      )}
+      {showDuplicate &&
+        (offReason ? (
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button type="button" size="small" disabled>
+              {ACTION_WORDS.duplicate.own}
+            </Button>
+          </ReadOnlyReasonTooltip>
+        ) : (
+          <TeamActionButton
+            action="duplicate"
+            selection={teamSelection}
+            onClick={duplicate}
+            isBusy={isDuplicating}
+            isDisabled={!canDuplicate}
+            size="small"
+            className="max-sm:order-last max-sm:w-full sm:max-w-96"
+          />
+        ))}
     </BannerShell>
   );
 }

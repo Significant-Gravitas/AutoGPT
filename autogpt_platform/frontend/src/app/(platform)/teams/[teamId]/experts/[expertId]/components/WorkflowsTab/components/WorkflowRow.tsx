@@ -1,4 +1,5 @@
 import {
+  Alert02Icon,
   ArrowRight01Icon,
   Delete02Icon,
   MoreVerticalIcon,
@@ -24,11 +25,13 @@ import { getWorkflowName } from "../helpers";
 interface Props {
   expert: TeamExpert;
   workflow: ExpertWorkflowRef;
+  /** "Needs Webflow", or null. Stands out for who may do something about it. */
+  needs: string | null;
   /** Left out for someone who may not. */
   onRemove?: () => void;
 }
 
-export function WorkflowRow({ expert, workflow, onRemove }: Props) {
+export function WorkflowRow({ expert, workflow, needs, onRemove }: Props) {
   const name = getWorkflowName(workflow);
   const row = (
     <>
@@ -38,22 +41,43 @@ export function WorkflowRow({ expert, workflow, onRemove }: Props) {
         tone="muted"
         className="shrink-0"
       />
-      <Text
-        as="span"
-        variant="body"
-        weight="medium"
-        tone="primary"
-        className="min-w-0 truncate"
-      >
-        {name}
-      </Text>
+      <span className="flex min-w-0 flex-col">
+        <Text
+          as="span"
+          variant="body"
+          weight="medium"
+          tone="primary"
+          className="truncate"
+        >
+          {name}
+        </Text>
+        {needs ? (
+          <span className="flex items-start gap-1">
+            {onRemove ? (
+              <Icon
+                icon={Alert02Icon}
+                size={14}
+                tone="warning-strong"
+                className="mt-0.5 shrink-0"
+              />
+            ) : null}
+            <Text
+              as="span"
+              variant="small"
+              weight={onRemove ? "medium" : "normal"}
+              tone={onRemove ? "warning-strong" : "secondary"}
+            >
+              {needs}
+            </Text>
+          </span>
+        ) : null}
+      </span>
     </>
   );
 
   return (
     <li className="flex items-center">
-      {/* One from the Marketplace has no page its members can open yet. */}
-      {workflow.store_listing_version_id || !workflow.library_agent_id ? (
+      {!workflow.library_agent_id ? (
         <div className="flex min-h-12 min-w-0 flex-1 items-center gap-3 px-4 py-2.5">
           {row}
         </div>

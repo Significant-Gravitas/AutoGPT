@@ -5,9 +5,9 @@ import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graph
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { server } from "@/mocks/mock-server";
-import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 import {
   ACME,
+  OrgPlanProbe,
   PERSONAL,
   planStatus,
   workInAcme,
@@ -96,18 +96,12 @@ const schedule = {
   input_credentials: {},
 } as unknown as GraphExecutionJobInfo;
 
-// Acme's plan as the controls read it, so a test can wait for their own answer.
-function PlanProbe() {
-  const { plan } = useOrgPlan(ACME.id);
-  return <output data-testid="plan-state">{plan?.state ?? "unknown"}</output>;
-}
-
 async function openRunDialog(workflow: LibraryAgent = agent) {
   const user = userEvent.setup();
   render(
     <>
       <RunAgentModal agent={workflow} triggerSlot={<button>Open</button>} />
-      <PlanProbe />
+      <OrgPlanProbe />
     </>,
   );
   await user.click(await screen.findByRole("button", { name: "Open" }));
@@ -115,6 +109,17 @@ async function openRunDialog(workflow: LibraryAgent = agent) {
 
 function isDisabled(name: string) {
   return (screen.getByRole("button", { name }) as HTMLButtonElement).disabled;
+}
+
+// What the frame around an action says of it once the frame has the focus.
+async function reasonOn(name: string) {
+  const frame = screen.getByRole("button", { name }).parentElement!;
+  act(() => frame.focus());
+  return waitFor(() => {
+    const id = frame.getAttribute("aria-describedby");
+    expect(id).toBeTruthy();
+    return document.getElementById(id!)?.textContent;
+  });
 }
 
 describe("running a workflow once its organization's plan ended", () => {
@@ -126,6 +131,8 @@ describe("running a workflow once its organization's plan ended", () => {
     expect(isDisabled("Start Task")).toBe(true);
     expect(isDisabled("Simulate")).toBe(true);
     expect(isDisabled("Schedule Task")).toBe(true);
+    for (const name of ["Start Task", "Simulate", "Schedule Task"])
+      expect(await reasonOn(name)).toBe(OFF_REASON);
   });
 
   test("before the end date they stay on", async () => {
@@ -133,7 +140,7 @@ describe("running a workflow once its organization's plan ended", () => {
     await openRunDialog();
 
     await waitFor(() =>
-      expect(screen.getByTestId("plan-state").textContent).toBe("active"),
+      expect(screen.getByTestId("org-plan").textContent).toBe("active"),
     );
     expect(screen.queryByText(RUN_LINE)).toBeNull();
     expect(isDisabled("Start Task")).toBe(false);
@@ -244,7 +251,7 @@ const VIEWS = [
       render(
         <>
           <ScheduleListItem agent={workflow} schedule={schedule} />
-          <PlanProbe />
+          <OrgPlanProbe />
         </>,
       );
     },
@@ -267,7 +274,7 @@ const VIEWS = [
       render(
         <>
           <SelectedScheduleView agent={workflow} scheduleId={schedule.id} />
-          <PlanProbe />
+          <OrgPlanProbe />
         </>,
       );
       expect(await screen.findByText("Every Monday")).toBeDefined();
@@ -292,7 +299,7 @@ describe.each(VIEWS)(
 
       // Acme's status is in, so a view asking about Acme would be off by now.
       await waitFor(() =>
-        expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
+        expect(screen.getByTestId("org-plan").textContent).toBe("ended"),
       );
       view.runnable();
     });
@@ -381,11 +388,11 @@ describe("running a workflow again once its organization's plan ended", () => {
           schedule={schedule}
           canDelete={false}
         />
-        <PlanProbe />
+        <OrgPlanProbe />
       </>,
     );
     await waitFor(() =>
-      expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
+      expect(screen.getByTestId("org-plan").textContent).toBe("ended"),
     );
 
     // Radix DropdownMenu opens on pointerdown, not click, under happy-dom.
@@ -434,12 +441,12 @@ describe("running a workflow again once its organization's plan ended", () => {
           run={finishedRun}
           actions={rerunActions()}
         />
-        <PlanProbe />
+        <OrgPlanProbe />
       </>,
     );
 
     await waitFor(() =>
-      expect(screen.getByTestId("plan-state").textContent).toBe("active"),
+      expect(screen.getByTestId("org-plan").textContent).toBe("active"),
     );
     expect(isDisabled("Run now")).toBe(false);
     expect(isDisabled("Rerun task")).toBe(false);
@@ -494,11 +501,11 @@ describe("templates and triggers once the plan ended", () => {
       render(
         <>
           {shown}
-          <PlanProbe />
+          <OrgPlanProbe />
         </>,
       );
       await waitFor(() =>
-        expect(screen.getByTestId("plan-state").textContent).toBe("active"),
+        expect(screen.getByTestId("org-plan").textContent).toBe("active"),
       );
       for (const name of off) expect(isDisabled(name)).toBe(false);
       expect(screen.queryByTestId("read-only-reason")).toBeNull();
@@ -513,11 +520,11 @@ describe("templates and triggers once the plan ended", () => {
           agent={agent}
           run={finishedRun as unknown as GraphExecutionMeta}
         />
-        <PlanProbe />
+        <OrgPlanProbe />
       </>,
     );
     await waitFor(() =>
-      expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
+      expect(screen.getByTestId("org-plan").textContent).toBe("ended"),
     );
     fireEvent.pointerDown(screen.getByLabelText("More actions"), {
       button: 0,
@@ -647,13 +654,13 @@ describe("a schedule answers for its own organization", () => {
           schedule={schedule}
           canDelete={false}
         />
-        <PlanProbe />
+        <OrgPlanProbe />
       </>,
     );
 
     // Acme's status is in, so a schedule asking about Acme would be off.
     await waitFor(() =>
-      expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
+      expect(screen.getByTestId("org-plan").textContent).toBe("ended"),
     );
     expect(isDisabled("Run now")).toBe(false);
     expect(screen.queryByText("Paused")).toBeNull();

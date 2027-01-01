@@ -11,5 +11,9 @@ export function useStoppedConnecting(orgID: string) {
   const { stoppedPlan: plan, orgName } = useOrgWork(orgID);
   const say = (place: PlanLinePlace) =>
     plan && planLineSentence({ plan, orgName, place, areChatsOff: true });
-  return { stopped: say("connect"), stoppedSwitching: say("switches") };
+  return {
+    stopped: say("connect"),
+    stoppedGetting: say("get"),
+    stoppedSwitching: say("switches"),
+  };
 }

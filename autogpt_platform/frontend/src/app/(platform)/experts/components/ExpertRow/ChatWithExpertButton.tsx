@@ -1,22 +1,26 @@
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Button } from "@/components/atoms/Button/Button";
 import { BubbleChatIcon } from "@hugeicons/core-free-icons";
 
 interface Props {
   name: string;
-  isDisabled: boolean;
+  /** Why no chat can start. */
+  offReason: string | null;
   onClick: () => void;
 }
 
-export function ChatWithExpertButton({ name, isDisabled, onClick }: Props) {
+export function ChatWithExpertButton({ name, offReason, onClick }: Props) {
   return (
-    <Button
-      variant="secondary"
-      size="icon-sm"
-      leadingIcon={BubbleChatIcon}
-      aria-label={`Chat with ${name}`}
-      withTooltip={false}
-      disabled={isDisabled}
-      onClick={onClick}
-    />
+    <ReadOnlyReasonTooltip reason={offReason}>
+      <Button
+        variant="secondary"
+        size="icon-sm"
+        leadingIcon={BubbleChatIcon}
+        aria-label={`Chat with ${name}`}
+        withTooltip={false}
+        disabled={offReason !== null}
+        onClick={onClick}
+      />
+    </ReadOnlyReasonTooltip>
   );
 }

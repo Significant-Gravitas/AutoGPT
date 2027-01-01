@@ -1,3 +1,4 @@
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import { ArrowRight02Icon, Clock01Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 
@@ -46,17 +47,19 @@ export function PausedCardActions({ card, onStop }: Props) {
         </div>
       )}
       {card.primary === "resume" && (
-        <Button
+        <WorkButton
+          offReason={card.resumeOffReason}
           size="small"
           onClick={() => void resume.resumeAtReset()}
           loading={resume.isScheduling}
           disabled={isBusy}
         >
           {resumeLabel(card.shown.resets_at, card.now)}
-        </Button>
+        </WorkButton>
       )}
       {card.primary === "keep_going" && (
-        <Button
+        <WorkButton
+          offReason={card.keepOffReason}
           size="small"
           onClick={() => {
             setPickUpVia("keep_going");
@@ -66,10 +69,11 @@ export function PausedCardActions({ card, onStop }: Props) {
           disabled={isBusy}
         >
           Keep going
-        </Button>
+        </WorkButton>
       )}
       {card.chatGptName && (
-        <Button
+        <WorkButton
+          offReason={card.chatGptOffReason}
           size="small"
           variant="secondary"
           onClick={() => {
@@ -83,7 +87,7 @@ export function PausedCardActions({ card, onStop }: Props) {
           disabled={isBusy}
         >
           Continue on {card.chatGptName}
-        </Button>
+        </WorkButton>
       )}
       {card.canStop && (
         <Button size="small" variant="ghost" onClick={onStop} disabled={isBusy}>

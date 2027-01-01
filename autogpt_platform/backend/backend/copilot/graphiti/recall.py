@@ -191,7 +191,7 @@ async def search_facts(
     facts again by uuid (``live_now``): a forget that answered meanwhile is
     not returned.
     """
-    client = await get_graphiti_client(scope.group_id)
+    client = await get_graphiti_client(scope.group_id, scope=scope)
     config = (recipe or EDGE_HYBRID_SEARCH_RRF).model_copy(update={"limit": limit})
     results = await client.search_(
         query=query[:_MAX_QUERY_CHARS],
@@ -217,7 +217,7 @@ async def search_forgotten_facts(
     the forgotten facts alone, by the similarity graphiti's own search uses,
     above the same threshold: none is crowded out by a live one.
     """
-    client = await get_graphiti_client(scope.group_id)
+    client = await get_graphiti_client(scope.group_id, scope=scope)
     text = query[:_MAX_QUERY_CHARS].replace("\n", " ")
     vector = await client.embedder.create(input_data=[text])
     return await _forgotten_by_meaning(client.driver, scope.group_id, vector, limit)
@@ -269,7 +269,7 @@ async def recent_episodes(scope: MemoryScope, n: int) -> list[EpisodicNode]:
     qualifying chat turn, and a driver per read would build and connect a
     FalkorDB client each time (``falkordb_driver.open_driver``).
     """
-    client = await get_graphiti_client(scope.group_id)
+    client = await get_graphiti_client(scope.group_id, scope=scope)
     records = await recallable_episodes(
         client.driver, scope.group_id, datetime.now(timezone.utc), n
     )

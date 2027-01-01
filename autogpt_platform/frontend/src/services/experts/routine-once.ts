@@ -37,16 +37,16 @@ export function hasPassed(time: Date, now = new Date()) {
   return time.getTime() <= now.getTime();
 }
 
-/** Tomorrow at the hour it had, as a date field takes it: "2027-01-01T06:00". */
-export function proposeNewTime(runAt: Date, now = new Date()) {
-  const next = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate() + 1,
-    runAt.getHours(),
-    runAt.getMinutes(),
-  );
-  const two = (part: number) => String(part).padStart(2, "0");
-  const day = `${next.getFullYear()}-${two(next.getMonth() + 1)}-${two(next.getDate())}`;
-  return `${day}T${two(next.getHours())}:${two(next.getMinutes())}`;
+/** Tomorrow at the hour it had, as a date field takes it: "2027-01-01T06:00". In
+ *  the browser's time zone without one. */
+export function proposeNewTime(
+  runAt: Date,
+  now = new Date(),
+  timeZone?: string,
+) {
+  // "2026-12-31 06:00:00".
+  const clock = (date: Date) => date.toLocaleString("sv-SE", { timeZone });
+  const next = new Date(`${clock(now).slice(0, 10)}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  return `${next.toISOString().slice(0, 10)}T${clock(runAt).slice(11, 16)}`;
 }

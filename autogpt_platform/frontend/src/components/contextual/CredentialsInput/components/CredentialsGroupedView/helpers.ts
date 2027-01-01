@@ -1,4 +1,7 @@
-import { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
+import {
+  CredentialsProviderData,
+  CredentialsProvidersContextType,
+} from "@/providers/agent-credentials/credentials-provider";
 import { getHostFromUrl } from "@/lib/utils/url";
 import { filterSystemCredentials, getSystemCredentials } from "../../helpers";
 
@@ -10,6 +13,7 @@ type SavedCredential = {
   type: string;
   title?: string | null;
   username?: string | null;
+  owner_type?: string;
 };
 
 export function hasRequiredScopes(
@@ -173,6 +177,9 @@ function hasAvailableSystemCredential(
   return false;
 }
 
+/** The platform's key for the first service that has one, or else the only key
+ *  that fits. The team's and the organization's come after the person's own of
+ *  every service. */
 export function findSavedCredentialByProviderAndType(
   providerNames: string[],
   credentialTypes: string[],
@@ -180,64 +187,14 @@ export function findSavedCredentialByProviderAndType(
   allProviders: CredentialsProvidersContextType | null,
   discriminatorValues?: string[],
 ): SavedCredential | undefined {
-  for (const providerName of providerNames) {
-    const providerData = allProviders?.[providerName];
-    if (!providerData) continue;
-
-    const systemCredentials = getSystemCredentials(
-      providerData.savedCredentials ?? [],
-    );
-
-    const matchingCredentials: SavedCredential[] = [];
-
-    for (const credential of systemCredentials) {
-      const typeMatches =
-        credentialTypes.length === 0 ||
-        credentialTypes.includes(credential.type);
-      const scopesMatch = hasRequiredScopes(credential, requiredScopes);
-      const hostMatches = matchesDiscriminatorValues(
-        credential,
-        discriminatorValues,
-      );
-
-      if (!typeMatches) continue;
-      if (!scopesMatch) continue;
-      if (!hostMatches) continue;
-
-      matchingCredentials.push(credential as SavedCredential);
-    }
-
-    if (matchingCredentials.length === 0) {
-      const allCredentials = providerData.savedCredentials ?? [];
-      for (const credential of allCredentials) {
-        const typeMatches =
-          credentialTypes.length === 0 ||
-          credentialTypes.includes(credential.type);
-        const scopesMatch = hasRequiredScopes(credential, requiredScopes);
-        const hostMatches = matchesDiscriminatorValues(
-          credential,
-          discriminatorValues,
-        );
-
-        if (!typeMatches) continue;
-        if (!scopesMatch) continue;
-        if (!hostMatches) continue;
-
-        matchingCredentials.push(credential as SavedCredential);
-      }
-    }
-
-    if (matchingCredentials.length === 1) {
-      return matchingCredentials[0];
-    }
-    if (matchingCredentials.length > 1) {
-      return undefined;
-    }
-  }
-
-  return undefined;
+  const fits = fitterFor(credentialTypes, requiredScopes, discriminatorValues);
+  return findOnlyOne(providerNames, allProviders, (saved) => {
+    const platform = getSystemCredentials(saved).filter(fits);
+    return platform.length > 0 ? platform : saved.filter(fits);
+  });
 }
 
+/** The same without the platform's. */
 export function findSavedUserCredentialByProviderAndType(
   providerNames: string[],
   credentialTypes: string[],
@@ -245,40 +202,40 @@ export function findSavedUserCredentialByProviderAndType(
   allProviders: CredentialsProvidersContextType | null,
   discriminatorValues?: string[],
 ): SavedCredential | undefined {
-  for (const providerName of providerNames) {
-    const providerData = allProviders?.[providerName];
-    if (!providerData) continue;
+  const fits = fitterFor(credentialTypes, requiredScopes, discriminatorValues);
+  return findOnlyOne(providerNames, allProviders, (saved) =>
+    filterSystemCredentials(saved).filter(fits),
+  );
+}
 
-    const userCredentials = filterSystemCredentials(
-      providerData.savedCredentials ?? [],
-    );
+type Saved = CredentialsProviderData["savedCredentials"];
 
-    const matchingCredentials: SavedCredential[] = [];
+function fitterFor(
+  types: string[],
+  scopes: string[] | undefined,
+  discriminatorValues: string[] | undefined,
+) {
+  return (credential: Saved[number]) =>
+    (types.length === 0 || types.includes(credential.type)) &&
+    hasRequiredScopes(credential, scopes) &&
+    matchesDiscriminatorValues(credential, discriminatorValues);
+}
 
-    for (const credential of userCredentials) {
-      const typeMatches =
-        credentialTypes.length === 0 ||
-        credentialTypes.includes(credential.type);
-      const scopesMatch = hasRequiredScopes(credential, requiredScopes);
-      const hostMatches = matchesDiscriminatorValues(
-        credential,
-        discriminatorValues,
+// None where the first service with any has several: that is the person's choice.
+function findOnlyOne(
+  providerNames: string[],
+  allProviders: CredentialsProvidersContextType | null,
+  choose: (saved: Saved) => Saved,
+): SavedCredential | undefined {
+  for (const isShared of [false, true]) {
+    for (const name of providerNames) {
+      const saved = (allProviders?.[name]?.savedCredentials ?? []).filter(
+        ({ owner_type }) => Boolean(owner_type) === isShared,
       );
-
-      if (!typeMatches) continue;
-      if (!scopesMatch) continue;
-      if (!hostMatches) continue;
-
-      matchingCredentials.push(credential as SavedCredential);
-    }
-
-    if (matchingCredentials.length === 1) {
-      return matchingCredentials[0];
-    }
-    if (matchingCredentials.length > 1) {
-      return undefined;
+      const chosen = choose(saved);
+      if (chosen.length === 1) return chosen[0];
+      if (chosen.length > 1) return undefined;
     }
   }
-
   return undefined;
 }

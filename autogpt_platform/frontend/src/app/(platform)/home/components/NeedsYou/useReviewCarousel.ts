@@ -27,6 +27,11 @@ export function useReviewCarousel({ rows, held }: Args) {
   const index = order.findIndex((row) => row.item.id === currentId);
   const current = index >= 0 ? order[index] : null;
   const left = order.filter((row) => !row.receipt).length;
+  const latestOrder = useRef(order);
+
+  useEffect(() => {
+    latestOrder.current = order;
+  });
 
   // Focus the item's headline, never the button just pressed, so a second Enter decides nothing.
   useEffect(() => {
@@ -95,10 +100,12 @@ export function useReviewCarousel({ rows, held }: Args) {
     if (!done.includes(item.id)) return;
     const undecided = (row: AttentionListRow) =>
       !row.receipt && row.item.id !== item.id;
-    const at = order.findIndex((row) => row.item.id === item.id);
+    // Calls can arrive while the answer is on its way.
+    const now = latestOrder.current;
+    const at = now.findIndex((row) => row.item.id === item.id);
     const next =
-      order.slice(at + 1).find(undecided) ??
-      order.slice(0, Math.max(at, 0)).find(undecided);
+      now.slice(at + 1).find(undecided) ??
+      now.slice(0, Math.max(at, 0)).find(undecided);
     if (next) setCurrentId(next.item.id);
     else setFinished(true);
   }

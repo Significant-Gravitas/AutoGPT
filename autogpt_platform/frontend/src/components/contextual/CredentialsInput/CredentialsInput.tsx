@@ -48,6 +48,9 @@ type Props = {
   onAutoSelectCredentials?: (newValue?: CredentialsMetaInput) => void;
   onLoaded?: (loaded: boolean) => void;
   readOnly?: boolean;
+  /** Why nothing new can be connected now. Saved keys can still be picked and
+   *  deleted. */
+  connectOffReason?: string | null;
   isOptional?: boolean;
   /** Whether an empty field, or one that lets go of a key the block refuses,
    *  picks the only saved key itself. */
@@ -65,6 +68,7 @@ export function CredentialsInput({
   siblingInputs,
   onLoaded,
   readOnly = false,
+  connectOffReason = null,
   isOptional = false,
   autoSelect = true,
   showTitle = true,
@@ -167,6 +171,7 @@ export function CredentialsInput({
         }
         onDeleteCredential={readOnly ? undefined : handleDeleteCredential}
         actionButtonText={actionButtonText}
+        connectOffReason={connectOffReason}
         isOptional={isOptional}
         showTitle={showTitle}
         readOnly={readOnly}
@@ -308,7 +313,7 @@ export function CredentialsInput({
 
           {oAuthError && (
             <Text variant="body" tone="error" className="mt-2">
-              Error: {oAuthError}
+              {oAuthError}
             </Text>
           )}
 

@@ -12,18 +12,37 @@ import {
   type CredentialView,
 } from "../../helpers";
 import {
+  ArrowRight02Icon,
   CheckmarkSquare02Icon,
   Delete02Icon,
   Loading03Icon,
+  MoreVerticalIcon,
+  SquareLock02Icon,
   SquareIcon,
 } from "@hugeicons/core-free-icons";
+import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { Text } from "@/components/atoms/Text/Text";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/molecules/DropdownMenu/DropdownMenu";
 
 interface Props {
   credential: CredentialView;
   selected: boolean;
   onToggleSelected: () => void;
   onDelete: () => void;
+  /** Where a connection can be given away: the dots in place of the bin. */
+  onGive?: () => void;
+  /** Why it can't be given; null when it can. */
+  whyItStays?: string | null;
+  /** The grey line, in place of the kind and the masked value; null for
+   *  neither. */
+  line?: string | null;
   isDeleting?: boolean;
 }
 
@@ -32,6 +51,9 @@ export function CredentialRow({
   selected,
   onToggleSelected,
   onDelete,
+  onGive,
+  whyItStays = null,
+  line,
   isDeleting = false,
 }: Props) {
   return (
@@ -68,36 +90,84 @@ export function CredentialRow({
             <span className="text-body leading-5.5 font-medium text-foreground-base">
               {credential.title}
             </span>
-            <span className="inline-flex items-center justify-center rounded-lg bg-surface-hover px-2 py-0.5 text-caption leading-5 font-medium text-foreground-body">
-              {credential.isSignIn
-                ? "For chats"
-                : typeBadgeLabel(credential.type)}
-            </span>
+            {line === undefined || credential.isSignIn ? (
+              <span className="inline-flex items-center justify-center rounded-lg bg-surface-hover px-2 py-0.5 text-caption leading-5 font-medium text-foreground-body">
+                {credential.isSignIn
+                  ? "For chats"
+                  : typeBadgeLabel(credential.type)}
+              </span>
+            ) : null}
           </div>
-          <div className="flex items-center gap-3 leading-5">
-            <span className="text-caption-sm leading-inherit font-medium tracking-eyebrow text-foreground-body uppercase">
-              {credential.blocksNote ?? formatMaskedValue(credential)}
+          {line === undefined ? (
+            <div className="flex items-center gap-3 leading-5">
+              <span className="text-caption-sm leading-inherit font-medium tracking-eyebrow text-foreground-body uppercase">
+                {credential.blocksNote ?? formatMaskedValue(credential)}
+              </span>
+            </div>
+          ) : (
+            [line, credential.blocksNote].filter(Boolean).map((each) => (
+              <Text key={each} as="span" variant="small" tone="secondary">
+                {each}
+              </Text>
+            ))
+          )}
+          {onGive && whyItStays ? (
+            <span className="flex items-center gap-1.5">
+              <Icon icon={SquareLock02Icon} size={14} tone="secondary" />
+              <Text as="span" variant="small" tone="secondary">
+                {whyItStays}
+              </Text>
             </span>
-          </div>
+          ) : null}
         </div>
       </div>
 
       {credential.isManaged ? (
-        <TooltipProvider>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span
-                tabIndex={0}
-                className="text-caption-sm leading-inherit font-medium tracking-eyebrow text-foreground-body uppercase focus:outline-none focus-visible:ring-2 focus-visible:ring-action"
-              >
-                Managed
+        onGive ? null : (
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span
+                  tabIndex={0}
+                  className="text-caption-sm leading-inherit font-medium tracking-eyebrow text-foreground-body uppercase focus:outline-none focus-visible:ring-2 focus-visible:ring-action"
+                >
+                  Managed
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                Managed by AutoGPT — cannot be removed
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )
+      ) : onGive ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              leadingIcon={MoreVerticalIcon}
+              loading={isDeleting}
+              aria-label={`More for ${credential.title}`}
+              withTooltip={false}
+            />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem disabled={whyItStays !== null} onSelect={onGive}>
+              <span className="flex items-center gap-2">
+                <Icon icon={ArrowRight02Icon} size={14} />
+                Give to a team…
               </span>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              Managed by AutoGPT — cannot be removed
-            </TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem tone="error-strong" onSelect={onDelete}>
+              <span className="flex items-center gap-2">
+                <Icon icon={Delete02Icon} size={14} />
+                Remove
+              </span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       ) : (
         <button
           type="button"

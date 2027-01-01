@@ -9,22 +9,10 @@ import {
   msUntilSoonestReset,
 } from "@/app/(platform)/experts/helpers";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
-import { CREDITS_PER_USD } from "@/lib/credits";
+import { CREDITS_PER_USD, creditsToUsdLabel } from "@/lib/credits";
 import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
 
-const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
-
-/** "Thu, Dec 31" within two weeks of today, "Nov 12" past that, and with its
- *  year when that is another one. */
-export function formatDay(date: Date, now = new Date()) {
-  const isNear = Math.abs(date.getTime() - now.getTime()) < TWO_WEEKS_MS;
-  return date.toLocaleDateString("en-US", {
-    ...(isNear && { weekday: "short" }),
-    month: "short",
-    day: "numeric",
-    ...(date.getFullYear() !== now.getFullYear() && { year: "numeric" }),
-  });
-}
+import { formatDay } from "@/services/experts/reader-dates";
 
 interface ArrivalArgs {
   expert: Pick<
@@ -77,21 +65,22 @@ interface LimitShown {
 export function describeLimits(
   budgets: NonNullable<TeamExpert["budgets"]>,
   used: TeamExpertLimitsUsed | null,
+  askedAt: number,
 ): LimitShown[] {
   const { approval_threshold: threshold } = budgets;
   return [
-    describeLimit(budgets.weekly, used?.weekly, {
+    describeLimit(budgets.weekly, used?.weekly, askedAt, {
       name: "Weekly budget",
       within: "a week",
       period: "this week",
     }),
-    describeLimit(budgets.daily, used?.daily, {
+    describeLimit(budgets.daily, used?.daily, askedAt, {
       name: "Daily limit",
       within: "a day",
       period: "today",
       startsAnewByItself: true,
     }),
-    describeLimit(budgets.five_hour, used?.five_hour, {
+    describeLimit(budgets.five_hour, used?.five_hour, askedAt, {
       name: "5-hour limit",
       within: "in 5 hours",
       period: "in this 5-hour window",
@@ -110,6 +99,7 @@ export function describeLimits(
 function describeLimit(
   limit: number | null,
   window: UsedOfALimit | undefined,
+  askedAt: number,
   words: {
     name: string;
     within: string;
@@ -131,32 +121,58 @@ function describeLimit(
     meter: { used, limit, period, isReached },
     note:
       words.startsAnewByItself && isReached
-        ? describeFromZero(from_zero_at)
+        ? describeFromZero(from_zero_at, new Date(askedAt))
         : undefined,
   };
 }
 
 /** On the reader's clock, and never more than a day ahead. Nothing once that has
  *  passed: the page then still shows what was counted before. */
-function describeFromZero(at: Date | string, now = new Date()) {
+function describeFromZero(at: Date | string, now: Date) {
   const time = formatResetTime(at, now.getTime());
   if (!time) return undefined;
   const isToday = new Date(at).toDateString() === now.toDateString();
   return `Counts from zero again ${isToday ? "" : "tomorrow "}at ${time}.`;
 }
 
-/** How long until the page should read the expert again: when the week is over,
- *  which the cover and the Overview count, or the day or the 5 hours of a limit
- *  that is set. */
-export function msUntilCountsAnew(detail: TeamExpertDetail | null) {
+/** The next moments that change what the page says of an expert read at
+ *  `readAt`: the end of the week, which the cover and the Overview count, that of
+ *  the day or the 5 hours of a limit that is set, and, under a limit that is
+ *  reached, the reader's own midnight, which turns "tomorrow" into today. */
+function momentsThatChangeIt(detail: TeamExpertDetail | null, readAt: number) {
   const budgets = detail?.expert.budgets;
   const used = detail?.limits_used;
-  if (!budgets || !used) return false;
-  return msUntilSoonestReset([
+  if (!budgets || !used) return [];
+  const saysWhen = describeLimits(budgets, used, readAt).some(
+    ({ note }) => note,
+  );
+  const midnight = new Date(readAt);
+  midnight.setHours(24, 0, 0, 0);
+  return [
     used.weekly.from_zero_at,
     budgets.daily === null ? null : used.daily.from_zero_at,
     budgets.five_hour === null ? null : used.five_hour.from_zero_at,
-  ]);
+    saysWhen ? midnight : null,
+  ].flatMap((at) => (at ? [new Date(at)] : []));
+}
+
+/** How long until the page should read the expert again. */
+export function msUntilItChanges(
+  detail: TeamExpertDetail | null,
+  readAt: number,
+) {
+  return msUntilSoonestReset(momentsThatChangeIt(detail, readAt));
+}
+
+/** Whether one of those moments has passed since it was read. */
+export function hasChangedSince(
+  detail: TeamExpertDetail | null,
+  readAt: number,
+  now = Date.now(),
+) {
+  return momentsThatChangeIt(detail, readAt).some(
+    (at) => at.getTime() > readAt && at.getTime() <= now,
+  );
 }
 
 /** The Overview's tile about the week's money. */
@@ -170,7 +186,8 @@ export function describeSpentTile(
   const { weekly } = budgets;
   const isReached = isLimitReached(spent, weekly);
   return {
-    value: formatMoney(spent),
+    // Like the cover above the tile, without ".00". The limits keep their cents.
+    value: creditsToUsdLabel(spent),
     // It pauses the expert.
     isWarning: isReached,
     detail:
@@ -178,7 +195,7 @@ export function describeSpentTile(
         ? "No weekly budget"
         : isReached
           ? "The whole weekly budget"
-          : `Of a weekly budget of ${formatMoney(weekly)}`,
+          : `Of a weekly budget of ${creditsToUsdLabel(weekly)}`,
   };
 }
 

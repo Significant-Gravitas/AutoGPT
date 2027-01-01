@@ -2,9 +2,8 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { InstallTeamWorkflowPicker } from "@/components/molecules/InstallWorkflowPicker/InstallTeamWorkflowPicker";
-import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { getExpertTitle } from "@/services/experts/expert-role-label";
 import type { Team } from "@/services/org-team/store";
@@ -30,7 +29,7 @@ interface Props {
   expert: TeamExpert;
   team: Team;
   permissions: TeamExpertPermissions;
-  isReadOnly: boolean;
+  offReason: string | null;
   onEditSoul: (expert: TeamExpert) => void;
   /** A row on a phone, a card on a computer. */
   isRow: boolean;
@@ -41,12 +40,11 @@ export function TeamExpertItem({
   expert,
   team,
   permissions,
-  isReadOnly,
+  offReason,
   onEditSoul,
   isRow,
 }: Props) {
   const actions = useTeamExpertActions(expert);
-  const { offReason } = useOrgWork(expert.organization_id);
   const [isInstalling, setIsInstalling] = useState(false);
   const isPaused = expert.paused_at !== null;
   const href = getTeamExpertHref(expert);
@@ -58,7 +56,7 @@ export function TeamExpertItem({
       isPaused={isPaused}
       permissions={permissions}
       actions={actions}
-      isReadOnly={isReadOnly}
+      offReason={offReason}
       isQuiet={isRow}
     />
   );
@@ -67,7 +65,7 @@ export function TeamExpertItem({
       <SetupStatus
         expert={expert}
         isRetrying={actions.isRetryingSetup}
-        isReadOnly={isReadOnly}
+        offReason={offReason}
         onRetry={permissions.can_manage ? actions.retrySetup : undefined}
       />
       <TeamExpertDialogs
@@ -153,7 +151,7 @@ export function TeamExpertItem({
             <Button
               variant="secondary"
               size="small"
-              className="flex-1"
+              className="w-full"
               leadingIcon={PlusSignIcon}
               disabled={offReason !== null}
               onClick={() => setIsInstalling(true)}

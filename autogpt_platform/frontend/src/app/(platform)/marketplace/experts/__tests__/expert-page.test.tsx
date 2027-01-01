@@ -1,3 +1,4 @@
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
   getHireExpertMockHandler,
@@ -35,6 +36,7 @@ function funnelCalls() {
 }
 
 beforeEach(() => {
+  servePlan("active");
   capture.mockReset();
 });
 

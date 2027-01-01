@@ -214,7 +214,12 @@ beforeEach(() => {
           },
         ],
       };
-      return HttpResponse.json({ expert, permissions });
+      return HttpResponse.json({
+        expert,
+        permissions,
+        workflow_id: "w-new",
+        already_there: null,
+      });
     }),
     http.delete(`${EXPERT_URL}/workflows/:id`, ({ params }) => {
       removed.push(String(params.id));
@@ -321,42 +326,194 @@ describe("Adding a workflow to a team's expert", () => {
     expect(await within(tab).findByText("Keyword finder")).toBeDefined();
   });
 
-  it("doesn't ask for one from the Marketplace that the expert has", async () => {
-    expert.workflows = [
-      { ...AUDIT, store_listing_version_id: "version-keyword" },
-    ];
+  it.each([
+    ["the same", "this_version", "Already installed on Maria"],
+    [
+      "an older one",
+      "older_version",
+      "Maria already has an older version of Keyword finder",
+    ],
+    [
+      "a newer one",
+      "newer_version",
+      "Maria already has a newer version of Keyword finder",
+    ],
+  ])(
+    "says that the expert has it already: %s",
+    async (_what, answer, title) => {
+      expert.workflows = [
+        AUDIT,
+        {
+          ...AUDIT,
+          id: "w-keyword",
+          name: "Keyword finder",
+          library_agent_id: "library-keyword",
+          graph_id: LISTING.agent_graph_id,
+        },
+      ];
+      server.use(
+        http.post(`${EXPERT_URL}/workflows`, () =>
+          HttpResponse.json({
+            expert,
+            permissions,
+            workflow_id: "w-keyword",
+            already_there: answer,
+          }),
+        ),
+      );
+      await openTab();
+      const picker = await openPicker();
+      await userEvent.click(
+        within(picker).getByRole("button", { name: "Marketplace" }),
+      );
+      await userEvent.click(
+        await within(picker).findByRole("button", {
+          name: "Install Keyword finder",
+        }),
+      );
+      expect(await screen.findByText(title)).toBeDefined();
+      expect(screen.queryByText("Installed on Maria")).toBeNull();
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      const link = screen.queryByRole("link", { name: "Open workflow" });
+      expect(link?.getAttribute("href")).toBe(
+        answer === "older_version"
+          ? "/library/agents/library-keyword?organizationId=org-acme&teamId=design"
+          : undefined,
+      );
+    },
+  );
+
+  it("starts anew each time it opens", async () => {
     await openTab();
-    const picker = await openPicker();
+    let picker = await openPicker();
     await userEvent.click(
       within(picker).getByRole("button", { name: "Marketplace" }),
     );
-    await userEvent.click(
-      await within(picker).findByRole("button", {
-        name: "Install Keyword finder",
+    await userEvent.type(
+      within(picker).getByPlaceholderText("Search the Marketplace"),
+      "zzz",
+    );
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    picker = await openPicker();
+    expect(
+      within(picker).getByPlaceholderText<HTMLInputElement>(
+        "Search Design's workflows",
+      ).value,
+    ).toBe("");
+    expect(await within(picker).findByText("SEO report")).toBeDefined();
+  });
+
+  it("leaves a picker alone that was opened after the one it was asked from", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      http.post(`${EXPERT_URL}/workflows`, async () => {
+        await held;
+        return HttpResponse.json({ expert, permissions });
       }),
     );
-    expect(await screen.findByText("Already installed on Maria")).toBeDefined();
-    expect(added).toEqual([]);
+    try {
+      await openTab();
+      const first = await openPicker();
+      await userEvent.click(
+        await within(first).findByRole("button", {
+          name: "Install SEO report",
+        }),
+      );
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      await openPicker();
+      answer();
+      expect(await screen.findByText("Installed on Maria")).toBeDefined();
+      expect(
+        screen.getByRole("dialog", { name: "Install a workflow on Maria" }),
+      ).toBeDefined();
+    } finally {
+      // Whatever went wrong, nothing stays held.
+      answer();
+    }
   });
 
-  it("says why the server refused, and keeps the list open", async () => {
-    refusal = {
-      status: 403,
-      detail: "Only a team admin can manage the team's experts",
-    };
+  it("goes on from the page that failed", async () => {
+    // The first page has nothing the expert can get, so the next is read.
+    library = [
+      [entry("mine", "My draft", { owner_type: "USER" })],
+      [entry("seo", "SEO report")],
+    ];
+    const pages: number[] = [];
+    let canAnswer = false;
+    server.use(
+      http.get("*/api/library/agents", ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get("page"));
+        pages.push(page);
+        return page === 2 && !canAnswer
+          ? HttpResponse.json({ detail: "Busy" }, { status: 500 })
+          : undefined;
+      }),
+    );
     await openTab();
     const picker = await openPicker();
-    await userEvent.click(
-      await within(picker).findByRole("button", { name: "Install SEO report" }),
-    );
+    const failure = await within(picker).findByRole("alert");
+    expect(failure.textContent).toContain("Couldn't load these workflows.");
+    expect(within(picker).queryByText(/of its own yet/)).toBeNull();
 
-    expect(await screen.findByText("Couldn't install on Maria")).toBeDefined();
-    expect(
-      screen.getByText("Only a team admin can manage the team's experts"),
-    ).toBeDefined();
-    expect(screen.queryByText("Installed on Maria")).toBeNull();
-    expect(screen.getByRole("dialog")).toBeDefined();
+    canAnswer = true;
+    pages.length = 0;
+    await userEvent.click(
+      within(failure).getByRole("button", { name: "Try again" }),
+    );
+    expect(await within(picker).findByText("SEO report")).toBeDefined();
+    expect(pages).toEqual([2]);
   });
+
+  it.each([
+    [
+      "not allowed",
+      403,
+      "Only a team admin can manage the team's experts",
+      "Only a team admin can manage the team's experts",
+    ],
+    [
+      "changed at the same moment",
+      409,
+      "This workflow changed in the library at the same moment, so it wasn't added. Try again.",
+      "This workflow changed in the library at the same moment, so it wasn't added. Try again.",
+    ],
+    [
+      "gone",
+      404,
+      "Store listing version 5f0c not found or invalid",
+      "This workflow or Maria isn't there any more. Load this page again to see which.",
+    ],
+    [
+      "a fault of the server's",
+      500,
+      "Internal Server Error",
+      "Something went wrong. Please try again.",
+    ],
+  ])(
+    "says why it wasn't installed, and keeps the list open: %s",
+    async (_what, status, detail, says) => {
+      refusal = { status, detail };
+      await openTab();
+      const picker = await openPicker();
+      await userEvent.click(
+        await within(picker).findByRole("button", {
+          name: "Install SEO report",
+        }),
+      );
+
+      expect(
+        await screen.findByText("Couldn't install on Maria"),
+      ).toBeDefined();
+      expect(screen.getByText(says)).toBeDefined();
+      expect(screen.queryByText("Installed on Maria")).toBeNull();
+      expect(screen.getByRole("dialog")).toBeDefined();
+    },
+  );
 
   it.each([
     ["none", [AUDIT], "Design has no workflows of its own yet."],
@@ -419,6 +576,8 @@ describe("Adding a workflow to a team's expert", () => {
       "from Customer research's own",
       "From the team's workflows",
     ],
+    // As its people typed it.
+    ["acme", "acme's workflows", "from acme's own", "From acme's workflows"],
     [
       "Customer onboarding and renewals",
       "The team's workflows",
@@ -490,7 +649,89 @@ describe("Removing a workflow from a team's expert", () => {
       within(question).getByRole("button", { name: "Remove" }),
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(within(tab).queryByText("Search audit")).toBeNull();
+    await waitFor(() =>
+      expect(within(tab).queryByText("Search audit")).toBeNull(),
+    );
+    expect(removed).toEqual(["w-audit"]);
+    // It is gone, as asked, though not by this press.
+    expect(screen.queryByText(/Couldn't remove/)).toBeNull();
+    expect(screen.queryByText(/was removed/)).toBeNull();
+  });
+
+  it.each([
+    ["it is removed", 204],
+    ["somebody else was faster", 404],
+  ])("closes no question but its own: %s", async (_what, status) => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      http.delete(`${EXPERT_URL}/workflows/w-audit`, async () => {
+        await held;
+        expert = { ...expert, workflows: [BRIEF] };
+        return status === 204
+          ? new HttpResponse(null, { status })
+          : HttpResponse.json({ detail: "Gone" }, { status });
+      }),
+    );
+    try {
+      const tab = await openTab();
+      const first = await askToRemove("Search audit");
+      await userEvent.click(
+        within(first).getByRole("button", { name: "Remove" }),
+      );
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      await askToRemove("Content brief");
+      answer();
+      // The list is read again after the answer, so it has come by then.
+      await waitFor(() =>
+        expect(tab.textContent).not.toContain("Search audit"),
+      );
+      expect(
+        screen.getByRole("dialog", {
+          name: "Remove “Content brief” from Maria?",
+        }),
+      ).toBeDefined();
+    } finally {
+      // Whatever went wrong, nothing stays held.
+      answer();
+    }
+  });
+
+  it("leaves a question alone that was asked anew for the same workflow", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      // The list still has it: it is read again only later.
+      http.delete(`${EXPERT_URL}/workflows/w-audit`, async () => {
+        await held;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    try {
+      await openTab();
+      const first = await askToRemove("Search audit");
+      await userEvent.click(
+        within(first).getByRole("button", { name: "Remove" }),
+      );
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      await askToRemove("Search audit");
+      answer();
+      expect(
+        await screen.findByText("“Search audit” was removed"),
+      ).toBeDefined();
+      expect(
+        screen.getByRole("dialog", {
+          name: "Remove “Search audit” from Maria?",
+        }),
+      ).toBeDefined();
+    } finally {
+      // Whatever went wrong, nothing stays held.
+      answer();
+    }
   });
 });
 
@@ -498,7 +739,14 @@ describe("Who may change a team's expert's workflows", () => {
   it("offers a member nothing but to read them", async () => {
     permissions = MEMBER;
     const tab = await openTab();
-    expect(await within(tab).findByText("Search audit")).toBeDefined();
+    // Also one from the Marketplace, whose page every member of the team has.
+    expect(
+      (
+        await within(tab).findByRole("link", { name: "Search audit" })
+      ).getAttribute("href"),
+    ).toBe(
+      "/library/agents/library-audit?organizationId=org-acme&teamId=design",
+    );
     expect(within(tab).queryAllByRole("button")).toEqual([]);
   });
 

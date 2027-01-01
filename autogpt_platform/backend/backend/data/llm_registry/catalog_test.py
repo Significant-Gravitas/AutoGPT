@@ -1707,12 +1707,11 @@ def test_mistral_large_4_bills_at_authored_rates():
 
 
 def test_mistral_5_models_bill_at_authored_rates():
-    """Mistral 5 Flash and Nano (OpenRouter live rate as of 2026-12-17, with
-    its 50% launch discount applied): flat tier and per-1M projections must
-    match the authored catalog entries."""
+    """Mistral 5 Flash and Nano (Mistral's list price as of 2027-01-01): flat
+    tier and per-1M projections must match the authored catalog entries."""
     expected = {
-        "mistralai/mistral-5-flash": (15.75, 45.0, 1.875),
-        "mistralai/mistral-5-nano": (7.875, 22.5, 0.9375),
+        "mistralai/mistral-5-flash": (31.5, 90.0, 3.75),
+        "mistralai/mistral-5-nano": (15.75, 45.0, 1.875),
     }
     for slug, (usd_in, usd_out, cache_read) in expected.items():
         model = LLMModel(slug)

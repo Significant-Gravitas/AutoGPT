@@ -84,7 +84,7 @@ async def test_default_store_delayed_worker_recall_and_hard_forget(
     release = asyncio.Event()
     clients = {}
 
-    async def client_for(group_id):
+    async def client_for(group_id, scope=None):
         if group_id in clients:
             return clients[group_id]
         scope = next(scope for scope in scopes if scope.group_id == group_id)

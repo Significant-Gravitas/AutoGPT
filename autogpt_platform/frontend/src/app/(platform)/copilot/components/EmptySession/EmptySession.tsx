@@ -29,6 +29,7 @@ import { PlanStrip } from "./components/HomePlan/PlanStrip";
 import { ReadableChats } from "./components/HomePlan/ReadableChats";
 import { getCardCopy } from "./components/HomePlan/helpers";
 import { usePlanStrip } from "./components/HomePlan/usePlanStrip";
+import { useChatExtras } from "../../useChatExtras";
 import { useHomePlan } from "./components/HomePlan/useHomePlan";
 import { ExecutionTargetPicker } from "./components/ExecutionTargetPicker/ExecutionTargetPicker";
 import { ExpertKickoffLoader } from "./components/ExpertKickoffLoader/ExpertKickoffLoader";
@@ -151,10 +152,14 @@ export function EmptySession({
   // or the one a chat with Otto would be made in.
   const { organizationId } = useCopilotTenantScope();
   const rosterScope = usePrivateResourceScope();
+  const chatOrganizationId = selectedExpert
+    ? rosterScope.organizationId
+    : organizationId;
+  const { uploadOffReason, voiceOffReason } = useChatExtras(
+    chatOrganizationId ?? null,
+  );
   const plan = useHomePlan({
-    organizationId: selectedExpert
-      ? rosterScope.organizationId
-      : organizationId,
+    organizationId: chatOrganizationId,
     needsPlan: needsTeamPlan,
     isUsageLoading,
   });
@@ -323,7 +328,10 @@ export function EmptySession({
                   draftKey={`new:${selectedExpert?.id ?? expertId ?? "default"}`}
                   stacked
                   topStrip={planStrip && <PlanStrip {...planStrip} />}
-                  voiceMode={voiceMode}
+                  uploadOffReason={uploadOffReason}
+                  voiceMode={
+                    voiceMode && { ...voiceMode, offReason: voiceOffReason }
+                  }
                   modeSelector={modeSelector}
                   onSend={onSend}
                   disabled={isComposerDisabled}

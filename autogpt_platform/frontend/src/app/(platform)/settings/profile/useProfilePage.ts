@@ -162,16 +162,21 @@ export function useProfilePage() {
     )
       return null;
 
+    const scope = getActiveTenantScope();
     setIsUploadingAvatar(true);
     try {
-      const url = (
-        await uploadSubmissionMediaDirect(file, getActiveTenantScope())
-      ).trim();
+      const url = (await uploadSubmissionMediaDirect(file, scope)).trim();
       if (!url) return null;
       patchField("avatar_url", url);
       return url;
     } catch (err) {
-      if (toastIfPlanRequired(err, "Uploading a photo needs an active plan"))
+      if (
+        toastIfPlanRequired(
+          err,
+          "Uploading a photo needs an active plan",
+          scope.organizationId,
+        )
+      )
         return null;
       toast({
         title: "Failed to upload photo",

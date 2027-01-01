@@ -19,6 +19,7 @@ import {
   type AskWhose,
   type ConnectOwner,
 } from "./owner/ConnectOwner";
+import { OfferToGive } from "./owner/OfferToGive";
 import { useConnectServiceDialog } from "./useConnectServiceDialog";
 import { useMeasuredHeight } from "./useMeasuredHeight";
 import { duration, ease } from "@/components/styles/motion";
@@ -99,6 +100,8 @@ export function ConnectServiceDialog({
     running,
     setRunning,
     ownListRead,
+    offer,
+    handleSignInInstead,
   } = useConnectServiceDialog({
     open,
     onOpenChange,
@@ -123,89 +126,87 @@ export function ConnectServiceDialog({
   ) : null;
 
   return (
-    <Dialog
-      title={title}
-      styling={{ maxWidth: "40rem" }}
-      controlled={{
-        isOpen: open,
-        set: (next) => onOpenChange(next),
-      }}
-    >
-      <Dialog.Content>
-        <MotionConfig transition={TRANSITION}>
-          <motion.div
-            className="relative overflow-hidden px-2"
-            animate={{ height: contentHeight ?? "auto" }}
-            transition={reduceMotion ? { duration: 0 } : HEIGHT_TRANSITION}
-          >
-            <div ref={contentRef}>
-              <AnimatePresence mode="wait" initial={false} custom={direction}>
-                {view === "list" ? (
-                  <motion.div
-                    key="list"
-                    custom={direction}
-                    variants={variants}
-                    initial="initial"
-                    animate="active"
-                    exit="exit"
-                  >
-                    {isLoading ? (
-                      <ListLoading />
-                    ) : isError ? (
-                      <ErrorCard
-                        context="providers"
-                        responseError={
-                          error instanceof Error
-                            ? { message: error.message }
-                            : undefined
-                        }
-                        onRetry={() => refetch()}
-                      />
-                    ) : (
-                      <ListView
-                        query={query}
-                        setQuery={setQuery}
-                        providers={providers}
-                        popular={popular}
-                        onSelect={handleSelect}
-                        description={
-                          description ?? describeFor(askWhose?.preset)
-                        }
-                      />
-                    )}
-                  </motion.div>
-                ) : (
-                  <motion.div
-                    key={`detail-${selectedProvider?.id}`}
-                    custom={direction}
-                    variants={variants}
-                    initial="initial"
-                    animate="active"
-                    exit="exit"
-                  >
-                    {askWhose ? (
+    <>
+      <Dialog
+        title={title}
+        styling={{ maxWidth: "40rem" }}
+        controlled={{
+          isOpen: open,
+          set: (next) => onOpenChange(next),
+        }}
+      >
+        <Dialog.Content>
+          <MotionConfig transition={TRANSITION}>
+            <motion.div
+              className="relative overflow-hidden px-2"
+              animate={{ height: contentHeight ?? "auto" }}
+              transition={reduceMotion ? { duration: 0 } : HEIGHT_TRANSITION}
+            >
+              <div ref={contentRef}>
+                <AnimatePresence mode="wait" initial={false} custom={direction}>
+                  {view === "list" ? (
+                    <motion.div
+                      key="list"
+                      custom={direction}
+                      variants={variants}
+                      initial="initial"
+                      animate="active"
+                      exit="exit"
+                    >
+                      {isLoading ? (
+                        <ListLoading />
+                      ) : isError ? (
+                        <ErrorCard
+                          context="providers"
+                          responseError={
+                            error instanceof Error
+                              ? { message: error.message }
+                              : undefined
+                          }
+                          onRetry={() => refetch()}
+                        />
+                      ) : (
+                        <ListView
+                          query={query}
+                          setQuery={setQuery}
+                          providers={providers}
+                          popular={popular}
+                          onSelect={handleSelect}
+                          description={
+                            description ?? describeFor(askWhose?.preset)
+                          }
+                          orgID={askWhose?.orgID}
+                        />
+                      )}
+                    </motion.div>
+                  ) : (
+                    <motion.div
+                      key={`detail-${selectedProvider?.id}`}
+                      custom={direction}
+                      variants={variants}
+                      initial="initial"
+                      animate="active"
+                      exit="exit"
+                    >
                       <ConnectOwnerProvider
-                        orgID={askWhose.orgID}
+                        askWhose={askWhose}
                         owner={owner}
                         setOwner={setOwner}
-                        isAskedFirst={askWhose.preset === null}
-                        isForOthers={askWhose.isForOthers ?? false}
                         running={running}
                         setRunning={setRunning}
                         ownListRead={ownListRead}
                       >
                         {detail}
                       </ConnectOwnerProvider>
-                    ) : (
-                      detail
-                    )}
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          </motion.div>
-        </MotionConfig>
-      </Dialog.Content>
-    </Dialog>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            </motion.div>
+          </MotionConfig>
+        </Dialog.Content>
+      </Dialog>
+      <OfferToGive offer={offer} onSignInInstead={handleSignInInstead} />
+    </>
   );
 }

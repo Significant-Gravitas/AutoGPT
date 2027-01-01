@@ -9,6 +9,7 @@ import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { vi } from "vitest";
 
@@ -48,7 +49,7 @@ export function planStatus(overrides: Partial<OrgPlanStatus>): OrgPlanStatus {
 }
 
 // The plan itself, as the server says it beside *status*.
-function planOf(status: OrgPlanStatus): OrgPlanResponse {
+export function planOf(status: OrgPlanStatus): OrgPlanResponse {
   const hasEnded = status.state === "ended" || status.state === "grace";
   return {
     org_id: status.org_id,
@@ -98,9 +99,6 @@ export function workInAcme(
   );
 }
 
-export const READ_ONLY_REASON =
-  "Acme's plan ended on Jan 15. Workflows and chats are read-only until it's renewed.";
-
 // Shows the plan state the app has read, so a test can wait until it is known
 // before saying something is not shown, stays on, or was never asked:
 // "unknown" until the install's payment setting is in and no status is on its
@@ -116,4 +114,11 @@ export function PlanStateProbe({
   const state =
     isResolved && !isLoading ? (status?.state ?? "none") : "unknown";
   return <output data-testid="plan-state">{state}</output>;
+}
+
+// The plan itself, as `useOrgPlan` has it: what switches a control off goes by
+// this, so a test that says one stays on waits for it first.
+export function OrgPlanProbe() {
+  const { plan } = useOrgPlan(ACME.id);
+  return <output data-testid="org-plan">{plan?.state ?? "unknown"}</output>;
 }

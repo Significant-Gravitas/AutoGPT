@@ -19,12 +19,14 @@ import {
 } from "@/app/api/__generated__/endpoints/library/library.msw";
 import {
   getGetV2GetWorkspaceDetailsMockHandler,
+  getGetV2ListWorkspaceMembersMockHandler,
   getGetV2ListWorkspacesMockHandler,
   getPostV2RecordWorkspaceUseMockHandler,
   getPostV2SelfJoinOpenWorkspaceMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { EXECUTION_REFETCH_THROTTLE_MS } from "@/hooks/useExecutionEvents";
 import BackendAPI from "@/lib/autogpt-server-api/client";
 import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -158,6 +160,7 @@ beforeEach(() => {
   });
   server.use(
     getPostV2RecordWorkspaceUseMockHandler(),
+    getGetV2ListWorkspaceMembersMockHandler([]),
     getGetV2ListSessionsMockHandler({
       sessions: [OWN_CHAT],
       total: 1,
@@ -288,6 +291,74 @@ describe("A member's team place", () => {
     expect(await screen.findByText("Running")).toBeDefined();
   });
 
+  it("follows a run of this team's workflows as it starts and finishes", async () => {
+    const followed: unknown[][] = [];
+    let onEvent: (run: unknown) => void = () => undefined;
+    const spies = [
+      vi
+        .spyOn(BackendAPI.prototype, "connectWebSocket")
+        .mockResolvedValue(undefined),
+      vi
+        .spyOn(BackendAPI.prototype, "onWebSocketConnect")
+        .mockImplementation((handler) => {
+          handler();
+          return () => undefined;
+        }),
+      vi
+        .spyOn(BackendAPI.prototype, "subscribeToGraphExecutions")
+        .mockImplementation(async (...scope) => {
+          followed.push(scope);
+        }),
+      vi
+        .spyOn(BackendAPI.prototype, "onWebSocketMessage")
+        .mockImplementation((method, handler) => {
+          if (method === "graph_execution_event") {
+            onEvent = handler as (run: unknown) => void;
+          }
+          return () => undefined;
+        }),
+    ];
+    onTestFinished(() => spies.forEach((spy) => spy.mockRestore()));
+    let runs: ReturnType<typeof run>[] = [];
+    openTeam(DESIGN);
+    server.use(
+      getGetV2ListLibraryAgentsMockHandler({
+        agents: [
+          WORKFLOW,
+          { ...WORKFLOW, id: "lib-ops", graph_id: "g-ops", team_id: OPS.id },
+        ],
+        pagination: {
+          total_items: 2,
+          total_pages: 1,
+          current_page: 1,
+          page_size: 24,
+        },
+      }),
+      http.get("/api/proxy/api/executions", () => HttpResponse.json(runs)),
+    );
+
+    renderPage(<TeamPlacePage />);
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Workflows" }),
+    );
+    await waitFor(() =>
+      expect(followed).toEqual([[WORKFLOW.graph_id, ORG_ID, DESIGN.id]]),
+    );
+    expect(screen.queryByText("Running")).toBeNull();
+
+    // The second event waits until the first one's window is over.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    runs = [run("RUNNING")];
+    act(() => onEvent(runs[0]));
+    expect(await screen.findByText("Running")).toBeDefined();
+
+    runs = [run("COMPLETED")];
+    act(() => onEvent(runs[0]));
+    await act(() => vi.advanceTimersByTimeAsync(EXECUTION_REFETCH_THROTTLE_MS));
+    await waitFor(() => expect(screen.queryByText("Running")).toBeNull());
+  });
+
   it("offers to copy one of its workflows into the team first", async () => {
     openTeam(DESIGN);
     syncMemberTeams(ORG_ID, [GENERAL, DESIGN]);
@@ -389,7 +460,7 @@ describe("A team place for someone not in the team", () => {
       ),
     ).toHaveLength(0);
 
-    await userEvent.click(screen.getByRole("button", { name: "Join team" }));
+    await userEvent.click(screen.getByRole("button", { name: "Join Ops" }));
 
     expect(await screen.findByRole("tab", { name: "Chats" })).toBeDefined();
     await waitFor(() => expect(usesRecorded()).toHaveLength(1));
@@ -408,7 +479,7 @@ describe("A team place for someone not in the team", () => {
 
     renderPage(<TeamPlacePage />);
     await userEvent.click(
-      await screen.findByRole("button", { name: "Join team" }),
+      await screen.findByRole("button", { name: "Join Ops" }),
     );
 
     expect(await screen.findByRole("tab", { name: "Chats" })).toBeDefined();

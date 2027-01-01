@@ -115,7 +115,8 @@ describe("All teams", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: "Acme" }),
     ).toBeDefined();
-    expect(screen.getByText("12 members · 3 teams")).toBeDefined();
+    // Not how many teams: private ones aren't shown to a member.
+    expect(screen.getByText("12 members")).toBeDefined();
 
     const open = await group("Teams you can join");
     expect(rowNames(open)).toEqual(["Ops"]);
@@ -129,6 +130,24 @@ describe("All teams", () => {
     ).toBeNull();
     expect(screen.queryByRole("button", { name: "New team" })).toBeNull();
     expect(asked.at(-1)?.get("detail")).toBe("full");
+  });
+
+  it("leads everybody to the workflows no team has", async () => {
+    listTeams([GENERAL, DESIGN]);
+    openPage();
+
+    await group("Your teams");
+    expect(
+      screen.getByText(
+        "Workflows that belong to all of Acme, not to one team. Anyone here can run and change them.",
+      ),
+    ).toBeDefined();
+    // One is for a phone, where the whole band is the link.
+    for (const name of ["Open", "Open company-wide workflows"]) {
+      expect(screen.getByRole("link", { name }).getAttribute("href")).toBe(
+        "/library?tab=company-wide",
+      );
+    }
   });
 
   it("says what each team is for, or how much it holds", async () => {
@@ -184,7 +203,9 @@ describe("All teams", () => {
         others.getByText("You're not in it. You can add people and change it."),
       ).toBeDefined();
       expect(others.queryByRole("button", { name: /^Join / })).toBeNull();
-      expect(others.queryByRole("link")).toBeNull();
+      expect(others.getByRole("link").getAttribute("href")).toBe(
+        `/teams/${SECRET.id}`,
+      );
       expect(
         await screen.findByRole("button", { name: "New team" }),
       ).toBeDefined();
@@ -336,7 +357,7 @@ describe("What the organization says about itself", () => {
     const queryClient = new QueryClient();
     openPage(queryClient);
 
-    expect(await screen.findByText("12 members · 2 teams")).toBeDefined();
+    expect(await screen.findByText("12 members")).toBeDefined();
     await settled(queryClient);
     expect(screen.queryByRole("region", { name: "About Acme" })).toBeNull();
   });

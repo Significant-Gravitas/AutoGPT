@@ -13,15 +13,14 @@ interface Props {
 export function FadeIn({ children, onComplete, className }: Props) {
   const prefersReducedMotion = useReducedMotion();
 
-  const states = prefersReducedMotion
-    ? { initial: { opacity: 0 }, animate: { opacity: 1 } }
-    : { initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } };
+  const initial = prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 12 };
 
   return (
     <motion.div
       data-slot="fade-in"
-      initial={states.initial}
-      animate={states.animate}
+      initial={initial}
+      // In both: the server's HTML always stands at the offset.
+      animate={{ opacity: 1, y: 0 }}
       transition={{ duration: duration.slower, ease: ease.out }}
       onAnimationComplete={onComplete}
       className={className}

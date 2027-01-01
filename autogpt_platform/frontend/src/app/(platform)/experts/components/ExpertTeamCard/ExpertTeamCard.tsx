@@ -1,3 +1,4 @@
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { Badge } from "@/components/atoms/Badge/Badge";
@@ -36,8 +37,9 @@ interface Props {
   expert: Expert;
   schedules: GraphExecutionJobInfo[];
   isInCompany: boolean;
-  /** The company's plan has ended: nothing new can be started. */
-  isReadOnly: boolean;
+  /** Why nothing new can be started, and why no chat can. */
+  offReason: string | null;
+  chatOffReason: string | null;
   onInstallWorkflow: (expertId: string) => void;
   onEditSoul: (expertId: string) => void;
   onChat: (expertId: string) => void;
@@ -47,7 +49,8 @@ export function ExpertTeamCard({
   expert,
   schedules,
   isInCompany,
-  isReadOnly,
+  offReason,
+  chatOffReason,
   onInstallWorkflow,
   onEditSoul,
   onChat,
@@ -167,31 +170,35 @@ export function ExpertTeamCard({
         isRetryingSetup={isRetryingSetup}
         onRetrySetup={retrySetup}
         isResuming={isResuming}
-        isReadOnly={isReadOnly}
+        offReason={offReason}
         onResume={handleResume}
       />
 
       <div className="flex items-center gap-2 px-4 pb-4">
-        <Button
-          variant="secondary"
-          size="small"
-          className="flex-1"
-          leadingIcon={BubbleChatIcon}
-          disabled={isReadOnly}
-          onClick={() => onChat(expert.id)}
-        >
-          Chat
-        </Button>
-        <Button
-          variant="secondary"
-          size="small"
-          className="flex-1"
-          leadingIcon={PlusSignIcon}
-          disabled={isReadOnly}
-          onClick={handleInstallClick}
-        >
-          Install workflow
-        </Button>
+        <ReadOnlyReasonTooltip reason={chatOffReason} className="flex-1">
+          <Button
+            variant="secondary"
+            size="small"
+            className="flex-1"
+            leadingIcon={BubbleChatIcon}
+            disabled={chatOffReason !== null}
+            onClick={() => onChat(expert.id)}
+          >
+            Chat
+          </Button>
+        </ReadOnlyReasonTooltip>
+        <ReadOnlyReasonTooltip reason={offReason} className="flex-1">
+          <Button
+            variant="secondary"
+            size="small"
+            className="flex-1"
+            leadingIcon={PlusSignIcon}
+            disabled={offReason !== null}
+            onClick={handleInstallClick}
+          >
+            Install workflow
+          </Button>
+        </ReadOnlyReasonTooltip>
       </div>
 
       <EditBudgetDialog

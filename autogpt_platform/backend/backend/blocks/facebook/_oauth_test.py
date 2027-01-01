@@ -8,7 +8,7 @@ import pytest
 from aiohttp import ClientError
 
 from backend.blocks.facebook._config import TEST_CREDENTIALS
-from backend.blocks.facebook._errors import FacebookError, FacebookUnavailableError
+from backend.blocks.facebook._errors import FacebookUnavailableError
 from backend.blocks.facebook._fake_facebook_test import (
     CAFE,
     PAGE,
@@ -17,6 +17,7 @@ from backend.blocks.facebook._fake_facebook_test import (
     fake_facebook,
 )
 from backend.blocks.facebook._oauth import SCOPES, FacebookOAuthHandler
+from backend.integrations.oauth.base import SignInAdvice
 from backend.integrations.oauth.refresh_failure import (
     OAuthTokenRequestError,
     describe_refresh_failure,
@@ -130,7 +131,17 @@ async def test_the_title_names_a_few_pages(handler: FacebookOAuthHandler):
 async def test_sharing_no_page_says_what_to_do(handler: FacebookOAuthHandler):
     with fake_facebook() as facebook:
         _signs_in(facebook, pages=[])
-        with pytest.raises(FacebookError, match="No Facebook Page was shared"):
+        with pytest.raises(SignInAdvice, match="No Facebook Page was shared"):
+            await handler.exchange_code_for_tokens("code", [], None)
+
+
+async def test_sharing_too_many_pages_says_what_to_do(handler: FacebookOAuthHandler):
+    page = {"id": "1", "name": "Shop"}
+    more = {"cursors": {"after": "x"}, "next": "https://x"}
+    with fake_facebook() as facebook:
+        _signs_in(facebook)
+        facebook.serve(PAGES, lambda request: {"data": [page], "paging": more})
+        with pytest.raises(SignInAdvice, match="share only the Pages you need"):
             await handler.exchange_code_for_tokens("code", [], None)
 
 

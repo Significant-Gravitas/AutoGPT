@@ -6,6 +6,7 @@ import useCredits from "@/hooks/useCredits";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
+import { useOpeningWallet } from "@/services/org-team/useOpeningWallet";
 import { useOnboarding } from "@/providers/onboarding/onboarding-provider";
 
 import { DailyTopUpAutoOpener } from "./DailyTopUpAutoOpener";
@@ -23,7 +24,8 @@ export function TopUpPromptProvider({ children }: Props) {
   // A team organization's credits can't be bought, so nothing here nudges
   // anyone to top one up.
   const { isTeamOrg } = useActiveOrgWallet();
-  const canPromptTopUp = isLoggedIn && !isTeamOrg;
+  const { mayAsk, mayShow } = useOpeningWallet();
+  const canPromptTopUp = isLoggedIn && !isTeamOrg && mayAsk;
   const { isOnboardingComplete } = useOnboarding();
   const { credits, autoTopUpConfig } = useCredits({
     identityKey,
@@ -44,6 +46,7 @@ export function TopUpPromptProvider({ children }: Props) {
   const isOutOfCredits =
     !!isBillingEnabled &&
     !isTeamOrg &&
+    mayShow &&
     isOnboardingComplete === true &&
     credits !== null &&
     credits <= 0 &&

@@ -3,10 +3,7 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import {
-  nameInSentence,
-  startSentence,
-} from "@/components/molecules/TeamRow/helpers";
+import { nameFirstInSentence } from "@/components/molecules/TeamRow/helpers";
 
 import { getWorkflowName } from "../helpers";
 import { useRemoveWorkflow } from "../useRemoveWorkflow";
@@ -44,8 +41,8 @@ export function RemoveWorkflowDialog({
     >
       <Dialog.Content>
         <Text variant="body" tone="secondary">
-          {expert.name} can no longer run it.{" "}
-          {startSentence(nameInSentence(teamName))} keeps it.
+          {expert.name} can no longer run it. {nameFirstInSentence(teamName)}{" "}
+          keeps it.
         </Text>
         <Dialog.Footer>
           <Button variant="secondary" size="small" onClick={onClose}>
