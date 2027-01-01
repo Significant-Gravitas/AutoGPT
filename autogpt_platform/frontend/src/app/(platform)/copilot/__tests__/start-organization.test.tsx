@@ -539,32 +539,37 @@ describe("starting an organization with the plan that waits", () => {
     ).toBe(false);
   });
 
-  it("asks AutoGPT for a plan when none can start any more, with the company filled in", async () => {
-    mockCreating(() => {
-      context = NOTHING;
-      return refusal(409, "Your team plan can't start any more");
-    });
-    const dialog = await openDialog("Your team plan is ready");
-    await userEvent.type(nameField(dialog), "Acme");
-    await press(dialog, "Create Acme");
+  // The right to create one can come with the plan, and goes with it: then the
+  // server answers 403.
+  it.each([409, 403])(
+    "asks AutoGPT for a plan when its own was withdrawn (%i), with the company filled in",
+    async (status) => {
+      mockCreating(() => {
+        context = NOTHING;
+        return refusal(status, "Refused.");
+      });
+      const dialog = await openDialog("Your team plan is ready");
+      await userEvent.type(nameField(dialog), "Acme");
+      await press(dialog, "Create Acme");
 
-    const ask = await screen.findByRole("dialog", {
-      name: "No team plan is set up for you yet",
-    });
-    expect(
-      within(ask).getByLabelText<HTMLInputElement>("Company name").value,
-    ).toBe("Acme");
-    expect(
-      within(ask).getByText(
-        "Your team plan was withdrawn while this page was open, so nothing was created. If you didn't expect that, reply to the person you bought it from.",
-      ),
-    ).toBeDefined();
-    // Without the first, it would be created with no plan.
-    expect(sent).toMatchObject([
-      { for_team_plan: true, team_plan_version: "as-shown" },
-    ]);
-    expect(router.replace).not.toHaveBeenCalled();
-  });
+      const ask = await screen.findByRole("dialog", {
+        name: "No team plan is set up for you yet",
+      });
+      expect(
+        within(ask).getByLabelText<HTMLInputElement>("Company name").value,
+      ).toBe("Acme");
+      expect(
+        within(ask).getByText(
+          "Your team plan was withdrawn while this page was open, so nothing was created. If you didn't expect that, reply to the person you bought it from.",
+        ),
+      ).toBeDefined();
+      // Without the first, it would be created with no plan.
+      expect(sent).toMatchObject([
+        { for_team_plan: true, team_plan_version: "as-shown" },
+      ]);
+      expect(router.replace).not.toHaveBeenCalled();
+    },
+  );
 
   it("creates nothing on terms they weren't shown: shows the new ones, keeps what was typed, and starts on those", async () => {
     mockCreating((body) => {

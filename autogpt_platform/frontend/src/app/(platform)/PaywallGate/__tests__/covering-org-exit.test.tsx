@@ -130,6 +130,8 @@ const COMPANY_ORG = {
   memberCount: 12,
 };
 
+let looksAtThePlan = 0;
+
 function covering(
   orgID: string | null,
   teamPlanWaiting: boolean | null = false,
@@ -137,8 +139,9 @@ function covering(
 ) {
   server.use(
     getGetPlatformConfigMockHandler({ payment_enabled: true }),
-    http.get("*/api/orgs/default", () =>
-      HttpResponse.json(
+    http.get("*/api/orgs/default", () => {
+      looksAtThePlan += 1;
+      return HttpResponse.json(
         getGetV2GetPersonalOrganizationContextResponseMock({
           id: PERSONAL_ORG.id,
           is_personal: true,
@@ -147,8 +150,8 @@ function covering(
           team_plan_organization_name: teamPlanWaiting ? teamPlanName : null,
           team_plan_about: null,
         }),
-      ),
-    ),
+      );
+    }),
   );
 }
 
@@ -437,7 +440,14 @@ describe("Choose your plan, in the personal organization of someone a company's 
       const { finish, view } = await startCreating(500, "Down");
 
       covering(null, true, "Globex");
-      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS + 1_000);
+      // It asks a second time only once the first answer is in.
+      const asked = looksAtThePlan;
+      for (const more of [1, 2]) {
+        await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS + 1_000);
+        await waitFor(() =>
+          expect(looksAtThePlan).toBeGreaterThanOrEqual(asked + more),
+        );
+      }
       const create = screen.getByRole("button", { name: "Create Acme" });
       expect(create.hasAttribute("disabled")).toBe(true);
       expect(view.hasAttribute("disabled")).toBe(true);
