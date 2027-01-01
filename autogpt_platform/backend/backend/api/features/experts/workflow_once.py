@@ -10,15 +10,16 @@ so two at once can't both find none.
 import prisma.models
 import prisma.types
 from prisma import Prisma
+from prisma.enums import SubmissionStatus
 from pydantic import BaseModel, ConfigDict
 
 from backend.api.features.experts.models import AlreadyThere
 from backend.api.features.library import db as library_db
-from backend.data.db import transaction
-from backend.data.tenancy import (
-    agent_graph_attachment_barrier,
-    lock_agent_graph_rows,
+from backend.api.features.library._add_to_library import (
+    resolve_store_version_for_library,
 )
+from backend.data.db import transaction
+from backend.data.tenancy import agent_graph_attachment_barrier
 from backend.util.exceptions import NotFoundError
 
 
@@ -61,18 +62,18 @@ async def attach_marketplace_workflow(
     async with agent_graph_attachment_barrier(graph_id):
         async with transaction() as tx:
             await hold_workflows(tx, expert_id)
-            if there := await find_workflow(tx, expert_id, graph_id, version):
+            if there := await there_already(tx, expert_id, listing):
                 return there
-            # Before the entry is written, which takes a weaker lock on the same rows:
-            # two installs of it on two experts would wait for each other at the row.
-            await lock_agent_graph_rows(tx, graph_id)
-            # Refuses a listing that can't be installed.
-            entry = await library_db.add_store_agent_to_library_in_transaction(
+            # Committed before the expert's row is written. Each write takes the
+            # entry's row first and then the workflow's, as every other one does; in
+            # one transaction, two installs on two experts would each hold what the
+            # other waits for. Refuses a listing that can't be installed.
+            entry = await library_db.add_store_agent_to_library(
                 store_listing_version_id,
                 user_id,
-                tx,
                 organization_id=organization_id,
                 team_id=team_id,
+                track_listing_added=False,
             )
             row = await tx.expertworkflow.create(
                 data={
@@ -100,6 +101,27 @@ async def attach_library_workflow(
                 data={"expertId": expert_id, "libraryAgentId": entry.id}
             )
     return Attached(row=row, graph_id=graph_id, graph_version=version)
+
+
+async def there_already(
+    client: Prisma, expert_id: str, listing: prisma.models.StoreListingVersion
+) -> Attached | None:
+    """What an install of *listing* finds on the expert (`find_workflow`), also when the
+    listing was withdrawn since.
+
+    Raises:
+        NotFoundError: the listing was never approved; or it was withdrawn and the expert
+            has an older version, for which there is nothing to update to.
+    """
+    there = await find_workflow(
+        client, expert_id, listing.agentGraphId, listing.agentGraphVersion
+    )
+    if there is not None and (
+        there.already_there == "older_version"
+        or listing.submissionStatus != SubmissionStatus.APPROVED
+    ):
+        await resolve_store_version_for_library(listing.id, admin=False)
+    return there
 
 
 async def hold_workflows(tx: Prisma, expert_id: str) -> None:

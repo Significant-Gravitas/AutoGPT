@@ -1550,7 +1550,9 @@ async def update_agent_version_in_library(
             agent_graph_id,
             agent_graph_version,
             organization_ids,
-            for_everyone_there=shared_entry is not None,
+            shared_place=(
+                (organization_id, team_id) if shared_entry is not None else None
+            ),
         )
         # The entry, and any it takes the place of, there or where it moves to.
         scopes = [scope_key]
@@ -2379,14 +2381,16 @@ async def _assert_target_version(
     version: int,
     organization_ids: Optional[frozenset[str | None]],
     *,
-    for_everyone_there: bool = False,
+    shared_place: ownership.Place | None = None,
 ) -> None:
     """Refuse a graph version the user may not point a library entry at. With
-    *for_everyone_there* it is a team's or an organization's entry, which no person's
-    version goes in unless the marketplace has it, the user's own included.
+    *shared_place* it is the entry that the team or organization there keeps, in which
+    goes a version of its own or one the marketplace has: no other team's, and no
+    person's otherwise, the user's own included.
 
     Any of their own, within *organization_ids* when given: running the entry
-    runs that version, billed where the entry is. Of another user's, a
+    runs that version, billed where the entry is. That holds for a shared entry too,
+    whether or not the marketplace has it. Of another user's, a
     marketplace agent's, only one that adding it to the library would install
     (the same predicate): a version in the library that was ever submitted can
     be read, run and forked, so pointing at a pending or rejected one would
@@ -2400,6 +2404,11 @@ async def _assert_target_version(
     if target is None:
         raise not_found
     if ownership.is_shared(target.ownerType):
+        if shared_place is not None and shared_place != (
+            target.organizationId,
+            target.teamId,
+        ):
+            raise not_found
         # A team's or organization's version: one its members may edit.
         await ownership.require_shared_role(
             user_id,
@@ -2408,7 +2417,7 @@ async def _assert_target_version(
             ownership.SharedAction.EDIT,
             tx,
         )
-    elif for_everyone_there or target.userId != user_id:
+    elif shared_place is not None or target.userId != user_id:
         installable = await prisma.models.StoreListingVersion.prisma(tx).find_first(
             where={
                 "agentGraphId": graph_id,
@@ -2418,7 +2427,8 @@ async def _assert_target_version(
         )
         if installable is None:
             raise not_found
-        return
+        if target.userId != user_id:
+            return
     if organization_ids is not None and target.organizationId not in organization_ids:
         raise NotAuthorizedError(
             f"Version {version} of this agent is in another organization; "
@@ -2700,6 +2710,13 @@ async def _update_library_agent_locked(
             organization_id=organization_id,
             team_id_restriction=team_id_restriction,
         )
+        if graph_version == agent.graph_version:
+            # No move, so nothing to ask about the version: the marketplace may have
+            # withdrawn it since.
+            if not update_fields and settings is None:
+                return agent
+            graph_version = None
+    if graph_version is not None:
         # Update to the specified version using existing function
         return await update_agent_version_in_library(
             user_id=user_id,
@@ -3223,11 +3240,15 @@ async def add_store_agent_to_library(
     user_id: str,
     organization_id: str | None = None,
     team_id: str | None = None,
+    *,
+    track_listing_added: bool = True,
 ) -> library_model.LibraryAgent:
-    """Adds a marketplace agent to the user's library, and sends
-    ``listing_added_to_library`` on a first-time add. What the system installs on the
-    user's behalf (an expert's preloads or workflows) isn't the user adding a listing:
-    ``add_store_agent_to_library_in_transaction`` sends nothing.
+    """Adds a marketplace agent to the user's library.
+
+    ``track_listing_added`` sends ``listing_added_to_library`` on a first-time
+    add. Pass ``False`` when the system installs the agent on the user's
+    behalf (an expert's preloads or workflows), which is not the user adding
+    a listing.
 
     With ``organization_id`` the entry is added to (or restored in) exactly
     that organization and ``team_id``; without it, the user's default team.
@@ -3237,76 +3258,29 @@ async def add_store_agent_to_library(
     See also: `add_store_agent_to_library_as_admin()` which uses
     `get_graph_as_admin` to bypass marketplace status checks for admin review.
     """
-    return await _add_store_agent_to_library(
-        store_listing_version_id,
-        user_id,
-        tx=None,
-        organization_id=organization_id,
-        team_id=team_id,
-        track_listing_added=True,
-    )
-
-
-async def add_store_agent_to_library_in_transaction(
-    store_listing_version_id: str,
-    user_id: str,
-    tx: prisma.Prisma,
-    *,
-    organization_id: str,
-    team_id: str | None,
-) -> library_model.LibraryAgent:
-    """Add a marketplace agent using the caller's transaction.
-
-    Sends no ``listing_added_to_library``: the caller may still roll back, and
-    the upsert cannot tell a first-time add from a restore. The caller resolves
-    the tenancy (``tenancy_for_new_row``) before opening the transaction.
-    """
-    return await _add_store_agent_to_library(
-        store_listing_version_id,
-        user_id,
-        tx=tx,
-        track_listing_added=False,
-        organization_id=organization_id,
-        team_id=team_id,
-    )
-
-
-async def _add_store_agent_to_library(
-    store_listing_version_id: str,
-    user_id: str,
-    *,
-    tx: prisma.Prisma | None,
-    organization_id: str | None = None,
-    team_id: str | None = None,
-    track_listing_added: bool,
-) -> library_model.LibraryAgent:
     logger.debug(
         "Adding agent from store listing version #%s to library for user #%s",
         store_listing_version_id,
         user_id,
     )
     store_listing_version = await resolve_store_version_for_library(
-        store_listing_version_id, admin=False, tx=tx
+        store_listing_version_id, admin=False
     )
-    if tx is None:
-        # The transactional path upserts instead, so an existing entry is
-        # restored atomically with the caller's other writes.
-        existing = await restore_existing_library_agent(
-            store_listing_version,
-            user_id,
-            organization_id=organization_id,
-            team_id=team_id,
-        )
-        if existing is not None:
-            return existing
+    existing = await restore_existing_library_agent(
+        store_listing_version,
+        user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
+    if existing is not None:
+        return existing
     graph_model = await resolve_graph_model_for_library(
-        store_listing_version, user_id, admin=False, tx=tx
+        store_listing_version, user_id, admin=False
     )
     library_agent = await add_graph_to_library(
         graph_model,
         user_id,
         store_listing_version,
-        tx=tx,
         organization_id=organization_id,
         team_id=team_id,
     )

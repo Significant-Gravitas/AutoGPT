@@ -264,6 +264,7 @@ async def add_team_expert_workflow(
             user_id, org_id, ws_id, expert_id, request.library_agent_id
         )
     else:
+        # The request's own check refuses it; this is for the type checker.
         raise ValueError("The request names no workflow")
     detail = await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
     return TeamExpertWorkflowAdded(
