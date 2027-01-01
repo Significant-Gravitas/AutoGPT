@@ -943,6 +943,23 @@ describe("a chat on the person's own connection, without a plan", () => {
     );
     fireEvent.mouseDown(connect);
     expect(screen.queryByRole("dialog")).toBeNull();
+    // Enter takes nothing and sends nothing; Tab moves on, and closes the list.
+    await userEvent.hover(connect);
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("option", { name: /^Connect an integration/ })
+          .getAttribute("aria-selected"),
+      ).toBe("true"),
+    );
+    await userEvent.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(input.value).toBe("@");
+    await userEvent.tab();
+    expect(document.activeElement).not.toBe(input);
+    expect(
+      screen.queryByRole("option", { name: /^Connect an integration/ }),
+    ).toBeNull();
     await userEvent.clear(input);
 
     fireEvent.pointerDown(screen.getByTestId("composer-plus-button"), {
