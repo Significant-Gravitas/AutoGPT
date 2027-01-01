@@ -219,6 +219,11 @@ function openTrigger(
   state: OrgPlanResponse["state"],
   schedules: GraphExecutionJobInfo[],
 ) {
+  // The line leaves the year out within the plan's own.
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date("2026-12-23T18:00:00Z"),
+  });
   openCompany();
   servePlan(state);
   server.use(
@@ -247,7 +252,10 @@ describe("Library agent view — trigger agents", () => {
     mockToast.mockClear();
     mockUseGetFlag.mockReturnValue(true);
   });
-  afterEach(leaveCompany);
+  afterEach(() => {
+    vi.useRealTimers();
+    leaveCompany();
+  });
 
   test.each([
     ["run history", getGetV1ListGraphExecutionsMockHandler422],
