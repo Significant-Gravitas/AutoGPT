@@ -60,16 +60,23 @@ const EXPERTS_PATH = "*/api/orgs/:orgId/workspaces/:teamId/experts";
 const LOOKS = { ...READS, access: "view" as const, can_stop: true };
 const MEMBERS = [teamMember(LEE), teamMember(NADIA, { is_admin: true })];
 
-/** The page of a team that isn't the reader's. The list knows its workflows,
- *  the team's own answer doesn't. */
+const listRead = vi.fn();
+
+/** The page of a team that isn't the reader's. */
 function openTeam(
   team: TeamResponse,
   members: TeamMemberResponse[] = MEMBERS,
   experts: TeamExpert[] = [],
 ) {
   const shown = { ...team, id: "team-design", member_count: members.length };
-  serveTeam({ team: { ...shown, workflow_count: null }, members });
-  server.use(getGetV2ListWorkspacesMockHandler([shown]));
+  listRead.mockClear();
+  serveTeam({ team: shown, members });
+  server.use(
+    getGetV2ListWorkspacesMockHandler(({ request }) => {
+      listRead(new URL(request.url).search);
+      return [{ ...shown, workflow_count: null }];
+    }),
+  );
   serveTeamExperts({ experts, permissions: LOOKS });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -210,7 +217,7 @@ describe("A private team, looked into", () => {
     ["an admin", ELENA, "As an admin of Acme"],
   ])("tells %s why, and whom to ask", async (_who, person, role) => {
     signInAs(person);
-    openTeam({ ...SECRET, workflow_count: 4 }, [
+    const queryClient = openTeam({ ...SECRET, workflow_count: 4 }, [
       teamMember(NADIA, { is_admin: true }),
       teamMember(PRIYA, { is_admin: true }),
       teamMember(LEE),
@@ -228,6 +235,10 @@ describe("A private team, looked into", () => {
     expect(box.getByText("3 members share 4 workflows")).toBeDefined();
     expect(screen.queryByRole("button", { name: /Join/ })).toBeNull();
     expect(screen.queryByRole("tab")).toBeNull();
+
+    // All teams with their workflows are a slow read, and the team says its own.
+    await settled(queryClient);
+    expect(listRead).not.toHaveBeenCalledWith("?detail=full");
   });
 
   it("adds people and opens a person from there", async () => {

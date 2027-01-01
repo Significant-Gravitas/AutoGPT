@@ -124,6 +124,7 @@ from backend.copilot.permissions import (
 )
 from backend.copilot.scheduled_chats.notices import (
     SkippedRun,
+    plan_organization,
     post_notice,
     schedule_title,
     skip_notice,
@@ -1336,6 +1337,7 @@ async def _tell_owner_why_skipped(
             if routine is not None
             else [args.cron] if args.cron else None
         ),
+        organization=await plan_organization(refusal, args.organization_id),
     )
     if notice is None:
         return
