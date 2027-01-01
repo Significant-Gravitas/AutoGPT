@@ -112,6 +112,18 @@ const QUESTION: HomeAttentionItem = {
   primary_action: { label: "Answer", href: "/copilot?sessionId=q" },
 };
 
+// Opens a page, and no plan is needed for that.
+const SETUP: HomeAttentionItem = {
+  id: "setup-1",
+  kind: "setup",
+  priority: "normal",
+  title: "Finish setting up Ada",
+  description: "1 service left.",
+  why_it_matters: "Some work waits for it.",
+  expert: ada,
+  primary_action: { label: "Finish setup", href: "/team/ada" },
+};
+
 function show(state: OrgPlanResponse["state"], items: HomeAttentionItem[]) {
   servePlan(state);
   render(<NeedsYou dashboard={makeDashboard(items)} />);
@@ -138,15 +150,19 @@ describe("Needs you while the plan has stopped", () => {
       show(state, [
         held("a", "Alpha"),
         run("one"),
+        SETUP,
         QUESTION,
         teamExpert("resume", "Ada is paused"),
       ]);
 
       const line = `These wait ${WAITS[state]}`;
       expect(await screen.findByText(line)).toBeDefined();
-      expect(
-        listed("Alpha", "Step one", QUESTION.title, "Ada is paused", line),
-      ).toEqual([QUESTION.title, line, "Alpha", "Step one", "Ada is paused"]);
+      const titles = ["Alpha", "Step one", QUESTION.title, "Ada is paused"];
+      expect(listed(...titles, SETUP.title, line)).toEqual([
+        SETUP.title,
+        line,
+        ...titles,
+      ]);
 
       for (const name of [
         /^Approve: .*Alpha/,
@@ -164,7 +180,7 @@ describe("Needs you while the plan has stopped", () => {
       expect(screen.getByRole("link", { name: "Review" })).toBeDefined();
       expect(screen.getByRole("link", { name: "Answer" })).toBeDefined();
       expect(
-        screen.getByRole("status", { name: "4 items need your attention" }),
+        screen.getByRole("status", { name: "5 items need your attention" }),
       ).toBeDefined();
     },
   );
@@ -193,7 +209,7 @@ describe("Needs you while the plan has stopped", () => {
     show("none", [
       run("one"),
       run("two"),
-      QUESTION,
+      SETUP,
       teamExpert("resume", "Ada is paused"),
     ]);
     await screen.findByText(`These wait ${WAITS.none}`);
@@ -206,9 +222,9 @@ describe("Needs you while the plan has stopped", () => {
     }
     await filterBy("Paused");
     expect(await screen.findByText(`This waits ${WAITS.none}`)).toBeDefined();
-    await filterBy("Questions");
+    await filterBy("Setup");
     await waitFor(() => expect(screen.queryByText(/ until Acme/)).toBeNull());
-    expect(screen.getByText(QUESTION.title)).toBeDefined();
+    expect(screen.getByText(SETUP.title)).toBeDefined();
   });
 
   test("goes by the organization of each row, and steps through them in the list's order", async () => {
@@ -273,11 +289,12 @@ describe("Needs you while the plan has stopped", () => {
     const line = `These wait ${WAITS.ended}`;
     await screen.findByText(line);
     expect(listed("Alpha", "Step one", QUESTION.title, line)).toEqual([
-      QUESTION.title,
       line,
       "Alpha",
       "Step one",
+      QUESTION.title,
     ]);
+    expect(screen.getByRole("link", { name: "Answer" })).toBeDefined();
     expect(isOff(/^Approve: .*Alpha/)).toBe(true);
     expect(isOff("Decline: Step one")).toBe(true);
   });

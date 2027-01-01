@@ -55,11 +55,6 @@ export function ApprovalQueue({
   const { stoppedPlan, orgName, offReason } = useOrgWork(
     items[0]?.scope.organization_id ?? null,
   );
-  // An ended plan switches every chat's box off, with a line of its own.
-  const planNote =
-    stoppedPlan && stoppedPlan.state !== "ended" && !hasPlanLine
-      ? waitsUntil(stoppedPlan, orgName)
-      : null;
   const review = useChatReview({
     queue,
     reviews,
@@ -71,6 +66,15 @@ export function ApprovalQueue({
   if (pending.length === 0 && receipts.length === 0 && !dialogOpen) return null;
 
   const compact = pending.length >= COMPACT_FROM;
+  // An ended plan switches every chat's box off, with a line of its own.
+  const planNote =
+    stoppedPlan &&
+    stoppedPlan.state !== "ended" &&
+    !hasPlanLine &&
+    pending.length > 0
+      ? waitsUntil(stoppedPlan, orgName, pending.length)
+      : null;
+  const canRejectAll = pending.length >= 2 && !offReason;
   const mode = pending.find((item) => item.mode)?.mode ?? null;
   const asker = expertName ?? pending[0]?.asker ?? null;
   const showModeLine = pending.some((item) => item.reasonKind === "mode");
@@ -162,7 +166,6 @@ export function ApprovalQueue({
                 failed={queue.hasFailed(item.reviewId)}
                 expertName={expertName}
                 offReason={offReason}
-                planNote={planNote}
                 onApprove={(rule, scope) =>
                   queue.answer([item], true, rule, scope)
                 }
@@ -177,10 +180,10 @@ export function ApprovalQueue({
           <ReceiptLine key={receipt.item.reviewId} receipt={receipt} />
         ))}
       </ul>
-      {(pending.length >= 2 || queue.canContinue) && (
+      {(canRejectAll || queue.canContinue || planNote) && (
         <QueueFooter
           rejectAll={
-            pending.length >= 2
+            canRejectAll
               ? {
                   count: pending.length,
                   confirming: queue.confirmRejectAll,
@@ -193,8 +196,7 @@ export function ApprovalQueue({
           onContinue={queue.canContinue ? queue.continueNow : null}
           busy={anyBusy || queue.isContinuing}
           offReason={offReason}
-          // Cards folded to one line each have no room for one of their own.
-          planNote={compact || queue.canContinue ? planNote : null}
+          planNote={planNote}
         />
       )}
       {dialog}

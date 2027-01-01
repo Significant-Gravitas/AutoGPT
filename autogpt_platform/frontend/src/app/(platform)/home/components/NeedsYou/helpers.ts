@@ -74,10 +74,15 @@ export function reviewTally(rows: AttentionListRow[]) {
   return [...counts].map(([label, n]) => `${n} ${label}`).join(" · ");
 }
 
-// The organization whose plan an item's answer needs, null for one that only
-// opens something: reading never stops.
-export function planOwnerOf({ kind, review, team_expert }: HomeAttentionItem) {
+// The organization whose plan an item's answer needs, null for one that needs
+// none. A question is answered in its chat, and is always of the organization
+// that is open: the list holds no other's.
+export function planOwnerOf(
+  { kind, review, team_expert }: HomeAttentionItem,
+  openOrgID: string | null,
+) {
   if (team_expert) return team_expert.organization_id;
+  if (kind === "question") return openOrgID;
   return kind === "approval" ? (review?.organization_id ?? null) : null;
 }
 
@@ -86,9 +91,10 @@ export function planOwnerOf({ kind, review, team_expert }: HomeAttentionItem) {
 export function splitByPlan(
   rows: AttentionListRow[],
   stoppedOrgs: StoppedOrg[],
+  openOrgID: string | null,
 ) {
   function waitsFor({ item, receipt }: AttentionListRow) {
-    const owner = receipt ? null : planOwnerOf(item);
+    const owner = receipt ? null : planOwnerOf(item, openOrgID);
     return stoppedOrgs.find((org) => org.organizationID === owner);
   }
   return {

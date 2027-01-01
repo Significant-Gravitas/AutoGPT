@@ -1,5 +1,4 @@
 import { Button } from "@/components/atoms/Button/Button";
-import { PlanNote } from "@/app/(platform)/components/PlanLine/PlanNote";
 import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { Text } from "@/components/atoms/Text/Text";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
@@ -12,7 +11,6 @@ interface Props {
   disabled: boolean;
   // Why neither can be pressed now; both are then off.
   offReason: string | null;
-  planNote: string | null;
   onDecide: (approved: boolean) => void;
 }
 
@@ -21,7 +19,6 @@ export function SpendApprovalCard({
   pendingAction,
   disabled,
   offReason,
-  planNote,
   onDecide,
 }: Props) {
   return (
@@ -69,7 +66,6 @@ export function SpendApprovalCard({
           </Button>
         </ReadOnlyReasonTooltip>
       </div>
-      {planNote ? <PlanNote className="basis-full">{planNote}</PlanNote> : null}
     </div>
   );
 }

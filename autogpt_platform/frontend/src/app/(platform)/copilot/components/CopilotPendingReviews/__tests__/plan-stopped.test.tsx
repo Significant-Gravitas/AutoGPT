@@ -130,7 +130,7 @@ describe("a chat's cards while the plan has stopped", () => {
     },
   );
 
-  test("say nothing under their buttons where the message box says it", async () => {
+  test("say nothing of the plan where the message box says it", async () => {
     servePlan("none");
     openChat({ waiting: [card("a", "Alpha")], hasPlanLine: true });
     await screen.findByRole("heading", { name: /Alpha/ });
@@ -146,8 +146,20 @@ describe("a chat's cards while the plan has stopped", () => {
     });
     await screen.findByRole("button", { name: "Close and continue" });
     await waitFor(() => expect(isOff("Close and continue")).toBe(true));
-    // Under the card's buttons, and under the box's.
-    expect(screen.getAllByText(NOTES.canceled!)).toHaveLength(2);
+    // Once, at the foot of the box.
+    expect(screen.getAllByText(NOTES.canceled!)).toHaveLength(1);
+  });
+
+  test("share one line, and can't be rejected all at once", async () => {
+    servePlan("canceled");
+    openChat({ waiting: [card("a", "Alpha"), card("b", "Beta")] });
+    expect(
+      await screen.findByText("These wait until Acme has a plan again."),
+    ).toBeDefined();
+    expect(screen.queryByText(/^This waits/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Reject all/ })).toBeNull();
+    expect(isOff("Approve both")).toBe(true);
+    expect(isOff("Review all")).toBe(false);
   });
 
   test("fold to one line each, with one note for all of them", async () => {
@@ -157,7 +169,8 @@ describe("a chat's cards while the plan has stopped", () => {
         card(name, name),
       ),
     });
-    await screen.findByText(NOTES.none!);
+    await screen.findByText("These wait until Acme has a plan.");
+    expect(screen.queryByRole("button", { name: /^Reject all/ })).toBeNull();
     const buttons = screen
       .getAllByRole("button", { name: /^(Approve|Reject)/ })
       .filter((button) => !button.hasAttribute("disabled"));
@@ -196,6 +209,22 @@ describe("a workflow's review while the plan has stopped", () => {
       );
     },
   );
+
+  test("shares one line with the others", async () => {
+    servePlan("none");
+    render(
+      <PendingReviewsList
+        reviews={[
+          SPEND,
+          step(),
+          step({ node_exec_id: "ne-2", node_id: "n-2" }),
+        ]}
+      />,
+    );
+    expect(
+      await screen.findAllByText("These wait until Acme has a plan."),
+    ).toHaveLength(1);
+  });
 
   test("says nothing more on a page that has the plan's line", async () => {
     servePlan("canceled");

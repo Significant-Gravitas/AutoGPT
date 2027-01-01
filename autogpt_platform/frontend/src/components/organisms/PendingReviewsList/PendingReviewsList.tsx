@@ -98,7 +98,7 @@ export function PendingReviewsList({
   // An ended plan switches every chat's box off, with a line of its own.
   const planNote =
     stoppedPlan && stoppedPlan.state !== "ended" && !hasPlanLine
-      ? waitsUntil(stoppedPlan, orgName)
+      ? waitsUntil(stoppedPlan, orgName, reviews.length)
       : null;
 
   function handleReviewDataChange(nodeExecId: string, data: string) {
@@ -287,7 +287,6 @@ export function PendingReviewsList({
           }
           disabled={isBusy}
           offReason={offReason}
-          planNote={planNote}
           onDecide={(approved) => processGroup(nodeId, approved)}
         />
       ))}
@@ -448,7 +447,6 @@ export function PendingReviewsList({
                           </Button>
                         </ReadOnlyReasonTooltip>
                       </AttentionCard.Actions>
-                      {planNote ? <PlanNote>{planNote}</PlanNote> : null}
                     </div>
                   )}
                 </div>
@@ -462,6 +460,7 @@ export function PendingReviewsList({
           </Text>
         </AttentionCard.Root>
       )}
+      {planNote ? <PlanNote className="px-4">{planNote}</PlanNote> : null}
     </div>
   );
 }

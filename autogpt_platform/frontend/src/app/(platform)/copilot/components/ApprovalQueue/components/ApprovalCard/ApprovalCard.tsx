@@ -2,7 +2,6 @@
 
 import type { ReactNode } from "react";
 import { Button } from "@/components/atoms/Button/Button";
-import { PlanNote } from "@/app/(platform)/components/PlanLine/PlanNote";
 import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { cn } from "@/lib/utils";
 import {
@@ -34,8 +33,6 @@ interface Props {
   onReject: () => void;
   // Why it can't be answered now; both answers are then off.
   offReason?: string | null;
-  // The line under them that says so, where the page has none.
-  planNote?: string | null;
   // Outside the chat: why a mode-held call asks.
   note?: string | null;
   // Home's dialog pins them in its own footer.
@@ -50,7 +47,6 @@ export function ApprovalCard({
   onApprove,
   onReject,
   offReason = null,
-  planNote = null,
   note = null,
   hideActions = false,
 }: Props) {
@@ -68,19 +64,18 @@ export function ApprovalCard({
       onReject={onReject}
     />
   );
-  const waits = planNote && actions ? <PlanNote>{planNote}</PlanNote> : null;
 
   // Nothing to read beyond the headline: the card is one row, as a list line is.
   if (isBare(item) && !failed && !reason) {
     return (
-      <article aria-busy={busy} className="flex flex-col gap-2 px-4 py-3">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
-          <div className="min-w-0 flex-1">
-            <ApprovalHeadline item={item} />
-          </div>
-          {actions}
+      <article
+        aria-busy={busy}
+        className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-3"
+      >
+        <div className="min-w-0 flex-1">
+          <ApprovalHeadline item={item} />
         </div>
-        {waits}
+        {actions}
       </article>
     );
   }
@@ -106,7 +101,6 @@ export function ApprovalCard({
           <CallDetails item={item} />
         )}
         {actions}
-        {waits}
       </div>
     </article>
   );
