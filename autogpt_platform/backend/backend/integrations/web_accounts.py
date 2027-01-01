@@ -190,6 +190,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "mcp_ando",
         "mcp_antimetal",
         "mcp_appwrite",
+        "mcp_asana",
         "mcp_atlan",
         "mcp_atlassian",
         "mcp_attio",

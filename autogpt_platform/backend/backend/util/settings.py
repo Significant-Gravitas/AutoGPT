@@ -2368,6 +2368,15 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     hubspot_mcp_client_secret: str = Field(
         default="", description="Client secret of the HubSpot MCP auth app"
     )
+    asana_mcp_client_id: str = Field(
+        default="",
+        description="Client ID of the Asana MCP app used to sign in to Asana's "
+        "MCP server (mcp.asana.com). Asana does not support dynamic client "
+        "registration, so MCP sign-in to Asana is unavailable until this is set.",
+    )
+    asana_mcp_client_secret: str = Field(
+        default="", description="Client secret of the Asana MCP app"
+    )
 
     todoist_client_id: str = Field(default="", description="Todoist client ID")
     todoist_client_secret: str = Field(default="", description="Todoist client secret")

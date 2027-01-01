@@ -579,12 +579,33 @@ def test_services_without_open_client_registration_take_a_pasted_token(name):
     assert entry.mcp_server.oauth_scopes is None
 
 
-def test_slack_signs_in_through_the_platforms_registered_slack_app():
-    entry = get_mcp_catalog_entry_for_url("https://mcp.slack.com/mcp")
-    assert entry is not None and entry.name == "mcp_slack"
-    assert entry.mcp_server.auth_methods == ["oauth", "bearer"]
-    assert entry.mcp_server.provider == "slack"
-    assert PREREGISTERED_APPS.keys() >= {"mcp.slack.com"}
+@pytest.mark.parametrize(
+    "host,url,name,provider,auth_methods",
+    [
+        (
+            "mcp.slack.com",
+            "https://mcp.slack.com/mcp",
+            "mcp_slack",
+            "slack",
+            ["oauth", "bearer"],
+        ),
+        (
+            "mcp.asana.com",
+            "https://mcp.asana.com/v2/mcp",
+            "mcp_asana",
+            "asana",
+            ["oauth"],
+        ),
+    ],
+)
+def test_services_sign_in_through_the_platforms_registered_app(
+    host, url, name, provider, auth_methods
+):
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None and entry.name == name
+    assert entry.mcp_server.auth_methods == auth_methods
+    assert entry.mcp_server.provider == provider
+    assert host in PREREGISTERED_APPS
 
 
 # Every user scope https://mcp.slack.com/.well-known/oauth-protected-resource
