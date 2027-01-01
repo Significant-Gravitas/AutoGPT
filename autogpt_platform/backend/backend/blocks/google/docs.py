@@ -145,6 +145,25 @@ def _get_document_end_index(service, document_id: str) -> int:
     return 1
 
 
+def _replace_with_markdown(
+    service, document_id: str, markdown: str, start_index: int, end_index: int
+) -> int:
+    requests = to_requests(markdown, start_index=start_index)
+    if not requests:
+        raise ValueError("Markdown produced no content")
+
+    # Keep the output count limited to Markdown requests, excluding the deletion.
+    requests_count = len(requests)
+    if start_index < end_index:
+        delete_range = {"startIndex": start_index, "endIndex": end_index}
+        requests.insert(0, {"deleteContentRange": {"range": delete_range}})
+
+    service.documents().batchUpdate(
+        documentId=document_id, body={"requests": requests}
+    ).execute()
+    return requests_count
+
+
 def _extract_text_from_content(content: list[dict]) -> str:
     """Extract plain text from document content structure."""
     text_parts = []
@@ -1890,29 +1909,9 @@ class GoogleDocsReplaceAllWithMarkdownBlock(Block):
         document_id: str,
         markdown: str,
     ) -> dict:
-        # Delete all existing content
         doc_end = _get_document_end_index(service, document_id)
-        if doc_end > 1:
-            delete_requests = [
-                {
-                    "deleteContentRange": {
-                        "range": {"startIndex": 1, "endIndex": doc_end}
-                    }
-                }
-            ]
-            service.documents().batchUpdate(
-                documentId=document_id, body={"requests": delete_requests}
-            ).execute()
-
-        # Insert markdown at beginning
-        requests = to_requests(markdown, start_index=1)
-
-        if requests:
-            service.documents().batchUpdate(
-                documentId=document_id, body={"requests": requests}
-            ).execute()
-
-        return {"success": True, "requests_count": len(requests)}
+        count = _replace_with_markdown(service, document_id, markdown, 1, doc_end)
+        return {"success": True, "requests_count": count}
 
 
 class GoogleDocsInsertMarkdownAtBlock(Block):
@@ -2108,29 +2107,12 @@ class GoogleDocsReplaceRangeWithMarkdownBlock(Block):
         start_index: int,
         end_index: int,
     ) -> dict:
-        # Delete the range first
-        delete_requests = [
-            {
-                "deleteContentRange": {
-                    "range": {"startIndex": start_index, "endIndex": end_index}
-                }
-            }
-        ]
-        service.documents().batchUpdate(
-            documentId=document_id, body={"requests": delete_requests}
-        ).execute()
-
-        # Insert markdown at the start of the deleted range
-        requests = to_requests(markdown, start_index=start_index)
-
-        if requests:
-            service.documents().batchUpdate(
-                documentId=document_id, body={"requests": requests}
-            ).execute()
-
+        count = _replace_with_markdown(
+            service, document_id, markdown, start_index, end_index
+        )
         return {
             "success": True,
-            "requests_count": len(requests),
+            "requests_count": count,
             "characters_deleted": end_index - start_index,
         }
 

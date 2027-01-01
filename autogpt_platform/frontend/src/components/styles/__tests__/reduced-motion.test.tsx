@@ -7,10 +7,7 @@ import TourPage from "@/app/(public)/tour/chat/page";
 import { FadeIn } from "@/components/atoms/FadeIn/FadeIn";
 import { RevealItem } from "@/components/atoms/Reveal/Reveal";
 import { AppSidebar } from "@/components/layout/AppSidebar/AppSidebar";
-import {
-  expectToRest,
-  loadWithReducedMotion,
-} from "@/tests/integrations/reduced-motion";
+import { loadWithReducedMotion } from "@/tests/integrations/reduced-motion";
 
 // The server can't know that somebody asked for less motion, so its HTML holds
 // the start of every entrance. The browser knows from its first render on.
@@ -35,7 +32,7 @@ it.each([
   ],
   ["FadeIn", <FadeIn key="it">Hello</FadeIn>],
 ])("%s comes to rest with reduced motion", async (_, piece) => {
-  const { sent, container } = await loadWithReducedMotion(piece, isReduced);
+  const { sent, expectToRest } = loadWithReducedMotion(piece, isReduced);
   expect(sent).not.toEqual([]);
-  await expectToRest(container);
+  await expectToRest();
 });

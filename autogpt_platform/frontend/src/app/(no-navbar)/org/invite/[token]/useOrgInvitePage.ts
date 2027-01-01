@@ -15,6 +15,7 @@ import type { InvitationDetailsResponse } from "@/app/api/__generated__/models/i
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { useSessionChecked } from "@/lib/auth/hooks/useSessionChecked";
 import { invitePath } from "@/services/org-team/invitation-link";
 import {
   invitationRefusal,
@@ -38,6 +39,7 @@ export function useOrgInvitePage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { user, isUserLoading, logOut, refreshSession } = useAuth();
+  const isSessionChecked = useSessionChecked(isUserLoading);
   const { toast } = useToast();
   const { enterJoinedOrganization } = useEnterJoinedOrganization();
   const [hasJoined, setHasJoined] = useState(false);
@@ -140,7 +142,7 @@ export function useOrgInvitePage() {
   return {
     view: resolveView({
       hasToken: Boolean(token),
-      isUserLoading: isUserLoading || isRetrying || address.isOpening,
+      isOpening: !isSessionChecked || isRetrying || address.isOpening,
       isSignedIn: Boolean(user),
       details,
       detailsError: detailsQuery.error,

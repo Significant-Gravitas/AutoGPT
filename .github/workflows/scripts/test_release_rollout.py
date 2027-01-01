@@ -360,6 +360,18 @@ class TestClassRules(unittest.TestCase):
                 "config",
                 0,
             ),
+            "no variants left": (
+                flag(
+                    1,
+                    "k",
+                    filters={
+                        "groups": [group(100)],
+                        "multivariate": {"variants": []},
+                    },
+                ),
+                "everyone",
+                0,
+            ),
             "remote configuration": (
                 flag(1, "k", group(100), is_remote_configuration=True),
                 "config",
@@ -1404,6 +1416,22 @@ class TestMatching(RepoCase):
 
         self.assertIn("- `staff-expert`: it depends on another flag (#112)\n", text)
 
+    def test_a_flag_with_variants_keeps_its_prs(self):
+        variants = {"variants": [{"key": "shown"}, {"key": "hidden"}]}
+        text = self.sheet(
+            FakeServices(
+                flags=[
+                    flag(
+                        6,
+                        "staff-expert",
+                        filters={"groups": [group(100)], "multivariate": variants},
+                    )
+                ]
+            )
+        )
+
+        self.assertIn("- `staff-expert`: it has variants (#112)\n", text)
+
 
 # --- The sheet ----------------------------------------------------------------------
 
@@ -2195,6 +2223,39 @@ class TestSheetLines(unittest.TestCase):
                 ],
             )[2],
             "**Now on for everyone:** `just-after`, `out-of-its-experiment`",
+        )
+
+    def test_a_flag_with_variants_is_listed_when_a_pull_request_touches_it(self):
+        variants = {
+            "groups": [group(100)],
+            "multivariate": {"variants": [{"key": "shown"}, {"key": "hidden"}]},
+        }
+        payload = {
+            "groups": [group(100)],
+            "multivariate": None,
+            "payloads": {"true": "1"},
+        }
+        settings = ["a-payload", "a-step-order", "an-unread-setting"]
+        self.assertEqual(
+            self.lines(
+                flag(1, "a-judge", filters=variants),
+                flag(2, "an-experiment", filters=variants, active=False),
+                flag(3, "an-untouched-judge", filters=variants),
+                # A setting isn't a feature that someone has or hasn't.
+                flag(4, "a-payload", filters=payload),
+                flag(5, "a-step-order", group(100)),
+                flag(6, "an-unread-setting") | {"filters": None},
+                config=["an-experiment", "a-step-order", "an-unread-setting"],
+                commits=[
+                    {"pr": 8, "touched": ["a-judge"], "introduced": ["an-experiment"]},
+                    {"pr": 7, "touched": ["a-judge", *settings], "introduced": []},
+                ],
+            )[2:],
+            [
+                "**Check by hand:**",
+                "- `a-judge`: it has variants (#7, #8)",
+                "- `an-experiment`: it has variants (#8)",
+            ],
         )
 
     def test_with_nothing_held_back_it_says_so(self):
