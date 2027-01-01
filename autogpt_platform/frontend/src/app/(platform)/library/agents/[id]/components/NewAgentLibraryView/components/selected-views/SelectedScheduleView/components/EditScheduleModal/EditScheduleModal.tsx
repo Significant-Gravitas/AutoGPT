@@ -10,7 +10,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { useEditScheduleModal } from "./useEditScheduleModal";
-import { ReadOnlyReasonTooltip } from "../../../../ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { EditScheduleKeys } from "./components/EditScheduleKeys";
 import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -55,6 +55,28 @@ export function EditScheduleModal({
     handleSave,
     isPending,
   } = useEditScheduleModal(graphId, schedule, agent);
+  const isOff = offReason !== null;
+  const trigger = iconOnly ? (
+    <Button
+      variant="icon"
+      size="icon"
+      aria-label="Edit schedule"
+      withTooltip={!isOff}
+      disabled={isOff}
+    >
+      <Icon icon={PencilEdit02Icon} size={18} />
+    </Button>
+  ) : (
+    <Button
+      variant="ghost"
+      size="small"
+      disabled={isOff}
+      // oxlint-disable-next-line design-system/require-static-classes -- callers outside library pass layout/size overrides
+      className={triggerClassName ?? "absolute -top-2 -right-2"}
+    >
+      <Icon icon={PencilEdit02Icon} className="size-4" /> Edit schedule
+    </Button>
+  );
 
   return (
     <Dialog
@@ -64,33 +86,10 @@ export function EditScheduleModal({
     >
       {offReason ? (
         <ReadOnlyReasonTooltip reason={offReason}>
-          <Button
-            variant="icon"
-            size="icon"
-            aria-label="Edit schedule"
-            withTooltip={false}
-            disabled
-          >
-            <Icon icon={PencilEdit02Icon} size={18} />
-          </Button>
+          {trigger}
         </ReadOnlyReasonTooltip>
       ) : (
-        <Dialog.Trigger>
-          {iconOnly ? (
-            <Button variant="icon" size="icon" aria-label="Edit schedule">
-              <Icon icon={PencilEdit02Icon} size={18} />
-            </Button>
-          ) : (
-            <Button
-              variant="ghost"
-              size="small"
-              // oxlint-disable-next-line design-system/require-static-classes -- callers outside library pass layout/size overrides
-              className={triggerClassName ?? "absolute -top-2 -right-2"}
-            >
-              <Icon icon={PencilEdit02Icon} className="size-4" /> Edit schedule
-            </Button>
-          )}
-        </Dialog.Trigger>
+        <Dialog.Trigger>{trigger}</Dialog.Trigger>
       )}
       <Dialog.Content>
         <div className="flex flex-col gap-6">
@@ -173,7 +172,7 @@ export function EditScheduleModal({
                 size="small"
                 onClick={handleSave}
                 loading={isPending}
-                disabled={offReason !== null}
+                disabled={isOff}
                 className="min-w-32"
               >
                 {isPending ? "Saving…" : "Save"}

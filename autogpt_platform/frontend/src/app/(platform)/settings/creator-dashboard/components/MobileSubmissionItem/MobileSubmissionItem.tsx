@@ -1,5 +1,7 @@
 "use client";
 
+import { OffMenuItem } from "@/app/(platform)/components/PlanLine/OffMenuItem";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import Image from "next/image";
 import { shouldBypassImageOptimization } from "@/lib/utils/image";
 import Link from "next/link";
@@ -53,6 +55,7 @@ export function MobileSubmissionItem({
   onDelete,
   creatorUsername,
 }: Props) {
+  const { offReason } = useOrgWork();
   const reduceMotion = useReducedMotion();
   const {
     canModify,
@@ -190,7 +193,13 @@ export function MobileSubmissionItem({
             sideOffset={6}
             className="min-w-[160px]"
           >
-            {canModify ? (
+            {canModify && offReason ? (
+              <OffMenuItem
+                label="Edit details"
+                reason={offReason}
+                icon={PencilIcon}
+              />
+            ) : canModify ? (
               <DropdownMenuItem onSelect={handleEdit}>
                 <span className="flex items-center gap-2">
                   <UIIcon icon={PencilIcon} size={14} />

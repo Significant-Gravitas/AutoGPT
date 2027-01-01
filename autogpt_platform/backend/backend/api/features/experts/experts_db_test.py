@@ -27,7 +27,7 @@ from backend.api.features.experts import experts_db, raise_attachments
 from backend.api.features.experts import reset as expert_reset
 from backend.api.features.experts import routine_jobs, routines, scheduling, seed
 from backend.api.features.experts import setup as expert_setup
-from backend.api.features.experts import visibility
+from backend.api.features.experts import visibility, workflow_once
 from backend.api.features.experts.models import (
     EXPERT_DAY_ONE_MAX_ITEMS,
     Expert,
@@ -68,7 +68,7 @@ from backend.copilot.tools.skills import (
     store_user_skill,
 )
 from backend.copilot.tools.skills_test import _FakeWorkspaceManager, _patch_skills_path
-from backend.data.checked_writes_test_support import row_held
+from backend.data.checked_writes_test_support import SideBySide, row_held
 from backend.data.db import prisma as db_client
 from backend.data.expert_access import owned_rows_where
 from backend.data.graph import Graph, GraphSettings, Node
@@ -85,6 +85,7 @@ from backend.util.feature_flag import Flag
 from backend.util.json import SafeJson
 from backend.util.posthog_events import PostHogEvent
 from backend.util.test import SpinTestServer, join_test_org
+from backend.util.testing import cancel_left_running
 
 # Everything below that names a catalog expert or reads its content checks a
 # rule the catalog must always meet, never the catalog's current copy: pinning
@@ -946,7 +947,9 @@ async def test_hire_setup_installs_everything_once_and_reruns_as_a_no_op(
 
     # Kills: dropping any of the three "already installed" filters.
     with patch.object(
-        experts_db.library_db, "add_store_agent_to_library", new_callable=AsyncMock
+        experts_db.library_db,
+        "add_store_agent_to_library",
+        new_callable=AsyncMock,
     ) as add_agent:
         await experts_db._run_hire_setup(test_user.id, hired.expert.id, template.id)
     install.assert_not_awaited()
@@ -1279,13 +1282,11 @@ async def test_raise_expert_restores_existing_first_job_library_agent(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_first_job_install_rolls_back_library_agent_on_link_race(
+async def test_first_job_install_lets_a_link_without_an_entry_stand(
     server: SpinTestServer,
 ):
-    """A concurrent raise already attached this listing, so the link insert
-    loses the unique constraint: the transaction — including the library agent
-    it created — rolls back, and the caller still sees success because the
-    workflow is attached."""
+    """It names no workflow that is there, and holds the listing's unique key. The caller
+    still sees success because the listing is attached."""
     owner = await _create_seed_user()
     slv_id = await _seed_store_listing(server)
     # Raised in its owner's personal workspace, where its workflows install.
@@ -1309,20 +1310,11 @@ async def test_first_job_install_rolls_back_library_agent_on_link_race(
 
     await experts_db._install_first_job(owner.id, expert.id, slv_id)
 
-    listing = await prisma.models.StoreListingVersion.prisma().find_unique(
-        where={"id": slv_id}, include={"AgentGraph": True}
-    )
-    assert listing is not None
-    assert listing.AgentGraph is not None
     assert (
-        await prisma.models.LibraryAgent.prisma().count(
-            where={
-                "userId": owner.id,
-                "agentGraphId": listing.AgentGraph.id,
-                "agentGraphVersion": listing.AgentGraph.version,
-            }
+        await prisma.models.ExpertWorkflow.prisma().count(
+            where={"expertId": expert.id, "storeListingVersionId": slv_id}
         )
-        == 0
+        == 1
     )
 
 
@@ -1332,7 +1324,7 @@ async def test_raise_expert_reports_failed_first_job(server: SpinTestServer):
     slv_id = await _seed_store_listing(server)
     with patch.object(
         experts_db.library_db,
-        "add_store_agent_to_library_in_transaction",
+        "add_store_agent_to_library",
         new_callable=AsyncMock,
         side_effect=RuntimeError("install exploded"),
     ):
@@ -1354,7 +1346,7 @@ async def test_raise_expert_reports_vanished_graph_as_unavailable(
     slv_id = await _seed_store_listing(server)
     with patch.object(
         experts_db.library_db,
-        "add_store_agent_to_library_in_transaction",
+        "add_store_agent_to_library",
         new_callable=AsyncMock,
         side_effect=NotFoundError("Graph #x v1 not found or accessible"),
     ):
@@ -3502,65 +3494,6 @@ async def test_install_workflow_duplicate_returns_existing(
     assert a.id == b.id
     assert a.library_agent_id is not None
     assert a.store_listing_version_id == slv_id
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_install_workflow_returns_concurrent_winner(
-    server: SpinTestServer, test_user
-):
-    slv_id = await _seed_store_listing(server)
-    template = await _seed_template(name="Maria", preload_listings=[])
-    hired = await experts_db.hire_expert(test_user.id, template.id, None)
-    library_agent = await experts_db.library_db.add_store_agent_to_library(
-        slv_id, test_user.id
-    )
-    winner = await prisma.models.ExpertWorkflow.prisma().create(
-        data={
-            "expertId": hired.expert.id,
-            "storeListingVersionId": slv_id,
-            "libraryAgentId": library_agent.id,
-        },
-        include={"LibraryAgent": True, "StoreListingVersion": True},
-    )
-    workflow_client = SimpleNamespace(
-        find_first=AsyncMock(side_effect=[None, winner]),
-        create=AsyncMock(side_effect=prisma.errors.UniqueViolationError({})),
-    )
-
-    with patch.object(
-        prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
-    ):
-        installed = await experts_db.install_workflow(
-            test_user.id, hired.expert.id, store_listing_version_id=slv_id
-        )
-
-    assert installed.id == winner.id
-    assert workflow_client.find_first.await_count == 2
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_install_workflow_reraises_race_without_winner(
-    server: SpinTestServer, test_user
-):
-    slv_id = await _seed_store_listing(server)
-    template = await _seed_template(name="Maria", preload_listings=[])
-    hired = await experts_db.hire_expert(test_user.id, template.id, None)
-    workflow_client = SimpleNamespace(
-        find_first=AsyncMock(side_effect=[None, None]),
-        create=AsyncMock(side_effect=prisma.errors.UniqueViolationError({})),
-    )
-
-    with (
-        patch.object(
-            prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
-        ),
-        pytest.raises(prisma.errors.UniqueViolationError),
-    ):
-        await experts_db.install_workflow(
-            test_user.id, hired.expert.id, store_listing_version_id=slv_id
-        )
-
-    assert workflow_client.find_first.await_count == 2
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -7597,47 +7530,63 @@ async def test_install_workflow_emits_for_the_library_source_too(
     emit.assert_not_called()
 
 
+@pytest.mark.parametrize("deleted, lacks", [(False, 0), (True, 1)])
+def test_a_roster_that_moved_to_another_version_brings_no_second_workflow(
+    deleted: bool, lacks: int
+):
+    had = prisma.models.ExpertWorkflow.model_construct(
+        storeListingVersionId="version-1",
+        LibraryAgent=prisma.models.LibraryAgent.model_construct(
+            agentGraphId="graph-1", isDeleted=deleted
+        ),
+    )
+    preload = prisma.models.ExpertWorkflow.model_construct(
+        storeListingVersionId="version-2",
+        StoreListingVersion=prisma.models.StoreListingVersion.model_construct(
+            agentGraphId="graph-1"
+        ),
+    )
+
+    assert len(experts_db._lacking([preload], [had])) == lacks
+    assert experts_db._lacking([preload], []) == [preload]
+
+
 @pytest.mark.asyncio(loop_scope="session")
-async def test_install_workflow_race_returns_winner_without_emitting(
+async def test_two_installs_at_once_make_one_row_and_one_event(
     server: SpinTestServer, test_user
 ):
     slv_id = await _seed_store_listing(server)
     template = await _seed_template(name="Maria", preload_listings=[])
     hired = await experts_db.hire_expert(test_user.id, template.id, None)
-    winner = await experts_db.install_workflow(
-        test_user.id, hired.expert.id, store_listing_version_id=slv_id
-    )
-    winner_row = await prisma.models.ExpertWorkflow.prisma().find_first(
-        where={"id": winner.id}, include=experts_db._WORKFLOW_ROW_INCLUDE
-    )
-    assert winner_row is not None
-    workflow_client = MagicMock(
-        find_first=AsyncMock(side_effect=[None, winner_row]),
-        create=AsyncMock(side_effect=prisma.errors.UniqueViolationError({})),
-    )
+    find, both = workflow_once.find_workflow, SideBySide()
+
+    async def together(client, *asked):
+        """Each has looked before the other installs, if nothing holds one back."""
+        found = await find(client, *asked)
+        if client.is_transaction():
+            await both.meet(client)
+        return found
 
     with (
-        patch.object(
-            prisma.models.ExpertWorkflow,
-            "prisma",
-            return_value=workflow_client,
-        ),
-        patch.object(
-            experts_db.library_db,
-            "add_store_agent_to_library",
-            new_callable=AsyncMock,
-            return_value=SimpleNamespace(
-                id=winner.library_agent_id, graph_id=winner.graph_id
-            ),
-        ),
+        patch.object(workflow_once, "find_workflow", together),
         patch.object(experts_db, "emit_funnel_event") as emit,
     ):
-        raced = await experts_db.install_workflow(
-            test_user.id, hired.expert.id, store_listing_version_id=slv_id
-        )
+        installs = [
+            asyncio.create_task(
+                experts_db.install_workflow(
+                    test_user.id, hired.expert.id, store_listing_version_id=slv_id
+                )
+            )
+            for _ in range(2)
+        ]
+        try:
+            one, other = await asyncio.gather(*installs)
+        finally:
+            await cancel_left_running(*installs)
 
-    assert raced.id == winner.id
-    emit.assert_not_called()
+    assert one.id == other.id
+    assert {one.already_there, other.already_there} == {None, "this_version"}
+    emit.assert_called_once()
 
 
 @pytest.mark.asyncio(loop_scope="session")

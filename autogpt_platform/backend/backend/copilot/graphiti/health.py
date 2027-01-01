@@ -30,6 +30,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from time import monotonic
 from typing import Literal, TypeVar
 
+import anthropic
 import openai
 
 from backend.util.clients import OPENROUTER_BASE_URL
@@ -39,6 +40,11 @@ from .config import graphiti_config
 
 logger = logging.getLogger(__name__)
 
+# The same refusals from either SDK the memory LLM may run on.
+_AUTHENTICATION_ERRORS = (openai.AuthenticationError, anthropic.AuthenticationError)
+_STATUS_ERRORS = (openai.APIStatusError, anthropic.APIStatusError)
+_StatusError = openai.APIStatusError | anthropic.APIStatusError
+
 # The resolvers in ``config.py`` read these in this order, so a rejected key
 # is only fixed by changing the first one that is set.
 EMBEDDER_KEY_HINT = (
@@ -47,7 +53,8 @@ EMBEDDER_KEY_HINT = (
 )
 LLM_KEY_HINT = (
     "GRAPHITI_LLM_API_KEY, else CHAT_API_KEY, else OPEN_ROUTER_API_KEY "
-    "(the first one that is set is used)"
+    "(the first one that is set is used; with GRAPHITI_LLM_PROVIDER=anthropic: "
+    "GRAPHITI_LLM_API_KEY, else ANTHROPIC_API_KEY)"
 )
 
 MISSING_EMBEDDER_KEY = (
@@ -154,12 +161,15 @@ def embedder_setup_problem() -> str | None:
 def llm_setup_problem() -> str | None:
     """Why fact extraction cannot work, or None.
 
-    A missing key only matters when extraction talks to OpenRouter
-    directly: a custom or local server may not need one.
+    A missing key only matters when extraction talks to Anthropic or to
+    OpenRouter directly: a custom or local server may not need one.
     """
     if graphiti_config.resolve_llm_api_key():
         return None
-    if graphiti_config.resolve_llm_base_url() != OPENROUTER_BASE_URL:
+    if (
+        graphiti_config.llm_provider != "anthropic"
+        and graphiti_config.resolve_llm_base_url() != OPENROUTER_BASE_URL
+    ):
         return None
     return MISSING_LLM_KEY
 
@@ -172,7 +182,7 @@ def setup_problem() -> str | None:
 def is_rejected_key(exc: BaseException) -> bool:
     """True when ``exc``, or anything it was raised from, is a provider
     answering 401 to the key."""
-    return any(isinstance(e, openai.AuthenticationError) for e in _chain(exc))
+    return any(isinstance(e, _AUTHENTICATION_ERRORS) for e in _chain(exc))
 
 
 def _chain(exc: BaseException) -> Iterator[BaseException]:
@@ -185,14 +195,14 @@ def _chain(exc: BaseException) -> Iterator[BaseException]:
         current = current.__cause__ or current.__context__
 
 
-def _is_in_flight_budget(exc: openai.APIStatusError) -> bool:
+def _is_in_flight_budget(exc: _StatusError) -> bool:
     metadata = exc.body.get("metadata") if isinstance(exc.body, dict) else None
     return (
         isinstance(metadata, dict) and metadata.get("limit_source") == _IN_FLIGHT_BUDGET
     )
 
 
-def _lasting_refusal(exc: openai.APIStatusError) -> int | None:
+def _lasting_refusal(exc: _StatusError) -> int | None:
     """The HTTP status that names a refusal waiting does not fix, or None. An
     empty account is a 402, also when OpenAI sends it as a 429."""
     if _is_in_flight_budget(exc):
@@ -207,7 +217,7 @@ def _logged_refusal(exc: BaseException) -> str | None:
     if is_rejected_key(exc):
         return REJECTED_KEY
     for error in _chain(exc):
-        if isinstance(error, openai.APIStatusError):
+        if isinstance(error, _STATUS_ERRORS):
             code = _lasting_refusal(error)
             return None if code is None else _LOGGED_REFUSALS[code]
     return None
@@ -379,7 +389,7 @@ def _reusable_probe(
     return _cached(cache, monotonic())
 
 
-def _probe_refused(service: str, exc: openai.APIStatusError, now: float) -> ProbeResult:
+def _probe_refused(service: str, exc: _StatusError, now: float) -> ProbeResult:
     code = exc.status_code
     lasting = _lasting_refusal(exc)
     if _is_in_flight_budget(exc):
@@ -496,33 +506,53 @@ async def _run_embedder_probe(now: float, deadline: float) -> ProbeResult:
             await _close_before(client.close, deadline)
 
 
+def _llm_probe_request(
+    timeout: float,
+) -> tuple[
+    openai.AsyncOpenAI | anthropic.AsyncAnthropic, Callable[[], Awaitable[None]]
+]:
+    """A client of the memory LLM's provider, and the request that checks it.
+    Anthropic's key goes to Anthropic alone, never to the OpenAI-compatible
+    address. The request goes through extraction's own client, so the check
+    cannot fail on a request extraction never sends."""
+    # Imported here: graphiti-core is heavy, and most of this module needs none.
+    from graphiti_core.llm_client import LLMConfig
+    from graphiti_core.llm_client.anthropic_client import AnthropicClient
+
+    from .llm_client import GraphitiOpenAIClient, ask_smallest_anthropic
+
+    api_key = graphiti_config.resolve_llm_api_key()
+    config = LLMConfig(model=graphiti_config.llm_model)
+    if graphiti_config.llm_provider == "anthropic":
+        claude = anthropic.AsyncAnthropic(
+            api_key=api_key, timeout=timeout, max_retries=0
+        )
+        extraction = AnthropicClient(config=config, client=claude)
+        return claude, lambda: ask_smallest_anthropic(extraction)
+    client = openai.AsyncOpenAI(
+        api_key=api_key or "not-needed",
+        base_url=graphiti_config.resolve_llm_base_url(),
+        timeout=timeout,
+        max_retries=0,
+    )
+    return client, GraphitiOpenAIClient(config=config, client=client).ask_smallest
+
+
 async def _run_llm_probe(now: float, deadline: float) -> ProbeResult:
     problem = llm_setup_problem()
     if problem is not None:
         return ProbeResult("missing_key", problem, now)
     # Imported here: graphiti-core is heavy, and most of this module needs none.
-    from graphiti_core.llm_client import LLMConfig
+    from .llm_client import FailedAnswer
 
-    from .llm_client import FailedAnswer, GraphitiOpenAIClient
-
-    client: openai.AsyncOpenAI | None = None
+    client: openai.AsyncOpenAI | anthropic.AsyncAnthropic | None = None
     try:
-        client = openai.AsyncOpenAI(
-            api_key=graphiti_config.resolve_llm_api_key() or "not-needed",
-            base_url=graphiti_config.resolve_llm_base_url(),
-            timeout=max(_remaining(deadline), 0.001),
-            max_retries=0,
-        )
-        # Asked through extraction's own client, so the check cannot fail on a
-        # request extraction never sends.
-        llm = GraphitiOpenAIClient(
-            config=LLMConfig(model=graphiti_config.llm_model), client=client
-        )
-        await _await_before(llm.ask_smallest(), deadline)
+        client, ask = _llm_probe_request(max(_remaining(deadline), 0.001))
+        await _await_before(ask(), deadline)
         return ProbeResult("ok", None, now)
-    except openai.AuthenticationError:
+    except _AUTHENTICATION_ERRORS:
         return ProbeResult("rejected", REJECTED_KEY, now)
-    except openai.APIStatusError as exc:
+    except _STATUS_ERRORS as exc:
         logger.warning("Memory extraction probe failed: HTTP %s", exc.status_code)
         return _probe_refused("The extraction service", exc, now)
     except FailedAnswer as exc:

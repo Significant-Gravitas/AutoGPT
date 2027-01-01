@@ -7,16 +7,13 @@ import { useListExperts } from "@/services/experts/scoped-queries";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { StoreAgent } from "@/app/api/__generated__/models/storeAgent";
-import { toast } from "@/components/molecules/Toast/use-toast";
+import { okData } from "@/app/api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import {
-  listingOption,
-  readListingVersion,
-  type WorkflowInstallData,
-  workflowSubtitle,
-} from "./helpers";
-import { useWorkflowSearch } from "./useWorkflowSearch";
+import { readListingVersion, type WorkflowInstallData } from "./helpers";
+import { sayInstalled } from "./sayInstalled";
+import { sayNotInstalled } from "./sayNotInstalled";
+import { useStillSameOpening } from "./useStillSameOpening";
 
 interface Args {
   mode: "pick-expert" | "pick-workflow";
@@ -36,6 +33,8 @@ export function useInstallWorkflowPicker({
   const queryClient = useQueryClient();
   const [pendingKey, setPendingKey] = useState<string | null>(null);
 
+  const startAsking = useStillSameOpening(open);
+
   const expertsQuery = useListExperts({
     query: { select: (x) => x.data as Expert[], enabled: open },
   });
@@ -44,68 +43,19 @@ export function useInstallWorkflowPicker({
   );
   const targetExpert = hiredExperts.find((expert) => expert.id === expertId);
 
-  const search = useWorkflowSearch({
-    isOpen: open && mode === "pick-workflow",
-    isWaiting: expertsQuery.isPending,
-    isOffered: (agent) =>
-      !targetExpert?.workflows.some(
-        (workflow) => workflow.library_agent_id === agent.id,
-      ),
-  });
-
   const { mutateAsync: installWorkflow } = useInstallExpertWorkflow();
 
-  async function installOnExpert(expert: Expert) {
-    if (!storeListingVersionId) return;
-    setPendingKey(expert.id);
+  async function install(
+    key: string,
+    expert: Expert,
+    readData: () => Promise<WorkflowInstallData>,
+  ) {
+    const isStillOpen = startAsking();
+    setPendingKey(key);
     try {
-      await install(expert, {
-        store_listing_version_id: storeListingVersionId,
-      });
-    } finally {
-      setPendingKey(null);
-    }
-  }
-
-  async function installLibraryAgent(agent: LibraryAgent) {
-    if (!targetExpert) return;
-    setPendingKey(agent.id);
-    try {
-      await install(targetExpert, { library_agent_id: agent.id });
-    } finally {
-      setPendingKey(null);
-    }
-  }
-
-  async function installFromListing(agent: StoreAgent) {
-    if (!targetExpert) return;
-    setPendingKey(agent.agent_graph_id);
-    try {
-      await install(targetExpert, {
-        store_listing_version_id: await readListingVersion(agent),
-      });
-    } catch {
-      toast({
-        title: `Couldn't install on ${targetExpert.name}`,
-        description: "Something went wrong. Please try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setPendingKey(null);
-    }
-  }
-
-  async function install(expert: Expert, data: WorkflowInstallData) {
-    if (isAlreadyInstalled(expert, data)) {
-      toast({
-        title: `Already installed on ${expert.name}`,
-        variant: "success",
-      });
-      onClose();
-      return;
-    }
-    try {
-      await installWorkflow({ expertId: expert.id, data });
+      const installed = okData(
+        await installWorkflow({ expertId: expert.id, data: await readData() }),
+      );
       // Both: the picker is opened from the team list and from one expert's
       // own page, whose workflow section reads the single-expert query.
       await Promise.all([
@@ -114,15 +64,38 @@ export function useInstallWorkflowPicker({
           queryKey: getGetExpertQueryKey(expert.id),
         }),
       ]);
-      toast({ title: `Installed on ${expert.name}`, variant: "success" });
-      onClose();
-    } catch {
-      toast({
-        title: `Couldn't install on ${expert.name}`,
-        description: "Something went wrong. Please try again.",
-        variant: "destructive",
+      sayInstalled({
+        expert,
+        workflow: installed,
+        alreadyThere: installed?.already_there ?? null,
       });
+      if (isStillOpen()) onClose();
+    } catch (error: unknown) {
+      sayNotInstalled(expert, error);
+    } finally {
+      setPendingKey(null);
     }
+  }
+
+  async function installOnExpert(expert: Expert) {
+    if (!storeListingVersionId) return;
+    await install(expert.id, expert, async () => ({
+      store_listing_version_id: storeListingVersionId,
+    }));
+  }
+
+  async function installLibraryAgent(agent: LibraryAgent) {
+    if (!targetExpert) return;
+    await install(agent.id, targetExpert, async () => ({
+      library_agent_id: agent.id,
+    }));
+  }
+
+  async function installFromListing(agent: StoreAgent) {
+    if (!targetExpert) return;
+    await install(agent.agent_graph_id, targetExpert, async () => ({
+      store_listing_version_id: await readListingVersion(agent),
+    }));
   }
 
   const title =
@@ -130,26 +103,14 @@ export function useInstallWorkflowPicker({
       ? "Install on an expert"
       : `Install a workflow${targetExpert ? ` on ${targetExpert.name}` : ""}`;
 
-  const options =
-    search.source === "library"
-      ? search.libraryResults.map((agent) => ({
-          key: agent.id,
-          name: agent.name,
-          subtitle: workflowSubtitle(agent.description),
-          imageUrl: agent.image_url,
-          onInstall: () => void installLibraryAgent(agent),
-        }))
-      : search.marketplaceResults.map((agent) =>
-          listingOption(agent, installFromListing),
-        );
-
-  return { title, hiredExperts, search, options, pendingKey, installOnExpert };
-}
-
-function isAlreadyInstalled(expert: Expert, data: WorkflowInstallData) {
-  return expert.workflows.some((workflow) =>
-    "library_agent_id" in data
-      ? workflow.library_agent_id === data.library_agent_id
-      : workflow.store_listing_version_id === data.store_listing_version_id,
-  );
+  return {
+    title,
+    hiredExperts,
+    targetExpert,
+    isLoadingExperts: expertsQuery.isPending,
+    pendingKey,
+    installOnExpert,
+    installLibraryAgent,
+    installFromListing,
+  };
 }

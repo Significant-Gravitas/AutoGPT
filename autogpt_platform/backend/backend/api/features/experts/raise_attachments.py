@@ -15,16 +15,18 @@ from backend.api.features.experts.models import (
     RaiseAttachmentKind,
     RaiseAttachmentSource,
 )
+from backend.api.features.experts.workflow_once import (
+    attach_library_workflow,
+    attach_marketplace_workflow,
+)
 from backend.api.features.library import db as library_db
 from backend.api.features.store import skill_db
 from backend.copilot.tools.skills import (
     get_default_skill_with_body,
     read_user_skill_with_body,
 )
-from backend.data.db import transaction
 from backend.data.expert_access import owned_rows_where
 from backend.data.skill_scope import resolve_skill_registry_scope
-from backend.data.tenancy import agent_graph_attachment_barrier
 from backend.util.exceptions import ExpertNotFoundError, NotFoundError
 
 logger = logging.getLogger(__name__)
@@ -201,10 +203,9 @@ async def install_marketplace_workflow(
 ) -> None:
     """Install a marketplace listing and attach it to the expert.
 
-    A concurrent or retried raise can win the ExpertWorkflow insert; that row
-    is the same attachment, so a unique violation counts as success. The
-    re-check runs after the failed transaction has rolled back, never inside
-    it — Postgres aborts a transaction on the first failed statement.
+    One that is there already stays (`workflow_once`). A row of the same listing version
+    whose library entry was deleted isn't seen there and still holds the unique key. It
+    is the same attachment, so a unique violation counts as success.
     """
     try:
         await _install_marketplace_workflow_once(
@@ -221,61 +222,24 @@ async def _install_marketplace_workflow_once(
     expert_id: str,
     store_listing_version_id: str,
 ) -> None:
-    version = await prisma.models.StoreListingVersion.prisma().find_unique(
-        where={"id": store_listing_version_id}
-    )
-    if version is None:
-        raise RaiseAttachmentUnavailableError(
-            "workflow", "marketplace", store_listing_version_id
-        )
-    async with agent_graph_attachment_barrier(version.agentGraphId):
-        await _install_marketplace_workflow_once_locked(
-            user_id, expert_id, store_listing_version_id
-        )
-
-
-async def _install_marketplace_workflow_once_locked(
-    user_id: str,
-    expert_id: str,
-    store_listing_version_id: str,
-) -> None:
     await resolve_skill_registry_scope(user_id, expert_id)
-    async with transaction() as tx:
-        is_installable = (
-            await library_db.is_store_listing_version_available_for_install(
-                store_listing_version_id,
-                tx=tx,
-                lock_rows=True,
-            )
-        )
-        if not is_installable:
-            raise RaiseAttachmentUnavailableError(
-                "workflow", "marketplace", store_listing_version_id
-            )
-        expert = await tx.expert.find_first(
-            where={
-                "id": expert_id,
-                **owned_rows_where(user_id),
-                "isTemplate": False,
-                "isArchived": False,
-            }
-        )
-        if expert is None or expert.organizationId is None:
-            raise ExpertNotFoundError(expert_id)
-        library_agent = await library_db.add_store_agent_to_library_in_transaction(
-            store_listing_version_id,
-            user_id,
-            tx,
-            organization_id=expert.organizationId,
-            team_id=expert.teamId,
-        )
-        await tx.expertworkflow.create(
-            data={
-                "expertId": expert_id,
-                "storeListingVersionId": store_listing_version_id,
-                "libraryAgentId": library_agent.id,
-            }
-        )
+    expert = await prisma.models.Expert.prisma().find_first(
+        where={
+            "id": expert_id,
+            **owned_rows_where(user_id),
+            "isTemplate": False,
+            "isArchived": False,
+        }
+    )
+    if expert is None or expert.organizationId is None:
+        raise ExpertNotFoundError(expert_id)
+    await attach_marketplace_workflow(
+        user_id,
+        expert_id,
+        store_listing_version_id,
+        organization_id=expert.organizationId,
+        team_id=expert.teamId,
+    )
 
 
 async def _resolve_workflow(
@@ -355,32 +319,7 @@ async def _link_library_workflow(
     )
     if library_agent is None:
         raise RaiseAttachmentUnavailableError("workflow", "library", library_agent_id)
-    async with agent_graph_attachment_barrier(library_agent.agentGraphId):
-        current = await prisma.models.LibraryAgent.prisma().find_first(
-            where={"id": library_agent_id, "isDeleted": False}
-        )
-        if current is None:
-            raise RaiseAttachmentUnavailableError(
-                "workflow", "library", library_agent_id
-            )
-        await _link_library_workflow_locked(expert_id, library_agent_id)
-
-
-async def _link_library_workflow_locked(
-    expert_id: str,
-    library_agent_id: str,
-) -> None:
-    existing = await _existing_library_workflow(expert_id, library_agent_id)
-    if existing is not None:
-        return
-    try:
-        await prisma.models.ExpertWorkflow.prisma().create(
-            data={"expertId": expert_id, "libraryAgentId": library_agent_id}
-        )
-    except prisma.errors.UniqueViolationError:
-        raced = await _existing_library_workflow(expert_id, library_agent_id)
-        if raced is None:
-            raise
+    await attach_library_workflow(expert_id, library_agent)
 
 
 async def _library_agent_row(
@@ -397,16 +336,6 @@ async def _library_agent_row(
     if row is None:
         raise RaiseAttachmentUnavailableError("workflow", "library", library_agent_id)
     return row
-
-
-async def _existing_library_workflow(
-    expert_id: str,
-    library_agent_id: str,
-) -> prisma.models.ExpertWorkflow | None:
-    return await prisma.models.ExpertWorkflow.prisma().find_first(
-        where={"expertId": expert_id, "libraryAgentId": library_agent_id},
-        include=_WORKFLOW_ROW_INCLUDE,
-    )
 
 
 async def _existing_listing_workflow(

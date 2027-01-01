@@ -1,5 +1,6 @@
 import type { CoPilotUsagePublic } from "@/app/api/__generated__/models/coPilotUsagePublic";
 import { getGetV2GetSessionQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
+import { getGetV2GetOrganizationPlanQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
@@ -35,6 +36,7 @@ import { HomeNotices } from "../components/HomeNotices/HomeNotices";
 import { getOrganizationUsageQueryKey } from "../components/UsageLimits/useCopilotUsage";
 import { ShareChatDialog } from "../sharing/ShareChatDialog";
 import { useCopilotUIStore } from "../store";
+import { useVoiceMode } from "../voice/useVoiceMode";
 import {
   openChat,
   PAY_URL,
@@ -68,9 +70,9 @@ vi.mock("@/services/environment", async (importActual) => {
     },
   };
 });
-vi.mock("../helpers", async (importActual) => ({
-  ...(await importActual<typeof import("../helpers")>()),
-  getCopilotAuthHeaders: async () => ({ "x-test-auth": "yes" }),
+vi.mock("@/lib/auth/actions", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/auth/actions")>()),
+  getWebSocketToken: async () => ({ token: "test" }),
 }));
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({
@@ -80,17 +82,23 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
   }),
 }));
 const organizations = vi.hoisted(() => ({ on: false }));
+const voice = vi.hoisted(() => ({ on: false }));
 vi.mock("@/services/feature-flags/use-get-flag", async (importActual) => ({
   ...(await importActual<
     typeof import("@/services/feature-flags/use-get-flag")
   >()),
   useGetFlag: (flag: string) =>
-    organizations.on && flag === "SHOW_ORG_SETTINGS",
+    (organizations.on && flag === "SHOW_ORG_SETTINGS") ||
+    (voice.on && flag === "copilot-voice-mode"),
   useFlagStatus: (flag: string) => ({
     enabled: organizations.on && flag === "SHOW_ORG_SETTINGS",
     ready: true,
   }),
 }));
+vi.mock("../voice/useVoiceMode", async (importActual) => {
+  const actual = await importActual<typeof import("../voice/useVoiceMode")>();
+  return { ...actual, useVoiceMode: vi.fn(actual.useVoiceMode) };
+});
 vi.mock("@/hooks/usePlatformPayment", () => ({
   usePlatformPayment: () => ({ isPaymentEnabled: true, isResolved: true }),
 }));
@@ -104,6 +112,36 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
   useParams: () => ({}),
 }));
+
+/** A microphone that records, and one chunk of sound when it stops. */
+function stubRecorder() {
+  const track = { stop: vi.fn() };
+  vi.stubGlobal(
+    "MediaRecorder",
+    class {
+      static isTypeSupported = () => true;
+      mimeType = "audio/webm";
+      ondataavailable: ((event: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start() {}
+      stop() {
+        this.ondataavailable?.({ data: new Blob(["sound"]) });
+        this.onstop?.();
+      }
+    },
+  );
+  const devices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: { getUserMedia: async () => ({ getTracks: () => [track] }) },
+  });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+    if (devices) Object.defineProperty(navigator, "mediaDevices", devices);
+    else Reflect.deleteProperty(navigator, "mediaDevices");
+  });
+  return { track };
+}
 
 function findNotice() {
   return screen.findByRole("status", { name: "Usage notice" });
@@ -644,6 +682,367 @@ describe("a new chat of somebody who can ask for the organization's plan", () =>
 
     await waitFor(() => expect(asked).toEqual([ACME.id, ACME.id]));
     await waitFor(() => expect(queryNotice()).not.toBeNull());
+  });
+});
+
+describe("an open chat whose organization's plan ends", () => {
+  it("keeps what was typed, and takes it again once the plan is back", async () => {
+    let state = "active";
+    serve({
+      team: () => usage(state === "ended" ? "NO_TIER" : "PRO", 10),
+      openChatRead: async () =>
+        HttpResponse.json({
+          ...sessionDetail({
+            messages: [
+              { role: "user", content: "Who should I call?", sequence: 0 },
+              { role: "assistant", content: "Call Northwind.", sequence: 1 },
+            ],
+          }),
+          id: TEAM_CHAT,
+          organization_id: ACME.id,
+        }),
+    });
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan`, () =>
+        HttpResponse.json({ org_id: ACME.id, state, can_renew: false }),
+      ),
+      http.get(`*/api/orgs/${ACME.id}/members`, () =>
+        HttpResponse.json([
+          {
+            id: "m-1",
+            user_id: "owner",
+            email: "owner@acme.test",
+            name: null,
+            is_owner: true,
+            is_you: false,
+          },
+        ]),
+      ),
+    );
+    workIn(ACME);
+    const client = openChat(TEAM_CHAT);
+    await waitForInputReady();
+    const input = () =>
+      screen.getByLabelText(/chat message input/i) as HTMLTextAreaElement;
+    await userEvent.type(input(), "And who after that?");
+
+    state = "ended";
+    await act(() => client.invalidateQueries());
+
+    expect(
+      await screen.findByText(
+        "Acme's plan ended. This chat is open to read, and everything is saved.",
+      ),
+    ).toBeDefined();
+    expect(
+      await screen.findByRole("button", { name: "Ask the owner to renew" }),
+    ).toBeDefined();
+    expect(input().disabled).toBe(true);
+    expect(input().value).toBe("And who after that?");
+    expect(screen.getByText("Call Northwind.")).toBeDefined();
+    expect(queryNotice()).toBeNull();
+
+    state = "active";
+    await act(() => client.invalidateQueries());
+
+    await waitFor(() => expect(input().disabled).toBe(false));
+    expect(input().value).toBe("And who after that?");
+    expect(screen.queryByText(/^Acme's plan ended/)).toBeNull();
+  });
+
+  it.each([
+    ["none", "platform", true],
+    ["canceled", "platform", true],
+    ["none", "codex", false],
+    ["canceled", "codex", false],
+    ["ended", "codex", true],
+  ] as const)(
+    "with a plan that is %s, a chat that runs on %s is off: %s",
+    async (state, llm_auth_provider, isOff) => {
+      serve({
+        team: { ...usage("NO_TIER", 100), state: "exhausted" },
+        openChatRead: async () =>
+          HttpResponse.json({
+            ...sessionDetail({
+              metadata: {
+                dry_run: false,
+                builder_graph_id: null,
+                llm_auth_provider,
+              },
+            }),
+            id: TEAM_CHAT,
+            organization_id: ACME.id,
+          }),
+      });
+      server.use(
+        http.get(`*/api/orgs/${ACME.id}/plan`, () =>
+          HttpResponse.json({ org_id: ACME.id, state, can_renew: true }),
+        ),
+      );
+      workIn(ACME);
+      const client = openChat(TEAM_CHAT);
+
+      await whenAnswered(client, getOrganizationUsageQueryKey(ACME.id));
+      await whenAnswered(client, getGetV2GetOrganizationPlanQueryKey(ACME.id));
+      await waitFor(() =>
+        expect(
+          screen.getByLabelText<HTMLTextAreaElement>(/chat message input/i)
+            .disabled,
+        ).toBe(isOff),
+      );
+      await waitFor(() =>
+        expect(screen.queryByText(/^Acme('s plan| has no plan)/) !== null).toBe(
+          isOff,
+        ),
+      );
+      expect(queryNotice()).toBeNull();
+    },
+  );
+
+  it("keeps Stop on a recording that runs when the plan ends, and its text in the box", async () => {
+    const recording = stubRecorder();
+    let state = "active";
+    serve({ team: () => usage(state === "ended" ? "NO_TIER" : "PRO", 10) });
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan`, () =>
+        HttpResponse.json({ org_id: ACME.id, state, can_renew: true }),
+      ),
+      http.post("*/api/transcribe", () =>
+        HttpResponse.json({ text: "Call Northwind too" }),
+      ),
+    );
+    workIn(ACME);
+    const client = openChat(TEAM_CHAT);
+    await waitForInputReady();
+    const input =
+      screen.getByLabelText<HTMLTextAreaElement>(/chat message input/i);
+    await userEvent.type(input, "First Oak Street.");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Start recording" }),
+    );
+    const stop = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Stop recording",
+    });
+
+    state = "ended";
+    await act(() => client.invalidateQueries());
+    await screen.findByText(/^Acme's plan ended/);
+
+    expect(stop.disabled).toBe(false);
+    await userEvent.click(stop);
+    expect(recording.track.stop).toHaveBeenCalled();
+    await waitFor(() =>
+      expect(input.value).toBe("First Oak Street. Call Northwind too"),
+    );
+    expect(input.disabled).toBe(true);
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Start recording",
+      }).disabled,
+    ).toBe(true);
+  });
+});
+
+describe("a reply read aloud by the server", () => {
+  it.each([
+    [
+      "Acme's chat while the personal organization is open",
+      TEAM_CHAT,
+      PERSONAL,
+      ACME,
+    ],
+    ["a personal chat while Acme is open", PERSONAL_CHAT, ACME, PERSONAL],
+  ])(
+    "counts in the chat's own organization: %s",
+    async (_what, chat, open, own) => {
+      voice.on = true;
+      onTestFinished(() => {
+        voice.on = false;
+      });
+      serve({
+        openChatRead: async () =>
+          HttpResponse.json({
+            ...sessionDetail({
+              messages: [
+                { role: "user", content: "Who should I call?", sequence: 0 },
+                { role: "assistant", content: "Call Northwind.", sequence: 1 },
+              ],
+            }),
+            id: chat,
+            organization_id: own.id,
+          }),
+      });
+      const asked: (string | null)[] = [];
+      server.use(
+        http.post("*/api/chat/speech", ({ request }) => {
+          asked.push(request.headers.get("X-Org-Id"));
+          return HttpResponse.json({ detail: "off" }, { status: 503 });
+        }),
+      );
+      workIn(open);
+      openChat(chat);
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Read aloud" }),
+      );
+
+      await waitFor(() => expect(asked).toEqual([own.id]));
+      // Voice mode speaks for the same one.
+      expect(vi.mocked(useVoiceMode).mock.lastCall?.[0]).toMatchObject({
+        sessionId: chat,
+        organizationId: own.id,
+      });
+    },
+  );
+});
+
+describe("a chat on the person's own connection, without a plan", () => {
+  it.each([
+    ["none", "when"],
+    ["canceled", "again when"],
+  ])("takes messages, but no upload and no voice: %s", async (state, when) => {
+    voice.on = true;
+    onTestFinished(() => {
+      voice.on = false;
+    });
+    serve({
+      team: { ...usage("NO_TIER", 100), state: "exhausted" },
+      openChatRead: async () =>
+        HttpResponse.json({
+          ...sessionDetail({
+            metadata: {
+              dry_run: false,
+              builder_graph_id: null,
+              llm_auth_provider: "codex",
+            },
+          }),
+          id: TEAM_CHAT,
+          organization_id: ACME.id,
+        }),
+    });
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan`, () =>
+        HttpResponse.json({ org_id: ACME.id, state, can_renew: true }),
+      ),
+    );
+    workIn(ACME);
+    const client = openChat(TEAM_CHAT);
+    await waitForInputReady();
+    await whenAnswered(client, getGetV2GetOrganizationPlanQueryKey(ACME.id));
+    const input =
+      screen.getByLabelText<HTMLTextAreaElement>(/chat message input/i);
+    expect(input.disabled).toBe(false);
+
+    const reason = `Files can be added ${when} Acme has a plan`;
+    fireEvent.paste(input, {
+      clipboardData: {
+        files: [new File(["x"], "x.png", { type: "image/png" })],
+        items: [],
+        getData: () => "",
+      },
+    });
+    expect(await screen.findByText(reason)).toBeDefined();
+    expect(screen.queryByText("x.png")).toBeNull();
+
+    await userEvent.type(input, "@");
+    const connect = await screen.findByRole("option", {
+      name: /^Connect an integration/,
+    });
+    expect(connect.textContent).toContain(
+      `Services can be connected ${when} Acme has a plan`,
+    );
+    fireEvent.mouseDown(connect);
+    await settle();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Enter takes nothing and sends nothing; Tab moves on, and closes the list.
+    await userEvent.hover(connect);
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("option", { name: /^Connect an integration/ })
+          .getAttribute("aria-selected"),
+      ).toBe("true"),
+    );
+    await userEvent.keyboard("{Enter}");
+    await settle();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(input.value).toBe("@");
+    await userEvent.tab();
+    expect(document.activeElement).not.toBe(input);
+    expect(
+      screen.queryByRole("option", { name: /^Connect an integration/ }),
+    ).toBeNull();
+    await userEvent.clear(input);
+
+    fireEvent.pointerDown(screen.getByTestId("composer-plus-button"), {
+      button: 0,
+    });
+    for (const [name, said] of [
+      ["Attach file", reason],
+      [
+        "Voice mode",
+        when === "when"
+          ? "Starts when Acme has a plan"
+          : "Starts again when Acme has a plan",
+      ],
+      ["Connect service", `Services can be connected ${when} Acme has a plan`],
+    ] as const) {
+      const item = await screen.findByRole("menuitem", {
+        name: new RegExp(`^${name}`),
+      });
+      expect(item.getAttribute("aria-disabled")).toBe("true");
+      expect(within(item).getByText(said)).toBeDefined();
+    }
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Skills" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
+  });
+});
+
+describe("an open chat whose plan has ended", () => {
+  const LINE = /^Acme's plan ended.*This chat is open to read/;
+
+  function openEnded(readPlan: () => Response) {
+    organizations.on = true;
+    onTestFinished(() => {
+      organizations.on = false;
+    });
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan`, readPlan),
+      http.get(`*/api/orgs/${ACME.id}/members`, () => HttpResponse.json([])),
+    );
+    workIn(ACME);
+    return openChat(TEAM_CHAT);
+  }
+
+  it("says so once, on its message box", async () => {
+    serve({ team: usage("NO_TIER", 100) });
+    openEnded(() =>
+      HttpResponse.json({ org_id: ACME.id, state: "ended", can_renew: false }),
+    );
+
+    expect(await screen.findAllByText(LINE)).toHaveLength(1);
+    expect(screen.getAllByText(/plan ended/)).toHaveLength(1);
+  });
+
+  it("keeps its message box while the plan can't be read", async () => {
+    serve({ team: usage("PRO", 10) });
+    const asked = vi.fn();
+    openEnded(() => {
+      asked();
+      return HttpResponse.json({ detail: "down" }, { status: 503 });
+    });
+
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    await waitForInputReady();
+    await settle();
+    expect(
+      screen.getByLabelText<HTMLTextAreaElement>(/chat message input/i)
+        .disabled,
+    ).toBe(false);
+    expect(screen.queryByText(/plan ended/)).toBeNull();
   });
 });
 

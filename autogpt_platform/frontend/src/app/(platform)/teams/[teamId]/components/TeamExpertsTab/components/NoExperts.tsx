@@ -1,3 +1,4 @@
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { PlanLinkButton } from "@/app/(platform)/experts/components/PlanLinkButton";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
@@ -20,7 +21,7 @@ interface Props {
 const BOX = "rounded-2xl border border-dashed border-border-strong";
 
 export function NoExperts({ team, orgID, orgName, canHire, managed }: Props) {
-  const { stoppedPlan } = useOrgWork(orgID);
+  const { offReason } = useOrgWork(orgID);
   const chooseTarget = useHireTargetStore((state) => state.choose);
   if (team.is_default)
     return (
@@ -56,12 +57,13 @@ export function NoExperts({ team, orgID, orgName, canHire, managed }: Props) {
         <PlanLinkButton
           href={MARKETPLACE_EXPERTS_HREF}
           variant="secondary"
-          isReadOnly={stoppedPlan !== null}
+          offReason={offReason}
           onClick={() => chooseTarget({ orgID, ids: [team.id] })}
         >
           Hire expert
         </PlanLinkButton>
       ) : null}
+      {canHire && offReason ? <PlanLine organizationID={orgID} /> : null}
     </div>
   );
 }

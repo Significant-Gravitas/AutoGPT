@@ -20,7 +20,19 @@ describe("whatRoutinesLost", () => {
     [["A", "B", "C"], false, "3 routines can't use Google any more."],
     [["A"], true, "“A” doesn't have Google back."],
     [["A", "B"], true, "2 routines don't have Google back."],
+    [
+      null,
+      false,
+      "Any of Quinn's routines that used Google can't use it any more. We couldn't check which ones.",
+    ],
   ])("for %j, back: %s", (titles, isBack, line) => {
-    expect(whatRoutinesLost(titles, "Google", isBack)).toBe(line);
+    expect(
+      whatRoutinesLost({
+        expertName: "Quinn",
+        titles,
+        service: "Google",
+        isBack,
+      }),
+    ).toBe(line);
   });
 });

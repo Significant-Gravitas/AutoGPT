@@ -1,12 +1,10 @@
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import {
   getHireExpertMockHandler,
   getListExpertsMockHandler,
   getListExpertTemplatesMockHandler,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
-import {
-  getGetV2GetOrganizationPlanStatusMockHandler,
-  getGetV2ListWorkspaceMembersMockHandler,
-} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2ListWorkspaceMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
@@ -179,6 +177,7 @@ function setScreenWidth(width: number) {
 }
 
 beforeEach(() => {
+  servePlan("active");
   window.localStorage.clear();
   push.mockClear();
   trackFunnel.mockClear();
@@ -824,18 +823,7 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
   });
 
   it("hires nobody once the plan has ended", async () => {
-    server.use(
-      getGetPlatformConfigMockHandler({ payment_enabled: true }),
-      getGetV2GetOrganizationPlanStatusMockHandler({
-        state: "ended",
-        ends_at: new Date("2026-12-21T00:00:00Z"),
-        full_access_until: new Date("2026-12-21T00:00:00Z"),
-        org_id: "org-acme",
-        org_name: "Acme",
-        owner_name: "Dana",
-        can_renew: false,
-      }),
-    );
+    servePlan("ended");
     renderList();
     await waitFor(() =>
       expect(

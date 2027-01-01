@@ -9,6 +9,7 @@ hit hook runs after the search gather that raised).
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -285,3 +286,70 @@ async def test_build_graphiti_uses_compat_reranker(mocker, base_url, expected_mo
 
     assert requests[0]["model"] == expected_model
     assert requests[0]["reasoning_effort"] == "none"
+
+
+@pytest.mark.asyncio
+async def test_completed_classifiers_are_reported_when_another_fails():
+    calls = 0
+
+    async def fake_create(**_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("provider failed")
+        response = _logprob_response("True", -0.1)
+        response.usage = SimpleNamespace(prompt_tokens=40, completion_tokens=2)
+        return response
+
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock(side_effect=fake_create)
+    reranker = CompatOpenAIRerankerClient(
+        config=LLMConfig(api_key="k", model="gpt-4.1-nano"), client=client
+    )
+    sink = MagicMock()
+    sink.report_async = AsyncMock()
+    sink._scope_for_report.return_value = None
+    reranker.usage_sink = sink
+
+    with pytest.raises(RuntimeError, match="provider failed"):
+        await reranker.rank("query", ["keep", "fail"])
+
+    await _drain()
+
+    sink.report_async.assert_awaited()
+    assert sink.report_async.await_args.kwargs["input_tokens"] == 40
+    assert sink.report_async.await_args.kwargs["output_tokens"] == 2
+
+
+_HANG_SECONDS = 10
+
+
+async def _drain() -> None:
+    """Let the background cost-write tasks the reranker schedules finish."""
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_rerank_does_not_wait_for_the_usage_write(mocker):
+    started = asyncio.Event()
+
+    async def fake_create(**_kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock(side_effect=fake_create)
+    reranker = CompatOpenAIRerankerClient(
+        config=LLMConfig(api_key="k", model="gpt-4.1-nano"), client=client
+    )
+    reranker.usage_sink = MagicMock()
+    scheduled = mocker.patch("backend.copilot.graphiti.reranker.schedule_rerank_report")
+
+    task = asyncio.create_task(reranker.rank("query", ["passage"]))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=_HANG_SECONDS)
+
+    scheduled.assert_called_once()

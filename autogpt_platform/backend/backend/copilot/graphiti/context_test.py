@@ -21,6 +21,7 @@ from .context_refresh import refresh_warm_context
 from .memory_model import MemoryEnvelope
 from .scope import MemoryScope
 from .tiers import MemoryTier, TierTarget
+from .usage import MemoryUsageSink
 
 _NOW = datetime(2025, 6, 1, tzinfo=timezone.utc)
 
@@ -670,6 +671,28 @@ class TestWarmContextFanOut:
             clients["org_org-1"].search_.await_args.kwargs["config"].limit
             == context.graphiti_config.context_max_facts * 2
         )
+
+    @pytest.mark.asyncio
+    async def test_shared_tier_reads_are_metered_to_the_member(self) -> None:
+        member = MemoryScope.for_user("u1")
+        client = _tier_client([])
+        payers: list = []
+
+        async def _search(**_kwargs):
+            payers.append(MemoryUsageSink("org_org-1")._scope_for_report())
+            return MagicMock(edges=[])
+
+        client.search_.side_effect = _search
+
+        with patch.object(context, "get_graphiti_client", return_value=client):
+            await context._fetch_tier(
+                member,
+                TierTarget(group_id="org_org-1", tier=MemoryTier.org, label="org"),
+                "query",
+                EDGE_HYBRID_SEARCH_CROSS_ENCODER,
+            )
+
+        assert payers == [member]
 
     @pytest.mark.asyncio
     async def test_a_shared_tier_label_cannot_close_the_block(self) -> None:

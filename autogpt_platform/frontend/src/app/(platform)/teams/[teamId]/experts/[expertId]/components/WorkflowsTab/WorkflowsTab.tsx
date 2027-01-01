@@ -2,13 +2,15 @@ import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { InstallTeamWorkflowPicker } from "@/components/molecules/InstallWorkflowPicker/InstallTeamWorkflowPicker";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 
+import { describeWorkflowNeeds } from "../../needs";
+import { useWorksWith } from "../../useWorksWith";
 import { TabHeading } from "../TabHeading";
 import { NotInstalled } from "./components/NotInstalled";
 import { RemoveWorkflowDialog } from "./components/RemoveWorkflowDialog";
@@ -24,10 +26,15 @@ interface Props {
 export function WorkflowsTab({ expert, teamName, canManage }: Props) {
   const { name, workflows } = expert;
   const { offReason } = useOrgWork(expert.organization_id);
+  const { needsOf } = useWorksWith(expert);
   const [isAdding, setIsAdding] = useState(false);
-  const [removingID, setRemovingID] = useState<string | null>(null);
-  // Not about one that somebody else removed meanwhile.
-  const removing = workflows.find((workflow) => workflow.id === removingID);
+  // Each opening of the question is an object of its own, also for the same
+  // workflow.
+  const [question, setQuestion] = useState<{ workflowID: string } | null>(null);
+  // Gone once the expert is read again without it, which closes the question.
+  const removing = workflows.find(
+    (workflow) => workflow.id === question?.workflowID,
+  );
 
   return (
     <section
@@ -79,8 +86,11 @@ export function WorkflowsTab({ expert, teamName, canManage }: Props) {
               key={workflow.id}
               expert={expert}
               workflow={workflow}
+              needs={describeWorkflowNeeds(needsOf(workflow))}
               onRemove={
-                canManage ? () => setRemovingID(workflow.id) : undefined
+                canManage
+                  ? () => setQuestion({ workflowID: workflow.id })
+                  : undefined
               }
             />
           ))}
@@ -98,8 +108,12 @@ export function WorkflowsTab({ expert, teamName, canManage }: Props) {
         <RemoveWorkflowDialog
           expert={expert}
           teamName={teamName}
+          key={removing.id}
           workflow={removing}
-          onClose={() => setRemovingID(null)}
+          // An answer that comes late closes its own question only.
+          onClose={() =>
+            setQuestion((open) => (open === question ? null : open))
+          }
         />
       ) : null}
     </section>

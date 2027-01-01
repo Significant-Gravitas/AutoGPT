@@ -1,7 +1,16 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactElement } from "react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { getGetV2ListChatConnectionsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
@@ -26,6 +35,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { planOf } from "@/tests/integrations/org-plan";
 
 import {
   asReadBy,
@@ -33,7 +43,6 @@ import {
   NICHOLAS,
   PEOPLE,
   planForMember,
-  planOf,
   SAM,
   TODAY,
 } from "../../../settings/billing/__tests__/org-billing-fixtures";
@@ -63,6 +72,13 @@ afterEach(() => {
   useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
   useCopilotUIStore.setState({ copilotLlmAuth: null });
 });
+
+const NOTHING_BOUGHT =
+  "Nothing is bought here. A person at AutoGPT replies by email and sets it up.";
+
+function emailNote() {
+  return screen.getByText(/^Nothing is bought here\./).textContent;
+}
 
 function Chats() {
   const { offReason } = useChatWork(ACME.id);
@@ -127,6 +143,19 @@ function prepare({
   );
 }
 
+const RETRY_MS = 60_000;
+
+// As in the app, where a failed read is tried again after a while. Its timers are
+// fake, so the wait for the next try ends with the test.
+function renderWithRetries(line: ReactElement) {
+  vi.useFakeTimers({ shouldAdvanceTime: true, now: TODAY });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: 3, retryDelay: RETRY_MS } },
+  });
+  onTestFinished(() => client.clear());
+  render(<QueryClientProvider client={client}>{line}</QueryClientProvider>);
+}
+
 // The sentence and its link.
 function lineWords() {
   const link = screen.queryByRole("button", { name: /^(Ask|Email) / });
@@ -136,10 +165,15 @@ function lineWords() {
 describe("The line of a plan that has stopped", () => {
   it.each<[PlanLinePlace, boolean]>([
     ["page", true],
+    ["files", true],
+    ["skills", true],
+    ["memory", true],
+    ["submissions", true],
     ["chat", true],
     ["run", false],
     ["schedule", false],
     ["connect", false],
+    ["get", false],
     ["switches", false],
   ])("on a %s is read aloud by itself: %s", async (place, isRead) => {
     open({ plan: planForMember(ENDED), place });
@@ -149,18 +183,20 @@ describe("The line of a plan that has stopped", () => {
 
   it("stays, with the owner the plan names, when the members can't be read", async () => {
     const refused = vi.fn();
-    open({ plan: planForMember(ENDED) });
+    prepare({ plan: planForMember(ENDED) });
     server.use(
       http.get("*/api/orgs/:orgId/members", () => {
         refused();
         return HttpResponse.json({ detail: "down" }, { status: 503 });
       }),
     );
+    renderWithRetries(<PlanLine organizationID={ACME.id} />);
     await screen.findByRole("button", { name: "Ask Nicholas to renew" });
-    const asked = refused.mock.calls.length;
-    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    expect(refused).toHaveBeenCalledTimes(1);
+
+    await act(() => vi.advanceTimersByTimeAsync(RETRY_MS));
+    await waitFor(() => expect(refused).toHaveBeenCalledTimes(2));
     expect(lineWords()).toMatch(/^Acme's plan ended.*Ask Nicholas to renew$/);
-    expect(refused.mock.calls.length - asked).toBeLessThan(2);
   });
 
   it("shows its sentence together with the link", async () => {
@@ -203,6 +239,10 @@ describe("The line of a plan that has stopped", () => {
       "Acme's plan ended on Dec 20, so nothing new can be connected until it's renewed. Removing still works.",
     ],
     [
+      "get",
+      "Acme's plan ended on Dec 20, so nothing new can be connected until it's renewed.",
+    ],
+    [
       "switches",
       "Acme's plan ended on Dec 20, so nothing new can be turned on until it's renewed. Turning one off still works.",
     ],
@@ -213,6 +253,27 @@ describe("The line of a plan that has stopped", () => {
     expect(
       screen.getByText("Read-only until Acme's plan is renewed"),
     ).toBeDefined();
+  });
+
+  it.each<[PlanLinePlace, string]>([
+    ["files", "Files can be added"],
+    ["skills", "Skills can be added, changed and published"],
+    ["memory", "Skills can be changed"],
+    ["submissions", "Workflows can be submitted"],
+  ])("says what is off on a page of %s", async (place, canBe) => {
+    open({ plan: planForMember(NONE), place });
+    await waitFor(() =>
+      expect(lineWords()).toBe(
+        `Acme has no plan yet. ${canBe} when it has one. Ask Nicholas`,
+      ),
+    );
+    cleanup();
+    open({ plan: planForMember(CANCELED), place });
+    await waitFor(() =>
+      expect(lineWords()).toBe(
+        `Acme's plan was canceled. ${canBe} again with a new plan. Ask Nicholas`,
+      ),
+    );
   });
 
   it.each([
@@ -270,6 +331,9 @@ describe("The line of a plan that has stopped", () => {
           name: "Email AutoGPT about Acme's plan",
         }),
       ).toBeDefined();
+      expect(emailNote()).toBe(
+        `${NOTHING_BOUGHT} Acme then switches on by itself.`,
+      );
     },
   );
 
@@ -342,6 +406,15 @@ describe("The line of a plan that has stopped", () => {
       "checked",
       true,
     );
+    expect(emailNote()).toBe(
+      `${NOTHING_BOUGHT} Acme then switches back on by itself.`,
+    );
+
+    // This page shows no numbers, and more seats switch nothing on.
+    await userEvent
+      .setup()
+      .click(screen.getByRole("radio", { name: "More seats" }));
+    expect(emailNote()).toBe(NOTHING_BOUGHT);
   });
 
   it.each([
@@ -474,29 +547,33 @@ describe("The line of a plan that has stopped", () => {
   });
 
   it("comes after one failed look at the reader's connections, not after every retry", async () => {
+    const refused = vi.fn();
     prepare({ plan: planForMember(NONE) });
     server.use(
-      http.get("*/api/chat/connections", () =>
-        HttpResponse.json({ detail: "down" }, { status: 503 }),
-      ),
+      http.get("*/api/chat/connections", () => {
+        refused();
+        return HttpResponse.json({ detail: "down" }, { status: 503 });
+      }),
     );
-    const patient = new QueryClient({
-      defaultOptions: { queries: { retry: 3, retryDelay: 60_000 } },
-    });
-    render(
-      <QueryClientProvider client={patient}>
-        <PlanLine organizationID={ACME.id} place="run" />
-      </QueryClientProvider>,
-    );
+    renderWithRetries(<PlanLine organizationID={ACME.id} place="run" />);
     expect(
       await screen.findByText(
         /^Acme has no plan yet\. Workflows start when it has one\./,
       ),
     ).toBeDefined();
-    patient.clear();
+    expect(refused).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["connect", "switches", "chat"] as const)(
+  it.each([
+    "connect",
+    "get",
+    "switches",
+    "chat",
+    "files",
+    "skills",
+    "memory",
+    "submissions",
+  ] as const)(
     "by a %s doesn't ask what the reader's chats run on",
     async (place) => {
       const asked = vi.fn();

@@ -39,7 +39,6 @@ from backend.api.features.experts.errors import (
 from backend.api.features.experts.models import (
     ExpertBudgetReset,
     ExpertModeUpdate,
-    ExpertSoulUpdate,
 )
 from backend.api.features.experts.team_expert_models import (
     AddTeamExpertRoutineRequest,
@@ -54,12 +53,16 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertConnectionList,
     TeamExpertDetail,
     TeamExpertList,
+    TeamExpertProfileRefusal,
+    TeamExpertProfileUpdate,
     TeamExpertRoutine,
     TeamExpertRoutineChanged,
     TeamExpertRoutineList,
     TeamExpertRoutineSwitchedOn,
+    TeamExpertWorkflowAdded,
 )
 from backend.api.features.experts.team_routine_reading import (
+    TeamExpertRun,
     TeamExpertRunCount,
     TeamExpertRunList,
 )
@@ -167,12 +170,18 @@ async def get_team_expert(
     "/{expert_id}/profile",
     summary="Change a team expert's profile",
     operation_id="update_team_expert_profile",
+    responses={
+        409: {
+            "model": TeamExpertProfileRefusal,
+            "description": "Somebody saved others since `soul_version`",
+        }
+    },
 )
 async def update_team_expert_profile(
     org_id: str,
     ws_id: str,
     expert_id: str,
-    request: ExpertSoulUpdate,
+    request: TeamExpertProfileUpdate,
     user_id: Caller,
 ) -> TeamExpertDetail:
     await team_experts.update_profile(user_id, org_id, ws_id, expert_id, request)
@@ -244,17 +253,24 @@ async def add_team_expert_workflow(
     expert_id: str,
     request: AddTeamExpertWorkflowRequest,
     user_id: Caller,
-) -> TeamExpertDetail:
-    """Add a marketplace workflow, or one the team owns."""
+) -> TeamExpertWorkflowAdded:
+    """Add a marketplace workflow, or one the team owns. One that the expert has
+    already, in whichever version, stays as it is (`already_there`)."""
     if request.store_listing_version_id:
-        await team_expert_workflows.add_marketplace_workflow(
+        added = await team_expert_workflows.add_marketplace_workflow(
             user_id, org_id, ws_id, expert_id, request.store_listing_version_id
         )
     elif request.library_agent_id:
-        await team_expert_workflows.add_team_workflow(
+        added = await team_expert_workflows.add_team_workflow(
             user_id, org_id, ws_id, expert_id, request.library_agent_id
         )
-    return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+    else:
+        # The request's own check refuses it; this is for the type checker.
+        raise ValueError("The request names no workflow")
+    detail = await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+    return TeamExpertWorkflowAdded(
+        **dict(detail), workflow_id=added.row.id, already_there=added.already_there
+    )
 
 
 @router.delete(
@@ -475,6 +491,24 @@ async def count_team_expert_runs(
     """How often it worked on its own since then, or should have. For the team."""
     return await team_routine_reading.count_team_runs(
         user_id, org_id, ws_id, expert_id, since
+    )
+
+
+# Declared after /runs/count, or "count" would match as a run_id.
+@router.get(
+    "/{expert_id}/runs/{run_id}",
+    summary="Get a run of a team expert's routine",
+    operation_id="get_team_expert_run",
+    responses={
+        404: {"description": "No such run of the expert, or the caller can't see it"}
+    },
+)
+async def get_team_expert_run(
+    org_id: str, ws_id: str, expert_id: str, run_id: str, user_id: Caller
+) -> TeamExpertRun:
+    """One run by its id, as the list has it. For the team."""
+    return await team_routine_reading.get_team_run(
+        user_id, org_id, ws_id, expert_id, run_id
     )
 
 

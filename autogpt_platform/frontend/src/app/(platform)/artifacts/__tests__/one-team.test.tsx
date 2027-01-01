@@ -280,6 +280,8 @@ test.each(STOPPED)(
     expect(
       await screen.findAllByRole("button", { name: /^Ask Nicholas/ }),
     ).toHaveLength(1);
+    // What is off here is adding, not chats.
+    expect(screen.queryByText(/Chats and workflows start/)).toBeNull();
     expect(
       (
         await screen.findByRole<HTMLButtonElement>("button", {

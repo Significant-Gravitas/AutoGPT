@@ -13,6 +13,7 @@ import {
 import { teamInSentence } from "@/app/(platform)/teams/helpers";
 
 import { useConnectOwners } from "./useConnectOwners";
+import { useSignInAsks } from "./useSignInAsks";
 
 /** Whose a new connection will be: the person's, a team's, or the whole
  *  organization's. */
@@ -30,7 +31,9 @@ export const JUST_YOU: ConnectOwner = {
   memberCount: null,
 };
 
-interface ConnectOwnerChoice extends ReturnType<typeof useConnectOwners> {
+interface ConnectOwnerChoice
+  extends ReturnType<typeof useConnectOwners>,
+    ReturnType<typeof useSignInAsks> {
   owner: ConnectOwner;
   setOwner: (owner: ConnectOwner) => void;
   /** The choices are open, rather than one row that says what was chosen. */
@@ -42,6 +45,7 @@ interface ConnectOwnerChoice extends ReturnType<typeof useConnectOwners> {
   ownListRead: () => Promise<void>;
   /** "Just you" is no answer. */
   isForOthers: boolean;
+  orgID: string;
 }
 
 /** Has a dialog ask whose a new connection is going to be. */
@@ -83,12 +87,14 @@ export function ConnectOwnerProvider({
   children,
 }: Props) {
   const owners = useConnectOwners(orgID);
+  const asks = useSignInAsks(orgID, owner);
   const [isAsking, setIsAsking] = useState(isAskedFirst);
 
   return (
     <ConnectOwnerContext.Provider
       value={{
         ...owners,
+        ...asks,
         owner,
         setOwner,
         isAsking,
@@ -97,6 +103,7 @@ export function ConnectOwnerProvider({
         isSettled: running > 0,
         setRunning,
         ownListRead,
+        orgID,
       }}
     >
       {children}
@@ -132,6 +139,8 @@ export function useConnectingFor() {
   return {
     isForOthers,
     hold: () => holdChoice(choice?.setRunning),
+    /** What to ask the service for, when it is for others. */
+    scopesToAsk: async (provider: string) => choice?.scopesToAsk(provider),
     /** To wait for before the server makes the connection. */
     readyToMake: async () => {
       if (isForOthers) await choice?.ownListRead();
