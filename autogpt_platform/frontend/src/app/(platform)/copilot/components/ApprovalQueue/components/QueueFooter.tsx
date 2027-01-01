@@ -1,6 +1,6 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { PlanNote } from "@/app/(platform)/components/PlanLine/PlanNote";
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 
 interface Props {

@@ -24,7 +24,7 @@ export const useMarketplaceAgentsContent = () => {
   const [addingAgent, setAddingAgent] = useState<string | null>(null);
   const { addAgentToBuilder } = useAddAgentToBuilder();
   const tenantScope = useBuilderTenantScope();
-  const { canAdd, addRequest } = useAddedWorkflowScope();
+  const { canAdd, addRequest, offReason } = useAddedWorkflowScope();
 
   const {
     data: storeAgentsQueryData,
@@ -135,6 +135,7 @@ export const useMarketplaceAgentsContent = () => {
 
   return {
     handleAddStoreAgent,
+    offReason,
     listStoreAgents: allAgents,
     status,
     addingAgent,

@@ -2,10 +2,12 @@ import { organizationInSentence } from "@/app/(platform)/library/components/Shar
 import { Button } from "@/components/atoms/Button/Button";
 import { GrantCapability, sharerFirstName } from "@/services/org-team/grants";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
 import { useDropRunLink } from "../../hooks/useDropRunLink";
 import { useGraphShare } from "../../hooks/useGraphShare";
 import { BuilderActions } from "../BuilderActions/BuilderActions";
+import { BuilderPlanNotice } from "../BuilderActions/components/BuilderPlanNotice/BuilderPlanNotice";
 import { BannerShell } from "../ReadOnlyBanner/components/BannerShell";
 import {
   READ_ONLY_TITLE,
@@ -22,17 +24,45 @@ interface Props {
  * route behind Duplicate answers a share with "not found".
  */
 export function ReadOnlyControls({ startsFromTrigger }: Props) {
-  const { share, coversVersion, isCheckingShare, hasShareError, retryShare } =
-    useGraphShare();
+  const graphShare = useGraphShare();
+  const { share, coversVersion, isCheckingShare, hasShareError } = graphShare;
+  const { organizationId } = useBuilderTenantScope();
+  const { stoppedPlan } = useOrgWork(organizationId);
+  const isKnown = !isCheckingShare && !hasShareError;
+  const canRun =
+    isKnown &&
+    share?.capability === GrantCapability.Execute &&
+    coversVersion &&
+    !startsFromTrigger;
+  useDropRunLink(isKnown && !canRun);
+
+  return (
+    <>
+      <ReadOnlyReason {...graphShare} startsFromTrigger={startsFromTrigger} />
+      {canRun ? (
+        <BuilderActions isShared />
+      ) : stoppedPlan ? (
+        // The toolbar's own line, where there is no toolbar.
+        <div className="absolute bottom-20 left-1/2 z-canvas-toolbar w-max -translate-x-1/2 sm:bottom-4">
+          <BuilderPlanNotice organizationID={organizationId} status={null} />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function ReadOnlyReason({
+  share,
+  coversVersion,
+  isCheckingShare,
+  hasShareError,
+  retryShare,
+  startsFromTrigger,
+}: Props & ReturnType<typeof useGraphShare>) {
   const { organizationId } = useBuilderTenantScope();
   const organizationName = useOrgTeamStore(
     (state) => state.orgs.find((org) => org.id === organizationId)?.name ?? "",
   );
-  const canRun =
-    share?.capability === GrantCapability.Execute &&
-    coversVersion &&
-    !startsFromTrigger;
-  useDropRunLink(!isCheckingShare && !hasShareError && !canRun);
 
   if (isCheckingShare) return <BannerShell title={READ_ONLY_TITLE} />;
   if (hasShareError) {
@@ -78,12 +108,9 @@ export function ReadOnlyControls({ startsFromTrigger }: Props) {
     );
   }
   return (
-    <>
-      <BannerShell
-        title="This workflow is shared with your team to run."
-        hint={`It runs with your own connections, or ones your team or ${organizationInSentence(organizationName)} lets you use.`}
-      />
-      <BuilderActions isShared />
-    </>
+    <BannerShell
+      title="This workflow is shared with your team to run."
+      hint={`It runs with your own connections, or ones your team or ${organizationInSentence(organizationName)} lets you use.`}
+    />
   );
 }

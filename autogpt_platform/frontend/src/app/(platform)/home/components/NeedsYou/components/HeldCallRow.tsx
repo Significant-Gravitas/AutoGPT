@@ -14,7 +14,7 @@ import {
   modeLabel,
   rowLine,
 } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { headlineButtonId, isInformed, shortAge } from "../helpers";
 import { HeldAvatar } from "./HeldAvatar";
 import { HeldPassageQuote } from "./HeldPassageQuote";
