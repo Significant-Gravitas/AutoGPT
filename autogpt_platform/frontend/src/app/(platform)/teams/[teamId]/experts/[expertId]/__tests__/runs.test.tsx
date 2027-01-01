@@ -252,6 +252,122 @@ describe("The Runs tab of a team's expert", () => {
     ).toBeNull();
   });
 
+  describe("with a link to one run", () => {
+    /** As the server pages them: `count` runs, the first the newest. */
+    function serveMany(count: number, failsFrom = Infinity) {
+      const all = Array.from({ length: count }, (_, i) =>
+        run(`r${i + 1}`, { title: `Check ${i + 1}` }),
+      );
+      server.use(
+        http.get(`${EXPERT_URL}/runs`, ({ request }) => {
+          const params = new URL(request.url).searchParams;
+          asked.push(params);
+          const start =
+            all.findIndex(({ id }) => id === params.get("before")) + 1;
+          const end = start + Number(params.get("limit"));
+          if (start >= failsFrom) return refuse();
+          return HttpResponse.json({
+            runs: all.slice(start, end),
+            has_more: end < count,
+            next_before: end < count ? all[end - 1].id : null,
+          });
+        }),
+      );
+    }
+
+    it.each([
+      ["on a computer", 1440],
+      ["on a phone", 390],
+    ])("opens one beyond the first page, %s", async (_, width) => {
+      setScreenWidth(width);
+      serveMany(50);
+      const opened = new Set<string | null>();
+      const observer = new MutationObserver(() => {
+        for (const open of screen.queryAllByRole("article")) {
+          opened.add(open.getAttribute("aria-label"));
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      onTestFinished(() => observer.disconnect());
+      renderPage("?tab=runs&run=r45");
+      expect(
+        await screen.findByRole("article", { name: "Check 45" }),
+      ).toBeDefined();
+      // Not the newest on the way either.
+      expect([...opened]).toEqual(["Check 45"]);
+    });
+
+    it.each([
+      ["on a computer", 1440],
+      ["on a phone", 390],
+    ])("says that it is gone, and opens no other, %s", async (_, width) => {
+      setScreenWidth(width);
+      serveMany(30);
+      renderPage("?tab=runs&run=never");
+      expect(
+        await screen.findByText("This run isn't here any more."),
+      ).toBeDefined();
+      expect(screen.queryByRole("article")).toBeNull();
+    });
+
+    it("looks no further than a limit by itself", async () => {
+      serveMany(230);
+      renderPage("?tab=runs&run=r215");
+      expect(
+        await screen.findByText("This run isn't among the latest 200."),
+      ).toBeDefined();
+      expect(screen.queryByRole("article")).toBeNull();
+      const [button] = screen.getAllByRole("button", {
+        name: "Show older runs",
+      });
+      await userEvent.click(button);
+      expect(
+        await screen.findByRole("article", { name: "Check 215" }),
+      ).toBeDefined();
+    });
+
+    it("says when it couldn't look further", async () => {
+      serveMany(50, 20);
+      renderPage("?tab=runs&run=r45");
+      expect(await screen.findByText("Couldn't load this run.")).toBeDefined();
+      serveMany(50);
+      await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(
+        await screen.findByRole("article", { name: "Check 45" }),
+      ).toBeDefined();
+    });
+
+    it("says why one that didn't run can't be opened", async () => {
+      runs = [run("a"), { ...MISSED, title: "Links check" }];
+      renderPage("?tab=runs&run=missed");
+      expect(
+        await screen.findByRole("heading", { name: "Links check" }),
+      ).toBeDefined();
+      expect(screen.queryByRole("article")).toBeNull();
+    });
+  });
+
+  it("offers the earlier steps also when the latest messages hold none", async () => {
+    runs = [run("a")];
+    server.use(
+      http.get(`${EXPERT_URL}/runs/:session/messages`, ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        const isEarlier = params.has("before_sequence");
+        return HttpResponse.json({
+          messages: isEarlier ? MESSAGES.slice(0, 3) : MESSAGES.slice(3),
+          has_more: !isEarlier,
+          oldest_sequence: isEarlier ? 0 : 3,
+        });
+      }),
+    );
+    renderPage();
+    const open = await screen.findByRole("article", { name: "Posts check" });
+    await userEvent.click(
+      await within(open).findByRole("button", { name: "Show earlier steps" }),
+    );
+    expect(await within(open).findByText(/acme posts/)).toBeDefined();
+  });
+
   it("doesn't say why where the server doesn't", async () => {
     runs = [
       run("a", { session_id: null, result: null }),

@@ -10,9 +10,10 @@ import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { RoutineRunMedia } from "@/providers/known-pictures/known-pictures";
 
 import { TabHeading } from "../TabHeading";
+import { RunNotice } from "./components/RunNotice";
 import { RunRow } from "./components/RunRow";
 import { RunView } from "./components/RunView";
-import { useRunsTab } from "./useRunsTab";
+import { type RunsTabState, useRunsTab } from "./useRunsTab";
 
 interface Props {
   expert: TeamExpert;
@@ -27,7 +28,9 @@ export function RunsTab({ expert, team }: Props) {
   const isPressedRef = useRef(false);
   const { open, isBeside } = tab;
   const teamName = nameInSentence(team.name);
-  const isListShown = isBeside || !open;
+  // A list that can't be read says so itself.
+  const isNotice = tab.sought !== null && tab.runs !== null;
+  const isListShown = isBeside || !(open || isNotice);
 
   function openRun(id: string) {
     tab.openRun(id);
@@ -58,6 +61,8 @@ export function RunsTab({ expert, team }: Props) {
       timeZone={tab.timeZone}
       usage={tab.usageOf(open)}
     />
+  ) : isNotice ? (
+    <RunNotice tab={tab} />
   ) : null;
 
   return (
@@ -118,7 +123,7 @@ export function RunsTab({ expert, team }: Props) {
 }
 
 interface ListProps {
-  tab: ReturnType<typeof useRunsTab>;
+  tab: RunsTabState;
   expertName: string;
   onOpen: (id: string) => void;
 }
