@@ -54,9 +54,19 @@ _FIRST_PARTY_TAGS: dict[str, tuple[str, ...]] = {
     "x-ai": ("xai",),
 }
 # Tag segments for a non-standard service tier of an endpoint, priced
-# above or below its standard rate (``google-ai-studio/flex``).
+# above or below its standard rate (``google-ai-studio/flex``), or cheaper in
+# exchange for the provider using the data (``mistral/contributor``).
 _SERVICE_TIER_SEGMENTS = frozenset(
-    {"batch", "fast", "flex", "highspeed", "prime", "priority", "spot"}
+    {
+        "batch",
+        "contributor",
+        "fast",
+        "flex",
+        "highspeed",
+        "prime",
+        "priority",
+        "spot",
+    }
 )
 _CATALOG_PATH = (
     Path(__file__).resolve().parents[1]
