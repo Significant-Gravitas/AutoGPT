@@ -10,6 +10,7 @@ import { teamInSentence } from "../../../helpers";
 import { BoxHeading } from "../TeamChatsTab/components/BoxHeading";
 import { TeamMembersTab } from "../TeamMembersTab/TeamMembersTab";
 import { RowsSkeleton } from "../TeamPlaceSkeleton";
+import { ExpertsLookedAt } from "./components/ExpertsLookedAt";
 import { JoinCard } from "./components/JoinCard";
 import { LookingInCard } from "./components/LookingInCard";
 import { useNotInTeam } from "./useNotInTeam";
@@ -24,11 +25,8 @@ interface Props {
 /** A team for someone who isn't in it: an open one they can join, or a
  *  private one the organization's owner and admins look after. */
 export function NotInTeam({ orgID, orgName, team, onAddPeople }: Props) {
-  const { wasAdded, isLookingIn, isOwner, askFor, sharing } = useNotInTeam({
-    orgID,
-    orgName,
-    team,
-  });
+  const { wasAdded, isLookingIn, isOrgAdmin, isOwner, askFor, sharing } =
+    useNotInTeam({ orgID, orgName, team });
   const title = `Everyone in ${teamInSentence(team.name)}`;
 
   if (wasAdded) return <RowsSkeleton />;
@@ -64,6 +62,9 @@ export function NotInTeam({ orgID, orgName, team, onAddPeople }: Props) {
           team={team}
           onAddPeople={onAddPeople}
         />
+        {isOrgAdmin ? (
+          <ExpertsLookedAt orgID={orgID} team={team} askFor={askFor} />
+        ) : null}
       </section>
     </div>
   );
