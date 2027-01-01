@@ -1453,7 +1453,7 @@ describe("ExpertDetailPage", () => {
       ),
       getInstallExpertWorkflowMockHandler(() => {
         hasAsked = true;
-        return held;
+        return { ...held, already_there: "this_version" as const };
       }),
     );
     render(

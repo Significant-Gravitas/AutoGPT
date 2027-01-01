@@ -38325,11 +38325,14 @@
           },
           "already_there": {
             "anyOf": [
-              { "type": "string", "enum": ["this_version", "another_version"] },
+              {
+                "type": "string",
+                "enum": ["this_version", "older_version", "newer_version"]
+              },
               { "type": "null" }
             ],
             "title": "Already There",
-            "description": "The expert had this workflow already, in this version or in another, and nothing was added: this is the one it has. Its update in the library moves the expert to a newer version."
+            "description": "The expert had this workflow already, and nothing was added: this is the one it has, in the version that was asked for, an older or a newer one. Its update in the library moves the expert to another version."
           }
         },
         "type": "object",
@@ -50319,11 +50322,14 @@
           },
           "already_there": {
             "anyOf": [
-              { "type": "string", "enum": ["this_version", "another_version"] },
+              {
+                "type": "string",
+                "enum": ["this_version", "older_version", "newer_version"]
+              },
               { "type": "null" }
             ],
             "title": "Already There",
-            "description": "The expert had this workflow already, in this version or in another, and nothing was added. Its update in the library moves the expert to a newer version."
+            "description": "The expert had this workflow already, and nothing was added. It has the version that was asked for, an older or a newer one. Its update in the library moves the expert to another version."
           }
         },
         "type": "object",

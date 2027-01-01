@@ -154,11 +154,16 @@ class InstallExpertWorkflowTool(BaseTool):
             done = f"Installed '{name}' on expert {target}."
         elif ref.already_there == "this_version":
             done = f"Expert {target} had '{name}' already, so nothing was installed."
+        elif ref.already_there == "older_version":
+            done = (
+                f"Expert {target} has '{name}' already, in an older version, so nothing "
+                "was installed. Updating the workflow in the library moves the expert "
+                "to the newer one."
+            )
         else:
             done = (
-                f"Expert {target} has '{name}' already, in another version, so nothing "
-                "was installed. Updating the workflow in the library moves the expert "
-                "to the newer version."
+                f"Expert {target} has '{name}' already, in a newer version, so nothing "
+                "was installed."
             )
         return ExpertWorkflowResponse(
             expert_id=target,
