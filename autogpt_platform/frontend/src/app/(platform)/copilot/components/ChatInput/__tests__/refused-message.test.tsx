@@ -10,6 +10,7 @@ import { expectTypingKept } from "@/tests/integrations/typing";
 import { useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 
+import { giveBackRefused, whereItIs } from "../../../helpers/backInComposer";
 import {
   MAX_ATTACHMENTS,
   type WorkspaceAttachment,
@@ -176,6 +177,26 @@ it("waits for room for all of its files", async () => {
   expect(onSend).toHaveBeenCalledTimes(1);
 });
 
+it("says that it waits for room, and then that it is back", async () => {
+  open("chat-1");
+  refuse("chat-1", "", ...files("mine", MAX_ATTACHMENTS - 2));
+  type("And the totals");
+  await screen.findByText("mine-0.pdf");
+  const error = new Error("No plan");
+  const message = { text: "Use these", attachments: files("three", 3) };
+  act(() => giveBackRefused("chat-1", message, error));
+  expect(whereItIs(error)).toBe(
+    "It goes back in the composer once there's room for its 3 files: a message holds 20.",
+  );
+  expect(box().value).toBe("And the totals");
+
+  fireEvent.click(screen.getByRole("button", { name: "Remove mine-0.pdf" }));
+  expect(box().value).toBe("Use these\n\nAnd the totals");
+  expect(whereItIs(error)).toBe(
+    "It's back in the composer, above what you were typing.",
+  );
+});
+
 it("leaves the notice about too many files when only words come back", async () => {
   open("chat-1");
   const tooMany = Array.from(
@@ -188,6 +209,33 @@ it("leaves the notice about too many files when only words come back", async () 
   const notice = await screen.findByText(CAP_NOTICE);
   refuse("chat-1", "Use these prices", PRICES);
   expect(notice.isConnected).toBe(true);
+});
+
+it("goes back to its chat when the box turns to a new task, and leaves the words typed there", async () => {
+  // As the expert's drawer does, which keeps its box.
+  const chat = (sessionId: string | null) => (
+    <ChatInput sessionId={sessionId} onSend={onSend} />
+  );
+  const { rerender } = render(chat("chat-1"));
+  type("And the totals");
+  refuse("chat-1", "Use these prices", PRICES);
+  await screen.findByText("prices.pdf");
+
+  rerender(chat(null));
+  expect(box().value).toBe("And the totals");
+  await waitFor(() => expect(screen.queryByText("prices.pdf")).toBeNull());
+
+  type("");
+  rerender(chat("chat-1"));
+  expect(box().value).toBe("Use these prices");
+  expect(await screen.findByText("prices.pdf")).toBeDefined();
+
+  // Once sent, there is nothing to take along.
+  fireEvent.submit(box().closest("form")!);
+  await waitFor(() => expect(box().value).toBe(""));
+  type("Use these prices");
+  rerender(chat("chat-2"));
+  expect(box().value).toBe("Use these prices");
 });
 
 it("keeps one for its own chat while another is open", async () => {

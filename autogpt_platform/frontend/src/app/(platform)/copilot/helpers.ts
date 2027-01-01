@@ -293,11 +293,16 @@ export function resolveInterruptedMessage(messages: UIMessage[]): UIMessage[] {
 
 /**
  * Extract the user-visible text from the arguments passed to `sendMessage`.
- * Handles both `sendMessage("hello")` and `sendMessage({ text: "hello" })`.
+ * Handles `sendMessage("hello")`, `sendMessage({ text: "hello" })`, and the
+ * `{ parts }` a message with a folder is sent as.
  */
 export function extractSendMessageText(firstArg: unknown): string {
   if (firstArg && typeof firstArg === "object" && "text" in firstArg)
     return (firstArg as { text: string }).text;
+  if (firstArg && typeof firstArg === "object" && "parts" in firstArg)
+    return (firstArg as Pick<UIMessage, "parts">).parts
+      .map((part) => (part.type === "text" ? part.text : ""))
+      .join("");
   return String(firstArg ?? "");
 }
 

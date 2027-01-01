@@ -238,6 +238,8 @@ function persistCompletedSessions(ids: Set<string>) {
 export interface RefusedMessage {
   text: string;
   attachments: WorkspaceAttachment[];
+  /** What the server refused it with, whose reason the chat shows. */
+  error?: Error;
 }
 
 interface CopilotUIState {
