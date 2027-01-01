@@ -89,6 +89,11 @@ export function DayList({
             move it on again.
           </Text>
         ) : null}
+        {days.some(({ isKept }) => isKept) ? null : (
+          <Text variant="small" tone="muted" className="break-words">
+            What {names.inside} has now is older than the days in this list.
+          </Text>
+        )}
       </div>
       <div
         ref={list}

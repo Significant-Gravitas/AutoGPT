@@ -101,12 +101,14 @@ describe.each([
     openBox();
     const list = await openDays();
 
-    // The keyboard is on what the team has now, and stays there.
-    await waitFor(() =>
-      expect(document.activeElement?.textContent).toContain("Dec 11"),
-    );
+    // The keyboard is on what the team has now, and stays there as the menu
+    // goes.
+    const now = within(list).getByRole("radio", { checked: true });
+    await waitFor(() => expect(document.activeElement).toBe(now));
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    expect(document.activeElement?.textContent).toContain("Dec 11");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(document.activeElement).toBe(now);
+    expect(now.textContent).toContain("Dec 11");
     expect(rowsOf(list)).toEqual([
       "TodayAs it is now",
       "Dec 18Saved by Nicholas",
@@ -115,12 +117,10 @@ describe.each([
       "Nov 14",
     ]);
     expect(
-      within(list).getByRole("radio", { checked: true }).textContent,
-    ).toContain("Dec 11");
-    expect(
       screen.getByText("Sales then has the workflow as it was that day."),
     ).toBeDefined();
     expect(screen.queryByText(/stops getting every change/)).toBeNull();
+    expect(screen.queryByText(/is older than the days/)).toBeNull();
     expect(acme.shares).toEqual([]);
 
     pick(/^Dec 3/);
@@ -233,6 +233,19 @@ describe.each([
     expect(
       screen.getByText("Older days aren't kept in this list."),
     ).toBeDefined();
+  });
+
+  it("says why no day is marked for a team on an older one than the list has", async () => {
+    acme.versions = manySaves(50, 11);
+    openBox();
+    const list = await openDays();
+
+    expect(
+      screen.getByText(
+        "What Sales has now is older than the days in this list.",
+      ),
+    ).toBeDefined();
+    expect(within(list).queryByRole("radio", { checked: true })).toBeNull();
   });
 
   it("leaves the row out when there is no earlier day to go to", async () => {
