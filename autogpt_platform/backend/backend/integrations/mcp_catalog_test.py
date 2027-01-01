@@ -984,6 +984,29 @@ def test_setup_gives_the_redirect_address_an_admin_must_allow(name):
 
 
 @pytest.mark.parametrize(
+    "name, url",
+    [
+        ("mcp_cashfree", "https://mcp.cashfree.com/mcp"),
+        ("mcp_fleetx", "https://mcp.fleetx.io/mcp"),
+        ("mcp_msg91", "https://mcp.msg91.com/mcp"),
+        ("mcp_salarybox", "https://mcp.salarybox.in/mcp"),
+        ("mcp_shiprocket", "https://mcp.shiprocket.in/mcp"),
+    ],
+)
+def test_indian_services_sign_in_at_their_hosted_url(name, url):
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None and entry.name == name
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+
+
+def test_shiprocket_setup_says_which_login_its_sign_in_page_takes():
+    # The hosted connector's sign-in asks for an API user's email and password.
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_shiprocket")
+    assert "API user, not your usual login" in entry.mcp_server.setup_instructions
+
+
+@pytest.mark.parametrize(
     "url, tool",
     [
         # Money leaves the account or a charge is made.
@@ -1613,6 +1636,33 @@ set_number_properties start_typing stop_call stop_typing update_message update_p
 update_webhook wait_for_event
 """.split()
 
+# From https://www.cashfree.com/docs/tools-ai/mcp-server, the hosted server's list,
+# on 2027-01-01. Its write tools create live orders, payment links and offers.
+CASHFREE_PUBLISHED_TOOLS = """
+cancel_payment_link create_offer create_order create_payment_link download_report
+fetch_payment_link_details generate_recon_report generate_summary_report
+get_business_performance_trends get_customer_insights get_eligible_payment_methods
+get_instant_settlement_rates get_merchant_free_trial_credits get_merchant_pg_config
+get_next_settlement_date get_on_demand_charges get_on_demand_daily_limit
+get_on_demand_eligible_funds get_on_demand_settlement_activation_status get_order
+get_order_extended get_orders_for_a_payment_link get_payment_by_id get_payment_modes
+get_payment_performance get_payments_for_an_order get_refund get_report_status
+get_settlement_recon_routes get_settlement_summary get_standard_settlement_details
+get_transaction_details get_unsettled_amount get_vendor_settlement_details
+list_reports report_feedback search_disputes search_offers
+search_on_demand_settlements search_orders search_payment_links search_product_docs
+search_refunds search_standard_settlements search_transactions
+search_vendor_settlements
+""".split()
+
+# From https://apidocs.shiprocket.in/guides/mcp/, the hosted connector's list, on
+# 2027-01-01. Assigning a courier charges the seller's wallet.
+SHIPROCKET_PUBLISHED_TOOLS = """
+cancel_order create_order generate_shipment_label list_pickup_addresses order_detail
+order_exchange order_list order_track return_order schedule_pickup ship_order
+shipping_rate_calculator
+""".split()
+
 # The AvaTax tools of https://developer.avalara.com/mcp-servers/avatax/, with the
 # prefix Avalara's MCP page gives gateway tools ("avatax__calculate_tax"), on
 # 2027-01-01. Other products' prefixes aren't published.
@@ -1643,6 +1693,8 @@ create_construction_estimate create_project get_estimate update_project
         ("mcp_ignition", IGNITION_PUBLISHED_TOOLS),
         ("mcp_activecampaign", ACTIVECAMPAIGN_PUBLISHED_TOOLS),
         ("mcp_albi", ALBI_PUBLISHED_TOOLS),
+        ("mcp_cashfree", CASHFREE_PUBLISHED_TOOLS),
+        ("mcp_shiprocket", SHIPROCKET_PUBLISHED_TOOLS),
         ("mcp_avalara", AVALARA_GATEWAY_PUBLISHED_TOOLS),
         ("mcp_handoff", HANDOFF_PUBLISHED_TOOLS),
     ],
@@ -1667,6 +1719,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_bsport",
     "mcp_buffer",
     "mcp_cal_com",
+    "mcp_cashfree",
     "mcp_cisco_meraki",
     "mcp_databox",
     "mcp_deel",
@@ -1683,6 +1736,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_evernote",
     "mcp_fathom_finance",
     "mcp_fieldcamp",
+    "mcp_fleetx",
     "mcp_flexport",
     "mcp_follow_up_boss",
     "mcp_found",
@@ -1718,6 +1772,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_minut",
     "mcp_ottimate",
     "mcp_moz_local",
+    "mcp_msg91",
     "mcp_pandadoc",
     "mcp_pipedrive",
     "mcp_planning_center",
@@ -1730,12 +1785,14 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_recharge",
     "mcp_qwilr",
     "mcp_recruit_crm",
+    "mcp_salarybox",
     "mcp_samsara",
     "mcp_scalepad",
     "mcp_seekout",
     "mcp_servicem8",
     "mcp_sellerboard",
     "mcp_shippo",
+    "mcp_shiprocket",
     "mcp_slack",
     "mcp_smartsheet",
     "mcp_spectora",
@@ -1767,6 +1824,7 @@ DOCUMENTED_READ_ONLY_SERVERS = {
     "mcp_minut",
     "mcp_ottimate",
     "mcp_properly",
+    "mcp_salarybox",
     "mcp_wisk",
 }
 SMALL_BUSINESS_EFFECT_MAPS = [
