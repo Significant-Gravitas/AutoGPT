@@ -1,6 +1,7 @@
 import { getExpertLimitCode } from "@/services/experts/expert-limit";
 import { useCreateRaisedExpert } from "@/services/experts/scoped-mutations";
 import type { RaiseResult } from "@/app/api/__generated__/models/raiseResult";
+import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -123,8 +124,11 @@ function reportFailure(error: unknown, name: string, labels: ExpertsLabels) {
     });
     return;
   }
+  const title = `Couldn't create ${name || "your expert"}`;
+  // The plan stopped while they answered.
+  if (toastIfPlanRequired(error, `${title}. Your answers are kept.`)) return;
   toast({
-    title: `Couldn't create ${name || "your expert"}`,
+    title,
     description:
       error instanceof ApiError && [400, 422, 503].includes(error.status)
         ? error.message

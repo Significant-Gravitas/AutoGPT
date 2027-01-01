@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -53,6 +55,7 @@ export function ExpertSkillsSection({
     removeSkill,
     isSaving,
   } = useExpertSkills(expert);
+  const { offReason } = useOrgWork();
   const learning = useExpertLearning(expert, initialSkill, initialVersionId);
 
   return (
@@ -62,7 +65,8 @@ export function ExpertSkillsSection({
           {expert.name}&apos;s Skills
         </Text>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          <Button
+          <WorkButton
+            offReason={offReason}
             variant="secondary"
             size="small"
             textSize="body-md"
@@ -70,7 +74,7 @@ export function ExpertSkillsSection({
             onClick={openAdd}
           >
             Add skill
-          </Button>
+          </WorkButton>
           <ToolbarSearch
             textSize="body-md"
             id="expert-skills-search"
@@ -121,7 +125,8 @@ export function ExpertSkillsSection({
           title="No skills yet"
           description={`Add skills from your library so ${expert.name} knows how you like things done.`}
         >
-          <Button
+          <WorkButton
+            offReason={offReason}
             variant="primary"
             size="small"
             textSize="body-md"
@@ -129,7 +134,7 @@ export function ExpertSkillsSection({
             onClick={openAdd}
           >
             Add skill
-          </Button>
+          </WorkButton>
         </SectionEmptyState>
       ) : visible.length === 0 ? (
         <Text variant="body-md" tone="muted" className="mt-4">

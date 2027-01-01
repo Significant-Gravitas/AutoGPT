@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -35,6 +37,7 @@ interface Props {
 export function ShortWindowMeter({ expert, window, color }: Props) {
   const spend = getShortWindowSpend(expert, window);
   const { reset, isPending } = useResetBudgetWindow(expert, window);
+  const { offReason } = useOrgWork();
   if (!spend) return null;
 
   const copy = COPY[window];
@@ -58,7 +61,8 @@ export function ShortWindowMeter({ expert, window, color }: Props) {
           <Text variant="small" tone={color ? "inherit" : "secondary"}>
             {`${creditsToUsdLabel(spend.spent)} / ${creditsToUsdLabel(spend.budget)}`}
           </Text>
-          <Button
+          <WorkButton
+            offReason={offReason}
             type="button"
             variant="ghost"
             size="small"
@@ -69,7 +73,7 @@ export function ShortWindowMeter({ expert, window, color }: Props) {
             onClick={reset}
           >
             Reset
-          </Button>
+          </WorkButton>
         </div>
       </div>
       <SpendMeter

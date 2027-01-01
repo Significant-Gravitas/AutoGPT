@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
 import Link from "next/link";
 import {
   BubbleChatIcon,
@@ -33,6 +35,7 @@ export function RecentConversations({
   onRetry,
   onChat,
 }: Props) {
+  const { offReason } = useChatWork();
   return (
     <OverviewCard title="Recent conversations">
       {isLoading ? (
@@ -59,7 +62,8 @@ export function RecentConversations({
           title="No conversations yet"
           description={`Ask ${expertName} for something and the chat shows up here.`}
         >
-          <Button
+          <WorkButton
+            offReason={offReason}
             variant="primary"
             size="small"
             textSize="body-md"
@@ -67,7 +71,7 @@ export function RecentConversations({
             onClick={onChat}
           >
             Start a chat
-          </Button>
+          </WorkButton>
         </PanelEmptyState>
       ) : (
         <ul className="-mx-2 flex flex-col">

@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
@@ -45,6 +47,7 @@ export function ExpertIntegrationsSection({ expertId, expertName }: Props) {
     isGrantableError,
     refetch,
   } = useExpertIntegrationsSection(expertId);
+  const { offReason } = useOrgWork();
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
   const visible = needle
@@ -65,7 +68,8 @@ export function ExpertIntegrationsSection({ expertId, expertName }: Props) {
           <Tooltip>
             <TooltipTrigger asChild>
               <span>
-                <Button
+                <WorkButton
+                  offReason={offReason}
                   variant="secondary"
                   size="small"
                   textSize="body-md"
@@ -76,10 +80,10 @@ export function ExpertIntegrationsSection({ expertId, expertName }: Props) {
                   onClick={openUseExisting}
                 >
                   Use existing
-                </Button>
+                </WorkButton>
               </span>
             </TooltipTrigger>
-            {isError ? (
+            {offReason ? null : isError ? (
               <TooltipContent side="bottom">
                 Couldn&apos;t load what {expertName} already has.
               </TooltipContent>
@@ -93,7 +97,8 @@ export function ExpertIntegrationsSection({ expertId, expertName }: Props) {
               </TooltipContent>
             ) : null}
           </Tooltip>
-          <Button
+          <WorkButton
+            offReason={offReason}
             variant="secondary"
             size="small"
             textSize="body-md"
@@ -101,7 +106,7 @@ export function ExpertIntegrationsSection({ expertId, expertName }: Props) {
             onClick={openConnect}
           >
             Add integration
-          </Button>
+          </WorkButton>
           <ToolbarSearch
             textSize="body-md"
             id="expert-integrations-search"
@@ -131,7 +136,8 @@ export function ExpertIntegrationsSection({ expertId, expertName }: Props) {
           title="No integrations yet"
           description={`Connect a tool and ${expertName} can use it on your behalf.`}
         >
-          <Button
+          <WorkButton
+            offReason={offReason}
             variant="primary"
             size="small"
             textSize="body-md"
@@ -139,9 +145,10 @@ export function ExpertIntegrationsSection({ expertId, expertName }: Props) {
             onClick={openConnect}
           >
             Add integration
-          </Button>
+          </WorkButton>
           {grantable.length > 0 && !isGrantableError ? (
-            <Button
+            <WorkButton
+              offReason={offReason}
               variant="secondary"
               size="small"
               textSize="body-md"
@@ -149,7 +156,7 @@ export function ExpertIntegrationsSection({ expertId, expertName }: Props) {
               onClick={openUseExisting}
             >
               Use existing
-            </Button>
+            </WorkButton>
           ) : null}
         </SectionEmptyState>
       ) : visible.length === 0 ? (

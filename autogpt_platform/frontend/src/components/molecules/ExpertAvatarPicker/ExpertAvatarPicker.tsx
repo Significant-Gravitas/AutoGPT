@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import type { ExpertAvatarRequestCategory } from "@/app/api/__generated__/models/expertAvatarRequestCategory";
 import { Button } from "@/components/atoms/Button/Button";
 import { RefreshIcon } from "@hugeicons/core-free-icons";
@@ -16,6 +18,8 @@ interface Props {
 
 export function ExpertAvatarPicker({ name, ...props }: Props) {
   const picker = useExpertAvatarPicker({ name, ...props });
+  // Drawing one and uploading one need the organization's plan.
+  const { offReason } = useOrgWork();
   return (
     <div
       data-slot="expert-avatar-picker"
@@ -65,7 +69,8 @@ export function ExpertAvatarPicker({ name, ...props }: Props) {
         data-slot="expert-avatar-picker-actions"
         className="flex w-full flex-wrap justify-end gap-2"
       >
-        <Button
+        <WorkButton
+          offReason={offReason}
           variant="ghost"
           size="small"
           onClick={picker.openFilePicker}
@@ -73,8 +78,9 @@ export function ExpertAvatarPicker({ name, ...props }: Props) {
           data-slot="expert-avatar-picker-upload"
         >
           Upload a picture
-        </Button>
-        <Button
+        </WorkButton>
+        <WorkButton
+          offReason={offReason}
           variant="secondary"
           size="small"
           leadingIcon={RefreshIcon}
@@ -84,7 +90,7 @@ export function ExpertAvatarPicker({ name, ...props }: Props) {
           data-slot="expert-avatar-picker-regenerate"
         >
           Regenerate
-        </Button>
+        </WorkButton>
         <Button
           size="small"
           onClick={picker.confirm}

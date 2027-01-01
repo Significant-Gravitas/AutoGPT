@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { EditScheduleModal } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/selected-views/SelectedScheduleView/components/EditScheduleModal/EditScheduleModal";
@@ -47,6 +49,7 @@ export function ExpertSchedulesSection({
   lastRun,
 }: Props) {
   const [query, setQuery] = useState("");
+  const { offReason } = useOrgWork();
   const [filter, setFilter] = useState<ScheduleFilter>("all");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const visible = filterExpertSchedules(schedules, query, filter);
@@ -66,7 +69,8 @@ export function ExpertSchedulesSection({
         </div>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           {expertId && workflows ? (
-            <Button
+            <WorkButton
+              offReason={offReason}
               variant="secondary"
               size="small"
               textSize="body-md"
@@ -74,7 +78,7 @@ export function ExpertSchedulesSection({
               onClick={() => setIsCreateOpen(true)}
             >
               Create schedule
-            </Button>
+            </WorkButton>
           ) : null}
           <ToolbarSearch
             textSize="body-md"
@@ -110,7 +114,8 @@ export function ExpertSchedulesSection({
           description={`Put a workflow on a schedule and ${expertName} runs it for you, on time, every time.`}
         >
           {expertId && workflows ? (
-            <Button
+            <WorkButton
+              offReason={offReason}
               variant="primary"
               size="small"
               textSize="body-md"
@@ -118,7 +123,7 @@ export function ExpertSchedulesSection({
               onClick={() => setIsCreateOpen(true)}
             >
               Create schedule
-            </Button>
+            </WorkButton>
           ) : null}
         </SectionEmptyState>
       ) : visible.length === 0 ? (
