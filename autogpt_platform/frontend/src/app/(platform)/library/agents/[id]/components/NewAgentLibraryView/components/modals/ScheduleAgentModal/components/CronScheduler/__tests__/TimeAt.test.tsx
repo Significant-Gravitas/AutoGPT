@@ -1,4 +1,4 @@
-import { render, screen } from "@/tests/integrations/test-utils";
+import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
@@ -14,8 +14,9 @@ describe("TimeAt", () => {
     ["09:05", ["9", "05", "AM"]],
     ["12:00", ["12", "00", "PM"]],
     ["23:55", ["11", "55", "PM"]],
-    // Nothing that can be read.
     ["", ["9", "00", "AM"]],
+    // No hour that can be read.
+    ["soon:30", ["9", "30", "AM"]],
   ])("shows %s as %s", (value, parts) => {
     render(<TimeAt value={value} onChange={() => {}} />);
     expect(shown()).toEqual(parts);
@@ -39,10 +40,10 @@ describe("TimeAt", () => {
     const [hour, minute] = screen.getAllByRole("combobox");
     await userEvent.click(hour);
     await userEvent.click(await screen.findByRole("option", { name: "12" }));
-    expect(shown()).toEqual(["12", "00", "AM"]);
+    await waitFor(() => expect(shown()).toEqual(["12", "00", "AM"]));
     await userEvent.click(minute);
     await userEvent.click(await screen.findByRole("option", { name: "30" }));
-    expect(shown()).toEqual(["12", "30", "AM"]);
+    await waitFor(() => expect(shown()).toEqual(["12", "30", "AM"]));
     expect(picked).toEqual(["00:00", "00:30"]);
   });
 });
