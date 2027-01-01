@@ -58,9 +58,11 @@ export function PlanRequiredDescription({
       : reason.replace(/^This organization/, () => org.name);
   }
   if (!isBillingEnabled) return "Ask whoever runs this server to set one up.";
-  return isOpen
-    ? "Choose one to continue."
-    : "Choose one for your personal account to continue.";
+  // Until the organizations are loaded, one that is named isn't known to be theirs.
+  const isTheirOwn = organizationId === null || org?.isPersonal;
+  return isTheirOwn && !isOpen
+    ? "Choose one for your personal account to continue."
+    : "Choose one to continue.";
 }
 
 export function MaxRequiredDescription() {

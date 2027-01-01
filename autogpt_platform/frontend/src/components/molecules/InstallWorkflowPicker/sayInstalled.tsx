@@ -3,13 +3,17 @@ import type { InstalledExpertWorkflow } from "@/app/api/__generated__/models/ins
 import { Button } from "@/components/atoms/Button/Button";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { getLibraryAgentHref } from "@/services/org-team/builder";
+import { toast as sonnerToast } from "sonner";
+
+interface Expert {
+  id: string;
+  name: string;
+  organization_id?: string | null;
+  team_id?: string | null;
+}
 
 interface Args {
-  expert: {
-    name: string;
-    organization_id?: string | null;
-    team_id?: string | null;
-  };
+  expert: Expert;
   /** The expert's: the one that was added, or the one that was there. */
   workflow:
     | Pick<ExpertWorkflowRef, "name" | "library_agent_id">
@@ -23,9 +27,6 @@ interface Args {
 export function sayInstalled({ expert, workflow, alreadyThere }: Args) {
   const name = workflow?.name || "this workflow";
   switch (alreadyThere) {
-    case null:
-      toast({ title: `Installed on ${expert.name}`, variant: "success" });
-      return;
     case "this_version":
       toast({
         title: `Already installed on ${expert.name}`,
@@ -38,32 +39,49 @@ export function sayInstalled({ expert, workflow, alreadyThere }: Args) {
         description: "Nothing was changed.",
       });
       return;
-    case "older_version": {
-      const message = toast({
-        title: `${expert.name} already has an older version of ${name}`,
-        description:
-          "To update it, open the workflow. That updates it for every expert that has it.",
-        // Something is left to do: it stays until somebody closes it.
-        duration: Infinity,
-        // Asked again, it is said once.
-        replaceKey: `older-workflow-${workflow?.library_agent_id}`,
-        // Whoever may install it on the expert may update it there too.
-        action: workflow?.library_agent_id ? (
-          <Button
-            as="NextLink"
-            href={getLibraryAgentHref(
-              workflow.library_agent_id,
-              expert.organization_id ?? null,
-              expert.team_id ?? null,
-            )}
-            variant="secondary"
-            size="small"
-            onClick={() => message.dismiss()}
-          >
-            Open workflow
-          </Button>
-        ) : undefined,
-      });
-    }
+    case "older_version":
+      sayOlder(expert, name, workflow?.library_agent_id);
+      return;
+    default:
+      toast({ title: `Installed on ${expert.name}`, variant: "success" });
+      return;
   }
+}
+
+function sayOlder(
+  expert: Expert,
+  workflowName: string,
+  libraryAgentID: string | null | undefined,
+) {
+  const title = `${expert.name} already has an older version of ${workflowName}`;
+  if (!libraryAgentID) {
+    toast({ title, description: "Nothing was changed." });
+    return;
+  }
+  // Asked again for the same expert, it is said once.
+  const key = `older-workflow-${expert.id}-${libraryAgentID}`;
+  toast({
+    title,
+    description:
+      "To update it, open the workflow. That updates it for every expert that has it.",
+    // Something is left to do: it stays until somebody closes it.
+    duration: Infinity,
+    replaceKey: key,
+    // Whoever may install it on the expert may update it there too.
+    action: (
+      <Button
+        as="NextLink"
+        href={getLibraryAgentHref(
+          libraryAgentID,
+          expert.organization_id ?? null,
+          expert.team_id ?? null,
+        )}
+        variant="secondary"
+        size="small"
+        onClick={() => sonnerToast.dismiss(key)}
+      >
+        Open workflow
+      </Button>
+    ),
+  });
 }

@@ -362,13 +362,22 @@ test.each([
   },
 );
 
-test("says why somebody may not update one that a team's expert has", async () => {
-  const reason =
-    "One of the team's experts has this workflow. Only someone who manages the team's experts can change its version.";
+const MAY_NOT =
+  "One of the team's experts has this workflow. Only someone who manages the team's experts can change its version.";
+
+test.each([
+  ["they may not", 403, MAY_NOT, MAY_NOT],
+  [
+    "a fault of the server's",
+    500,
+    "Internal Server Error",
+    "Failed to update workflow to latest version",
+  ],
+])("says why an update failed: %s", async (_what, status, detail, says) => {
   serveMarketplaceCopy({ listedVersions: ["1", "2"] });
   server.use(
     http.patch("*/api/library/agents/library-agent", () =>
-      HttpResponse.json({ detail: reason }, { status: 403 }),
+      HttpResponse.json({ detail }, { status }),
     ),
   );
   renderPage();
@@ -377,5 +386,5 @@ test("says why somebody may not update one that a team's expert has", async () =
   await userEvent.click(
     await screen.findByRole("button", { name: "Update workflow" }),
   );
-  expect(await screen.findByText(reason)).toBeDefined();
+  expect(await screen.findByText(says)).toBeDefined();
 });

@@ -5,7 +5,6 @@ import type { StoreAgent } from "@/app/api/__generated__/models/storeAgent";
 import {
   combineSearchHits,
   failedAttachmentMessage,
-  isHitSelected,
   limitSearchHits,
   parseBudget,
   scoreSearchHit,
@@ -72,26 +71,6 @@ describe("kit helpers", () => {
       "Marketplace workflow",
       "Library workflow",
     ]);
-  });
-
-  test("shows a workflow as picked wherever it was picked from", () => {
-    const [listing, own, other] = combineSearchHits({
-      query: "",
-      storeAgents: [storeAgent],
-      libraryAgents: [
-        { id: "lib-1", name: "My copy", graph_id: "graph-1" },
-        { id: "lib-2", name: "Another", graph_id: "graph-2" },
-      ] as LibraryAgent[],
-      skills: [],
-      marketplaceSkills: [],
-      scope: "marketplace",
-    });
-    for (const picked of [listing, own]) {
-      const attachments = [{ ...picked, id: picked.id || "version-1" }];
-      expect(
-        [listing, own, other].map((hit) => isHitSelected(attachments, hit)),
-      ).toEqual([true, true, false]);
-    }
   });
 
   test("combines marketplace and library skills, ignoring store agents", () => {

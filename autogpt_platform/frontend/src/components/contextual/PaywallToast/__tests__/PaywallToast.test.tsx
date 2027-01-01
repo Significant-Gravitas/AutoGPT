@@ -168,9 +168,19 @@ describe("the plan-required message", () => {
       expect(screen.getByText(text)).toBeDefined();
     });
 
-    it("says that it is the person's own", () => {
+    it("doesn't call it the person's own while it isn't known", () => {
+      workIn(PERSONAL_ORG);
+      useOrgTeamStore.setState({ orgs: [PERSONAL_ORG] });
+      render(<PlanRequiredDescription organizationId={TEAM_ORG.id} />);
+      expect(screen.getByText("Choose one to continue.")).toBeDefined();
+    });
+
+    it.each([
+      ["by its id", PERSONAL_ORG.id],
+      ["as the one without a name", null],
+    ])("says that it is the person's own, asked for %s", (_how, id) => {
       workIn(TEAM_ORG);
-      render(<PlanRequiredDescription organizationId={PERSONAL_ORG.id} />);
+      render(<PlanRequiredDescription organizationId={id} />);
       expect(
         screen.getByText("Choose one for your personal account to continue."),
       ).toBeDefined();
