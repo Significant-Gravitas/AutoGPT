@@ -112,6 +112,32 @@ describe("What somebody reads whose sign-in came to nothing", () => {
     }
   });
 
+  // An `ApiError` carries the body it was made of; without a sentence in it
+  // its own message is the word for an object.
+  it.each([
+    [
+      "a list of what didn't fit",
+      [{ msg: "Field required" }, { msg: "Too short" }],
+      "Field required, Too short",
+    ],
+    [
+      "a message with a hint",
+      { message: "Not set up yet.", hint: "Ask your administrator." },
+      "Not set up yet. Ask your administrator.",
+    ],
+    ["a message alone", { message: "Not set up yet." }, "Not set up yet."],
+    ["a code for the page", { code: 1 }, DID_NOT_WORK.description],
+  ])("reads the reason out of %s", (_, detail, description) => {
+    for (const error of [
+      new ApiError(String(detail), 422, { detail }),
+      { status: 422, detail },
+    ])
+      expect(signInFailure(error, "Google")).toEqual({
+        ...DID_NOT_WORK,
+        description,
+      });
+  });
+
   it("is one line where it stands in the page", () => {
     expect(inOneLine(signInFailure("?", "Google")!)).toBe(
       "The Google sign-in didn't work. Nothing changed. Please try again.",

@@ -9,7 +9,8 @@ import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/cre
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
-import { pinToOpenOrg } from "@/services/org-team/headers";
+import { clearSignInFailure } from "@/lib/sign-in-failure";
+import { pinnedOrgOf, pinToOpenOrg } from "@/services/org-team/headers";
 import { useConnectingFor } from "../../owner/ConnectOwner";
 
 interface Args {
@@ -37,6 +38,7 @@ export function useInlineConnectForm({
     const release = hold();
     const request = pinToOpenOrg();
     setIsPending(true);
+    clearSignInFailure();
     try {
       await readyToMake();
       // customMutator throws on non-2xx, so reaching this line means success.
@@ -51,7 +53,8 @@ export function useInlineConnectForm({
       // this; only the success payload carries an id.
       onSuccess("id" in created.data ? created.data : undefined);
     } catch (error) {
-      if (toastIfConnectPlanRequired(error, provider)) return;
+      if (toastIfConnectPlanRequired(error, provider, pinnedOrgOf(request)))
+        return;
       toast({
         title: failureTitle,
         description:

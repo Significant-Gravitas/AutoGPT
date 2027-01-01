@@ -12,7 +12,7 @@ import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/com
 import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import { startSentence } from "@/components/molecules/TeamRow/helpers";
 
-import { isSignIn, kindOf } from "../connection-kind";
+import { isSignedOutWhenRemoved, kindOf } from "../connection-kind";
 import { actsAs, whatTheyCanDo } from "./helpers";
 
 // More people than these are counted, not named.
@@ -44,7 +44,7 @@ export function fatesOfGiving(args: Args): Fate[] {
     icon: SquareLock02Icon,
     text: "You can't take it back",
     detail: `${startSentence(name)} can only remove it${
-      kindOf(connection) === "sign-in"
+      isSignedOutWhenRemoved(connection)
         ? `, which signs it out at ${serviceName(connection)} for everyone`
         : ""
     }.`,
@@ -52,7 +52,9 @@ export function fatesOfGiving(args: Args): Fate[] {
     isWarning: true,
   };
   return [
-    ...(isSignIn(connection) ? whatTheyGet(args) : [whoCanUseIt(args)]),
+    ...(kindOf(connection) === "sign-in"
+      ? whatTheyGet(args)
+      : [whoCanUseIt(args)]),
     moves,
     forGood,
   ];

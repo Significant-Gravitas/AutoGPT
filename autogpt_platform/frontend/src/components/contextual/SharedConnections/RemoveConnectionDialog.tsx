@@ -20,7 +20,7 @@ import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
 import { ConnectionRow } from "./ConnectionRow";
-import { kindOf } from "./connection-kind";
+import { isSignedOutWhenRemoved, kindOf } from "./connection-kind";
 import { accountLine } from "./helpers";
 import { useRemoveConnectionDialog } from "./useRemoveConnectionDialog";
 
@@ -230,16 +230,16 @@ function whatBecomesOfIt(
 ): Fate {
   switch (kindOf(connection)) {
     case "sign-in":
+      if (!isSignedOutWhenRemoved(connection))
+        return {
+          icon: Key01Icon,
+          text: "It is deleted here",
+          detail: `It may keep working at ${service} until someone turns it off there.`,
+          mark: null,
+        };
       return {
         icon: Logout03Icon,
         text: `${connection.username || connection.title || "The account"} is signed out at ${service}`,
-        mark: null,
-      };
-    case "untold":
-      return {
-        icon: Key01Icon,
-        text: "It is deleted here",
-        detail: `It may keep working at ${service} until someone turns it off there.`,
         mark: null,
       };
     case "login":
