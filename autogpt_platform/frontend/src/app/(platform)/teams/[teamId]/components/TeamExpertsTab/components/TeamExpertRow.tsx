@@ -25,7 +25,7 @@ interface Props {
   permissions: TeamExpertPermissions;
   // "Needs Google", or null.
   needs: string | null;
-  isReadOnly: boolean;
+  offReason: string | null;
   onOpenConnections: () => void;
 }
 
@@ -34,7 +34,7 @@ export function TeamExpertRow({
   team,
   permissions,
   needs,
-  isReadOnly,
+  offReason,
   onOpenConnections,
 }: Props) {
   const actions = useTeamExpertActions(expert);
@@ -127,7 +127,7 @@ export function TeamExpertRow({
             isPaused={expert.paused_at !== null}
             permissions={permissions}
             actions={actions}
-            isReadOnly={isReadOnly}
+            offReason={offReason}
             isQuiet
             onConnections={onOpenConnections}
           />
@@ -136,7 +136,7 @@ export function TeamExpertRow({
       <SetupStatus
         expert={expert}
         isRetrying={actions.isRetryingSetup}
-        isReadOnly={isReadOnly}
+        offReason={offReason}
         onRetry={permissions.can_manage ? actions.retrySetup : undefined}
       />
       <TeamExpertDialogs

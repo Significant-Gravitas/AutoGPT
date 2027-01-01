@@ -25,7 +25,7 @@ interface Props {
   section: TeamSectionState;
   /** The team's experts left after the page's search and filter. */
   visibleExperts: TeamExpert[];
-  isReadOnly: boolean;
+  offReason: string | null;
   isRows: boolean;
   onEditSoul: (expert: TeamExpert) => void;
   /** A search or a filter is on. */
@@ -40,7 +40,7 @@ export function TeamSection({
   team,
   section,
   visibleExperts,
-  isReadOnly,
+  offReason,
   isRows,
   onEditSoul,
   isNarrowed,
@@ -135,7 +135,7 @@ export function TeamSection({
               expert={expert}
               team={team}
               permissions={permissions}
-              isReadOnly={isReadOnly}
+              offReason={offReason}
               isRow={isRows}
               onEditSoul={onEditSoul}
             />
@@ -157,7 +157,7 @@ export function TeamSection({
             <PlanLinkButton
               href={MARKETPLACE_EXPERTS_HREF}
               variant="secondary"
-              isReadOnly={isReadOnly}
+              offReason={offReason}
               onClick={section.chooseHire}
             >
               Hire expert
