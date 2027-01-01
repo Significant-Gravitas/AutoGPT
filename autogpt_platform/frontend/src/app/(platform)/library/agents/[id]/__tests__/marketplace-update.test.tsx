@@ -21,7 +21,17 @@ import {
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  servePlan,
+  STOPPED,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import {
+  ACME,
+  planStatus,
+  workInAcme,
+} from "@/tests/integrations/org-plan-status";
+import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -53,7 +63,9 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
 }));
 
 afterEach(() => {
+  vi.useRealTimers();
   useAuthStore.setState({ user: null });
+  useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
 });
 
 const run = {
@@ -73,6 +85,7 @@ interface ServeOptions {
   listedVersions: string[];
   withRun?: boolean;
   submittedVersion?: number;
+  organizationID?: string | null;
 }
 
 function serveMarketplaceCopy({
@@ -80,6 +93,7 @@ function serveMarketplaceCopy({
   listedVersions,
   withRun = false,
   submittedVersion,
+  organizationID = null,
 }: ServeOptions) {
   const updateRequests = vi.fn();
   const isCreator = submittedVersion !== undefined;
@@ -89,6 +103,8 @@ function serveMarketplaceCopy({
     graph_version: libraryVersion,
     name: "Morning digest",
     can_access_graph: isCreator,
+    organization_id: organizationID,
+    team_id: null,
     marketplace_listing: {
       id: "listing-1",
       name: "Morning digest",
@@ -147,6 +163,8 @@ function serveMarketplaceCopy({
                 ...submissions.submissions[0],
                 graph_id: "graph-1",
                 graph_version: submittedVersion,
+                organization_id: organizationID,
+                team_id: null,
               },
             ],
     }),
@@ -216,9 +234,35 @@ test("a creator's workflow never run offers to publish its unpublished changes",
 
   expect(await screen.findByText("Ready to get started?")).toBeDefined();
   expect(await screen.findByText("Unpublished changes")).toBeDefined();
-  expect(screen.getByRole("button", { name: "Publish changes" })).toBeDefined();
+  expect(
+    screen.getByRole("button", { name: "Publish changes" }),
+  ).toHaveProperty("disabled", false);
   expect(screen.queryByText("Update available")).toBeNull();
 });
+
+test.each(STOPPED)(
+  "publishing is off, with the reason, while the organization's plan is %s",
+  async (state, reason) => {
+    workInAcme(planStatus({ state: "none" }));
+    servePlan(state);
+    serveMarketplaceCopy({
+      libraryVersion: 3,
+      listedVersions: ["2"],
+      submittedVersion: 2,
+      organizationID: ACME.id,
+    });
+    renderPage();
+
+    const publish = await screen.findByRole("button", {
+      name: "Publish changes",
+    });
+    await waitFor(() => expect(publish).toHaveProperty("disabled", true));
+    const frame = screen.getByTestId("read-only-reason");
+    expect(frame.contains(publish)).toBe(true);
+    act(() => frame.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
+  },
+);
 
 test("a workflow with runs offers the newer Marketplace version too", async () => {
   const { updateRequests } = serveMarketplaceCopy({

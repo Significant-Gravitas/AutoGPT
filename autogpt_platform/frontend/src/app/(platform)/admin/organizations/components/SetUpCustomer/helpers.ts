@@ -162,10 +162,7 @@ function describeOrganization(
     return {
       label,
       value: "They name it",
-      note:
-        timing === "asked"
-          ? "The plan goes on the organization they made, or waits for the one they create."
-          : "The plan waits for the organization they create.",
+      note: describeWithoutName(timing),
     };
   }
   return { label, value: name, note: describeCreation(address, timing) };
@@ -178,9 +175,25 @@ function describeCreation(address: string, timing: Timing) {
     case "asked":
       return "May be created at once if they have verified this address, and otherwise when they sign in.";
     case "banned":
+      return "Not created while the account is banned.";
     case "closed":
-      return `Not created while the account is ${timing}.`;
+      return "Not created while the account is closed.";
     default:
       return "Created for them when they sign in.";
+  }
+}
+
+function describeWithoutName(timing: Timing) {
+  switch (timing) {
+    case "asked":
+      return "The plan goes on the organization they made, or waits for the one they create.";
+    case "needs-a-name":
+      return "They have an organization with a plan already, so this one may need a name.";
+    case "banned":
+      return "Nothing is given while the account is banned.";
+    case "closed":
+      return "Nothing is given while the account is closed.";
+    default:
+      return "The plan waits for the organization they create.";
   }
 }
