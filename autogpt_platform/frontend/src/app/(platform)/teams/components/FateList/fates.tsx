@@ -43,8 +43,9 @@ interface Leaving {
   // False only when the person is known to have none for this team.
   mayHaveKeys: boolean;
   orgName: string;
-  // Nobody else is in the team, so what they made there goes too.
-  isAlone: boolean;
+  // Workflows there are still the person's own, and nobody else is in the team
+  // to take them over. What the team owns stays, whoever leaves.
+  losesOwnWorkflows: boolean;
   // The organization's owner, who then gets what others still use. Null when
   // it is the person who leaves, or can't be read.
   heir: string | null;
@@ -58,7 +59,7 @@ export function fatesOfLeaving({
   experts,
   mayHaveKeys,
   orgName,
-  isAlone,
+  losesOwnWorkflows,
   heir,
 }: Leaving): Fate[] {
   return [
@@ -103,11 +104,19 @@ export function fatesOfLeaving({
     {
       icon: WorkflowIcon,
       text: `Workflows you made in ${teamName}`,
-      mark: isAlone ? "Deleted" : "Kept",
-      detail: isAlone
-        ? `Nobody else is in the team to keep them.${heir ? ` Any that other people still use go to ${heir}, who owns ${orgName}.` : ""}`
-        : KEPT,
+      mark: "Kept",
+      detail: KEPT,
     },
+    ...(losesOwnWorkflows
+      ? [
+          {
+            icon: WorkflowIcon,
+            text: `Workflows in ${teamName} that are yours, not the team's`,
+            mark: "Deleted" as const,
+            detail: `Nobody else is in the team to keep them.${heir ? ` Any that other people still use go to ${heir}, who owns ${orgName}.` : ""}`,
+          },
+        ]
+      : []),
   ];
 }
 

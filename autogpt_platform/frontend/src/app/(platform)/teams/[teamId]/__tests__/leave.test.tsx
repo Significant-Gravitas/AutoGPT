@@ -39,6 +39,7 @@ import {
   signInAs,
   signOut,
   teamMember,
+  workflow,
 } from "./place";
 
 const TEAM_PATH = "/api/proxy/api/orgs/:orgId/workspaces/:wsId";
@@ -232,6 +233,28 @@ describe("Leaving a team", () => {
     );
   });
 
+  it("keeps the team's own workflows, also when nobody else is in it", async () => {
+    openPage({
+      team: { ...DESIGN, member_count: 1 },
+      members: [teamMember(GRACE)],
+      workflows: [
+        workflow({ id: "team", name: "Brand audit", owner_type: "TEAM" }),
+        workflow({
+          id: "added",
+          name: "From the Marketplace",
+          owner_type: "USER",
+          can_access_graph: false,
+        }),
+      ],
+    });
+    const fates = await lines(await openLeave());
+
+    expect(fates).toContain(
+      "Workflows you made in DesignThey stay with the teamKept",
+    );
+    expect(fates.join()).not.toContain("not the team's");
+  });
+
   it.each([
     [
       "goes to the owner",
@@ -244,19 +267,62 @@ describe("Leaving a team", () => {
       "Nobody else is in the team to keep them.",
     ],
   ])(
-    "keeps no workflows of a team nobody else is in: what others use %s",
+    "deletes the person's own workflows in a team nobody else is in: what others use %s",
     async (_what, person, sentence) => {
       signInAs(person);
       openPage({
         team: { ...DESIGN, member_count: 1 },
         members: [teamMember(person)],
+        workflows: [
+          workflow({ id: "team", name: "Brand audit", owner_type: "TEAM" }),
+          workflow({
+            id: "own",
+            name: "From before",
+            owner_type: "USER",
+            can_access_graph: true,
+          }),
+        ],
       });
-      const dialog = await openLeave();
 
-      expect(await dialog.findByText(sentence)).toBeDefined();
-      expect(dialog.queryByText("Kept")).toBeNull();
+      expect((await lines(await openLeave())).slice(-2)).toEqual([
+        "Workflows you made in DesignThey stay with the teamKept",
+        `Workflows in Design that are yours, not the team's${sentence}Deleted`,
+      ]);
     },
   );
+
+  it("says nothing of them while somebody else is there to take them over", async () => {
+    openPage({
+      workflows: [
+        workflow({
+          id: "own",
+          name: "From before",
+          owner_type: "USER",
+          can_access_graph: true,
+        }),
+      ],
+    });
+
+    expect((await lines(await openLeave())).join()).not.toContain(
+      "not the team's",
+    );
+  });
+
+  it("warns of them when the team's workflows can't be read", async () => {
+    openPage({
+      team: { ...DESIGN, member_count: 1 },
+      members: [teamMember(GRACE)],
+    });
+    server.use(
+      http.get("/api/proxy/api/library/agents", () =>
+        HttpResponse.json({ detail: "no" }, { status: 400 }),
+      ),
+    );
+
+    expect((await lines(await openLeave())).join()).toContain(
+      "Workflows in Design that are yours, not the team's",
+    );
+  });
 
   it("doesn't name keys that go on working", async () => {
     openPage({
