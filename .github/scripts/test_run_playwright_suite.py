@@ -9,7 +9,9 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from run_playwright_suite import run
 from test_validate_playwright_json import PINNED, known_failure_report, valid_report
 
 SCRIPT = Path(__file__).with_name("run_playwright_suite.py")
@@ -148,6 +150,64 @@ class RunPlaywrightSuiteTests(unittest.TestCase):
                 self.assertEqual(runner.returncode, 128 + signal.SIGTERM)
                 self.assertNotIn("::warning", output)
                 self.assert_ended(output)
+
+    def test_its_own_exit_code_stands_while_the_log_is_being_written(self):
+        # `ss` runs for the log: this one lets the suite exit, and waits for it.
+        leave = self.report.with_name("leave")
+        ss = self.report.with_name("ss")
+        ss.write_text(f"#!/bin/sh\ntouch {leave}\nsleep 1\n", encoding="utf-8")
+        ss.chmod(0o755)
+        for code in (0, 1, 3):
+            with self.subTest(code=code):
+                leave.unlink(missing_ok=True)
+                ran = subprocess.run(
+                    self.command(*self.leaving_suite(leave, code)),
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    env={**os.environ, "PATH": f"{ss.parent}:{os.environ['PATH']}"},
+                )
+                self.assertIn("--- its connections", ran.stdout)
+                self.assertEqual(ran.returncode, code, ran.stdout + ran.stderr)
+                self.assertNotIn("::warning", ran.stdout)
+
+    def test_its_own_exit_code_stands_right_before_it_would_be_ended(self):
+        leave = self.report.with_name("leave")
+        end = os.killpg
+
+        def leave_first(group: int, number: int) -> None:
+            leave.touch()
+            time.sleep(1)
+            end(group, number)
+
+        for number in (signal.SIGINT, signal.SIGTERM):
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+        for code in (0, 1, 3):
+            with self.subTest(code=code):
+                leave.unlink(missing_ok=True)
+                with mock.patch.object(os, "killpg", leave_first):
+                    ended = run(
+                        self.leaving_suite(leave, code),
+                        self.report,
+                        min_tests=2,
+                        allow_known_failures=False,
+                        exit_seconds=0.5,
+                    )
+                self.assertEqual(ended, code)
+
+    def leaving_suite(self, leave: Path, code: int) -> list[str]:
+        """Writes a clean report, and exits once the file *leave* is there."""
+        script = (
+            "import os, sys, time\n"
+            "open(sys.argv[1], 'w').write(sys.argv[2])\n"
+            "while not os.path.exists(sys.argv[3]): time.sleep(0.05)\n"
+            "sys.exit(int(sys.argv[4]))"
+        )
+        report = json.dumps(with_tests(2))
+        return [
+            *(sys.executable, "-c", script),
+            *(str(self.report), report, str(leave), str(code)),
+        ]
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_it_says_what_node_still_holds_open_and_no_secret(self):

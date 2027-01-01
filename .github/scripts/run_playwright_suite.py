@@ -149,6 +149,11 @@ def _end(suite: subprocess.Popen[bytes]) -> None:
             time.sleep(0.1)
 
 
+def _own_exit_code(code: int) -> int:
+    """As a shell gives it: 128 and the signal's number for one that ended it."""
+    return code if code >= 0 else 128 - code
+
+
 def run(
     command: list[str],
     report_path: Path,
@@ -183,7 +188,7 @@ def run(
         while (code := suite.poll()) is None and time.monotonic() < deadline:
             time.sleep(POLL_SECONDS)
         if code is not None:
-            return code if code >= 0 else 128 - code
+            return _own_exit_code(code)
 
         print(
             f"Playwright wrote its report {exit_seconds:g} s ago and hasn't exited.",
@@ -193,7 +198,13 @@ def run(
             describe(suite.pid, Path(node_reports))
         except Exception as problem:
             print(f"Could not say all that it holds open: {problem!r}")
-        _end(suite)
+        # It may have exited by itself meanwhile. Its own code stands then: only
+        # a Playwright that the kill really ended is judged by its report.
+        if (code := suite.poll()) is not None:
+            return _own_exit_code(code)
+        os.killpg(suite.pid, signal.SIGKILL)
+        if (code := suite.wait()) != -signal.SIGKILL:
+            return _own_exit_code(code)
 
     try:
         count = validate_report(

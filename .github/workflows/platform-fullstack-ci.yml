@@ -850,13 +850,14 @@ jobs:
       - name: Run Playwright E2E suite
         id: e2e-playwright
         timeout-minutes: ${{ matrix.suite == 'journeys' && inputs.journeys_repeat_each > 1 && 280 || matrix.step_minutes }}
+        # Not through pnpm: the exit code has to be Playwright's own.
         run: >-
           python ../../.github/scripts/run_playwright_suite.py
           --report "$PLAYWRIGHT_JSON_OUTPUT_FILE"
           --min-tests "$MIN_TESTS"
           ${{ matrix.known_failures && '--allow-known-failures' || '' }}
           --
-          pnpm exec playwright test --config ${{ matrix.config }} ${{ matrix.playwright_args }} ${{ matrix.suite == 'journeys' && format('--repeat-each={0}', inputs.journeys_repeat_each || 1) || '' }} ${{ matrix.shard_index && format('--shard={0}/{1}', matrix.shard_index, matrix.shard_total) || '' }} --retries=0 --trace=retain-on-failure --global-timeout="$(((minutes = E2E_TEST_MINUTES * E2E_REPEAT_EACH) < 270 ? minutes * 60000 : 270 * 60000))"
+          node_modules/.bin/playwright test --config ${{ matrix.config }} ${{ matrix.playwright_args }} ${{ matrix.suite == 'journeys' && format('--repeat-each={0}', inputs.journeys_repeat_each || 1) || '' }} ${{ matrix.shard_index && format('--shard={0}/{1}', matrix.shard_index, matrix.shard_total) || '' }} --retries=0 --trace=retain-on-failure --global-timeout="$(((minutes = E2E_TEST_MINUTES * E2E_REPEAT_EACH) < 270 ? minutes * 60000 : 270 * 60000))"
         env:
           # As for "Validate Playwright JSON report", which has the last word.
           MIN_TESTS: ${{ matrix.shard_index && steps.e2e-inventory.outputs.tests || matrix.min_tests }}
