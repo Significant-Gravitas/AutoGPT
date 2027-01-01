@@ -9,7 +9,8 @@ vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }));
 
-vi.mock("@/lib/oauth-popup", () => ({
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   preOpenOAuthPopup: vi.fn(() => null),
   openOAuthPopup: vi.fn(() => ({
     promise: new Promise(() => {}),

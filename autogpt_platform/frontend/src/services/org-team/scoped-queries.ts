@@ -2,12 +2,18 @@ import {
   getGetV1GetNotificationPreferencesQueryKey,
   getGetV1GetUserTimezoneQueryKey,
 } from "@/app/api/__generated__/endpoints/auth/auth";
+import { getGetSubscriptionStatusQueryKey } from "@/app/api/__generated__/endpoints/credits/credits";
 import { getGetFeatureFlagsQueryKey } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags";
 import { getGetV1ListProvidersQueryKey } from "@/app/api/__generated__/endpoints/integrations/integrations";
+import { getGetV2ListPendingInvitationsForCurrentUserQueryKey } from "@/app/api/__generated__/endpoints/invitations/invitations";
+import { getGetV1OnboardingStateQueryKey } from "@/app/api/__generated__/endpoints/onboarding/onboarding";
+import { getGetV2GetPersonalOrganizationContextQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { getGetPlatformConfigQueryKey } from "@/app/api/__generated__/endpoints/platform-config/platform-config";
 import {
   getGetV2GetUserProfileQueryKey,
   getGetV2ListStoreAgentsQueryKey,
 } from "@/app/api/__generated__/endpoints/store/store";
+import { getGetTrialsGetTrialStatusQueryKey } from "@/app/api/__generated__/endpoints/trials/trials";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import {
   type FlagsResponse,
@@ -32,8 +38,9 @@ export function resetScopedQueries() {
 
 /**
  * `resetScopedQueries` for the first organization a page load opens, which
- * somebody may be typing through: what has loaded and is the same in every
- * organization stays, so the parts of the page that show it aren't rebuilt.
+ * somebody may be typing through: what is the same in every organization stays,
+ * loaded or on its way, so the parts of the page that show it aren't rebuilt and
+ * it isn't asked for twice. What failed is asked for again.
  */
 export function resetQueriesForFirstOrganization() {
   const same = pathsSameInEveryOrganization();
@@ -41,7 +48,7 @@ export function resetQueriesForFirstOrganization() {
     predicate: ({ queryKey: [path, ...rest], state }) => {
       if (path === FLAG_QUERIES.queryKey[0]) return false;
       const stays =
-        state.status === "success" &&
+        state.status !== "error" &&
         same.has(path) &&
         !rest.some(namesOrganization);
       return !stays;
@@ -64,6 +71,12 @@ function pathsSameInEveryOrganization() {
     getGetV1GetUserTimezoneQueryKey()[0],
     getGetV1ListProvidersQueryKey()[0],
     getGetV2ListStoreAgentsQueryKey()[0],
+    getGetPlatformConfigQueryKey()[0],
+    getGetV2GetPersonalOrganizationContextQueryKey()[0],
+    getGetV2ListPendingInvitationsForCurrentUserQueryKey()[0],
+    getGetSubscriptionStatusQueryKey()[0],
+    getGetTrialsGetTrialStatusQueryKey()[0],
+    getGetV1OnboardingStateQueryKey()[0],
   ]);
 }
 

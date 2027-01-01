@@ -4,7 +4,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { MessageResponse } from "@/components/organisms/Message/Message";
 
-import { formatWhen } from "../../../dates";
+import { formatWhen } from "@/services/experts/reader-dates";
 import type { Named } from "../../../useReader";
 import type { Run } from "../../../useTeamRuns";
 import { RUN_MARKS, sayDuration, sayUsage } from "../helpers";

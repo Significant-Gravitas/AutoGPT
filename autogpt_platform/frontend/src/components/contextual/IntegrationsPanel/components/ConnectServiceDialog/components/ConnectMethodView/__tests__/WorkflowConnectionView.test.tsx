@@ -9,7 +9,8 @@ import { useOAuthConnect } from "../../DetailView/useOAuthConnect";
 import { AuthType } from "../../../helpers";
 import { WorkflowConnectionView } from "../WorkflowConnectionView";
 
-vi.mock("@/lib/oauth-popup", () => ({
+vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
   preOpenOAuthPopup: vi.fn(() => null),
   openOAuthPopup: vi.fn(() => ({
     promise: Promise.reject(new Error("The sign-in window was closed")),
@@ -17,7 +18,6 @@ vi.mock("@/lib/oauth-popup", () => ({
     popupBlocked: false,
     fallbackBlocked: false,
   })),
-  OAUTH_ERROR_POPUP_BLOCKED: "Popup blocked",
 }));
 
 vi.mock("@/app/api/__generated__/endpoints/integrations/integrations", () => ({

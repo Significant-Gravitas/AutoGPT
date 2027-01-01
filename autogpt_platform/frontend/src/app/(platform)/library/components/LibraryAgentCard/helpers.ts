@@ -6,6 +6,7 @@ import {
 } from "@/app/api/__generated__/endpoints/library/library";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { OwnerType } from "@/app/api/__generated__/models/ownerType";
+import { takeOut } from "@/services/library/forget-workflow";
 
 // Folders are a person's own, so a workflow its team or organization owns goes
 // in none, and the backend refuses to move one.
@@ -131,36 +132,7 @@ export function updateFavoriteInQueries({
           }
         }
       } else {
-        const removedCount = oldData.pages.some(
-          (page) =>
-            page.status === 200 &&
-            page.data.agents.some(
-              (currentAgent: LibraryAgent) => currentAgent.id === agentId,
-            ),
-        )
-          ? 1
-          : 0;
-
-        return {
-          ...oldData,
-          pages: oldData.pages.map((page) => {
-            if (page.status !== 200) return page;
-
-            return {
-              ...page,
-              data: {
-                ...page.data,
-                agents: page.data.agents.filter(
-                  (currentAgent: LibraryAgent) => currentAgent.id !== agentId,
-                ),
-                pagination: {
-                  ...page.data.pagination,
-                  total_items: page.data.pagination.total_items - removedCount,
-                },
-              },
-            };
-          }),
-        };
+        return { ...oldData, pages: takeOut(oldData.pages, agentId) };
       }
 
       return oldData;

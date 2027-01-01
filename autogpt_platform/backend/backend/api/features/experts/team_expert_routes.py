@@ -18,7 +18,8 @@ from typing import Annotated
 
 from autogpt_libs.auth import get_request_context
 from autogpt_libs.auth.models import RequestContext
-from fastapi import APIRouter, Depends, HTTPException, Query, Security
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, Security
+from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime
 
 from backend.api.features.experts import (
@@ -58,6 +59,7 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertRoutine,
     TeamExpertRoutineChanged,
     TeamExpertRoutineList,
+    TeamExpertRoutineRefusal,
     TeamExpertRoutineSwitchedOn,
     TeamExpertWorkflowAdded,
 )
@@ -378,7 +380,14 @@ async def add_team_expert_routine(
     "/{expert_id}/routines/{routine_id}",
     summary="Change a team expert's routine",
     operation_id="update_team_expert_routine",
-    responses={400: {"description": "Its times don't work"}},
+    response_model=TeamExpertRoutineChanged,
+    responses={
+        400: {"description": "Its times don't work"},
+        409: {
+            "model": TeamExpertRoutineRefusal,
+            "description": "It has changed since `version`",
+        },
+    },
 )
 async def update_team_expert_routine(
     org_id: str,
@@ -387,12 +396,16 @@ async def update_team_expert_routine(
     routine_id: str,
     request: ChangeTeamExpertRoutineRequest,
     user_id: Caller,
-) -> TeamExpertRoutineChanged:
+) -> TeamExpertRoutineChanged | JSONResponse:
     """New instructions or a new time make the caller responsible for a routine that
     is on."""
-    return await team_expert_routines.change_team_routine(
-        user_id, org_id, ws_id, expert_id, routine_id, request
-    )
+    place = (user_id, org_id, ws_id, expert_id)
+    try:
+        return await team_expert_routines.change_team_routine(
+            *place, routine_id, request
+        )
+    except RoutineChangedError as e:
+        return await _as_it_is_now(e, *place, routine_id)
 
 
 @router.post(
@@ -400,9 +413,13 @@ async def update_team_expert_routine(
     summary="Switch a team expert's routine on",
     operation_id="enable_team_expert_routine",
     dependencies=[Depends(enforce_payment_paywall)],
+    response_model=TeamExpertRoutineSwitchedOn,
     responses={
         400: {"description": "Its times don't work, e.g. one that has passed"},
-        409: {"description": "It has questions to answer first, or has changed"},
+        409: {
+            "model": TeamExpertRoutineRefusal,
+            "description": "It has questions to answer first, or has changed",
+        },
     },
 )
 async def enable_team_expert_routine(
@@ -412,7 +429,7 @@ async def enable_team_expert_routine(
     routine_id: str,
     user_id: Caller,
     request: SwitchTeamExpertRoutineOnRequest | None = None,
-) -> TeamExpertRoutineSwitchedOn:
+) -> TeamExpertRoutineSwitchedOn | JSONResponse:
     """The caller becomes responsible for it, also when it was on already."""
     try:
         return await team_expert_routines.switch_team_routine_on(
@@ -425,7 +442,9 @@ async def enable_team_expert_routine(
             version=request.version if request else None,
             run_at=request.run_at if request else None,
         )
-    except (RoutineUnansweredAsksError, RoutineChangedError) as e:
+    except RoutineChangedError as e:
+        return await _as_it_is_now(e, user_id, org_id, ws_id, expert_id, routine_id)
+    except RoutineUnansweredAsksError as e:
         raise HTTPException(409, detail=str(e)) from e
 
 
@@ -546,13 +565,55 @@ async def read_team_expert_run(
     summary="Remove a team expert's routine",
     operation_id="remove_team_expert_routine",
     status_code=204,
+    response_class=Response,
+    responses={
+        409: {
+            "model": TeamExpertRoutineRefusal,
+            "description": "It has changed since `version`",
+        }
+    },
 )
 async def remove_team_expert_routine(
-    org_id: str, ws_id: str, expert_id: str, routine_id: str, user_id: Caller
-) -> None:
-    await team_expert_routines.remove_team_routine(
-        user_id, org_id, ws_id, expert_id, routine_id
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    routine_id: str,
+    user_id: Caller,
+    version: Annotated[
+        str | None,
+        Query(
+            max_length=64,
+            description="The routine's version that was shown. It stays if it has "
+            "changed since.",
+        ),
+    ] = None,
+) -> Response:
+    """For good: one that came with the expert doesn't come back either."""
+    place = (user_id, org_id, ws_id, expert_id)
+    try:
+        await team_expert_routines.remove_team_routine(*place, routine_id, version)
+    except RoutineChangedError as e:
+        return await _as_it_is_now(e, *place, routine_id)
+    return Response(status_code=204)
+
+
+async def _as_it_is_now(
+    refused: RoutineChangedError,
+    user_id: str,
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    routine_id: str,
+) -> JSONResponse:
+    """The refusal, with the routine as the list shows it to the caller now."""
+    listed = await team_expert_routines.list_team_routines(
+        user_id, org_id, ws_id, expert_id
     )
+    now = next((each for each in listed.routines if each.id == routine_id), None)
+    refusal = TeamExpertRoutineRefusal(
+        detail=str(refused), code="routine_changed", routine=now
+    )
+    return JSONResponse(refusal.model_dump(mode="json"), status_code=409)
 
 
 @router.post(

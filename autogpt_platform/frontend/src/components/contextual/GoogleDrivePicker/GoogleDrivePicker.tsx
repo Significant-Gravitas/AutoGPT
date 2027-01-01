@@ -2,6 +2,7 @@
 
 import { Button } from "@/components/atoms/Button/Button";
 import { CredentialsInput } from "@/components/contextual/CredentialsInput/CredentialsInput";
+import { OwnConnectionsOnly } from "@/components/contextual/CredentialsInput/run-place/RunPlaceProvider";
 import {
   Props as BaseProps,
   useGoogleDrivePicker,
@@ -14,7 +15,17 @@ export interface Props extends BaseProps {
   connectOffReason?: string | null;
 }
 
+/** Our server opens Drive with the person's own sign-in only, also in a team's
+ *  workflow. */
 export function GoogleDrivePicker(props: Props) {
+  return (
+    <OwnConnectionsOnly>
+      <OwnDrivePicker {...props} />
+    </OwnConnectionsOnly>
+  );
+}
+
+function OwnDrivePicker(props: Props) {
   const {
     credentials,
     hasGoogleOAuth,

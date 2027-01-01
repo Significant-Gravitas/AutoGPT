@@ -36,21 +36,25 @@ export function actsAs(
     : "you";
 }
 
+// An MCP server doesn't say which account somebody signed in with.
+function isNameless({ provider, username }: CredentialsMetaResponse) {
+  return provider === "mcp" && !username;
+}
+
 /** The grey line of one's own connection, under its name: "Signs in as you",
- *  "Signs in as you · without Calendar", "A key". Null where it can't be told. */
+ *  "Signs in as you · without Calendar", "A sign-in", "A key". */
 export function ownLine(
   connection: CredentialsMetaResponse,
   email: string | undefined,
 ) {
   switch (kindOf(connection)) {
     case "sign-in":
+      if (isNameless(connection)) return "A sign-in";
       return `Signs in as ${actsAs(connection, email)}${withoutWhat(connection)}`;
     case "login":
       return "A username and password";
-    case "key":
-      return "A key";
     default:
-      return null;
+      return "A key";
   }
 }
 
@@ -62,13 +66,11 @@ export function kindInSentence(
 ) {
   switch (kindOf(connection)) {
     case "sign-in":
-      return `${actsAs(connection, email) === "you" ? "signs in as you" : "a sign-in"}${withoutWhat(connection)}`;
+      return `${actsAs(connection, email) === "you" && !isNameless(connection) ? "signs in as you" : "a sign-in"}${withoutWhat(connection)}`;
     case "login":
       return "a username and password";
-    case "key":
-      return "a key";
     default:
-      return null;
+      return "a key";
   }
 }
 
