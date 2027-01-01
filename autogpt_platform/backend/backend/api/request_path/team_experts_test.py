@@ -259,8 +259,9 @@ async def test_what_each_person_may_do_with_a_teams_expert(
 
 
 async def test_a_team_may_let_every_member_manage_its_experts(
-    api: httpx.AsyncClient, scene: Scene
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
     team = f"/api/orgs/{scene.org_id}/workspaces/{scene.squad}"
     everyone = {"expert_managers": "MEMBERS"}
 
@@ -278,6 +279,7 @@ async def test_a_team_may_let_every_member_manage_its_experts(
         "can_manage": True,
         "can_stop": True,
         "can_chat": False,
+        "routines_refused": "approvals_off",
     }
     # The setting is about the team's members; joining is still the way in.
     assert (outside.status_code, outside.json()["detail"]) == (
