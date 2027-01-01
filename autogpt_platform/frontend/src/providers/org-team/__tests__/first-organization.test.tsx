@@ -334,7 +334,7 @@ describe("what somebody is in the middle of as their company opens", () => {
     await openHeld(ACME.id);
     await userEvent.type(key, "ey");
 
-    expect(key.isConnected).toBe(true);
+    expect(screen.getByLabelText("API key")).toBe(key);
     expect(key.value).toBe("half a key");
   });
 
@@ -348,15 +348,14 @@ describe("what somebody is in the middle of as their company opens", () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "Delete account" }),
     );
-    const dialog = await screen.findByRole("dialog", {
-      name: "Why are you leaving?",
-    });
+    const named = { name: "Why are you leaving?" };
+    const dialog = await screen.findByRole("dialog", named);
     const reason = within(dialog).getAllByRole("radio")[0];
     await userEvent.click(reason);
 
     await openHeld(ACME.id);
 
-    expect(dialog.isConnected).toBe(true);
+    expect(screen.getByRole("dialog", named)).toBe(dialog);
     expect(reason.getAttribute("aria-checked")).toBe("true");
   });
 });

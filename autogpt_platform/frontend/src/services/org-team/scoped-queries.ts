@@ -53,6 +53,9 @@ export function resetQueriesForFirstOrganization() {
  * Where answers come from that are the same whichever organization is open.
  * Add one only after reading its route on the server: it may take neither an
  * organization nor a team.
+ *
+ * Read when needed, not as this file loads: much of the app loads it, also
+ * tests that stand in for a generated file with only the part they use.
  */
 function pathsSameInEveryOrganization() {
   return new Set<unknown>([
