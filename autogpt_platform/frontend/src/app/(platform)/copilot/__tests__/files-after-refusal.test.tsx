@@ -1,4 +1,10 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -55,6 +61,13 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importActual) => ({
 }));
 
 const PRICES = new File(["x"], "prices.pdf", { type: "application/pdf" });
+const INVOICES = {
+  kind: "folder" as const,
+  folderId: "folder-1",
+  name: "Invoices",
+  fileCount: 3,
+  subfolderCount: 0,
+};
 const REFUSALS: [number, unknown][] = [
   [402, { detail: "This organization needs a plan." }],
   [409, { detail: "Otto is still answering someone else." }],
@@ -213,6 +226,45 @@ describe.each(STREAM_PATHS)("a refused message on the %s path", (path) => {
       await waitFor(() => expect(box().value).toBe("Use these prices"));
       await form().findByText("prices.pdf");
       expect(inChat("prices.pdf")).toBeNull();
+    },
+    WHOLE_CHAT_MS,
+  );
+
+  it.each(["open", "closed"])(
+    "brings a folder back with its words, the chat %s",
+    async (chat) => {
+      refusal = REFUSALS[0];
+      holdsRefusal = true;
+      const { unmount } = renderHost();
+      await waitForInputReady();
+      // The box is filled as by a message that came back before.
+      act(() =>
+        useCopilotUIStore.getState().giveBackRefused(TEST_SESSION_ID, {
+          text: "Review the invoices",
+          attachments: [INVOICES],
+        }),
+      );
+      await form().findByText("Invoices");
+      fireEvent.click(submit());
+      await waitFor(() => expect(sends).toHaveBeenCalledTimes(1));
+      expect(sends.mock.calls[0][0]).toMatchObject({
+        message: "Review the invoices",
+      });
+      expect(box().value).toBe("");
+
+      if (chat === "closed") unmount();
+      letGo();
+      if (chat === "closed") {
+        await waitFor(() =>
+          expect(
+            useCopilotUIStore.getState().refusedMessages[TEST_SESSION_ID],
+          ).toHaveLength(1),
+        );
+        renderHost();
+      }
+      await waitFor(() => expect(box().value).toBe("Review the invoices"));
+      await form().findByText("Invoices");
+      await waitFor(() => expect(inChat("Invoices")).toBeNull());
     },
     WHOLE_CHAT_MS,
   );
