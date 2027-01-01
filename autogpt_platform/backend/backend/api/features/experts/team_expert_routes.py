@@ -39,7 +39,6 @@ from backend.api.features.experts.errors import (
 from backend.api.features.experts.models import (
     ExpertBudgetReset,
     ExpertModeUpdate,
-    ExpertSoulUpdate,
 )
 from backend.api.features.experts.team_expert_models import (
     AddTeamExpertRoutineRequest,
@@ -54,6 +53,8 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertConnectionList,
     TeamExpertDetail,
     TeamExpertList,
+    TeamExpertProfileRefusal,
+    TeamExpertProfileUpdate,
     TeamExpertRoutine,
     TeamExpertRoutineChanged,
     TeamExpertRoutineList,
@@ -167,12 +168,18 @@ async def get_team_expert(
     "/{expert_id}/profile",
     summary="Change a team expert's profile",
     operation_id="update_team_expert_profile",
+    responses={
+        409: {
+            "model": TeamExpertProfileRefusal,
+            "description": "Somebody saved others since `soul_version`",
+        }
+    },
 )
 async def update_team_expert_profile(
     org_id: str,
     ws_id: str,
     expert_id: str,
-    request: ExpertSoulUpdate,
+    request: TeamExpertProfileUpdate,
     user_id: Caller,
 ) -> TeamExpertDetail:
     await team_experts.update_profile(user_id, org_id, ws_id, expert_id, request)

@@ -1,4 +1,5 @@
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
+import { useEffect } from "react";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
@@ -22,8 +23,12 @@ interface Props {
   place?: PlanLinePlace;
   // The top of a box that is off, in place of a line under a control.
   isJoined?: boolean;
+  // Joined to a box that draws its own top strip.
+  isFrameless?: boolean;
   // Layout alone.
   className?: string;
+  /** Told whether the line is on the page, which can be later than the plan. */
+  onShownChange?: (isShown: boolean) => void;
 }
 
 // Why work is off in an organization whose plan has stopped, and the one thing
@@ -45,7 +50,9 @@ function StoppedLine({
   organizationID,
   place = "page",
   isJoined = false,
+  isFrameless = false,
   className,
+  onShownChange,
 }: StoppedLineProps) {
   const chats = useChatWork(organizationID, {
     enabled: dependsOnConnection(place),
@@ -55,7 +62,13 @@ function StoppedLine({
   const people = useOrgPeople(organizationID);
   const isLinkComing = !plan.can_renew && !people.isAnswered;
   // Without a plan, the sentence depends on what the person's chats run on.
-  if (chats.isLoading || isLinkComing) return null;
+  const isShown = !chats.isLoading && !isLinkComing;
+  useEffect(() => {
+    if (!isShown) return;
+    onShownChange?.(true);
+    return () => onShownChange?.(false);
+  }, [isShown, onShownChange]);
+  if (!isShown) return null;
 
   const sentence = planLineSentence({
     plan,
@@ -86,7 +99,11 @@ function StoppedLine({
     return (
       <div
         role={role}
-        className="flex items-start gap-2 border-b border-separator bg-surface-muted px-4 py-3"
+        className={
+          isFrameless
+            ? "flex items-start gap-2"
+            : "flex items-start gap-2 border-b border-separator bg-surface-muted px-4 py-3"
+        }
       >
         {icon}
         <div className="flex min-w-0 flex-1 flex-col items-start gap-x-6 gap-y-1 sm:flex-row sm:justify-between">
