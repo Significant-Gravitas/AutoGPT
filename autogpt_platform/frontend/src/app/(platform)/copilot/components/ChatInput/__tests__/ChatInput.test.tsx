@@ -1216,6 +1216,29 @@ describe("ChatInput clipboard paste", () => {
     expect(workspaceFiles).toBeUndefined();
   });
 
+  it("keeps the message and the file when the plan stopped after it was added", async () => {
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    const reason = "Files can be added when Acme has a plan";
+    const { rerender } = render(<ChatInput onSend={onSend} />);
+    const textarea = screen.getByTestId("textarea") as HTMLTextAreaElement;
+    pasteFiles(textarea, [new File(["x"], "prices.pdf")]);
+    fireEvent.change(textarea, { target: { value: "see the prices" } });
+
+    rerender(<ChatInput onSend={onSend} uploadOffReason={reason} />);
+    fireEvent.submit(textarea.closest("form")!);
+
+    await waitFor(() => expect(textarea.value).toBe("see the prices"));
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith({ title: reason });
+    expect(screen.getByText(/prices\.pdf/)).toBeTruthy();
+    expect(onSend).not.toHaveBeenCalled();
+
+    rerender(<ChatInput onSend={onSend} />);
+    fireEvent.submit(textarea.closest("form")!);
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][1]).toHaveLength(1);
+  });
+
   it("allows sending a pasted image without any text", async () => {
     const onSend = vi.fn().mockResolvedValue(undefined);
     render(<ChatInput onSend={onSend} />);

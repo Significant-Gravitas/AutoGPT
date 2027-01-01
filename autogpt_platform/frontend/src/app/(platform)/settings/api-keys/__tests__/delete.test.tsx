@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import {
   fireEvent,
@@ -16,6 +16,8 @@ import {
 import type { APIKeyInfo } from "@/app/api/__generated__/models/aPIKeyInfo";
 import { APIKeyPermission } from "@/app/api/__generated__/models/aPIKeyPermission";
 import { APIKeyStatus } from "@/app/api/__generated__/models/aPIKeyStatus";
+
+import { useOrgTeamStore } from "@/services/org-team/store";
 
 import SettingsApiKeysPage from "../page";
 
@@ -36,6 +38,9 @@ function makeKey(overrides: Partial<APIKeyInfo> = {}): APIKeyInfo {
     ...overrides,
   };
 }
+
+beforeEach(() => useOrgTeamStore.setState({ isLoaded: true }));
+afterEach(() => useOrgTeamStore.setState({ isLoaded: false }));
 
 describe("SettingsApiKeysPage - revoke flow", () => {
   test("clicking the row trash opens a single-key confirm dialog", async () => {

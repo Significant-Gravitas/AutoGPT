@@ -147,6 +147,46 @@ describe("the plan-required message", () => {
     });
   });
 
+  describe("of an organization that isn't the open one", () => {
+    it.each([
+      [
+        ORG_NEEDS_A_PLAN,
+        "Acme Inc needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan.",
+      ],
+      [
+        undefined,
+        "Acme Inc needs a team plan. An organization owner can contact AutoGPT to set one up.",
+      ],
+    ])("names the team organization (%#)", (detail, text) => {
+      workIn(PERSONAL_ORG);
+      render(
+        <PlanRequiredDescription
+          detail={detail}
+          organizationId={TEAM_ORG.id}
+        />,
+      );
+      expect(screen.getByText(text)).toBeDefined();
+    });
+
+    it("doesn't call it the person's own while it isn't known", () => {
+      workIn(PERSONAL_ORG);
+      useOrgTeamStore.setState({ orgs: [PERSONAL_ORG] });
+      render(<PlanRequiredDescription organizationId={TEAM_ORG.id} />);
+      expect(screen.getByText("Choose one to continue.")).toBeDefined();
+    });
+
+    it.each([
+      ["by its id", PERSONAL_ORG.id],
+      ["as the one without a name", null],
+    ])("says that it is the person's own, asked for %s", (_how, id) => {
+      workIn(TEAM_ORG);
+      render(<PlanRequiredDescription organizationId={id} />);
+      expect(
+        screen.getByText("Choose one for your personal account to continue."),
+      ).toBeDefined();
+    });
+  });
+
   it("hands the backend's reason to the toast", () => {
     workIn(TEAM_ORG);
 

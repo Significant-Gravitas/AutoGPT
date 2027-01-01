@@ -1,6 +1,7 @@
 "use client";
 
 import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
+import { useNextRun } from "@/app/(platform)/components/PlanLine/useNextRun";
 import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import { Text } from "@/components/atoms/Text/Text";
@@ -91,6 +92,9 @@ export function SitrepItem({ item }: Props) {
   const { showImage, handleImageError } = useImageFallback(item.agentImageUrl);
   const router = useRouter();
   const { offReason: chatOffReason } = useChatWork(item.organizationId);
+  const { paused } = useNextRun(item.organizationId);
+  // A scheduled one's message names its next run.
+  const message = (item.priority === "scheduled" && paused) || item.message;
 
   function handleAskAutoPilot() {
     stashCopilotPrompt({
@@ -142,7 +146,7 @@ export function SitrepItem({ item }: Props) {
             <RunningForMessage startedAt={item.runningSince} />
           ) : (
             <OverflowText
-              value={item.message}
+              value={message}
               variant="small"
               leading="tight"
               tone="muted"
