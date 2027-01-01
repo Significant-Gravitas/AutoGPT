@@ -1,4 +1,5 @@
 import { Logout03Icon, UserRemove01Icon } from "@hugeicons/core-free-icons";
+import type { MouseEvent } from "react";
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -6,7 +7,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 interface Props {
   onLogOut: () => void;
   /** Missing where the account can't be deleted. */
-  onDelete?: () => void;
+  onDelete?: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
 export function PaywallAccountActions({ onLogOut, onDelete }: Props) {
