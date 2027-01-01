@@ -26,7 +26,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { FOLDER_COLORS } from "../folder-constants";
 import { Folder01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { TeamActionButton } from "@/components/contextual/TeamPicker/TeamActionButton";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 
 const LazyEmojiPicker = dynamic(
@@ -50,11 +50,10 @@ export default function LibraryFolderCreationDialog() {
   const [isOpen, setIsOpen] = useState(false);
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const { teamId, setTeamId, hasTeams, teamsFailed, teamRequestInit, isReady } =
-    useCreateTeamSelection();
+  const teamSelection = useCreateTeamSelection();
 
   const { mutate: createFolder, isPending } = usePostV2CreateFolder({
-    request: teamRequestInit,
+    request: teamSelection.teamRequestInit,
     mutation: {
       onSuccess: () => {
         queryClient.invalidateQueries({
@@ -151,14 +150,6 @@ export default function LibraryFolderCreationDialog() {
             )}
           />
 
-          <TeamPicker
-            hasTeams={hasTeams}
-            teamsFailed={teamsFailed}
-            value={teamId}
-            onChange={setTeamId}
-            wrapperClassName="!mb-0"
-          />
-
           <FormField
             control={form.control}
             name="folderColor"
@@ -232,15 +223,14 @@ export default function LibraryFolderCreationDialog() {
             )}
           />
 
-          <Button
-            type="submit"
-            variant="primary"
-            className="mt-2 min-w-[18rem]"
-            disabled={!form.formState.isValid || isPending || !isReady}
-            loading={isPending}
-          >
-            Create
-          </Button>
+          <TeamActionButton
+            action="folder"
+            selection={teamSelection}
+            isBusy={isPending}
+            isDisabled={!form.formState.isValid}
+            isInDialog
+            className="mt-2"
+          />
         </Form>
       </Dialog.Content>
     </Dialog>

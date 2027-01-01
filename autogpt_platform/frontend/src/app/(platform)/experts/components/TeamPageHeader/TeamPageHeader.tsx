@@ -7,10 +7,12 @@ import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { useHasPlaceChip } from "@/app/(platform)/PlatformChrome/components/PlaceChip/useHasPlaceChip";
 import { cn } from "@/lib/utils";
 import { useExpertsLabels } from "@/services/experts/experts-label";
-import { TeamHeaderActions } from "../TeamHeaderActions";
+import type { ReactNode } from "react";
 
 interface Props {
   experts: Expert[];
+  companyName: string | null;
+  actions: ReactNode;
 }
 
 const AVATAR_CLASS =
@@ -26,7 +28,7 @@ const POSITIONS = [
 
 /** Otto flanked by the first two hires, over the page title and a line on
  *  what the team is for. */
-export function TeamPageHeader({ experts }: Props) {
+export function TeamPageHeader({ experts, companyName, actions }: Props) {
   const flank = experts.slice(0, 2);
   const labels = useExpertsLabels();
   // On a phone the name stands beside the organization's chip.
@@ -67,11 +69,13 @@ export function TeamPageHeader({ experts }: Props) {
             {labels.name}
           </Text>
           <Text variant="body" tone="muted">
-            Otto and your hired experts, ready to work.
+            {companyName
+              ? `Otto and the experts you can use at ${companyName}.`
+              : "Otto and your hired experts, ready to work."}
           </Text>
         </div>
       </div>
-      <TeamHeaderActions />
+      {actions}
     </div>
   );
 }

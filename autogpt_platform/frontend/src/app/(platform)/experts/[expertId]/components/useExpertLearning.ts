@@ -8,7 +8,6 @@ import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
 
 const HISTORY_LIMIT = 50;
 
@@ -19,22 +18,11 @@ export interface OpenSkill {
 
 export function useExpertLearning(
   expert: Expert,
-  initialSkill: string | null,
-  initialVersionId: string | null,
+  onOpenSkill: (skill: OpenSkill) => void,
 ) {
   const enabled = Boolean(useGetFlag(Flag.DREAM_SKILL_LEARNING_ENABLED));
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const [openSkill, setOpenSkill] = useState<OpenSkill | null>(
-    initialSkill ? { name: initialSkill, versionId: initialVersionId } : null,
-  );
-  // A deliberate navigation (chat chip, history link) names a new record;
-  // follow it instead of keeping the previously opened one.
-  useEffect(() => {
-    if (initialSkill) {
-      setOpenSkill({ name: initialSkill, versionId: initialVersionId });
-    }
-  }, [initialSkill, initialVersionId]);
 
   const historyQuery = useListSkillLearningHistory(
     { expert_id: expert.id, limit: HISTORY_LIMIT },
@@ -90,7 +78,7 @@ export function useExpertLearning(
     return {
       label: parts.join(" · "),
       onDetails: () =>
-        setOpenSkill({ name: skillName, versionId: latest.version_id ?? null }),
+        onOpenSkill({ name: skillName, versionId: latest.version_id ?? null }),
     };
   }
 
@@ -110,9 +98,6 @@ export function useExpertLearning(
     isTogglingLearning,
     recentChange,
     learningLineFor,
-    openSkill,
-    openSkillDetails: (name: string) => setOpenSkill({ name, versionId: null }),
-    closeSkill: () => setOpenSkill(null),
     refreshHistory,
   };
 }

@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
 import { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
 import { Button } from "@/components/atoms/Button/Button";
 import { stashCopilotPrompt } from "@/services/copilot/prompt-handoff";
@@ -32,6 +34,9 @@ export function ExpertWorkflowActions({
   variant = "floating",
   size = "icon-xs",
 }: Props) {
+  const { offReason: chatOffReason } = useChatWork(undefined, {
+    startsOnSaved: onAsk !== undefined,
+  });
   const shape = size === "icon-sm" ? "soft" : "sharp";
   return (
     <>
@@ -46,7 +51,16 @@ export function ExpertWorkflowActions({
           leadingIcon={PencilEdit02Icon}
         />
       ) : null}
-      {onAsk ? (
+      {chatOffReason ? (
+        <WorkButton
+          offReason={chatOffReason}
+          variant={variant}
+          size={size}
+          shape={shape}
+          aria-label="Ask about this workflow"
+          leadingIcon={SparklesIcon}
+        />
+      ) : onAsk ? (
         <Button
           type="button"
           variant={variant}

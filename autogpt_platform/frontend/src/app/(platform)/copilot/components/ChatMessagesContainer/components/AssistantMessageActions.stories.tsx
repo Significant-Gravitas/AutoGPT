@@ -59,6 +59,7 @@ const meta: Meta<typeof AssistantMessageActions> = {
   args: {
     message: SAVED_MESSAGE,
     sessionID: "story-session",
+    organizationID: null,
   },
   decorators: [
     (Story) => {

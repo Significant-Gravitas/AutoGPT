@@ -15,6 +15,7 @@ import { PlatformChrome } from "../PlatformChrome";
 
 let pathname = "/home";
 let isSoulPanelOpen = false;
+let isSkillPanelOpen = false;
 
 vi.mock("next/navigation", () => ({
   usePathname: () => pathname,
@@ -75,11 +76,16 @@ function load(persistedSidebarOpen?: boolean) {
     usePanelSidebarCollapse(isSoulPanelOpen);
     return null;
   }
+  function SkillPanel() {
+    usePanelSidebarCollapse(isSkillPanelOpen);
+    return null;
+  }
   function tree() {
     return (
       <PlatformChrome persistedSidebarOpen={persistedSidebarOpen}>
         <StateLog />
         <SoulPanel />
+        <SkillPanel />
       </PlatformChrome>
     );
   }
@@ -92,7 +98,12 @@ function load(persistedSidebarOpen?: boolean) {
     isSoulPanelOpen = isOpen;
     view.rerender(tree());
   }
-  return { ...view, paintedStates, navigate, setSoulPanelOpen };
+  function setPanels(panels: { soul: boolean; skill: boolean }) {
+    isSoulPanelOpen = panels.soul;
+    isSkillPanelOpen = panels.skill;
+    view.rerender(tree());
+  }
+  return { ...view, paintedStates, navigate, setSoulPanelOpen, setPanels };
 }
 
 function setArtifactsPanelOpen(isOpen: boolean) {
@@ -121,6 +132,7 @@ function rememberSidebar(open: boolean) {
 beforeEach(() => {
   pathname = "/home";
   isSoulPanelOpen = false;
+  isSkillPanelOpen = false;
   setArtifactsPanelOpen(false);
   document.cookie = `${SIDEBAR_COOKIE_NAME}=; path=/; max-age=0`;
 });
@@ -262,6 +274,53 @@ describe("the app sidebar across reloads", () => {
       setArtifactsPanelOpen(false);
       load();
       expect(sidebarState()).toBe(expected);
+    },
+  );
+
+  it.each([
+    { before: "open", remembered: true, expected: "expanded" },
+    { before: "closed", remembered: false, expected: "collapsed" },
+  ])(
+    "is as it was ($before) after the last of several panels closes, whichever took whose place",
+    async ({ remembered, expected }) => {
+      rememberSidebar(remembered);
+      const view = load();
+      for (const panels of [
+        { soul: false, skill: true },
+        { soul: true, skill: false },
+        { soul: false, skill: true },
+        { soul: true, skill: true },
+        { soul: true, skill: false },
+      ]) {
+        // Each in a step of its own, as a person clicks.
+        await act(async () => view.setPanels(panels));
+        expect(sidebarState()).toBe("collapsed");
+      }
+
+      await act(async () => view.setPanels({ soul: false, skill: false }));
+
+      expect(sidebarState()).toBe(expected);
+    },
+  );
+
+  it.each([
+    { before: "open", remembered: true },
+    { before: "closed", remembered: false },
+  ])(
+    "stays open for somebody who opened it beside a panel ($before before), through the next panel and after it",
+    async ({ remembered }) => {
+      rememberSidebar(remembered);
+      const view = load();
+      await act(async () => view.setPanels({ soul: false, skill: true }));
+      expect(sidebarState()).toBe("collapsed");
+      fireEvent.click(screen.getByRole("button", { name: "Toggle Sidebar" }));
+      expect(sidebarState()).toBe("expanded");
+
+      await act(async () => view.setPanels({ soul: true, skill: false }));
+      expect(sidebarState()).toBe("expanded");
+
+      await act(async () => view.setPanels({ soul: false, skill: false }));
+      expect(sidebarState()).toBe("expanded");
     },
   );
 

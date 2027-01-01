@@ -13,7 +13,6 @@ import { cn } from "@/lib/utils";
 import {
   activityDescription,
   activityName,
-  chargedTo,
   formatActivityDate,
   isRunActive,
   libraryHref,
@@ -103,14 +102,9 @@ function TransactionActivity({ transaction }: { transaction: Transaction }) {
   const name = activityName(transaction);
   const posted = formatActivityDate(transaction.transaction_time);
   const agent = transaction.activity_type === "agent_run";
-  const detail = [
-    isRunActive(transaction)
-      ? statusLabel(transaction.execution_status || "")
-      : activityDescription(transaction),
-    chargedTo(transaction),
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const detail = isRunActive(transaction)
+    ? statusLabel(transaction.execution_status || "")
+    : activityDescription(transaction);
   return (
     <div className="flex items-center gap-3">
       <span

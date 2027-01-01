@@ -2,6 +2,7 @@
 
 import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { useExpertMap } from "@/app/(platform)/copilot/useExpertMap";
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import type { Variants } from "framer-motion";
@@ -21,7 +22,7 @@ import {
 import { useArtifactsFolders } from "./useArtifactsFolders";
 import { useArtifactsPage } from "./useArtifactsPage";
 import { duration, ease } from "@/components/styles/motion";
-import { useExpertWords } from "@/services/experts/experts-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 
 const SECTION_VARIANTS: Variants = {
   hidden: { opacity: 0, y: 8, filter: "blur(8px)" },
@@ -43,7 +44,7 @@ const MAIN_CLASS_NAME =
 
 export default function ArtifactsPage() {
   const reduceMotion = useReducedMotion();
-  const words = useExpertWords();
+  const words = useExpertsLabels();
   const {
     folders,
     isLoading: isFoldersLoading,
@@ -71,6 +72,7 @@ export default function ArtifactsPage() {
     isLoadingMore,
     loadMore,
     team,
+    isEveryTeam,
     showEveryTeam,
   } = useArtifactsPage({ folders, isFoldersLoading, isFoldersError });
   const { activeExperts, expertsById } = useExpertMap();
@@ -132,6 +134,7 @@ export default function ArtifactsPage() {
           />
         </motion.div>
       </div>
+      <PlanLine place="files" />
       {team ? (
         <div className="flex flex-wrap items-center gap-3">
           <Text variant="body" weight="medium">
@@ -141,6 +144,11 @@ export default function ArtifactsPage() {
             Show all your files
           </Button>
         </div>
+      ) : null}
+      {isEveryTeam ? (
+        <Text variant="body" tone="secondary">
+          All your files, from every team. A file you add here is in no team.
+        </Text>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <motion.div
@@ -203,6 +211,7 @@ export default function ArtifactsPage() {
                   name: expertsById.get(expertFilter)?.name ?? null,
                 }
               : null,
+            labels: words,
           })}
           compactEmpty={hasFolders}
           hasMore={hasMore}

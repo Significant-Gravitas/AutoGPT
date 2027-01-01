@@ -78,8 +78,8 @@ _REFUSALS: dict[PaywallReason, str] = {
 # point at the open one, so they name the one checked.
 _REFUSALS_ELSEWHERE: dict[PaywallReason, str] = {
     "no_plan": (
-        "This is in your personal organization, where a subscription is required "
-        "to {action}. Upgrade to continue."
+        "This is in your personal account, where a subscription is required to "
+        "{action}. Upgrade to continue."
     ),
     "org_plan_required": (
         "{org} needs an active plan to {action}. Ask its owner to contact AutoGPT "
@@ -448,6 +448,17 @@ async def enforce_payment_paywall_to_read(
     await enforce_entitlement(
         ctx.user_id, ctx.org_id, name_the_owner=True, only_reads=True
     )
+
+
+async def enforce_organization_paywall(
+    ctx: RequestContext = fastapi.Security(get_request_context),
+) -> None:
+    """As :func:`enforce_payment_paywall`, for a route that needs no plan in
+    the person's personal organization. There it looks nothing up, so a plan
+    that can't be read, or isn't ready yet, doesn't stop them."""
+    if ctx.org_is_personal:
+        return
+    await enforce_payment_paywall(ctx)
 
 
 async def team_org_snapshot(org_id: str | None) -> OrgPlanSnapshot | None:

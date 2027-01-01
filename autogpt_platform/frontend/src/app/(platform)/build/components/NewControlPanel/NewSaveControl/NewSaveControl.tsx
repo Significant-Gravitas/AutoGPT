@@ -13,8 +13,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
-import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
+import { TeamActionButton } from "@/components/contextual/TeamPicker/TeamActionButton";
+import { Text } from "@/components/atoms/Text/Text";
 import { useControlPanelStore } from "../../../stores/controlPanelStore";
+import { OffFrame } from "../../BuilderActions/components/OffFrame";
 import { ControlPanelButton } from "../ControlPanelButton";
 import { useNewSaveControl } from "./useNewSaveControl";
 import { FloppyDiskIcon } from "@hugeicons/core-free-icons";
@@ -26,11 +29,10 @@ export const NewSaveControl = () => {
     isSaving,
     graphVersion,
     handleSave,
-    teamId,
-    setTeamId,
-    showTeamPicker,
-    teamsFailed,
+    teamSelection,
     isReady,
+    savedLine,
+    offReason,
   } = useNewSaveControl();
   const { saveControlOpen, setSaveControlOpen, forceOpenSave } =
     useControlPanelStore();
@@ -46,26 +48,30 @@ export const NewSaveControl = () => {
     >
       <Tooltip delayDuration={100}>
         <TooltipTrigger asChild>
-          <PopoverTrigger asChild>
-            <ControlPanelButton
-              aria-label="Save"
-              data-id="save-control-popover-trigger"
-              data-testid="save-control-save-button"
-              selected={saveControlOpen}
-              className="rounded-none"
-            >
-              <Icon icon={FloppyDiskIcon} className="size-5" aria-hidden />
-            </ControlPanelButton>
-          </PopoverTrigger>
+          <OffFrame isOff={offReason !== null}>
+            <PopoverTrigger asChild>
+              <ControlPanelButton
+                aria-label="Save"
+                data-id="save-control-popover-trigger"
+                data-testid="save-control-save-button"
+                selected={saveControlOpen}
+                className="w-full rounded-none disabled:pointer-events-none"
+                disabled={offReason !== null}
+              >
+                <Icon icon={FloppyDiskIcon} className="size-5" aria-hidden />
+              </ControlPanelButton>
+            </PopoverTrigger>
+          </OffFrame>
         </TooltipTrigger>
-        <TooltipContent side="right">Save</TooltipContent>
+        <TooltipContent side="right">{offReason ?? "Save"}</TooltipContent>
       </Tooltip>
       <PopoverContent
         side="right"
         sideOffset={15}
+        collisionPadding={8}
         align="start"
         data-id="save-control-popover-content"
-        className="w-96 max-w-[400px] rounded-xlarge border-border-base text-foreground-base"
+        className="w-96 max-w-(--radix-popover-content-available-width) rounded-xlarge border-border-base text-foreground-base"
       >
         <Card variant="outlined" className="border-none">
           <FormProvider {...form}>
@@ -108,14 +114,6 @@ export const NewSaveControl = () => {
                     )}
                   />
 
-                  <TeamPicker
-                    hasTeams={showTeamPicker}
-                    teamsFailed={teamsFailed}
-                    value={teamId}
-                    onChange={setTeamId}
-                    wrapperClassName="!mb-0"
-                  />
-
                   {graphVersion && (
                     <Input
                       id="version"
@@ -133,18 +131,50 @@ export const NewSaveControl = () => {
               </CardContent>
               {/* TODO: Add a cron schedule button */}
               <CardFooter className="mt-3 flex flex-col items-stretch gap-2 p-0">
-                <Button
-                  variant="primary"
-                  type="submit"
-                  size="small"
-                  className="w-full"
-                  data-id="save-control-save-agent"
-                  data-testid="save-control-save-agent-button"
-                  disabled={isSaving || !isReady}
-                  loading={isSaving}
-                >
-                  Save Workflow
-                </Button>
+                {offReason ? (
+                  <ReadOnlyReasonTooltip reason={offReason}>
+                    <Button
+                      type="button"
+                      size="small"
+                      className="w-full"
+                      disabled
+                    >
+                      Save workflow
+                    </Button>
+                  </ReadOnlyReasonTooltip>
+                ) : teamSelection ? (
+                  <TeamActionButton
+                    action="save"
+                    selection={teamSelection}
+                    isBusy={isSaving}
+                    isDisabled={false}
+                    size="small"
+                    data-id="save-control-save-agent"
+                    data-testid="save-control-save-agent-button"
+                  />
+                ) : (
+                  <Button
+                    variant="primary"
+                    type="submit"
+                    size="small"
+                    className="w-full"
+                    data-id="save-control-save-agent"
+                    data-testid="save-control-save-agent-button"
+                    disabled={isSaving || !isReady}
+                    loading={isSaving}
+                  >
+                    Save workflow
+                  </Button>
+                )}
+                {savedLine && (
+                  <Text
+                    variant="small"
+                    tone="secondary"
+                    className="text-center break-words"
+                  >
+                    {savedLine}
+                  </Text>
+                )}
               </CardFooter>
             </form>
           </FormProvider>

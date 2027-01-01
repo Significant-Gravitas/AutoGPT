@@ -109,6 +109,18 @@ function openBilling(tier: string, organization: typeof ACME = PERSONAL) {
     answers("credits/manage", { url: null }),
     answers("orgs/:orgId/plan", ACME_PLAN),
     answers("orgs/:orgId/members", []),
+    answers("orgs/:orgId/workspaces", []),
+    answers("orgs/:orgId/spend", {
+      view: "org",
+      total_spent: 0,
+      transaction_count: 0,
+      teams: [],
+    }),
+    answers("orgs/:orgId", {
+      ...ACME,
+      member_count: 5,
+      created_at: "2026-03-03T00:00:00Z",
+    }),
     answers("chat/usage", {
       tier,
       daily: { percent_used: 12, resets_at: "2099-01-01T00:00:00Z" },
@@ -245,20 +257,16 @@ describe("Billing while the trial's status can't be read", () => {
     expect(
       screen.getByRole("region", { name: "Your organization's plan" }),
     ).toBeDefined();
-    expect(screen.getByText("5 of 6 taken")).toBeDefined();
+    expect(screen.getByText("1 of 6 free")).toBeDefined();
     expect(screen.getByRole("button", { name: "Email AutoGPT" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
 
     goOffline();
     expect(await offeredWhileRunning()).toEqual([]);
-    expect(screen.getByText("5 of 6 taken")).toBeDefined();
+    expect(screen.getByText("1 of 6 free")).toBeDefined();
     goOnline();
     expect(await offeredWhileRunning()).toEqual([]);
-    expect(
-      screen.queryByText(
-        "We had the following error when retrieving trial information:",
-      ),
-    ).toBeNull();
+    expect(screen.queryByText("Couldn't load trial information.")).toBeNull();
     expect(screen.queryByRole("region", { name: "AutoGPT trial" })).toBeNull();
 
     act(() => useOrgTeamStore.setState({ activeOrgID: PERSONAL.id }));

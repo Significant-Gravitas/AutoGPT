@@ -37,8 +37,8 @@ class TeamSpend(BaseModel):
     team_name: str | None
     team_is_private: bool = Field(
         default=False,
-        description="Whether the team it names is private, also for a reader who isn't "
-        "in it and finds it in no list of teams.",
+        description="Whether the team is private. Its name is null for a reader who "
+        "can't see it.",
     )
     # Whether the bucket counts everyone's charges there, or only the reader's.
     includes_everyone: bool
@@ -72,7 +72,7 @@ async def get_org_spend(
         person_names(
             {row.get("initiatedByUserId") for row in rows}, view.organization_id
         ),
-        named_teams({row.get("teamId") for row in rows}, view.organization_id),
+        named_teams({row.get("teamId") for row in rows}, view),
     )
     by_team: dict[str | None, list[PersonSpend]] = defaultdict(list)
     for row in rows:

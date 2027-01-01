@@ -97,6 +97,10 @@ export const NodeDataViewer: FC<NodeDataViewerProps> = ({
                 size="icon-sm"
                 shape="pill"
                 tone="base"
+                aria-label={
+                  dataType === "input" ? "View input data" : "View output data"
+                }
+                withTooltip={false}
               >
                 <Icon
                   icon={ArrowExpand01Icon}
@@ -169,6 +173,8 @@ export const NodeDataViewer: FC<NodeDataViewerProps> = ({
                     size="icon-2xs"
                     shape="pill"
                     onClick={copyExecutionId}
+                    aria-label="Copy execution ID"
+                    withTooltip={false}
                   >
                     <Icon icon={Copy01Icon} size={14} />
                   </Button>

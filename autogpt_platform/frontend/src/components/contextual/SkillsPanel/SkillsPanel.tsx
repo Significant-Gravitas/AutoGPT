@@ -1,5 +1,8 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
 import { Button } from "@/components/atoms/Button/Button";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Text } from "@/components/atoms/Text/Text";
@@ -11,6 +14,7 @@ import {
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { NEW_SKILL_PROMPT } from "../guidedPrompts";
 import { EmptySkills } from "./components/EmptySkills/EmptySkills";
+import { SharedFiles } from "./components/SharedFiles/SharedFiles";
 import { SkillListItem } from "./components/SkillListItem/SkillListItem";
 import { UploadSkillButton } from "./components/UploadSkillButton/UploadSkillButton";
 import { useSkillsPanel } from "./useSkillsPanel";
@@ -25,6 +29,8 @@ interface Props {
 export function SkillsPanel({ onGuidedPrompt, withHeading = true }: Props) {
   const { skills, isLoading, error, newSkillName, handleSkillUploaded } =
     useSkillsPanel();
+  // A new skill is made in a chat.
+  const { offReason: chatOffReason } = useChatWork();
 
   return (
     <section className="space-y-6">
@@ -38,24 +44,36 @@ export function SkillsPanel({ onGuidedPrompt, withHeading = true }: Props) {
         </div>
         <div className="flex flex-shrink-0 items-center gap-2">
           <UploadSkillButton onUploaded={handleSkillUploaded} />
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="primary"
-                size="small"
-                onClick={() => onGuidedPrompt(NEW_SKILL_PROMPT)}
-                data-testid="skill-new-button"
-              >
-                <Icon icon={PlusSignIcon} className="mr-1 h-4 w-4" />
-                New skill
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              Create a new skill in chat
-            </TooltipContent>
-          </Tooltip>
+          {chatOffReason ? (
+            <WorkButton
+              offReason={chatOffReason}
+              variant="primary"
+              size="small"
+              leadingIcon={PlusSignIcon}
+            >
+              New skill
+            </WorkButton>
+          ) : (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="primary"
+                  size="small"
+                  onClick={() => onGuidedPrompt(NEW_SKILL_PROMPT)}
+                  data-testid="skill-new-button"
+                >
+                  <Icon icon={PlusSignIcon} className="mr-1 h-4 w-4" />
+                  New skill
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                Create a new skill in chat
+              </TooltipContent>
+            </Tooltip>
+          )}
         </div>
       </header>
+      <PlanLine place="skills" />
 
       {error ? (
         <ErrorCard
@@ -90,6 +108,8 @@ export function SkillsPanel({ onGuidedPrompt, withHeading = true }: Props) {
           ))}
         </ul>
       )}
+
+      <SharedFiles />
     </section>
   );
 }

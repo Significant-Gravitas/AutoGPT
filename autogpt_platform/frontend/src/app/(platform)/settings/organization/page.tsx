@@ -1,23 +1,57 @@
 "use client";
 
-import { notFound } from "next/navigation";
+import { notFound, useSearchParams } from "next/navigation";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
-import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
-import { MyInvitationsSection } from "./components/MyInvitationsSection/MyInvitationsSection";
-import { PersonalOrgSettings } from "./components/PersonalOrgSettings/PersonalOrgSettings";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { MembersSkeleton } from "./components/MembersSection/components/MembersSkeleton";
 import { TeamOrgSettings } from "./components/TeamOrgSettings/TeamOrgSettings";
+import { resolveTab, SPEND_TAB } from "./components/TeamOrgSettings/helpers";
+import { useLeaveInOwnPlace } from "./useLeaveInOwnPlace";
 import { useOrganizationSettingsPage } from "./useOrganizationSettingsPage";
 
 export default function OrganizationSettingsPage() {
   const { enabled, ready } = useFlagStatus(Flag.SHOW_ORG_SETTINGS);
   if (!ready) return <OrganizationSettingsSkeleton />;
   if (!enabled) notFound();
+  return <OrganizationSettingsGate />;
+}
+
+function OrganizationSettingsGate() {
+  const { place } = useLeaveInOwnPlace();
+  const retryLookup = useOrgTeamStore((state) => state.retryLookup);
+  if (place === "failed") {
+    return (
+      <div className="py-6">
+        <ErrorCard
+          responseError={{ message: "Couldn't load your organizations." }}
+          context="organizations"
+          onRetry={retryLookup}
+        />
+      </div>
+    );
+  }
+  if (place !== "organization") return <OrganizationSettingsSkeleton />;
   return <OrganizationSettingsPageContent />;
 }
 
 function OrganizationSettingsSkeleton() {
+  const address = useSearchParams().get("tab");
+  // An old link to Spend goes on to its own page, past Members.
+  const isMembers = address !== SPEND_TAB && resolveTab(address) === "members";
+  const { activeOrgID, orgs } = useOrgTeamStore();
+  const org = orgs.find((org) => org.id === activeOrgID);
+  if (org && !org.isPersonal && isMembers)
+    return (
+      <div className="flex flex-col gap-8 py-6">
+        <div className="flex flex-col gap-3">
+          <Skeleton className="h-10 w-48" />
+          <Skeleton className="h-4 w-40" />
+        </div>
+        <MembersSkeleton />
+      </div>
+    );
   return (
     <div className="flex flex-col gap-6 py-6">
       <Skeleton className="h-8 w-64" />
@@ -35,6 +69,7 @@ function OrganizationSettingsPageContent() {
     isAdmin,
     isLoading,
     isError,
+    errorMessage,
     refetchOrg,
     refetchMembers,
   } = useOrganizationSettingsPage();
@@ -43,7 +78,8 @@ function OrganizationSettingsPageContent() {
     return (
       <div className="py-6">
         <ErrorCard
-          responseError={{ message: "Failed to load organization" }}
+          responseError={{ message: errorMessage }}
+          reportMessage="Failed to load organization"
           context="organization settings"
           onRetry={() => {
             refetchOrg();
@@ -53,34 +89,15 @@ function OrganizationSettingsPageContent() {
       </div>
     );
   return (
-    <div className="flex flex-col gap-8 py-6">
-      <div>
-        <Text variant="h3" as="h1">
-          Organization
-        </Text>
-        <Text variant="body" tone="muted">
-          Manage {org.name}
-          {org.is_personal ? ", your personal organization" : ""}
-        </Text>
-      </div>
-      <MyInvitationsSection />
-      {org.is_personal ? (
-        <PersonalOrgSettings
-          org={org}
-          isAdmin={isAdmin}
-          onOrgChanged={refetchOrg}
-        />
-      ) : (
-        <TeamOrgSettings
-          org={org}
-          members={members}
-          currentMember={currentMember}
-          isOwner={isOwner}
-          isAdmin={isAdmin}
-          onOrgChanged={refetchOrg}
-          onMembersChanged={refetchMembers}
-        />
-      )}
+    <div className="py-6">
+      <TeamOrgSettings
+        org={org}
+        members={members}
+        currentMember={currentMember}
+        isOwner={isOwner}
+        isAdmin={isAdmin}
+        onOrgChanged={refetchOrg}
+      />
     </div>
   );
 }

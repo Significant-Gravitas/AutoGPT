@@ -81,7 +81,7 @@ export const extendedButtonVariants = cva(
         // An icon action in a toolbar such as the chat composer: no box
         // until hovered, faded while disabled.
         tray: "bg-transparent border-transparent text-foreground-base hover:bg-surface-hover hover:border-transparent disabled:opacity-40 !min-w-0",
-        icon: "bg-surface text-foreground-emphasis border border-border-base shadow-sm hover:bg-surface-muted hover:border-border-strong disabled:shadow-none !min-w-0",
+        icon: "bg-surface text-foreground-emphasis border border-border-base shadow-sm hover:bg-surface-muted hover:border-border-strong disabled:border-separator disabled:bg-surface-muted disabled:text-foreground-disabled disabled:shadow-none !min-w-0",
         toggle:
           "bg-transparent border-transparent text-foreground-tertiary hover:bg-transparent hover:border-transparent hover:text-foreground-emphasis aria-pressed:bg-surface-hover aria-pressed:text-foreground-strong disabled:opacity-50",
         // An icon action floating over a cover image.

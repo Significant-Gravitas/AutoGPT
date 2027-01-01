@@ -51,6 +51,9 @@ export type CredentialsProviderData = {
   savedCredentials: CredentialsMetaResponse[];
   /** Whether this provider has platform credits available (system credentials) */
   isSystemProvider: boolean;
+  /** What a team or the organization has couldn't be read, so one that isn't
+   *  among these may still be there. */
+  hasUnreadShared?: boolean;
   oAuthCallback: (
     code: string,
     state_token: string,

@@ -192,6 +192,7 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
           }
           aria-labelledby={props["aria-labelledby"]}
           aria-describedby={props["aria-describedby"]}
+          aria-invalid={props["aria-invalid"]}
           id={inputId}
           disabled={props.disabled}
           value={props.value}
@@ -209,6 +210,8 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
           className={cn(
             baseStyles,
             errorStyles,
+            // As the other kinds, which BaseInput draws.
+            "disabled:cursor-not-allowed disabled:opacity-50",
             // Size variants
             size === "small" && [
               "h-9",
@@ -335,6 +338,7 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
         )}
       >
         <Text
+          id={error ? `${inputId}-error` : undefined}
           data-slot="input-error"
           variant="small"
           weight="medium"

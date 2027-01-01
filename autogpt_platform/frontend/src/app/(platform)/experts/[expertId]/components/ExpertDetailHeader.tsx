@@ -1,24 +1,35 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
 import { Expert } from "@/app/api/__generated__/models/expert";
-import { Button } from "@/components/atoms/Button/Button";
 import { getCategoryHex } from "@/components/molecules/ExpertAvatar/colors";
 import { ExpertIdentityDetails } from "@/components/molecules/ExpertIdentityDetails/ExpertIdentityDetails";
 import { CategoryTag } from "@/app/(platform)/marketplace/components/CategoryChip/CategoryTag";
-import { BubbleChatIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { BubbleChatIcon } from "@hugeicons/core-free-icons";
 import { getExpertCover } from "../../helpers";
 import { ExpertCover } from "../../components/ExpertTeamCard/components/ExpertCover";
 import { IntegrationIcons } from "../../components/ExpertTeamCard/components/IntegrationIcons";
+import { EditSoulButton } from "../../components/SoulDrawer/EditSoulButton";
 import { ExpertAvatarButton } from "./ExpertAvatarButton/ExpertAvatarButton";
 import { ExpertBudgetSection } from "./ExpertBudgetSection";
 
 interface Props {
   expert: Expert;
+  isSoulWaiting: boolean;
   onEditSoul: () => void;
   onChat: () => void;
 }
 
-export function ExpertDetailHeader({ expert, onEditSoul, onChat }: Props) {
+export function ExpertDetailHeader({
+  expert,
+  isSoulWaiting,
+  onEditSoul,
+  onChat,
+}: Props) {
+  const { offReason: chatOffReason } = useChatWork(undefined, {
+    startsOnSaved: true,
+  });
   const cover = getExpertCover(expert);
   const topic = expert.categories?.[0];
 
@@ -63,22 +74,16 @@ export function ExpertDetailHeader({ expert, onEditSoul, onChat }: Props) {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <Button
-            variant="secondary"
-            size="small"
-            leadingIcon={PencilEdit02Icon}
-            onClick={onEditSoul}
-          >
-            Edit Soul
-          </Button>
-          <Button
+          <EditSoulButton isWaiting={isSoulWaiting} onClick={onEditSoul} />
+          <WorkButton
+            offReason={chatOffReason}
             variant="primary"
             size="small"
             leadingIcon={BubbleChatIcon}
             onClick={onChat}
           >
             Chat
-          </Button>
+          </WorkButton>
         </div>
       </div>
       <ExpertBudgetSection

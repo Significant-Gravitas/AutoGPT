@@ -74,6 +74,10 @@ interface GraphStore {
   // that ends after the canvas has moved on doesn't count (`from`).
   hasDraft: boolean;
   setHasDraft: (from: Pick<GraphStore, "savedCanvas" | "loadSignal">) => void;
+  // Whether this browser holds a draft of the open workflow that isn't on the
+  // canvas: offered to the person, or put off by them.
+  hasFoundDraft: boolean;
+  setHasFoundDraft: (hasFoundDraft: boolean) => void;
   loadRequest: LoadRequest;
   requestLoad: (graphID: string | null, version: number | null) => void;
   resolveLatestVersion: (graphID: string, version: number) => void;
@@ -102,6 +106,7 @@ export const useGraphStore = create<GraphStore>((set, get) => ({
   loadedForVersion: null,
   savedCanvas: null,
   hasDraft: false,
+  hasFoundDraft: false,
   loadRequest: NO_LOAD_REQUEST,
   loadSignal: loadController.signal,
   loadFailed: false,
@@ -137,6 +142,8 @@ export const useGraphStore = create<GraphStore>((set, get) => ({
       set({ hasDraft: true });
     }
   },
+
+  setHasFoundDraft: (hasFoundDraft) => set({ hasFoundDraft }),
 
   requestLoad: (graphID, version) => {
     const request = get().loadRequest;
@@ -194,6 +201,7 @@ export const useGraphStore = create<GraphStore>((set, get) => ({
       loadedForVersion: null,
       savedCanvas: null,
       hasDraft: false,
+      hasFoundDraft: false,
       loadRequest: NO_LOAD_REQUEST,
       loadSignal: renewLoadSignal(),
       loadFailed: false,

@@ -19,11 +19,24 @@ import {
   getGetV2ListMySubmissionsResponseMock,
 } from "@/app/api/__generated__/endpoints/store/store.msw";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  servePlan,
+  STOPPED,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import {
+  ACME,
+  PERSONAL,
+  planStatus,
+  workInAcme,
+} from "@/tests/integrations/org-plan-status";
+import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, expect, test, vi } from "vitest";
 import AgentLibraryPage from "../page";
@@ -53,7 +66,9 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
 }));
 
 afterEach(() => {
+  vi.useRealTimers();
   useAuthStore.setState({ user: null });
+  useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
 });
 
 const run = {
@@ -73,6 +88,9 @@ interface ServeOptions {
   listedVersions: string[];
   withRun?: boolean;
   submittedVersion?: number;
+  organizationID?: string | null;
+  runOrganizationID?: string | null;
+  canUpdate?: boolean | null;
 }
 
 function serveMarketplaceCopy({
@@ -80,6 +98,9 @@ function serveMarketplaceCopy({
   listedVersions,
   withRun = false,
   submittedVersion,
+  organizationID = null,
+  runOrganizationID = organizationID,
+  canUpdate = null,
 }: ServeOptions) {
   const updateRequests = vi.fn();
   const isCreator = submittedVersion !== undefined;
@@ -89,6 +110,9 @@ function serveMarketplaceCopy({
     graph_version: libraryVersion,
     name: "Morning digest",
     can_access_graph: isCreator,
+    can_update: canUpdate,
+    organization_id: organizationID,
+    team_id: null,
     marketplace_listing: {
       id: "listing-1",
       name: "Morning digest",
@@ -116,6 +140,7 @@ function serveMarketplaceCopy({
     getGetV1GetExecutionDetailsMockHandler(() => ({
       ...getGetV1GetExecutionDetailsResponseMock(),
       ...run,
+      organization_id: runOrganizationID,
       inputs: {},
       outputs: {},
       node_executions: [],
@@ -147,6 +172,8 @@ function serveMarketplaceCopy({
                 ...submissions.submissions[0],
                 graph_id: "graph-1",
                 graph_version: submittedVersion,
+                organization_id: organizationID,
+                team_id: null,
               },
             ],
     }),
@@ -216,8 +243,124 @@ test("a creator's workflow never run offers to publish its unpublished changes",
 
   expect(await screen.findByText("Ready to get started?")).toBeDefined();
   expect(await screen.findByText("Unpublished changes")).toBeDefined();
-  expect(screen.getByRole("button", { name: "Publish changes" })).toBeDefined();
+  expect(
+    screen.getByRole("button", { name: "Publish changes" }),
+  ).toHaveProperty("disabled", false);
   expect(screen.queryByText("Update available")).toBeNull();
+});
+
+test.each(STOPPED)(
+  "publishing is off, with the reason, while the organization's plan is %s",
+  async (state, reason) => {
+    workInAcme(planStatus({ state: "none" }));
+    servePlan(state);
+    serveMarketplaceCopy({
+      libraryVersion: 3,
+      listedVersions: ["2"],
+      submittedVersion: 2,
+      organizationID: ACME.id,
+    });
+    renderPage();
+
+    const publish = await screen.findByRole("button", {
+      name: "Publish changes",
+    });
+    await waitFor(() => expect(publish).toHaveProperty("disabled", true));
+    const frame = publish.parentElement!;
+    expect(frame.dataset.testid).toBe("read-only-reason");
+    act(() => frame.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
+  },
+);
+
+test.each(STOPPED)(
+  "New workflow task is off, with the reason in reach of the keyboard, while the plan is %s",
+  async (state, reason) => {
+    workInAcme(planStatus({ state: "none" }));
+    servePlan(state);
+    serveMarketplaceCopy({
+      listedVersions: ["1"],
+      withRun: true,
+      organizationID: ACME.id,
+    });
+    renderPage();
+
+    function newTask() {
+      return screen.getByRole("button", { name: "New workflow task" });
+    }
+    await screen.findByRole("button", { name: "New workflow task" });
+    await waitFor(() =>
+      expect(newTask().parentElement?.dataset.testid).toBe("read-only-reason"),
+    );
+    expect(newTask()).toHaveProperty("disabled", true);
+    const frame = newTask().parentElement!;
+    act(() => frame.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
+  },
+);
+
+const PLAN_LINE = /^Acme('s plan| has no plan)/;
+
+test.each(STOPPED)(
+  "a workflow never run says why it can't be set up while the plan is %s",
+  async (state, reason) => {
+    workInAcme(planStatus({ state: "none" }));
+    servePlan(state);
+    serveMarketplaceCopy({ listedVersions: ["1"], organizationID: ACME.id });
+    renderPage();
+
+    expect(await screen.findAllByText(PLAN_LINE)).toHaveLength(1);
+    const setup = screen.getByRole("button", { name: "Setup your task" });
+    expect(setup).toHaveProperty("disabled", true);
+    act(() => setup.parentElement!.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
+  },
+);
+
+test.each([
+  ["with nothing selected", "Scheduled"],
+  ["and a task selected", null],
+])("the page %s has the plan's line once", async (_, emptyTab) => {
+  workInAcme(planStatus({ state: "none" }));
+  servePlan("ended");
+  serveMarketplaceCopy({
+    listedVersions: ["1"],
+    withRun: true,
+    organizationID: ACME.id,
+  });
+  renderPage();
+
+  expect(
+    await screen.findByRole("button", { name: "Rerun task" }),
+  ).toBeDefined();
+  if (emptyTab) {
+    await userEvent.click(
+      screen.getByRole("tab", { name: new RegExp(emptyTab) }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Rerun task" })).toBeNull(),
+    );
+  }
+  await waitFor(() => expect(screen.getAllByText(PLAN_LINE)).toHaveLength(1));
+});
+
+test("a task's line goes by the workflow's organization, as its buttons do", async () => {
+  workInAcme(planStatus({ state: "none" }));
+  servePlan("canceled");
+  serveMarketplaceCopy({
+    listedVersions: ["1"],
+    withRun: true,
+    organizationID: ACME.id,
+    runOrganizationID: PERSONAL.id,
+  });
+  renderPage();
+
+  expect(
+    await screen.findByText(/^Acme's plan was canceled\. Chats and workflows/),
+  ).toBeDefined();
+  expect(
+    await screen.findByRole("button", { name: "Rerun task" }),
+  ).toHaveProperty("disabled", true);
 });
 
 test("a workflow with runs offers the newer Marketplace version too", async () => {
@@ -237,4 +380,56 @@ test("a workflow with runs offers the newer Marketplace version too", async () =
   await waitFor(() =>
     expect(updateRequests).toHaveBeenCalledWith({ graph_version: 2 }),
   );
+});
+
+test.each([
+  [true, true],
+  [false, false],
+])(
+  "offers the update of one a team keeps to whoever may: %s",
+  async (canUpdate, isOffered) => {
+    serveMarketplaceCopy({ listedVersions: ["1", "2"], canUpdate });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    renderPage(queryClient);
+    await screen.findByText("Ready to get started?");
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(
+          getGetV2GetSpecificAgentQueryKey("creator", "morning-digest", {}),
+        )?.status,
+      ).toBe("success"),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Update available") !== null).toBe(isOffered),
+    );
+  },
+);
+
+const MAY_NOT =
+  "One of the team's experts has this workflow. Only someone who manages the team's experts can change its version.";
+
+test.each([
+  ["they may not", 403, MAY_NOT, MAY_NOT],
+  [
+    "a fault of the server's",
+    500,
+    "Internal Server Error",
+    "Failed to update workflow to latest version",
+  ],
+])("says why an update failed: %s", async (_what, status, detail, says) => {
+  serveMarketplaceCopy({ listedVersions: ["1", "2"] });
+  server.use(
+    http.patch("*/api/library/agents/library-agent", () =>
+      HttpResponse.json({ detail }, { status }),
+    ),
+  );
+  renderPage();
+  render(<Toaster />);
+
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Update workflow" }),
+  );
+  expect(await screen.findByText(says)).toBeDefined();
 });

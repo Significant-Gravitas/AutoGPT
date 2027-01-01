@@ -27,7 +27,12 @@ from backend.util.posthog_events import PostHogEvent
 from .action_shadow import Inputs, chat_unit, subject_kind
 from .arms.call import judged_call
 from .arms.prompt import ArmCall, Row
-from .arms.rubric import LLM_RUBRIC, RUBRIC_SHA256, VOUCHED_QUESTION
+from .arms.rubric import (
+    LLM_RUBRIC,
+    OUTWARD_RUBRIC,
+    RUBRIC_SHA256,
+    VOUCHED_QUESTION,
+)
 from .arms.stages import (
     JEV_CONVERSATION_CHARS,
     LLM_CONVERSATION_CHARS,
@@ -127,6 +132,7 @@ def arm_call(
     subject: Subject | None,
     effect: Effect,
     files: RunFiles | None,
+    today: str = "",
 ) -> tuple[ArmCall | None, bool]:
     """What the judges decide on, and whether their inputs failed. No judge
     gets a call no mode gates. ``args_of`` gives the call's arguments as the
@@ -145,6 +151,7 @@ def arm_call(
             subject=subject,
             effect=effect,
             files=files,
+            today=today,
         )
     except Exception:
         logger.warning(
@@ -258,6 +265,7 @@ def arm_version(name: str) -> str:
         name,
         RUBRIC_SHA256,
         LLM_RUBRIC,
+        OUTWARD_RUBRIC,
         VOUCHED_QUESTION,
         str(ROUTE_VERSION),
         str(JEV_SURE),

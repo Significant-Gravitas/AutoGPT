@@ -1,7 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { QueryClient } from "@tanstack/react-query";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { getGetHomeDashboardQueryKey } from "@/app/api/__generated__/endpoints/home/home";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import { server } from "@/mocks/mock-server";
@@ -231,6 +231,38 @@ test("after an inline decision focus skips a setup row to the next held call", a
   );
 });
 
+test("focus moves on to a call that arrived while the answer was on its way", async () => {
+  let answer = () => {};
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  onTestFinished(() => answer());
+  server.use(
+    http.post("*/api/review/action", async () => {
+      await answered;
+      return HttpResponse.json({
+        approved_count: 1,
+        rejected_count: 0,
+        failed_count: 0,
+      });
+    }),
+  );
+  const first = homeHeldItem(folder("f1", "Q3 reports"));
+  const next = homeHeldItem(folder("f2", "Invoices"));
+  const { refetch } = renderTile([first]);
+
+  await userEvent.click(
+    screen.getByRole("button", { name: `Approve: ${first.title}` }),
+  );
+  refetch([first, next]);
+  await screen.findByRole("button", { name: `Approve: ${next.title}` });
+  answer();
+
+  await waitFor(() =>
+    expect(document.activeElement?.textContent).toBe(
+      "Create library folder Invoices",
+    ),
+  );
+});
+
 test("a held read's receipt names the Expert who reads it", async () => {
   serveAnswers();
   const review = heldRead("n1", "docs.northwind.io/billing");
@@ -359,6 +391,36 @@ function countDashboardRefetches() {
       ([filters]) => JSON.stringify(filters?.queryKey) === home,
     ).length;
 }
+
+test("a held command's row says what it does, and its review folds the command", async () => {
+  const review = realCard("Explained Command");
+  const { plain_words, reason } = review.payload as {
+    plain_words: { title: string; does: string };
+    reason: string;
+  };
+  const item = homeHeldItem(review);
+  renderTile([item]);
+
+  // Said to be the model's words, as nothing else in the row does.
+  expect(
+    screen.getByText(`Automatic summary: ${plain_words.title}`),
+  ).toBeDefined();
+  expect(screen.queryByText(reason)).toBeNull();
+  // The title is no command: it is never approved from the row.
+  expect(
+    screen.queryByRole("button", { name: `Approve: ${item.title}` }),
+  ).toBeNull();
+
+  await userEvent.click(
+    screen.getByRole("button", { name: `Review: ${item.title}` }),
+  );
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText(reason)).toBeDefined();
+  expect(within(dialog).getByText(plain_words.does)).toBeDefined();
+  expect(
+    within(dialog).getByRole("button", { name: /^Show the command/ }),
+  ).toBeDefined();
+});
 
 test("a burst of decisions refetches the dashboard once", async () => {
   const user = userEvent.setup();

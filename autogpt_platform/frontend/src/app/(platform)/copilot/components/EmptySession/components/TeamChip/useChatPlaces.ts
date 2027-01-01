@@ -1,9 +1,10 @@
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { findWorkPlace } from "@/components/contextual/TeamPicker/workPlace";
+import { sortTeams } from "@/services/org-team/team-order";
 import type { ChatDestination } from "../../chatPlace";
-import { getChatPlaces } from "./helpers";
 
-// The organization a chat goes to, the places in it, and which of them the
-// chat goes to. Null outside a team organization, where there is nothing to
+// The organization a chat goes to, the person's teams in it, and where in it
+// the chat goes. Null outside a team organization, where there is nothing to
 // say. `place` is null when it isn't known, or is a team the person isn't in.
 export function useChatPlaces({ organizationID, teamID }: ChatDestination) {
   const organization = useOrgTeamStore((state) =>
@@ -13,9 +14,17 @@ export function useChatPlaces({ organizationID, teamID }: ChatDestination) {
   const listedTeamIDs = useOrgTeamStore((state) => state.listedTeamIDs);
   if (!organization) return null;
 
-  const places = getChatPlaces(organization, teams, listedTeamIDs);
-  const place = [places.organization, ...places.teams].find(
-    (candidate) => candidate.teamID === teamID,
+  const ownTeams = sortTeams(
+    teams.filter((team) => team.orgId === organization.id),
+    listedTeamIDs ?? [],
   );
-  return { ...places, place: place ?? null };
+  const place =
+    teamID === undefined
+      ? null
+      : findWorkPlace(
+          { orgs: [organization], teams: ownTeams },
+          organization.id,
+          teamID,
+        );
+  return { organizationName: organization.name, teams: ownTeams, place };
 }

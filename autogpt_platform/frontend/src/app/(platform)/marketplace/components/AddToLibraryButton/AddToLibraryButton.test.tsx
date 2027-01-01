@@ -1,3 +1,5 @@
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import { getGetV2ListLibraryAgentsQueryKey } from "@/app/api/__generated__/endpoints/library/library";
 import {
   getGetV2ListLibraryAgentsMockHandler,
   getGetV2ListLibraryAgentsResponseMock,
@@ -14,6 +16,8 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
 import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   act,
@@ -48,6 +52,15 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
 vi.mock("@/services/analytics", () => ({
   analytics: { sendDatafastEvent: vi.fn() },
 }));
+
+const GENERAL = {
+  id: "team-general",
+  name: "General",
+  slug: "general",
+  isDefault: true,
+  joinPolicy: "open",
+  orgId: "org-1",
+};
 
 const TEAM_A = {
   id: "team-a",
@@ -106,17 +119,18 @@ function renderButton() {
       agentName="Test Agent"
       agentGraphID="graph-1"
     />,
+    { queryClient },
   );
 }
 
-async function pickFromMenu(teamName: string) {
+async function pickTeam(teamName: string) {
   const menu = screen.getByRole("button", {
-    name: "Choose where to add Test Agent",
+    name: "Change the team",
   });
   await waitFor(() => expect(menu).toHaveProperty("disabled", false));
-  fireEvent.pointerDown(menu, { button: 0 });
+  fireEvent.click(menu);
   fireEvent.click(
-    await screen.findByRole("menuitem", { name: `Add to ${teamName}` }),
+    await screen.findByRole("radio", { name: new RegExp(`^${teamName}`) }),
   );
 }
 
@@ -132,7 +146,13 @@ function captureAddHeader() {
   return state;
 }
 
+let queryClient: QueryClient;
+
 beforeEach(() => {
+  servePlan("active");
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
   toastMocks.toast.mockClear();
   toastMocks.dismiss.mockClear();
@@ -156,7 +176,11 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  queryClient.clear();
+  useAuthStore.setState({ user: null });
+  vi.unstubAllEnvs();
+});
 
 describe("AddToLibraryButton", () => {
   it("keeps personal Add working without team choices or remembered team selection when disabled", async () => {
@@ -172,11 +196,9 @@ describe("AddToLibraryButton", () => {
     });
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     expect(
-      screen.queryByRole("button", { name: /^Choose where to add / }),
+      screen.queryByRole("button", { name: "Change the team" }),
     ).toBeNull();
-    expect(
-      screen.queryByText(/Add to (Organization|Growth|Design)/),
-    ).toBeNull();
+    expect(screen.queryByText(/Add to (General|Growth|Design)/)).toBeNull();
     await userEvent.click(button);
 
     await waitFor(() => expect(add.called).toBe(1));
@@ -198,7 +220,7 @@ describe("AddToLibraryButton", () => {
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     // A personal workspace has no teams to pick between.
     expect(
-      screen.queryByRole("button", { name: /^Choose where to add / }),
+      screen.queryByRole("button", { name: "Change the team" }),
     ).toBeNull();
     await userEvent.click(button);
 
@@ -243,7 +265,7 @@ describe("AddToLibraryButton", () => {
     }) as HTMLButtonElement;
     await waitFor(() => expect(button.disabled).toBe(false));
     expect(
-      screen.queryByRole("button", { name: /Choose where to add/i }),
+      screen.queryByRole("button", { name: "Change the team" }),
     ).toBeNull();
   });
 
@@ -257,12 +279,12 @@ describe("AddToLibraryButton", () => {
     }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     expect(
-      screen.queryByRole("button", { name: /Choose where to add/i }),
+      screen.queryByRole("button", { name: "Change the team" }),
     ).toBeNull();
   });
 
-  it("does not remember a picked team when the add request fails", async () => {
-    seedTeams([TEAM_A, TEAM_B]);
+  it("keeps the picked team on the button when the add request fails", async () => {
+    seedTeams([GENERAL, TEAM_A, TEAM_B]);
     let addCalls = 0;
     server.use(
       http.post("http://localhost:3000/api/proxy/api/library/agents", () => {
@@ -272,15 +294,18 @@ describe("AddToLibraryButton", () => {
     );
 
     renderButton();
-    await pickFromMenu("Design");
+    await pickTeam("Design");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add Test Agent to Design" }),
+    );
 
     await waitFor(() => expect(addCalls).toBe(1));
     await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
-    expect(getLastUsedTeam("org-1")).toBeNull();
+    await screen.findByRole("button", { name: "Add Test Agent to Design" });
   });
 
   it("primary action adds to the last-used team via the X-Team-Id header", async () => {
-    seedTeams([TEAM_A]);
+    seedTeams([GENERAL, TEAM_A]);
     setLastUsedTeam("org-1", TEAM_A.id);
     const add = captureAddHeader();
 
@@ -297,25 +322,61 @@ describe("AddToLibraryButton", () => {
     expect(add.teamHeader).toBe(TEAM_A.id);
   });
 
-  it("menu selection adds with the chosen team and persists it as last-used", async () => {
-    seedTeams([TEAM_A, TEAM_B]);
+  it("a pick changes the button, and only the press adds", async () => {
+    seedTeams([GENERAL, TEAM_A, TEAM_B]);
     const add = captureAddHeader();
 
     renderButton();
-    // No last-used yet, so the primary targets the Organization.
+    // No last-used yet, so the primary targets General.
     expect(
-      screen.getByRole("button", { name: "Add Test Agent to Organization" }),
+      screen.getByRole("button", { name: "Add Test Agent to General" }),
     ).toBeDefined();
 
-    await pickFromMenu("Design");
+    await pickTeam("Design");
+    const addToDesign = await screen.findByRole("button", {
+      name: "Add Test Agent to Design",
+    });
+    expect(getLastUsedTeam("org-1")).toBe(TEAM_B.id);
+    expect(add.called).toBe(0);
 
+    await userEvent.click(addToDesign);
     await waitFor(() => expect(add.called).toBe(1));
     expect(add.teamHeader).toBe(TEAM_B.id);
-    await waitFor(() => expect(getLastUsedTeam("org-1")).toBe(TEAM_B.id));
+  });
+
+  it("no longer offers the team that has just got the workflow", async () => {
+    seedTeams([GENERAL, TEAM_A, TEAM_B]);
+    setLastUsedTeam("org-1", TEAM_B.id);
+    const inLibrary: LibraryAgent[] = [];
+    server.use(
+      getGetV2ListLibraryAgentsMockHandler(() =>
+        getGetV2ListLibraryAgentsResponseMock({ agents: inLibrary }),
+      ),
+      getPostV2AddMarketplaceAgentMockHandler(() => {
+        const added = { ...LIB_AGENT, team_id: TEAM_B.id };
+        inLibrary.push(added);
+        return added;
+      }),
+    );
+
+    renderButton();
+    const addToDesign = screen.getByRole("button", {
+      name: "Add Test Agent to Design",
+    });
+    await waitFor(() => expect(addToDesign).toHaveProperty("disabled", false));
+    await userEvent.click(addToDesign);
+
+    await screen.findByRole("button", { name: "Add Test Agent to General" });
+    fireEvent.click(screen.getByRole("button", { name: "Change the team" }));
+    const rows = await screen.findAllByRole("radio");
+    expect(rows.map((row) => row.querySelector("bdi")?.textContent)).toEqual([
+      "General",
+      "Growth",
+    ]);
   });
 
   it("keeps the picked team when it has the workflow and the button adds elsewhere", async () => {
-    seedTeams([TEAM_A, TEAM_B]);
+    seedTeams([GENERAL, TEAM_A, TEAM_B]);
     setLastUsedTeam("org-1", TEAM_B.id);
     server.use(
       getGetV2ListLibraryAgentsMockHandler(
@@ -329,23 +390,216 @@ describe("AddToLibraryButton", () => {
     renderButton();
     await userEvent.click(
       await screen.findByRole("button", {
-        name: "Add Test Agent to Organization",
+        name: "Add Test Agent to General",
       }),
     );
 
     await waitFor(() => expect(add.called).toBe(1));
-    expect(add.teamHeader).toBeNull();
+    expect(add.teamHeader).toBe(GENERAL.id);
     await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
     expect(getLastUsedTeam("org-1")).toBe(TEAM_B.id);
   });
 
+  it.each([
+    { role: "the owner", is_owner: true, offered: true },
+    { role: "a member", is_owner: false, offered: false },
+  ])(
+    "offers $role the organization's own place: $offered",
+    async ({ is_owner, offered }) => {
+      useAuthStore.setState({ user: { id: "me" } as User });
+      server.use(
+        http.get("*/api/orgs/org-1/members", () =>
+          HttpResponse.json([
+            { id: "m-1", user_id: "me", is_owner, is_admin: false },
+          ]),
+        ),
+      );
+      seedTeams([GENERAL, TEAM_A]);
+      const add = captureAddHeader();
+      renderButton();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+      fireEvent.click(screen.getByRole("button", { name: "Change the team" }));
+      const rows = await screen.findAllByRole("radio");
+      expect(rows.map((row) => row.querySelector("bdi")?.textContent)).toEqual([
+        "General",
+        "Growth",
+        ...(offered ? ["Acme"] : []),
+      ]);
+      if (!offered) return;
+      expect(rows[2].textContent).toContain("In no team.");
+
+      fireEvent.click(rows[2]);
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Add Test Agent to Acme" }),
+      );
+      await waitFor(() => expect(add.called).toBe(1));
+      expect(add.teamHeader).toBeNull();
+      await waitFor(() =>
+        expect(toastMocks.toast).toHaveBeenCalledWith(
+          expect.objectContaining({ title: "Added to your workflows" }),
+        ),
+      );
+      // Used this once: the button still says General.
+      expect(getLastUsedTeam("org-1")).toBeNull();
+      expect(
+        await screen.findByRole("button", {
+          name: "Add Test Agent to General",
+        }),
+      ).toBeDefined();
+    },
+  );
+
+  it.each([
+    [
+      "Design",
+      false,
+      "Only you can run it. It's deleted if you leave Design.",
+      "Added to your workflows in Design",
+    ],
+    [
+      "Customer onboarding and renewals, Europe",
+      true,
+      "Only you can run it. It's deleted if you leave this team.",
+      "Added to your workflows in this team",
+    ],
+    [
+      "General",
+      false,
+      "Only you can run it. It's deleted if you leave Acme.",
+      "Added to your workflows in General",
+    ],
+    [
+      "General",
+      true,
+      "Only you can run it.",
+      "Added to your workflows in General",
+    ],
+  ])(
+    "says whose the workflow is in %s, before and after, to the owner: %s",
+    async (name, isOwner, line, title) => {
+      captureAddHeader();
+      useAuthStore.setState({ user: { id: "me" } as User });
+      server.use(
+        http.get("*/api/orgs/org-1/members", () =>
+          HttpResponse.json([
+            { id: "m-1", user_id: "me", is_owner: isOwner, is_admin: false },
+          ]),
+        ),
+      );
+      const picked = name === "General" ? GENERAL : { ...TEAM_B, name };
+      setLastUsedTeam("org-1", picked.id);
+      seedTeams([GENERAL, picked]);
+      render(
+        <AddToLibraryButton
+          creatorSlug="creator"
+          agentSlug="agent"
+          agentName="Test Agent"
+          agentGraphID="graph-1"
+          hasLine
+        />,
+        { queryClient },
+      );
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(screen.getByText(line)).toBeDefined();
+
+      await userEvent.click(
+        screen.getByRole("button", { name: `Add Test Agent to ${name}` }),
+      );
+      await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
+      const [message] = toastMocks.toast.mock.calls[0];
+      expect(message.title).toBe(title);
+      const { container } = render(message.description);
+      expect(container.textContent).toMatch(
+        new RegExp(`^${line.replaceAll(".", "\\.")}Open workflow`),
+      );
+    },
+  );
+
+  it.each([
+    { has: "no team", inLibrary: [] },
+    { has: "every team", inLibrary: [GENERAL.id, TEAM_A.id] },
+  ])(
+    "asks again whether the viewer may add company-wide when that can't be read and $has has the workflow",
+    async ({ inLibrary }) => {
+      useAuthStore.setState({ user: { id: "me" } as User });
+      let status = 500;
+      server.use(
+        http.get("*/api/orgs/org-1/members", () =>
+          HttpResponse.json(
+            [{ id: "m-1", user_id: "me", is_owner: true, is_admin: false }],
+            { status },
+          ),
+        ),
+        getGetV2ListLibraryAgentsMockHandler(
+          getGetV2ListLibraryAgentsResponseMock({
+            agents: inLibrary.map((team_id) => ({
+              ...LIB_AGENT,
+              id: `lib-${team_id}`,
+              team_id,
+            })),
+          }),
+        ),
+      );
+      seedTeams([GENERAL, TEAM_A]);
+      renderButton();
+
+      const retry = await screen.findByRole("button", {
+        name: "Couldn't check whether you can add it company-wide. Try again",
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      const add = screen.getByRole("button", {
+        name: inLibrary.length
+          ? "Add Test Agent to library"
+          : "Add Test Agent to General",
+      });
+      expect(add).toHaveProperty("disabled", inLibrary.length > 0);
+
+      status = 200;
+      await userEvent.click(retry);
+      // Only the viewer's role, once read, brings Acme.
+      if (inLibrary.length) {
+        const addToAcme = await screen.findByRole("button", {
+          name: "Add Test Agent to Acme",
+        });
+        expect(addToAcme).toHaveProperty("disabled", false);
+      } else {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Change the team" }),
+        );
+        await screen.findByRole("radio", { name: /^Acme/ });
+      }
+      expect(screen.queryByText(/Try again$/)).toBeNull();
+    },
+  );
+
+  it("adds nowhere while General is missing, as the teams then didn't load", async () => {
+    seedTeams([TEAM_A, TEAM_B]);
+    renderButton();
+
+    await screen.findByRole("button", { name: /Try again$/ });
+    await waitFor(() =>
+      expect(
+        queryClient.isFetching({
+          queryKey: getGetV2ListLibraryAgentsQueryKey(),
+        }),
+      ).toBe(0),
+    );
+    expect(
+      screen.getByRole("button", { name: "Add Test Agent to library" }),
+    ).toHaveProperty("disabled", true);
+    expect(
+      screen.queryByRole("button", { name: "Change the team" }),
+    ).toBeNull();
+  });
+
   it("offers only destinations that do not already contain the graph", async () => {
-    seedTeams([TEAM_A, TEAM_B], TEAM_A.id);
+    seedTeams([GENERAL, TEAM_A, TEAM_B], TEAM_A.id);
     server.use(
       getGetV2ListLibraryAgentsMockHandler(
         getGetV2ListLibraryAgentsResponseMock({
           agents: [
-            { ...LIB_AGENT, id: "lib-home", team_id: null },
+            { ...LIB_AGENT, id: "lib-general", team_id: GENERAL.id },
             { ...LIB_AGENT, id: "lib-a", team_id: TEAM_A.id },
           ],
         }),
@@ -357,16 +611,11 @@ describe("AddToLibraryButton", () => {
     expect(
       await screen.findByRole("button", { name: "Add Test Agent to Design" }),
     ).toHaveProperty("disabled", false);
-    fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Choose where to add Test Agent" }),
-      { button: 0 },
-    );
-    expect(
-      screen.queryByRole("menuitem", { name: "Add to Organization" }),
-    ).toBeNull();
-    expect(
-      screen.queryByRole("menuitem", { name: "Add to Growth" }),
-    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Change the team" }));
+    const rows = await screen.findAllByRole("radio");
+    expect(rows.map((row) => row.querySelector("bdi")?.textContent)).toEqual([
+      "Design",
+    ]);
   });
 
   it("says the teams can't be loaded, also when the organization has the workflow, and keeps Try again's keys from the card behind it", async () => {
@@ -377,7 +626,6 @@ describe("AddToLibraryButton", () => {
       ),
     );
     const openCard = vi.fn();
-    const queryClient = new QueryClient();
     render(
       <div onKeyDown={openCard} onClick={openCard}>
         <AddToLibraryButton
@@ -392,7 +640,8 @@ describe("AddToLibraryButton", () => {
     const add = screen.getByRole("button", {
       name: "Add Test Agent to library",
     });
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const queryKey = getGetV2ListLibraryAgentsQueryKey();
+    await waitFor(() => expect(queryClient.isFetching({ queryKey })).toBe(0));
     const retry = screen.getByRole("button", { name: /Try again$/ });
     expect(add).toHaveProperty("disabled", true);
 
@@ -403,8 +652,42 @@ describe("AddToLibraryButton", () => {
     expect(openCard).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["the only Add", "false"],
+    ["Add to a team", "true"],
+  ])(
+    "keeps a press on what the plan switched off from the card behind it: %s",
+    async (_what, picksTeam) => {
+      vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", picksTeam);
+      servePlan("ended");
+      seedTeams([GENERAL, TEAM_A]);
+      const openCard = vi.fn();
+      render(
+        <div onKeyDown={openCard} onClick={openCard}>
+          <AddToLibraryButton
+            creatorSlug="creator"
+            agentSlug="agent"
+            agentName="Test Agent"
+            agentGraphID="graph-1"
+          />
+        </div>,
+        { queryClient },
+      );
+      const off = await screen.findByTestId("read-only-reason");
+      expect(
+        screen.queryByRole("button", { name: "Change the team" }) !== null,
+      ).toBe(picksTeam === "true");
+
+      // The button itself takes no pointer: what is around it gets the press.
+      fireEvent.click(off);
+      act(() => off.focus());
+      await userEvent.keyboard("{Enter} ");
+      expect(openCard).not.toHaveBeenCalled();
+    },
+  );
+
   it("undoes an install with the returned destination scope after nav changes", async () => {
-    seedTeams([TEAM_A, TEAM_B], TEAM_A.id);
+    seedTeams([GENERAL, TEAM_A, TEAM_B], TEAM_A.id);
     setLastUsedTeam("org-1", TEAM_B.id);
     const installedInB = {
       ...LIB_AGENT,
@@ -439,8 +722,7 @@ describe("AddToLibraryButton", () => {
     await userEvent.click(addButton);
     await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
     const addedToast = toastMocks.toast.mock.calls.find(
-      ([options]) =>
-        options.title === "Workflow Test Agent added to your library.",
+      ([options]) => options.title === "Added to your workflows in Design",
     )?.[0];
     expect(addedToast).toBeDefined();
     render(addedToast!.description);

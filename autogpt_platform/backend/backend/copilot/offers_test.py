@@ -10,6 +10,7 @@ from backend.copilot import offers, provider_tiers, transports
 from backend.copilot.offers import (
     ADVANCED_TIER_LOCK_REASON,
     OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON,
+    OWN_CONNECTION_ADVANCED_TIER_LOCK_REASONS,
     TEAM_ADVANCED_TIER_LOCK_REASON,
     EntitlementUnavailable,
     advanced_tier_entitled,
@@ -761,3 +762,41 @@ async def test_in_a_team_each_connection_locks_by_the_plan_that_pays_for_it(
     assert [t.lock_reason for t in platform.tiers] == [None, platform_lock]
     assert [t.lock_reason for t in chatgpt.tiers] == [None, chatgpt_lock]
     assert "team" not in (chatgpt_lock or "")
+
+
+@pytest.mark.asyncio
+async def test_an_xai_offer_names_the_grok_models_and_what_pays(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    _mock_transports(mocker, [_transport(), _transport("xai", "cred-xai", "Grok")])
+
+    _, grok = await get_connection_offers(USER_ID, None)
+
+    assert grok.provider_family == "xai"
+    assert grok.auth_method == "api_key"
+    assert grok.backed_by_label == "Your xAI API key"
+    assert "xAI bills" in grok.description
+    assert "spend no AutoGPT credits" in grok.description
+    assert {t.tier: t.display_model for t in grok.tiers} == {
+        "standard": "grok-4.3",
+        "advanced": "grok-4.7",
+    }
+    assert any("Local PC" in line for line in grok.limitations)
+
+
+@pytest.mark.asyncio
+async def test_advanced_on_an_xai_key_follows_the_persons_own_plan(
+    mocker: pytest_mock.MockerFixture, advanced_allowed: AsyncMock
+) -> None:
+    advanced_allowed.return_value = OWN_PLAN_LACKS_IT
+    # In a team, where the reason says this connection goes by their own plan.
+    mocker.patch.object(
+        offers, "org_whose_plan_decides", new=AsyncMock(return_value=object())
+    )
+    _mock_transports(mocker, [_transport("xai", "cred-xai", "Grok")])
+
+    (grok,) = await get_connection_offers(USER_ID, "org-1")
+    advanced = next(t for t in grok.tiers if t.tier == "advanced")
+
+    assert not advanced.selectable
+    assert advanced.lock_reason == OWN_CONNECTION_ADVANCED_TIER_LOCK_REASONS["xai"]

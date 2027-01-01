@@ -120,6 +120,21 @@ describe("useVoiceMode", () => {
     vi.restoreAllMocks();
   });
 
+  it("speaks at the cost of the organization it is given", async () => {
+    const view = render({ organizationId: "org-acme" });
+    await enable(view);
+    await speak();
+    await reply(view, "Call Northwind first.");
+
+    await waitFor(() =>
+      expect(synthesizeSpeech).toHaveBeenCalledWith(
+        "Call Northwind first.",
+        "session-1",
+        "org-acme",
+      ),
+    );
+  });
+
   it("runs a whole turn and gives the mic back", async () => {
     const onSend = vi.fn();
     const view = render({ onSend });
@@ -945,6 +960,7 @@ function render(overrides: Props) {
     messages: [],
     isStreaming: false,
     sessionId: "session-1",
+    organizationId: null,
     onSend: vi.fn(),
     ...overrides,
   };

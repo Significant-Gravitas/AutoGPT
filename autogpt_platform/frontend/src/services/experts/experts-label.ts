@@ -1,5 +1,4 @@
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
-import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
 
 // Where organizations are on, "team" means a team of people in a company
 // organization, so a person's AI experts are called experts there. Both
@@ -17,43 +16,15 @@ const TEAM_LABELS = {
   joins: { one: "joins your team", many: "join your team" },
   settingUp: "Setting up your team",
   hireFailed: "Couldn't hire your team",
-};
-
-const EXPERTS_LABELS: ExpertsLabels = {
-  name: "Experts",
-  schedulesTitle: "Expert schedules",
-  schedulesRunBy: "an expert",
-  tourBody:
-    "Otto can bring in experts to own a task from start to finish. The Experts page shows who's on what.",
-  firstExpertTip:
-    "Approve this expert and they take it from here. The Experts page shows who owns what.",
-  meetButton: "Meet your experts",
-  planHeading: "Here's what your experts do first",
-  joins: { one: "joins as your expert", many: "join as your experts" },
-  settingUp: "Setting up your experts",
-  hireFailed: "Couldn't hire your experts",
-};
-
-export type ExpertsLabels = typeof TEAM_LABELS;
-
-export function getExpertsLabels(orgsOn: boolean): ExpertsLabels {
-  return orgsOn ? EXPERTS_LABELS : TEAM_LABELS;
-}
-
-// The org switch: the rollout flag, which the server also turns on for an
-// account an admin granted organizations.
-export function useExpertsLabels() {
-  return getExpertsLabels(useGetFlag(Flag.SHOW_ORG_SETTINGS));
-}
-
-// Sentences that call a person's experts their team. Inside a company, where a
-// team is people, they say experts; a person on their own keeps the first set.
-const OWN_WORDS = {
   ottoBlurb:
     "Your built-in generalist. It answers questions, runs workflows, and delegates work across your hired experts.",
   ottoAlwaysThere: "Built in, always on your team.",
   loadFailed: "We could not load your team.",
+  rosterFailed: "We could not load your hired experts.",
+  rosterErrorContext: "your team",
+  createExpert: "Create an Expert",
   startsPerk: "Joins your team instantly",
+  drawsOn: (_name: string) => "Their work draws on your existing balance",
   changeLimitLater: " — a limit you can change once they are on your team.",
   workflowsReady: (name: string) =>
     `Installed and ready to run the moment ${name} joins your team.`,
@@ -79,16 +50,51 @@ const OWN_WORDS = {
   checking: "Checking your team",
   checked: "Checked your team",
   getToWork: "so your team can get straight to work",
+  ottoIdentity:
+    "Otto is the generalist at the head of your team. It talks with you directly, answers questions, and runs your workflows on request.",
+  across: "Across your team",
+  resetKeeps: "Your files, and what the rest of your team knows",
+  adding: "Adding to the team",
+  added: "Added to the team",
+  changed: "changed the team",
+  isHired: "On the team",
+  joined: (name: string) => `${name} joined your team`,
+  seeHired: "View team",
+  seeAll: "View your team",
+  ownMark: "On your team",
+  meetTitle: "Meet the AI Experts",
+  meetLine:
+    "Hire a ready-made specialist — competent on day one, working for you in minutes.",
+  workStays: (_name: string) => "Their work stays yours.",
+  noneYet: "Build your team",
+  openAll: "Open team",
+  readyWhenYouAre: "Your team is ready when you are.",
+  homeHint:
+    "What should the team work on? e.g. 'Follow up with yesterday's leads'",
 };
 
-export type ExpertWords = typeof OWN_WORDS;
-
-const COMPANY_WORDS: ExpertWords = {
+const EXPERTS_LABELS: ExpertsLabels = {
+  name: "Experts",
+  schedulesTitle: "Expert schedules",
+  schedulesRunBy: "an expert",
+  tourBody:
+    "Otto can bring in experts to own a task from start to finish. The Experts page shows who's on what.",
+  firstExpertTip:
+    "Approve this expert and they take it from here. The Experts page shows who owns what.",
+  meetButton: "Meet your experts",
+  planHeading: "Here's what your experts do first",
+  joins: { one: "joins as your expert", many: "join as your experts" },
+  settingUp: "Setting up your experts",
+  hireFailed: "Couldn't hire your experts",
   ottoBlurb:
     "Your built-in generalist. It answers questions, runs workflows, and hands work to your experts.",
   ottoAlwaysThere: "Built in, always with you.",
   loadFailed: "We could not load your experts.",
+  rosterFailed: "We could not load your experts.",
+  rosterErrorContext: "your experts",
+  createExpert: "Create an expert",
   startsPerk: "Starts right away",
+  drawsOn: (name) => `${name}'s work draws on your existing balance`,
   changeLimitLater: ", a limit you can change after hiring.",
   workflowsReady: (name) =>
     `Installed and ready to run the moment you hire ${name}.`,
@@ -111,17 +117,35 @@ const COMPANY_WORDS: ExpertWords = {
   checking: "Checking your experts",
   checked: "Checked your experts",
   getToWork: "so your experts can get straight to work",
+  ottoIdentity:
+    "Otto is the generalist who leads your experts. It talks with you directly, answers questions, and runs your workflows on request.",
+  across: "Across your experts",
+  resetKeeps: "Your files, and what your other experts know",
+  adding: "Adding to your experts",
+  added: "Added to your experts",
+  changed: "changed your experts",
+  isHired: "One of your experts",
+  joined: (name) => `${name} joined as your expert`,
+  seeHired: "See experts",
+  seeAll: "See your experts",
+  ownMark: "Yours",
+  meetTitle: "Meet the AI experts",
+  meetLine: "Hire a ready-made specialist, working for you in minutes.",
+  workStays: (name) => `${name}'s work stays yours.`,
+  noneYet: "No experts yet",
+  openAll: "See your experts",
+  readyWhenYouAre: "Your experts are ready when you are.",
+  homeHint: "What should we work on? e.g. 'Follow up with yesterday's leads'",
 };
 
-function chooseExpertWords(isInCompany: boolean) {
-  return isInCompany ? COMPANY_WORDS : OWN_WORDS;
+export type ExpertsLabels = typeof TEAM_LABELS;
+
+export function getExpertsLabels(orgsOn: boolean): ExpertsLabels {
+  return orgsOn ? EXPERTS_LABELS : TEAM_LABELS;
 }
 
-export function useExpertWords() {
-  return chooseExpertWords(useOrgTeamStore(isTeamOrgActive));
-}
-
-/** Outside a component: the words as of now. */
-export function getExpertWords() {
-  return chooseExpertWords(isTeamOrgActive(useOrgTeamStore.getState()));
+// The org switch: the rollout flag, which the server also turns on for an
+// account an admin granted organizations.
+export function useExpertsLabels() {
+  return getExpertsLabels(useGetFlag(Flag.SHOW_ORG_SETTINGS));
 }

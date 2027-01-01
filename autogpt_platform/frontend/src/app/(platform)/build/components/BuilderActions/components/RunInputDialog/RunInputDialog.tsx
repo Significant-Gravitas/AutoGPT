@@ -8,8 +8,11 @@ import { FormRenderer } from "@/components/renderers/InputRenderer/FormRenderer"
 import { useRunInputDialog } from "./useRunInputDialog";
 import { CronSchedulerDialog } from "../CronSchedulerDialog/CronSchedulerDialog";
 import { useTutorialStore } from "@/app/(platform)/build/stores/tutorialStore";
-import { useEffect } from "react";
-import { CredentialsGroupedView } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/CredentialsGroupedView";
+import { useEffect, useState } from "react";
+import {
+  CredentialsGroupedView,
+  type ProviderChoices,
+} from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/CredentialsGroupedView";
 import { Clock01Icon, PlayIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
@@ -31,12 +34,17 @@ export const RunInputDialog = ({
   const hasCredentials = useGraphStore((state) => state.hasCredentials);
   const inputSchema = useGraphStore((state) => state.inputSchema);
   const tenantScope = useBuilderTenantScope();
+  // Keep a pending provider with the run form when the dialog content unmounts.
+  const providerState = useState<ProviderChoices>({});
 
   const {
     credentialFields,
     requiredCredentials,
     nodeCredentials,
+    stepKeyStates,
+    restoreStepKeys,
     clearedFields,
+    canRun,
     handleManualRun,
     handleInputChange,
     openCronSchedulerDialog,
@@ -46,7 +54,14 @@ export const RunInputDialog = ({
     handleCredentialFieldChange,
     handleAutoSelectCredential,
     isExecutingGraph,
-  } = useRunInputDialog({ setIsOpen, graphID, graphVersion, purpose });
+  } = useRunInputDialog({
+    isOpen,
+    setIsOpen,
+    graphID,
+    graphVersion,
+    purpose,
+    providerChoices: providerState[0],
+  });
 
   // Tutorial integration - track input values for the tutorial
   const setTutorialInputValues = useTutorialStore(
@@ -75,7 +90,7 @@ export const RunInputDialog = ({
       >
         <Dialog.Content>
           <div
-            className="grid grid-cols-[1fr_auto] gap-10 p-1"
+            className="grid gap-6 p-1 md:grid-cols-[1fr_auto] md:gap-10"
             data-id="run-input-dialog-content"
           >
             <div className="space-y-6">
@@ -87,6 +102,7 @@ export const RunInputDialog = ({
                   </div>
                   <div className="px-2" data-id="run-input-credentials-form">
                     <CredentialsGroupedView
+                      providerState={providerState}
                       credentialFields={credentialFields}
                       requiredCredentials={requiredCredentials}
                       inputCredentials={credentialValues}
@@ -94,6 +110,8 @@ export const RunInputDialog = ({
                       onCredentialChange={handleCredentialFieldChange}
                       onAutoSelect={handleAutoSelectCredential}
                       nodeCredentials={nodeCredentials}
+                      stepKeyStates={stepKeyStates}
+                      restoreStepKeys={restoreStepKeys}
                       clearedFields={clearedFields}
                     />
                   </div>
@@ -125,7 +143,7 @@ export const RunInputDialog = ({
             </div>
 
             <div
-              className="flex flex-col items-end justify-start"
+              className="flex flex-col items-stretch justify-start md:items-end"
               data-id="run-input-actions-section"
             >
               {purpose === "run" && (
@@ -134,6 +152,7 @@ export const RunInputDialog = ({
                   size="large"
                   className="group h-fit min-w-0 px-10"
                   onClick={handleManualRun}
+                  disabled={!canRun}
                   loading={isExecutingGraph}
                   data-id="run-input-manual-run-button"
                 >

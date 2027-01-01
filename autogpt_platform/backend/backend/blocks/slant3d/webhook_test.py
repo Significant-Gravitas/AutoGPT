@@ -9,6 +9,7 @@ from fastapi import HTTPException, Request
 
 from backend.blocks.slant3d._api import TEST_CREDENTIALS
 from backend.data.integrations import Webhook
+from backend.integrations.webhooks.cleanup import WebhookCleanup
 from backend.integrations.webhooks.slant3d import Slant3DWebhooksManager
 
 SECRET = "s" * 64
@@ -226,7 +227,18 @@ async def test_deregistration_only_clears_its_own_url(current_url, expected_call
         "_platform_request",
         AsyncMock(return_value={"data": {"webhookURL": current_url}}),
     ) as request:
-        await manager._deregister_webhook(webhook(), TEST_CREDENTIALS)
+        assert await manager._deregister_webhook(webhook(), TEST_CREDENTIALS) is None
     assert request.await_count == expected_calls
     if expected_calls == 2:
         assert request.call_args.kwargs["json"] == {"webhookURL": ""}
+
+
+async def test_legacy_deregistration_is_reported_unconfirmed():
+    """A legacy hook needs removing by hand, so disconnect must warn about it."""
+    manager = Slant3DWebhooksManager()
+    with patch.object(manager, "_platform_request", AsyncMock()) as request:
+        cleanup = await manager._deregister_webhook(
+            webhook(version=1), TEST_CREDENTIALS
+        )
+    assert cleanup is WebhookCleanup.UNCONFIRMED
+    request.assert_not_awaited()

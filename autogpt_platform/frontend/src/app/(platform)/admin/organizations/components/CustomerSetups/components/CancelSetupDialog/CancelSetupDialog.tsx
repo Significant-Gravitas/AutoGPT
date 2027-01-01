@@ -1,58 +1,79 @@
 "use client";
 
+import { useDeleteAdminCancelAWaitingCustomerSetup } from "@/app/api/__generated__/endpoints/admin/admin";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
-import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { useCancelSetupDialog } from "./useCancelSetupDialog";
+import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { describeFailure } from "../../../../failures";
+import { useSending } from "../../../../useSending";
+import { StaffDialog } from "../../../StaffDialog";
+import { refreshSetups } from "../../../../refresh";
+import { useStaffToast } from "../../../../useStaffToast";
 
 interface Props {
   setup: PendingCustomerSetup;
+  onCanceled: () => void;
+  onClose: () => void;
 }
 
-export function CancelSetupDialog({ setup }: Props) {
-  const dialog = useCancelSetupDialog(setup);
+export function CancelSetupDialog({ setup, onCanceled, onClose }: Props) {
+  const { toast } = useStaffToast();
+  const queryClient = useQueryClient();
+  const { isSending, send } = useSending();
+  const { mutateAsync } = useDeleteAdminCancelAWaitingCustomerSetup();
+  const [error, setError] = useState<string | null>(null);
+
+  function cancel() {
+    void send(async () => {
+      setError(null);
+      try {
+        await mutateAsync({ setupId: setup.id });
+        toast({
+          title: `Canceled the setup for ${setup.email}`,
+          variant: "success",
+        });
+        onCanceled();
+      } catch (cancelError) {
+        setError(
+          describeFailure(
+            cancelError,
+            "No answer came, so it isn't known whether the setup was canceled. Close this and look at the list.",
+          ),
+        );
+      } finally {
+        refreshSetups(queryClient);
+      }
+    });
+  }
 
   return (
-    <Dialog
-      title={`Cancel the setup for ${setup.email}?`}
-      styling={{ maxWidth: "440px" }}
-      controlled={{ isOpen: dialog.isOpen, set: dialog.setIsOpen }}
+    <StaffDialog
+      title="Cancel this setup?"
+      maxWidth="30rem"
+      error={error}
+      keepLabel="Keep it"
+      actionLabel="Cancel setup"
+      isDestructive
+      isSending={isSending}
+      onAction={cancel}
+      onClose={onClose}
     >
-      <Dialog.Trigger>
-        <Button
-          variant="secondary"
-          size="small"
-          aria-label={`Cancel setup for ${setup.email}`}
-        >
-          Cancel setup
-        </Button>
-      </Dialog.Trigger>
-      <Dialog.Content>
+      <div className="flex flex-col gap-2">
+        <Text variant="body" weight="medium" className="break-all">
+          {setup.email}
+        </Text>
         <Text variant="body" tone="secondary">
           {setup.gave_access
             ? "They get no plan, seats or credits, and organizations turn off for them, except one that has a plan."
             : "They get no plan, seats or credits from it."}
         </Text>
-        <Dialog.Footer>
-          <Button
-            variant="secondary"
-            size="small"
-            disabled={dialog.isCanceling}
-            onClick={() => dialog.setIsOpen(false)}
-          >
-            Keep it
-          </Button>
-          <Button
-            variant="destructive"
-            size="small"
-            loading={dialog.isCanceling}
-            onClick={() => void dialog.confirm()}
-          >
-            Cancel setup
-          </Button>
-        </Dialog.Footer>
-      </Dialog.Content>
-    </Dialog>
+        {setup.credit_reference ? (
+          <Text variant="body" tone="secondary" className="break-words">
+            {`${setup.credit_reference} is free to use again.`}
+          </Text>
+        ) : null}
+      </div>
+    </StaffDialog>
   );
 }

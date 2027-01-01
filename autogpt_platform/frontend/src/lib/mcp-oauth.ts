@@ -21,6 +21,8 @@ interface Args {
   scopes?: string[];
   signal: AbortSignal;
   request?: RequestInit;
+  /** Awaited once the person has signed in, before the connection is made. */
+  beforeExchange?: () => Promise<void>;
   exchange?: (
     code: string,
     state: string,
@@ -38,6 +40,7 @@ export async function connectMCPOAuth({
   serverURL,
   scopes,
   signal,
+  beforeExchange,
   exchange,
   request = {
     headers: { "X-Org-Id": "", "X-Team-Id": "", ...getOrgContextHeaders() },
@@ -98,6 +101,8 @@ export async function connectMCPOAuth({
     if (signal.aborted) cancel();
     signal.throwIfAborted();
     const result = await promise;
+    signal.throwIfAborted();
+    await beforeExchange?.();
     signal.throwIfAborted();
     if (exchange) {
       const credential = await exchange(result.code, state_token, result.iss);

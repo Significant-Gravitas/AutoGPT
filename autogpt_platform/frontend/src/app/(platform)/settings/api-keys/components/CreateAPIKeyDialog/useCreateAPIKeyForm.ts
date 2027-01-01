@@ -17,9 +17,11 @@ interface Args {
 export function useCreateAPIKeyForm({ onClose }: Args) {
   const [view, setView] = useState<View>("form");
   const [plainTextKey, setPlainTextKey] = useState("");
-  const { teamId, setTeamId, hasTeams, teamsFailed, isReady } =
-    useCreateTeamSelection(null, "api-key");
-  const { createKey, isPending } = useCreateAPIKey(teamId, isReady);
+  const teamSelection = useCreateTeamSelection(undefined, "api-key");
+  const { createKey, isPending } = useCreateAPIKey(
+    teamSelection.teamId,
+    teamSelection.isReady,
+  );
 
   const form = useForm<CreateAPIKeyFormValues>({
     resolver: zodResolver(createAPIKeySchema),
@@ -45,6 +47,7 @@ export function useCreateAPIKeyForm({ onClose }: Args) {
     setView("form");
     setPlainTextKey("");
     form.reset();
+    teamSelection.forgetCompanyWide();
     onClose();
   }
 
@@ -55,10 +58,6 @@ export function useCreateAPIKeyForm({ onClose }: Args) {
     isPending,
     handleSubmit,
     handleClose,
-    teamId,
-    setTeamId,
-    hasTeams,
-    teamsFailed,
-    isReady,
+    teamSelection,
   };
 }
