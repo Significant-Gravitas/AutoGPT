@@ -121,7 +121,7 @@ export function fatesOfLeaving({
             icon: WorkflowIcon,
             text: `Workflows in ${teamName} that are yours, not the team's`,
             mark: "Deleted" as const,
-            detail: `Nobody else is in the team to keep them. Their Marketplace listings are taken down too.${heir ? ` Any that other people still use go to ${heir}, who owns ${orgName}.` : ""}`,
+            detail: `Nobody else is in the team to keep them. They are deleted with their Marketplace listings.${heir ? ` Any that other people still use go to ${heir}, who owns ${orgName}, with their listings.` : ""}`,
           },
         ]
       : []),

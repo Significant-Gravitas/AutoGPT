@@ -62,15 +62,17 @@ function serve(shelf: LibraryAgent[]) {
 }
 
 function openPage(searchParams = "") {
-  render(
+  const at = (address: string) => (
     <NuqsTestingAdapter
-      searchParams={searchParams}
+      searchParams={address}
       hasMemory
       onUrlUpdate={onUrlUpdate}
     >
       <LibraryPage />
-    </NuqsTestingAdapter>,
+    </NuqsTestingAdapter>
   );
+  const { rerender } = render(at(searchParams));
+  return { goTo: (address: string) => rerender(at(address)) };
 }
 
 beforeEach(() => {
@@ -116,6 +118,39 @@ describe("The Company-wide tab", () => {
     ).toBeDefined();
     expect(await screen.findByText("New starter checklist")).toBeDefined();
     expect(screen.queryByText("Banner resizer")).toBeNull();
+  });
+
+  test("follows the address when a link leaves it", async () => {
+    serve([CHECKLIST]);
+    const { goTo } = openPage("?tab=company-wide");
+    expect(await screen.findByText("New starter checklist")).toBeDefined();
+
+    goTo("");
+    expect(
+      await screen.findByRole("tab", { name: /^All/, selected: true }),
+    ).toBeDefined();
+    expect(await screen.findByText("Banner resizer")).toBeDefined();
+
+    goTo("?tab=company-wide");
+    expect(
+      await screen.findByRole("tab", { name: "Company-wide", selected: true }),
+    ).toBeDefined();
+  });
+
+  test("leaves Favorites as it was picked, whatever the address loses", async () => {
+    serve([CHECKLIST]);
+    openPage("?tab=company-wide");
+    expect(await screen.findByText("New starter checklist")).toBeDefined();
+
+    await userEvent.click(screen.getByRole("tab", { name: /^Favorites/ }));
+    await waitFor(() =>
+      expect(onUrlUpdate).toHaveBeenLastCalledWith(
+        expect.objectContaining({ queryString: "" }),
+      ),
+    );
+    expect(
+      screen.getByRole("tab", { name: /^Favorites/, selected: true }),
+    ).toBeDefined();
   });
 
   test("a link brings its list on screen, a press on the tab moves nothing", async () => {

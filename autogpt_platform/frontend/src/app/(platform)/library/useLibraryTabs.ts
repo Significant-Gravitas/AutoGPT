@@ -32,8 +32,13 @@ export function useLibraryTabs() {
   const isTeamOrg = useOrgTeamStore(isTeamOrgActive);
   const isCompany = useGetFlag(Flag.SHOW_ORG_SETTINGS) && isTeamOrg;
 
+  // A link can bring the tab, and another take it away: the sidebar's to this
+  // page. Favorites isn't in the address, so that leaves it alone.
   useEffect(() => {
-    if (isLinked) setPicked(COMPANY_WIDE_TAB);
+    setPicked((tab) => {
+      if (isLinked) return COMPANY_WIDE_TAB;
+      return tab === COMPANY_WIDE_TAB ? "all" : tab;
+    });
   }, [isLinked]);
 
   return {
