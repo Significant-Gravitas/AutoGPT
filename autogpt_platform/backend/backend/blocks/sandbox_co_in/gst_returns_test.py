@@ -87,11 +87,29 @@ async def test_no_returns_filed_is_an_empty_list():
     assert (outputs["returns"], outputs["latest"]) == ([], {})
 
 
-async def test_a_reply_with_nothing_in_it_is_not_read_as_no_returns():
+@pytest.mark.parametrize(
+    "gstn",
+    [
+        {"status_cd": "1"},
+        {"status_cd": "1", "data": {}},
+        {"status_cd": "1", "data": {"EFiledlist": None}},
+    ],
+    ids=["no data", "no list of filings", "a null list of filings"],
+)
+async def test_a_reply_that_says_nothing_about_filings_is_not_read_as_none(
+    gstn: dict,
+):
     with fake_sandbox() as sandbox:
-        sandbox.on(TRACK, envelope({"status_cd": "1"}))
+        sandbox.on(TRACK, envelope(gstn))
         with pytest.raises(Exception, match="could not be read"):
             await track(financial_year="2021-22")
+
+
+async def test_an_empty_list_of_filings_is_no_returns():
+    with fake_sandbox() as sandbox:
+        sandbox.on(TRACK, envelope({"status_cd": "1", "data": {"EFiledlist": []}}))
+        outputs = await track(financial_year="2021-22")
+    assert (outputs["returns"], outputs["latest"]) == ([], {})
 
 
 async def test_a_year_the_gst_network_refuses_is_passed_on():

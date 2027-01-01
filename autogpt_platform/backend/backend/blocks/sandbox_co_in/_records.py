@@ -106,7 +106,7 @@ def taxpayer(data: Any) -> GSTTaxpayer:
 
 
 def filings(data: Any) -> list[GSTReturnFiling]:
-    listed = parsed(_RawFilingList, data or {}).EFiledlist
+    listed = parsed(_RawFilingList, data).EFiledlist
     found = [raw.plain() for raw in listed]
     return sorted(found, key=lambda one: (one.period, one.return_type), reverse=True)
 
@@ -249,7 +249,9 @@ class _RawFiling(BaseModel):
 
 
 class _RawFilingList(BaseModel):
-    EFiledlist: Annotated[list[_RawFiling], BeforeValidator(_listed)] = []
+    # Required, and a list: a reply that says nothing about filings can't be
+    # read as "none filed". GSTN's RET13510 code is how it says that.
+    EFiledlist: list[_RawFiling]
 
 
 def iso_date(value: str) -> str:
