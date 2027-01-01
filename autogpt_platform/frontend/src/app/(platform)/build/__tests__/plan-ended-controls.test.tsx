@@ -235,9 +235,12 @@ describe("the block menu", () => {
   });
 });
 
-test.each(["none", "canceled"] as const)(
+test.each([
+  ["none", "Search starts when Acme has a plan"],
+  ["canceled", "Search starts again when Acme has a plan"],
+] as const)(
   "with a plan that is %s the search says it needs one",
-  async (state) => {
+  async (state, hint) => {
     server.use(
       getGetV2GetOrganizationPlanMockHandler({
         org_id: "org-acme",
@@ -252,11 +255,7 @@ test.each(["none", "canceled"] as const)(
       }),
     );
     show(<BlockMenuContent />);
-    expect(
-      await screen.findByPlaceholderText(
-        "Search starts again when Acme has a plan",
-      ),
-    ).toBeDefined();
+    expect(await screen.findByPlaceholderText(hint)).toBeDefined();
   },
 );
 
