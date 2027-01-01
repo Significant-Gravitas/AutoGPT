@@ -402,6 +402,46 @@ test("the new time is tomorrow at its hour where the reader is", async () => {
   });
 });
 
+test("no new time is set before the reader's time zone is known", async () => {
+  server.use(
+    http.get("*/api/auth/user/timezone", () =>
+      HttpResponse.json({ detail: "Down" }, { status: 500 }),
+    ),
+    http.get(`${EXPERT}/routines`, () =>
+      HttpResponse.json({
+        routines: [
+          {
+            id: "digest",
+            expert_id: "maria",
+            title: "Digest",
+            prompt: PROMPT,
+            crons: [],
+            run_at: "2026-06-30T05:00:00Z",
+            asks: [],
+            enabled: true,
+            version: "first",
+            notice: NOTICE,
+          },
+        ],
+        permissions: {},
+      }),
+    ),
+  );
+  show(need("take_over", "“Digest” needs someone responsible"));
+  await userEvent.click(screen.getByRole("button", { name: /^Take it over/ }));
+  const dialog = await screen.findByRole("dialog");
+  expect(
+    await within(dialog).findByText(
+      "Couldn't load your time zone, so no time can be set.",
+    ),
+  ).toBeDefined();
+  expect(
+    within(dialog)
+      .getByRole("button", { name: "Take it over" })
+      .hasAttribute("disabled"),
+  ).toBe(true);
+});
+
 test("one that was moved to a time to come, after Home was read, keeps it", async () => {
   server.use(
     http.get(`${EXPERT}/routines`, () =>

@@ -36,7 +36,7 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
     "routine",
     parseAsString.withOptions({ history: "push" }),
   );
-  const { timeZone, nameOf } = useReader(orgID);
+  const { timeZone, zone, nameOf } = useReader(orgID);
   const isEmpty = routines?.length === 0;
   const { data: teamMembers } = useGetV2ListWorkspaceMembers(
     orgID,
@@ -85,6 +85,7 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
   return {
     routines: routines?.map(show) ?? null,
     timeZone,
+    zone,
     isError,
     retry,
     /** Asks again for the connections, once they couldn't be read. */

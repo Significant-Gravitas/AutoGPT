@@ -11,7 +11,8 @@ interface Args {
   routine: TeamExpertRoutine;
   connections: TeamExpertConnection[] | null;
   isTakeOver: boolean;
-  timeZone: string;
+  /** The reader's. Null until it is known. */
+  timeZone: string | null;
   requests: RoutineRequests;
   onClose: () => void;
   onNewNotice: (routine: TeamExpertRoutine, notice: string) => void;
@@ -26,11 +27,7 @@ export function useSwitchOn({
   onClose,
   onNewNotice,
 }: Args) {
-  const {
-    field: newTimeField,
-    newTime,
-    isReady,
-  } = useNewTime(routine.run_at, timeZone);
+  const time = useNewTime(routine.run_at, timeZone);
   // Null until they tick something: until then it is what the routine has.
   const [choice, setChoice] = useState<string[] | null>(null);
   const [known, setKnown] = useState(connections);
@@ -83,7 +80,7 @@ export function useSwitchOn({
       {
         version: routine.version,
         ...(isKept ? {} : { connection_ids: ticked }),
-        ...(newTime ? { run_at: newTime } : {}),
+        ...(time.newTime ? { run_at: time.newTime } : {}),
       },
       (reason) => {
         setRefused({ version: routine.version, reason });
@@ -106,9 +103,7 @@ export function useSwitchOn({
     isOtherChoice,
     /** Ticked here, and taken from the expert since. */
     removed,
-    /** The field for it, or null when it needs none. */
-    newTime: newTimeField,
-    canSwitchOn: isReady,
+    time,
     refusal: refused && explainRefusal(refused, routine),
     switchOn,
   };

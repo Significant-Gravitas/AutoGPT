@@ -1,3 +1,4 @@
+import { getGetV1GetUserTimezoneMockHandler } from "@/app/api/__generated__/endpoints/auth/auth.msw";
 import { getListTeamExpertConnectionsMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { Toaster } from "@/components/molecules/Toast/toaster";
@@ -189,6 +190,12 @@ afterEach(leaveCompany);
 
 const findSwitch = (title: string) =>
   screen.findByRole("switch", { name: title });
+async function pickHour(hour: string) {
+  const field = document.getElementById("time-hour");
+  if (!field) throw new Error("There is no hour to pick");
+  await userEvent.click(field);
+  await userEvent.click(await screen.findByRole("option", { name: hour }));
+}
 const findDialog = (name: string) => screen.findByRole("dialog", { name });
 
 describe("Managing the routines of a team's expert", () => {
@@ -413,7 +420,13 @@ describe("Managing the routines of a team's expert", () => {
         const dialog = await findDialog(`${title} “Launch”?`);
         expect(within(dialog).getByText("New time")).toBeDefined();
         const go = within(dialog).getByRole("button", { name: press });
-        await waitFor(() => expect(go.hasAttribute("disabled")).toBe(false));
+        // Only once Lee's time zone is known; by the browser's it would be July 2.
+        await waitFor(() =>
+          expect(within(dialog).getByLabelText("New time").textContent).toMatch(
+            /Jul 3, 2027 6:00\sAM/,
+          ),
+        );
+        expect(go.hasAttribute("disabled")).toBe(false);
         await userEvent.click(go);
         await waitFor(() => expect(sent).toHaveLength(1));
         expect(sent[0].body).toMatchObject({
@@ -540,9 +553,16 @@ describe("Managing the routines of a team's expert", () => {
       within(dialog).getByRole("button", { name: "Change the time" }),
     );
     expect(within(dialog).getByText("Now: Fridays at 4:00 PM")).toBeDefined();
-    expect(
-      within(dialog).getByText("Saving makes you responsible for it."),
-    ).toBeDefined();
+    // It begins at that time, so a look makes nobody responsible.
+    expect(document.getElementById("time-hour")?.textContent).toBe("4");
+    expect(document.getElementById("time-meridiem")?.textContent).toBe("PM");
+    const warning = "Saving makes you responsible for it.";
+    expect(within(dialog).queryByText(warning)).toBeNull();
+    const save = within(dialog).getByRole("button", { name: "Save changes" });
+    expect(save.hasAttribute("disabled")).toBe(true);
+    await pickHour("5");
+    expect(await within(dialog).findByText(warning)).toBeDefined();
+    expect(save.hasAttribute("disabled")).toBe(false);
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Keep it" }),
     );
@@ -556,7 +576,7 @@ describe("Managing the routines of a team's expert", () => {
     expect(sent).toEqual([{ what: "change", body: { title: "Links check" } }]);
   });
 
-  it("sends another time only when the picker stays open", async () => {
+  it("sends another time that was picked", async () => {
     routines = [routine("Links", { crons: ["0 16 * * 5"] })];
     renderPage("?tab=routines&routine=Links");
     await userEvent.click(
@@ -566,11 +586,12 @@ describe("Managing the routines of a team's expert", () => {
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Change the time" }),
     );
+    await pickHour("3");
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Save changes" }),
     );
     expect(await screen.findByText("Saved")).toBeDefined();
-    expect(sent).toEqual([{ what: "change", body: { crons: ["0 9 * * *"] } }]);
+    expect(sent).toEqual([{ what: "change", body: { crons: ["0 15 * * 5"] } }]);
   });
 
   it("says before saving that other instructions make you responsible", async () => {
@@ -685,6 +706,7 @@ describe("Managing the routines of a team's expert", () => {
       await userEvent.click(
         form.getByRole("button", { name: "Change the time" }),
       );
+      await pickHour("10");
       put("Links", { crons: ["0 16 * * 5"], version: "v2" });
       await readAgain();
       expect(
@@ -694,11 +716,43 @@ describe("Managing the routines of a team's expert", () => {
       ).toBeDefined();
       expect(form.getByText("Now: Fridays at 4:00 PM")).toBeDefined();
       await save();
+      expect(sent).toEqual([]);
+      await save();
       await waitFor(() =>
         expect(sent).toEqual([
-          { what: "change", body: { crons: ["0 9 * * *"] } },
+          { what: "change", body: { crons: ["0 10 * * 1,2,3,4,5"] } },
         ]),
       );
+    });
+
+    it("warns before the first save also when the newer text was there already, and anew for the next", async () => {
+      const shown: (string | null)[] = [];
+      HTMLElement.prototype.scrollIntoView = function (this: Element) {
+        shown.push(this.textContent);
+      };
+      onTestFinished(() => {
+        Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      });
+      const { readAgain, form, prompt, save } = await openForm();
+      await retype(prompt, "Follow the links on the site.");
+      put("Links", { prompt: "Only the blog.", version: "v2" });
+      await readAgain();
+      expect(await form.findByText("Now: Only the blog.")).toBeDefined();
+      expect(shown).toEqual([]);
+
+      await save();
+      await waitFor(() => expect(shown).toHaveLength(1));
+      expect(document.activeElement?.textContent).toBe(shown[0]);
+      expect(sent).toEqual([]);
+
+      put("Links", { prompt: "Only the shop.", version: "v3" });
+      await save();
+      expect(await form.findByText("Now: Only the shop.")).toBeDefined();
+      await waitFor(() => expect(shown).toHaveLength(2));
+      expect(sent).toEqual([]);
+
+      await save();
+      await waitFor(() => expect(sent).toHaveLength(1));
     });
 
     it("keeps a save back that would only now make them responsible", async () => {
@@ -884,6 +938,157 @@ describe("Managing the routines of a team's expert", () => {
     expect(sent).toEqual([{ what: "on", body: { version: "v1" } }]);
   });
 
+  describe("before the reader's time zone is known", () => {
+    const failZone = () =>
+      server.use(
+        http.get("*/api/auth/user/timezone", () =>
+          HttpResponse.json({ detail: "Down" }, { status: 500 }),
+        ),
+      );
+    const SAYS = "Couldn't load your time zone, so no time can be set.";
+
+    it("sets no time, and says why; the rest can be changed", async () => {
+      failZone();
+      routines = [routine("Links")];
+      renderPage("?tab=routines&routine=Links");
+      await userEvent.click(
+        within(await findDialog("Links")).getByRole("button", {
+          name: "Change",
+        }),
+      );
+      const form = within(await findDialog("Change “Links”"));
+      await userEvent.type(form.getByLabelText("Name"), " on the site");
+      const save = form.getByRole("button", { name: "Save changes" });
+      expect(save.hasAttribute("disabled")).toBe(false);
+      await userEvent.click(
+        form.getByRole("button", { name: "Change the time" }),
+      );
+      expect(await form.findByText(SAYS)).toBeDefined();
+      expect(form.queryByRole("tab", { name: "Once" })).toBeNull();
+      expect(save.hasAttribute("disabled")).toBe(true);
+
+      server.use(
+        getGetV1GetUserTimezoneMockHandler({ timezone: "Europe/London" }),
+      );
+      await userEvent.click(form.getByRole("button", { name: "Try again" }));
+      expect(await form.findByRole("tab", { name: "Once" })).toBeDefined();
+      await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    });
+
+    it("switches no passed one on either", async () => {
+      failZone();
+      routines = [
+        off("Launch", {
+          crons: [],
+          timezone: null,
+          run_at: new Date("2026-06-30T05:00:00Z"),
+        }),
+      ];
+      renderPage();
+      await userEvent.click(await findSwitch("Launch"));
+      const dialog = within(await findDialog("Switch on “Launch”?"));
+      expect(await dialog.findByText(SAYS)).toBeDefined();
+      expect(
+        dialog
+          .getByRole("button", { name: "Switch it on" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    });
+  });
+
+  it.each([
+    ["Add a routine", "Add routine", null],
+    ["Switch on “Report”?", "Switch it on", "Report"],
+  ])(
+    "stops “%s” when the plan stops while it is open",
+    async (title, button, pressed) => {
+      routines = [off("Report")];
+      const readAgain = renderPage();
+      await userEvent.click(
+        pressed
+          ? await findSwitch(pressed)
+          : await screen.findByRole("button", { name: title }),
+      );
+      const dialog = within(await findDialog(title));
+      if (!pressed) {
+        await userEvent.type(dialog.getByLabelText("Name"), "Weekly look");
+        await userEvent.type(
+          dialog.getByLabelText("What should Maria do?"),
+          "Read the site.",
+        );
+      }
+      const go = dialog.getByRole("button", { name: button });
+      await waitFor(() => expect(go.hasAttribute("disabled")).toBe(false));
+      work.offReason = "Read-only until Acme's plan is renewed";
+      routines = [...routines, off("Another")];
+      await readAgain();
+      await waitFor(() =>
+        expect(
+          dialog.getByRole("button", { name: button }).hasAttribute("disabled"),
+        ).toBe(true),
+      );
+    },
+  );
+
+  it("opens on the time a single run has, and takes none that has passed", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2027-07-10T12:00:00Z"),
+    });
+    onTestFinished(() => void vi.useRealTimers());
+    routines = [
+      routine("Launch", {
+        crons: [],
+        timezone: null,
+        run_at: new Date("2027-07-15T08:30:00Z"),
+      }),
+    ];
+    renderPage("?tab=routines&routine=Launch");
+    await userEvent.click(
+      within(await findDialog("Launch")).getByRole("button", {
+        name: "Change",
+      }),
+    );
+    const form = within(await findDialog("Change “Launch”"));
+    await userEvent.click(
+      form.getByRole("button", { name: "Change the time" }),
+    );
+    const field = await form.findByLabelText("Day and time");
+    expect(field.textContent).toMatch(/Jul 15, 2027 9:30\sAM/);
+    const save = form.getByRole("button", { name: "Save changes" });
+    expect(save.hasAttribute("disabled")).toBe(true);
+
+    await userEvent.click(field);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Thursday, July 1st, 2027" }),
+    );
+    expect(
+      await form.findByText("That time has already passed. Give a future one."),
+    ).toBeDefined();
+    expect(save.hasAttribute("disabled")).toBe(true);
+
+    await userEvent.click(field);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Friday, July 16th, 2027" }),
+    );
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { what: "change", body: { run_at: "2027-07-16T08:30:00.000Z" } },
+      ]),
+    );
+  });
+
+  it("has no heading over nothing where the server sends no note", async () => {
+    routines = [off("Report", { notice: null })];
+    renderPage();
+    await userEvent.click(await findSwitch("Report"));
+    const dialog = within(await findDialog("Switch on “Report”?"));
+    expect(dialog.getByText("What it may use")).toBeDefined();
+    expect(dialog.queryByText("What you take on")).toBeNull();
+  });
+
   it("takes no time that the clocks leave out", async () => {
     vi.useFakeTimers({
       toFake: ["Date"],
@@ -906,16 +1111,28 @@ describe("Managing the routines of a team's expert", () => {
       await screen.findByRole("button", { name: "Sunday, March 28th, 2027" }),
     );
     await userEvent.click(form.getByLabelText("Day and time"));
-    const time = await screen.findByLabelText("Time");
-    fireEvent.change(time, { target: { value: "01:30" } });
+    fireEvent.change(await screen.findByLabelText("Time"), {
+      target: { value: "01:30" },
+    });
+    // Nothing is wrong yet while it is being picked.
+    await userEvent.keyboard("{Escape}");
     expect(
       await form.findByText(
         "There is no 1:30 AM on Sun, Mar 28: the clocks go forward then. Pick another time.",
       ),
     ).toBeDefined();
+    const field = document.getElementById("routine-once");
+    expect(field?.getAttribute("aria-invalid")).toBe("true");
+    expect(
+      document.getElementById(field?.getAttribute("aria-describedby") ?? "")
+        ?.textContent,
+    ).toMatch(/^There is no 1:30 AM/);
     const add = form.getByRole("button", { name: "Add routine" });
     expect(add.hasAttribute("disabled")).toBe(true);
-    fireEvent.change(time, { target: { value: "02:30" } });
+    await userEvent.click(form.getByLabelText(/^Day and time/));
+    fireEvent.change(await screen.findByLabelText("Time"), {
+      target: { value: "02:30" },
+    });
     await waitFor(() => expect(add.hasAttribute("disabled")).toBe(false));
   });
 
@@ -954,6 +1171,13 @@ describe("Managing the routines of a team's expert", () => {
     await userEvent.click(posts);
     await waitFor(() => expect(posts.hasAttribute("disabled")).toBe(true));
     expect(links.hasAttribute("disabled")).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: /^Posts check/ }));
+    const sheet = within(await findDialog("Posts check"));
+    for (const name of ["Change", "Remove"]) {
+      expect(sheet.getByRole("button", { name }).hasAttribute("disabled")).toBe(
+        true,
+      );
+    }
     arrive();
     await waitFor(() => expect(posts.hasAttribute("disabled")).toBe(false));
   });

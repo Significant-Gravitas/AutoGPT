@@ -59,6 +59,7 @@ export function TeamExpertActions({
       {action.action === "take_over" ? (
         <TakeOverDialog
           action={action}
+          offReason={offReason}
           isOpen={isAsking}
           isPending={isPending}
           onOpenChange={setIsAsking}

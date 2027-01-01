@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { CronScheduler } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/modals/ScheduleAgentModal/components/CronScheduler/CronScheduler";
@@ -13,6 +13,9 @@ import {
   TabsLineList,
   TabsLineTrigger,
 } from "@/components/molecules/TabsLine/TabsLine";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
+import { WithTimeZone } from "@/app/(platform)/experts/components/WithTimeZone";
+import type { ReaderTimeZone } from "@/services/experts/useReaderTimeZone";
 import { RoutineNotice } from "@/components/molecules/RoutineNotice/RoutineNotice";
 
 import { NEW_ROUTINE, type RoutineRequests } from "../useRoutineRequests";
@@ -25,7 +28,9 @@ interface Props {
   /** The routine to change; none to add one. */
   shown: ShownRoutine | null;
   expertName: string;
-  timeZone: string;
+  zone: ReaderTimeZone;
+  /** Why none can be added now: the plan has stopped, maybe since this opened. */
+  offReason: string | null;
   requests: RoutineRequests;
   onClose: () => void;
   /** The new routine is off until it is switched on. */
@@ -37,7 +42,8 @@ interface Props {
 export function RoutineForm({
   shown,
   expertName,
-  timeZone,
+  zone,
+  offReason,
   requests,
   onClose,
   onAdded,
@@ -45,12 +51,15 @@ export function RoutineForm({
 }: Props) {
   const form = useRoutineForm({
     shown,
-    timeZone,
+    timeZone: zone.known,
     requests,
     onClose,
     onAdded,
     onNewNotice,
   });
+
+  // Changing one still works then.
+  const addingOff = shown ? null : offReason;
 
   return (
     <Dialog
@@ -116,11 +125,13 @@ export function RoutineForm({
                     </Button>
                   </div>
                 ) : null}
-                <TimeFields form={form} />
-                <Text variant="small" tone="muted">
-                  Times are in your time zone, {timeZone}. A routine can run
-                  once an hour at most.
-                </Text>
+                <WithTimeZone zone={zone}>
+                  <TimeFields form={form} />
+                  <Text variant="small" tone="muted">
+                    Times are in your time zone, {zone.timeZone}. A routine can
+                    run once an hour at most.
+                  </Text>
+                </WithTimeZone>
               </>
             ) : (
               <div className="flex items-center gap-3">
@@ -163,14 +174,16 @@ export function RoutineForm({
             >
               Cancel
             </Button>
-            <Button
-              type="submit"
-              size="small"
-              loading={requests.isPending(shown?.routine.id ?? NEW_ROUTINE)}
-              disabled={!form.canSave}
-            >
-              {shown ? "Save changes" : "Add routine"}
-            </Button>
+            <ReadOnlyReasonTooltip reason={addingOff}>
+              <Button
+                type="submit"
+                size="small"
+                loading={requests.isPending(shown?.routine.id ?? NEW_ROUTINE)}
+                disabled={!form.canSave || addingOff !== null}
+              >
+                {shown ? "Save changes" : "Add routine"}
+              </Button>
+            </ReadOnlyReasonTooltip>
           </Dialog.Footer>
         </form>
       </Dialog.Content>
@@ -186,10 +199,19 @@ interface ChangeLineProps {
 function ChangeLine({ line, stops }: ChangeLineProps) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (stops > 0) ref.current?.scrollIntoView?.({ block: "nearest" });
+    if (stops === 0) return;
+    ref.current?.scrollIntoView?.({ block: "nearest" });
+    // It may be in sight already, so the press has to show something else.
+    ref.current?.focus({ preventScroll: true });
   }, [stops]);
   return (
-    <div ref={ref} role="status">
+    <div
+      ref={ref}
+      role="status"
+      tabIndex={-1}
+      // The dialog cuts off what stands outside.
+      className="m-0.5 scroll-m-1 rounded-lg py-1 outline-none focus:px-2 focus:ring-2 focus:ring-focus"
+    >
       <Text variant="small" tone="warning">
         {line}
       </Text>
@@ -203,6 +225,7 @@ function NewerText({ text }: { text: string | null }) {
 }
 
 function TimeFields({ form }: { form: ReturnType<typeof useRoutineForm> }) {
+  const [isPicking, setIsPicking] = useState(false);
   return (
     <TabsLine
       variant="pill"
@@ -214,7 +237,10 @@ function TimeFields({ form }: { form: ReturnType<typeof useRoutineForm> }) {
         <TabsLineTrigger value="once">Once</TabsLineTrigger>
       </TabsLineList>
       <TabsLineContent value="repeats">
-        <CronScheduler onCronExpressionChange={form.setCron} />
+        <CronScheduler
+          initialCronExpression={form.oldCron ?? undefined}
+          onCronExpressionChange={form.setCron}
+        />
       </TabsLineContent>
       <TabsLineContent value="once">
         <DateTimeInput
@@ -222,7 +248,8 @@ function TimeFields({ form }: { form: ReturnType<typeof useRoutineForm> }) {
           label="Day and time"
           value={form.at}
           onChange={(value) => form.setAt(value ?? "")}
-          error={form.timeError ?? undefined}
+          onOpenChange={setIsPicking}
+          error={isPicking ? undefined : form.timeError}
         />
       </TabsLineContent>
     </TabsLine>

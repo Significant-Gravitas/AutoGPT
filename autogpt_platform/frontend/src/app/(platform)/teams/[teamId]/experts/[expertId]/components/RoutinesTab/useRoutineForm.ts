@@ -3,14 +3,17 @@ import { type FormEvent, useState } from "react";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
-import { readZoned, sayLeftOut } from "@/services/experts/reader-dates";
+import { writeZoned } from "@/services/experts/reader-dates";
+import { checkTime } from "@/services/experts/useNewTime";
+import { toPickerCron } from "./picker-cron";
 import { useDraft } from "./useDraft";
 import type { RoutineRequests } from "./useRoutineRequests";
 import type { ShownRoutine } from "./useRoutinesTab";
 
 interface Args {
   shown: ShownRoutine | null;
-  timeZone: string;
+  /** The reader's. Null until it is known: until then no time can be set. */
+  timeZone: string | null;
   requests: RoutineRequests;
   onClose: () => void;
   onAdded: (routine: TeamExpertRoutine) => void;
@@ -30,38 +33,61 @@ export function useRoutineForm({
   const [openedOn] = useState(routine?.version);
   const title = useDraft(routine?.title ?? "");
   const prompt = useDraft(routine?.prompt ?? "");
-  // The picker can't show every time a routine may have, so an existing one
-  // keeps its own until somebody asks for another: then it is the time that the
-  // other one is to replace.
-  const [replaces, setReplaces] = useState<string | null>(
-    routine === null ? "" : null,
-  );
+  // The time keeps out of sight until somebody asks for another. This is the
+  // routine as it was then, whose time the other one is to replace.
+  const [opened, setOpened] = useState<{
+    routine: TeamExpertRoutine | null;
+  } | null>(routine === null ? { routine: null } : null);
   const [isOnce, setIsOnce] = useState(!!routine?.run_at);
   const [cron, setCron] = useState("");
-  const [at, setAt] = useState("");
+  // Null until one is picked.
+  const [pickedAt, setPickedAt] = useState<string | null>(null);
+  const [openedTerms] = useState(routine && termsOf(routine));
+  // What the last press was kept back for, and how often one was.
+  const [warnedOf, setWarnedOf] = useState<string | null>(null);
   const [stops, setStops] = useState(0);
 
-  const isTimeOpen = replaces !== null;
-  const runAt = isOnce && at ? readZoned(at, timeZone) : null;
-  const hasTime = isOnce ? runAt !== null : cron !== "";
-  const time = isOnce ? { run_at: runAt } : { crons: [cron] };
-  const doesOther = prompt.isNew() || (isTimeOpen && hasTime);
+  const isTimeOpen = opened !== null;
+  const old = opened?.routine ?? null;
+  const oldCron = old && timeZone ? toPickerCron(old, timeZone) : null;
+  const oldAt =
+    old?.run_at && timeZone ? writeZoned(new Date(old.run_at), timeZone) : "";
+  const at = pickedAt ?? oldAt;
+  // The picker begins at the time the routine has: looking changes nothing.
+  const isOldTime =
+    old !== null &&
+    isOnce === !!old.run_at &&
+    (isOnce ? at === oldAt : cron === oldCron);
+  const once = isOnce && timeZone !== null ? checkTime(at, timeZone) : {};
+  const hasTime =
+    timeZone !== null && (isOnce ? once.time !== undefined : cron !== "");
+  const isTimeNew = isTimeOpen && !isOldTime && hasTime;
+  const time = isOnce ? { run_at: once.time } : { crons: [cron] };
+  const doesOther = prompt.isNew() || isTimeNew;
   const isTimeBehind =
-    routine !== null && isTimeOpen && hasTime && timeOf(routine) !== replaces;
+    routine !== null &&
+    old !== null &&
+    isTimeNew &&
+    timeOf(routine) !== timeOf(old);
 
-  /** Whether saving would do something that the form doesn't show yet. */
-  function isNews(latest: TeamExpertRoutine, seen: TeamExpertRoutine) {
-    return (
-      (title.isBehind(latest.title) && latest.title !== seen.title) ||
-      (prompt.isBehind(latest.prompt) && latest.prompt !== seen.prompt) ||
-      (isTimeOpen && hasTime && timeOf(latest) !== timeOf(seen)) ||
-      // It makes them responsible, for what the note says.
-      (doesOther &&
-        latest.enabled &&
-        (!seen.enabled ||
-          latest.responsible_user_id !== seen.responsible_user_id ||
-          latest.notice !== seen.notice))
-    );
+  /** What saving would do that they haven't agreed to: replace something newer
+   *  than what they wrote on, or make them responsible for other terms than they
+   *  opened it with. Null for nothing. The first press only leads to it, and the
+   *  next one agrees to just that. */
+  function warnOf(latest: TeamExpertRoutine) {
+    const isTimeNewer =
+      isTimeNew && old !== null && timeOf(latest) !== timeOf(old);
+    const areTermsNew =
+      doesOther && latest.enabled && termsOf(latest) !== openedTerms;
+    const warning = [
+      title.isBehind(latest.title) ? latest.title : null,
+      prompt.isBehind(latest.prompt) ? latest.prompt : null,
+      isTimeNewer ? timeOf(latest) : null,
+      areTermsNew ? termsOf(latest) : null,
+    ];
+    return warning.some((part) => part !== null)
+      ? JSON.stringify(warning)
+      : null;
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -78,19 +104,24 @@ export function useRoutineForm({
     // The server takes a change whatever it was written on, so look once more.
     const latest = await requests.readNow(routine.id);
     if (!latest) return;
-    if (isNews(latest, routine)) return setStops((count) => count + 1);
+    const warning = warnOf(latest);
+    if (warning !== null && warning !== warnedOf) {
+      setWarnedOf(warning);
+      setStops((count) => count + 1);
+      return;
+    }
     const isPromptNew = prompt.isNew(latest.prompt);
     const changed = await requests.change(latest, {
       ...(title.isNew(latest.title) ? { title: title.value.trim() } : {}),
       ...(isPromptNew ? { prompt: prompt.value.trim() } : {}),
-      ...(isTimeOpen ? time : {}),
+      ...(isTimeNew ? time : {}),
     });
     if (!changed) return;
     // They became responsible for one that is on.
     if (changed.notice) {
       return onNewNotice(changed.routine, changed.notice);
     }
-    const isOnlyRenamed = latest.enabled && !isPromptNew && !isTimeOpen;
+    const isOnlyRenamed = latest.enabled && !isPromptNew && !isTimeNew;
     toast({
       title: "Saved",
       description: isOnlyRenamed
@@ -120,19 +151,24 @@ export function useRoutineForm({
       stops,
     },
     isTimeOpen,
-    openTime: () => setReplaces(routine ? timeOf(routine) : ""),
-    keepTime: () => setReplaces(null),
+    openTime: () => setOpened({ routine }),
+    keepTime: () => {
+      setOpened(null);
+      setIsOnce(!!routine?.run_at);
+      setPickedAt(null);
+    },
     isOnce,
     setIsOnce,
+    oldCron,
     setCron,
     at,
-    setAt,
-    timeError: isOnce ? sayLeftOut(at, timeZone) : null,
+    setAt: setPickedAt,
+    timeError: isOldTime ? undefined : once.error,
     save,
     canSave:
       title.value.trim() !== "" &&
       prompt.value.trim() !== "" &&
-      (!isTimeOpen || hasTime) &&
+      (!isTimeOpen || isOldTime || hasTime) &&
       (routine === null || title.isNew() || doesOther),
     /** It runs on somebody else's usage now, and would on theirs. */
     makesResponsible:
@@ -142,6 +178,11 @@ export function useRoutineForm({
 
 function timeOf({ crons, timezone, run_at }: TeamExpertRoutine) {
   return JSON.stringify([crons, timezone, run_at]);
+}
+
+function termsOf(routine: TeamExpertRoutine) {
+  const { enabled, responsible_user_id, notice } = routine;
+  return JSON.stringify([enabled, responsible_user_id, notice]);
 }
 
 interface Change {

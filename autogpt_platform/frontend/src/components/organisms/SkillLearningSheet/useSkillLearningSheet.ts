@@ -18,6 +18,7 @@ import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
+import { useRef } from "react";
 import { SkillVersionSummary } from "@/app/api/__generated__/models/skillVersionSummary";
 import { stripFrontmatter } from "@/services/skill-learning/helpers";
 import {
@@ -139,20 +140,28 @@ export function useSkillLearningSheet({
       onError: fail("Could not restore that version"),
     },
   });
+  // Two of the three decisions send no text, so what stood there is kept to tell it
+  // from what is typed while one is still on its way.
+  const draftsWhenDecided = useRef(new Map<string, string | undefined>());
   const decide = useDecideSkillLearningProposal({
     mutation: {
       onSuccess: (res, variables) => {
         const data = okData(res);
         if (data && report(data, "Decision recorded")) {
-          const { edited_body: sent } = variables.data;
+          const { versionId } = variables;
+          // Read now: the update below may run after `onSettled`.
+          const decided = draftsWhenDecided.current.get(versionId);
           update(({ decisions }) =>
-            sent && decisions[variables.versionId] !== sent
-              ? {}
-              : { decisions: { ...decisions, [variables.versionId]: "" } },
+            decisions[versionId] === decided
+              ? { decisions: { ...decisions, [versionId]: "" } }
+              : {},
           );
         }
       },
       onError: fail("Could not record the decision"),
+      onSettled: (_res, _error, { versionId }) => {
+        draftsWhenDecided.current.delete(versionId);
+      },
     },
   });
   const outcome = useReportSkillOutcome({
@@ -257,19 +266,19 @@ export function useSkillLearningSheet({
         data: { version_id: versionId },
         params,
       }),
-    decideProposal: (versionId: string, action: DecisionRequestAction) =>
+    decideProposal: (versionId: string, action: DecisionRequestAction) => {
+      const draft = state.decisions[versionId];
+      draftsWhenDecided.current.set(versionId, draft);
       decide.mutate({
         name: skillName,
         versionId,
         data: {
           action,
-          edited_body:
-            action === "apply_edited"
-              ? (state.decisions[versionId] ?? null)
-              : null,
+          edited_body: action === "apply_edited" ? (draft ?? null) : null,
         },
         params,
-      }),
+      });
+    },
     reportOutcome: (versionId: string, result: OutcomeReportRequestOutcome) =>
       outcome.mutate({
         name: skillName,

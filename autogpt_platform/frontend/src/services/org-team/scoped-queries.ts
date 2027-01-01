@@ -1,4 +1,13 @@
+import {
+  getGetV1GetNotificationPreferencesQueryKey,
+  getGetV1GetUserTimezoneQueryKey,
+} from "@/app/api/__generated__/endpoints/auth/auth";
 import { getGetFeatureFlagsQueryKey } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags";
+import { getGetV1ListProvidersQueryKey } from "@/app/api/__generated__/endpoints/integrations/integrations";
+import {
+  getGetV2GetUserProfileQueryKey,
+  getGetV2ListStoreAgentsQueryKey,
+} from "@/app/api/__generated__/endpoints/store/store";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import {
   type FlagsResponse,
@@ -19,6 +28,47 @@ export function resetScopedQueries() {
   void getQueryClient().resetQueries({
     predicate: (query) => query.queryKey[0] !== FLAG_QUERIES.queryKey[0],
   });
+}
+
+/**
+ * `resetScopedQueries` for the first organization a page load opens, which
+ * somebody may be typing through: what has loaded and is the same in every
+ * organization stays, so the parts of the page that show it aren't rebuilt.
+ */
+export function resetQueriesForFirstOrganization() {
+  const same = pathsSameInEveryOrganization();
+  void getQueryClient().resetQueries({
+    predicate: ({ queryKey: [path, ...rest], state }) => {
+      if (path === FLAG_QUERIES.queryKey[0]) return false;
+      const stays =
+        state.status === "success" &&
+        same.has(path) &&
+        !rest.some(namesOrganization);
+      return !stays;
+    },
+  });
+}
+
+/**
+ * Where answers come from that are the same whichever organization is open.
+ * Add one only after reading its route on the server: it may take neither an
+ * organization nor a team.
+ *
+ * Read when needed, not as this file loads: much of the app loads it, also
+ * tests that stand in for a generated file with only the part they use.
+ */
+function pathsSameInEveryOrganization() {
+  return new Set<unknown>([
+    getGetV2GetUserProfileQueryKey()[0],
+    getGetV1GetNotificationPreferencesQueryKey()[0],
+    getGetV1GetUserTimezoneQueryKey()[0],
+    getGetV1ListProvidersQueryKey()[0],
+    getGetV2ListStoreAgentsQueryKey()[0],
+  ]);
+}
+
+function namesOrganization(part: unknown) {
+  return typeof part === "object" && part !== null && "organizationId" in part;
 }
 
 /**

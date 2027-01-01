@@ -86,6 +86,14 @@ function dayKey(date: Date, timeZone?: string) {
   return date.toLocaleDateString("en-CA", { timeZone });
 }
 
+/** "2026-12-31T09:00": what a clock there shows then, as a date field takes it. */
+export function writeZoned(date: Date, timeZone?: string) {
+  return date
+    .toLocaleString("sv-SE", { timeZone })
+    .slice(0, 16)
+    .replace(" ", "T");
+}
+
 /** The moment that "2026-12-31T09:00" is in a time zone, which need not be the
  *  browser's. Null for what isn't a time, and for one that is left out there
  *  (`sayLeftOut`). */

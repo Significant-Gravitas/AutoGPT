@@ -11,13 +11,20 @@ import { useEditAgentForm } from "@/components/contextual/EditAgentModal/compone
 import { useThumbnailImages } from "@/components/contextual/PublishAgentModal/components/AgentInfoStep/components/useThumbnailImages";
 import { useAgentInfoStep } from "@/components/contextual/PublishAgentModal/components/AgentInfoStep/useAgentInfoStep";
 import { Toaster } from "@/components/molecules/Toast/toaster";
+import { useIsBillingEnabled } from "@/hooks/useIsBillingEnabled";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
-import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+} from "@/tests/integrations/test-utils";
 
 // A request goes to one organization, and another one is open by the time it is
-// refused. The message speaks of the one that refused.
+// refused. The message speaks of the one that refused. A workflow's listing stays
+// with the workflow's organization, also when another one is opened before sending.
 
 vi.mock("@/lib/auth/actions", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/auth/actions")>()),
@@ -27,6 +34,7 @@ vi.mock("@/lib/auth/actions", async (importActual) => ({
 const ACME = "org-acme";
 const HOME = "org-me";
 const ACME_REFUSES = "Acme's plan was canceled. Its owner can start one.";
+const CHOOSE_YOUR_OWN = "Choose one for your personal account to continue.";
 const PICTURE = new File(["x"], "a.png", { type: "image/png" });
 
 const PUBLISHED = {
@@ -125,7 +133,7 @@ function useSecret() {
 
 type UseAction = (organizationId: string | null) => () => unknown;
 
-const PLACES: [string, UseAction, string, string][] = [
+const LISTING: [string, UseAction, string, string][] = [
   ["publishing", usePublish, "/api/store/submissions", "Publishing needs"],
   ["editing", useEdit, "/api/store/submissions/:id", "Publishing needs"],
   [
@@ -140,6 +148,9 @@ const PLACES: [string, UseAction, string, string][] = [
     "/api/store/submissions/generate_image",
     "Generating an image needs",
   ],
+];
+
+const WHERE_IT_STARTS: typeof LISTING = [
   [
     "a photo",
     usePhoto,
@@ -167,7 +178,11 @@ interface PressProps {
 
 function Press({ useAction, organizationId }: PressProps) {
   const action = useAction(organizationId);
-  return <button onClick={() => void action()}>Go</button>;
+  // Until it is known that this install bills, no plans are offered to anybody.
+  const isBillingEnabled = useIsBillingEnabled();
+  return isBillingEnabled ? (
+    <button onClick={() => void action()}>Go</button>
+  ) : null;
 }
 
 /** Refuses what is sent there, once the person has opened `next`. Returns what
@@ -195,25 +210,38 @@ beforeEach(() => {
 
 afterEach(leaveCompany);
 
-it.each(PLACES)(
-  "%s: speaks of the company it was refused in, with one's own place open",
-  async (_, useAction, path, title) => {
-    const sentTo = refuseAfterOpening(HOME, path);
-    render(
-      <>
-        <Press useAction={useAction} organizationId={ACME} />
-        <Toaster />
-      </>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Go" }));
+async function refuse(
+  [, useAction, path, title]: (typeof LISTING)[number],
+  openBefore: string,
+) {
+  const sentTo = refuseAfterOpening(HOME, path);
+  render(
+    <>
+      <Press useAction={useAction} organizationId={ACME} />
+      <Toaster />
+    </>,
+  );
+  const go = await screen.findByRole("button", { name: "Go" });
+  act(() => useOrgTeamStore.setState({ activeOrgID: openBefore }));
+  fireEvent.click(go);
 
-    expect(
-      await screen.findByText(new RegExp(`^${title} an active plan`)),
-    ).toBeDefined();
-    expect(sentTo.mock.calls).toEqual([[ACME]]);
-    expect(screen.getByText(/^Acme('s plan| needs)/)).toBeDefined();
-    expect(screen.queryByText(/^Choose one/)).toBeNull();
-  },
+  expect(
+    await screen.findByText(new RegExp(`^${title} an active plan`)),
+  ).toBeDefined();
+  expect(sentTo.mock.calls).toEqual([[ACME]]);
+  expect(screen.getByText(/^Acme('s plan| needs)/)).toBeDefined();
+  expect(screen.queryByText(/^Choose one/)).toBeNull();
+  expect(screen.queryByText("See plans")).toBeNull();
+}
+
+it.each(LISTING)(
+  "%s: goes to the workflow's company, and speaks of it, with one's own place open since",
+  (...place) => refuse(place, HOME),
+);
+
+it.each(WHERE_IT_STARTS)(
+  "%s: speaks of the company it was sent in, with one's own place open by then",
+  (...place) => refuse(place, ACME),
 );
 
 it("offers a plan for one's own place, with a company open by then", async () => {
@@ -225,13 +253,10 @@ it("offers a plan for one's own place, with a company open by then", async () =>
       <Toaster />
     </>,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Go" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Go" }));
 
-  expect(
-    await screen.findByText(
-      "Choose one for your personal account to continue.",
-    ),
-  ).toBeDefined();
+  expect(await screen.findByText(CHOOSE_YOUR_OWN)).toBeDefined();
+  expect(screen.getByText("See plans")).toBeDefined();
   expect(sentTo.mock.calls).toEqual([[null]]);
   expect(screen.queryByText(ACME_REFUSES)).toBeNull();
 });
@@ -248,8 +273,26 @@ it("saves a secret in the chat's organization, not in the one that is open", asy
       <Toaster />
     </CopilotTenantScopeProvider>,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Go" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Go" }));
 
   expect(await screen.findByText(ACME_REFUSES)).toBeDefined();
   expect(sentTo.mock.calls).toEqual([[ACME]]);
+});
+
+it("saves a secret of a chat in one's own place there, with a company open", async () => {
+  const sentTo = refuseAfterOpening(
+    ACME,
+    "/api/integrations/:provider/credentials",
+  );
+  render(
+    <CopilotTenantScopeProvider organizationId={null} teamId={null}>
+      <Press useAction={useSecret} organizationId={null} />
+      <Toaster />
+    </CopilotTenantScopeProvider>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Go" }));
+
+  expect(await screen.findByText(CHOOSE_YOUR_OWN)).toBeDefined();
+  expect(screen.getByText("See plans")).toBeDefined();
+  expect(sentTo.mock.calls).toEqual([[null]]);
 });
