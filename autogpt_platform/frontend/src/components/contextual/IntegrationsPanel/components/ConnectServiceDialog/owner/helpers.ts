@@ -89,6 +89,10 @@ export function whatItAsks(ask: SignInScopes | null, owner: ConnectOwner) {
         "issues:create": "issues",
         "comments:create": "comments",
       });
+      if (!scopes.includes("read"))
+        return made
+          ? `Linear will ask to create ${made} with that account. ${noChoice}`
+          : null;
       return `Linear will ask to read everything that account can open${made ? `, and to create ${made} there` : ""}. ${noChoice}`;
     }
     case "reddit": {

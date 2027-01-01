@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { firstName } from "@/app/(platform)/teams/people";
 import { useTeamRights } from "@/app/(platform)/teams/useTeamRights";
@@ -17,8 +17,10 @@ import {
 } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/useGiveNewConnection";
 import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import {
-  missingParts,
+  gapsIn,
+  lackingFor,
   namePartsInSentence,
+  wouldServe,
 } from "@/components/contextual/SharedConnections/google-parts";
 import { useStoppedConnecting } from "@/components/contextual/SharedConnections/useStoppedConnecting";
 import {
@@ -28,6 +30,7 @@ import {
 import { useOwnConnections } from "@/components/contextual/SharedConnections/GiveConnection/useOwnConnections";
 import { useTeamConnections } from "@/components/contextual/SharedConnections/useTeamConnections";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { GOOGLE_PROVIDER } from "@/lib/google-access";
 
 import { neededProviders } from "./helpers";
 import { useRoutineConnections } from "./useRoutineConnections";
@@ -78,11 +81,14 @@ export function useExpertConnections({
   });
   const all = [...connections.ofTeam, ...connections.ofOrg];
   const needed = neededProviders(expert);
-  // What the ones it uses don't allow.
-  const lacking = missingParts(
-    expert.workflows,
-    all.filter(({ id }) => isUsedByID(id)),
-  ).flatMap(({ scopes }) => scopes);
+  const used = all.filter(({ id }) => isUsedByID(id));
+  // Connecting takes a while, and the switches can be pressed meanwhile.
+  const usedNow = useRef(used);
+  useEffect(() => {
+    usedNow.current = used;
+  });
+  // What none of the ones it uses allows.
+  const lacking = gapsIn(expert.workflows, used);
 
   async function handleSwitch(connection: SharedCredentialMeta, isOn: boolean) {
     const noteLost = isOn ? null : beforeTakingAway(connection);
@@ -113,10 +119,16 @@ export function useExpertConnections({
       sayGiven(credential, owner);
       return;
     }
-    const without = missingParts(expert.workflows, [
-      ...all.filter(({ id }) => isUsedByID(id)),
-      credential,
-    ]);
+    const without =
+      credential.provider === GOOGLE_PROVIDER
+        ? lackingFor(
+            credential,
+            gapsIn(expert.workflows, [
+              ...usedNow.current.filter(({ id }) => id !== credential.id),
+              credential,
+            ]),
+          )
+        : [];
     if (without.length > 0) {
       const names = namePartsInSentence(without);
       toast({
@@ -155,11 +167,11 @@ export function useExpertConnections({
     missing: needed.filter(
       (provider) => !all.some((connection) => connection.provider === provider),
     ),
-    /** What the expert needs of Google that no connection here allows. */
-    withoutParts: missingParts(expert.workflows, all),
+    /** What its workflows wait for: no connection to Google here allows all
+     *  that one of them needs. */
+    gaps: gapsIn(expert.workflows, all),
     needs: (connection: SharedCredentialMeta) =>
-      needed.includes(connection.provider) ||
-      lacking.some((scope) => connection.scopes?.includes(scope)),
+      needed.includes(connection.provider) || wouldServe(connection, lacking),
     isUsed: ({ id }: SharedCredentialMeta) => isUsedByID(id),
     isUsedByID,
     isSwitching: ({ id }: SharedCredentialMeta) => switchedTo(id) !== undefined,

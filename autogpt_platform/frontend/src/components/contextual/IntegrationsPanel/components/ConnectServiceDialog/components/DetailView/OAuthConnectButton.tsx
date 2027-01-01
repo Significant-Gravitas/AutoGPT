@@ -40,8 +40,12 @@ export function OAuthConnectButton({
     buttonLabel ?? `Continue with ${providerName}`,
   );
 
-  // It says first what the service is going to ask for.
-  const isAskLoading = useConnectOwner()?.areAsksLoading ?? false;
+  const choice = useConnectOwner();
+
+  function handleClick() {
+    if (choice?.readAsksAgain) void choice.readAsksAgain(provider);
+    else void connect();
+  }
 
   return (
     <div className="flex flex-col gap-3">
@@ -55,9 +59,10 @@ export function OAuthConnectButton({
         type="button"
         variant="primary"
         size="large"
-        onClick={connect}
+        onClick={handleClick}
         loading={isPending}
-        disabled={isAskLoading}
+        // Until what the service is going to ask for is read, and said above.
+        disabled={choice?.areAsksLoading}
         rightIcon={<Icon icon={LinkSquare01Icon} size={18} />}
       >
         {label}

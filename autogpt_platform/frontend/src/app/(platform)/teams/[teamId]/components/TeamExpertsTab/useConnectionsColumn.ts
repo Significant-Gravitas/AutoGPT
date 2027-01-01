@@ -6,6 +6,11 @@ import type { SharedCredentialMeta } from "@/app/api/__generated__/models/shared
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
+<<<<<<< HEAD
+=======
+import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
+import { gapsIn } from "@/components/contextual/SharedConnections/google-parts";
+>>>>>>> feat/orgs-team-sign-in-scopes
 import {
   accountLine,
   whatIsKept,
@@ -61,6 +66,12 @@ export function useConnectionsColumn({
         memberCount: team.member_count,
       };
 
+  // Of all the experts here, what no connection serves.
+  const waiting = gapsIn(
+    experts.flatMap(({ workflows }) => workflows),
+    [...ofTeam, ...ofOrg],
+  ).flatMap(({ workflows }) => workflows);
+
   function usersOf(connection: SharedCredentialMeta) {
     return areExpertsKnown ? connections.usersOf(connection) : null;
   }
@@ -68,10 +79,7 @@ export function useConnectionsColumn({
   function detailOf(connection: SharedCredentialMeta, nobody: string | null) {
     const users = usersOf(connection);
     const isKnown = users && (users.length > 0 || unknownUsers.length === 0);
-    const account = accountLine(
-      connection,
-      experts.flatMap(({ workflows }) => workflows),
-    );
+    const account = accountLine(connection, waiting);
     return isKnown && nobody
       ? `${account} · ${whoUsesIt(users, nobody)}`
       : account;

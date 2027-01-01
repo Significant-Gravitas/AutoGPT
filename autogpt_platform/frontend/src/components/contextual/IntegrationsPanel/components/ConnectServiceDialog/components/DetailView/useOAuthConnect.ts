@@ -133,7 +133,7 @@ export function useOAuthConnect({
     try {
       let wanted = connectRequest?.scopes ?? scopes;
       if (isForOthers) {
-        wanted = await scopesToAsk(provider);
+        wanted = (await scopesToAsk(provider)) ?? wanted;
         if (isUnmountedRef.current) return;
       }
       // Without the scopes the consent screen grants provider defaults, and

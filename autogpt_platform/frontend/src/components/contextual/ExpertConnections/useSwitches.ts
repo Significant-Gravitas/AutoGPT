@@ -16,6 +16,10 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 type UsedList = Awaited<ReturnType<typeof listTeamExpertConnections>>;
 
+// By expert, the services whose change failed after the list was closed. A
+// change can outlive the opening it was made in, and there is one message.
+const asTheyWere = new Map<string, string[]>();
+
 interface Args {
   orgID: string;
   expert: TeamExpert;
@@ -43,15 +47,15 @@ export function useSwitches({ orgID, expert, isShown }: Args) {
   // What was just switched, until the server's own answer shows it.
   const [switched, setSwitched] = useState<Record<string, boolean>>({});
   const [failures, setFailures] = useState<Record<string, string>>({});
-  // The services whose change failed after the list was closed.
-  const asTheyWereRef = useRef<string[]>([]);
   const isShownRef = useRef(isShown);
   useEffect(() => {
     isShownRef.current = isShown;
+    // The switches say it again.
+    if (isShown) asTheyWere.delete(expert.id);
     return () => {
       isShownRef.current = false;
     };
-  }, [isShown]);
+  }, [isShown, expert.id]);
 
   /** Whether it was saved. If not, it has been said. */
   async function change({ connectionID, service, isOn }: Change) {
@@ -146,20 +150,28 @@ export function useSwitches({ orgID, expert, isShown }: Args) {
       toast({ title, description, variant: "destructive", duration: Infinity });
   }
 
-  function sayRefused(connectionID: string, service: string, why: string) {
+  function sayRefused(
+    connectionID: string,
+    service: string,
+    why: string | null,
+  ) {
     const title = `Couldn't change what ${expert.name} uses`;
     if (isShownRef.current) {
-      keepLine(connectionID, `${title}. ${why}`);
+      keepLine(connectionID, `${title}. ${why ?? "Please try again."}`);
       return;
     }
     // The switch to press again is gone, so it says where things stand.
-    asTheyWereRef.current = [...asTheyWereRef.current, service];
-    const services = asTheyWereRef.current;
+    const services = [
+      ...new Set([...(asTheyWere.get(expert.id) ?? []), service]),
+    ];
+    asTheyWere.set(expert.id, services);
+    const standing = `${NAMES.format(services)} ${services.length > 1 ? "are as they were" : "is as it was"}.`;
     toast({
       title,
-      description: `${NAMES.format(services)} ${services.length > 1 ? "are as they were" : "is as it was"}.`,
+      description: why ? `${standing} ${why}` : standing,
       variant: "destructive",
       duration: Infinity,
+      onDismiss: () => asTheyWere.delete(expert.id),
       replaceKey: `not-changed-${expert.id}`,
     });
   }
@@ -192,9 +204,10 @@ function wasRefused(error: unknown) {
   );
 }
 
-// A plan that is missing or has ended: the server says whom to ask.
+// A plan that is missing or has ended, or no right to it any more: the server
+// says why, and whom to ask. Null for anything else.
 function whyNot(error: unknown) {
-  return error instanceof ApiError && error.status === 402
+  return error instanceof ApiError && [402, 403].includes(error.status)
     ? error.message
-    : "Please try again.";
+    : null;
 }

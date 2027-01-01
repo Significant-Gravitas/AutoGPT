@@ -199,6 +199,11 @@ describe("What a sign-in for a team asks for", () => {
       "Linear will ask to read everything that account can open, and to create issues and comments there. It offers no smaller choice.",
     ],
     [
+      "Linear without reading",
+      ask("linear", ["issues:create"], "needs_these"),
+      "Linear will ask to create issues with that account. It offers no smaller choice.",
+    ],
+    [
       "Reddit with moderation",
       ask("reddit", ["read", "modposts", "modmail"], "needs_these"),
       "Reddit will ask to manage the communities that account moderates: their posts and moderator mail. It offers no smaller choice.",
@@ -291,6 +296,11 @@ describe("What a sign-in for a team asks for", () => {
         }),
       ),
     );
+    // Once it can, it says so first.
+    await userEvent.click(button);
+    expect(
+      await dialog.findByText(/^Google will ask you to allow/),
+    ).toBeDefined();
     expect(asked).toEqual([]);
     await userEvent.click(button);
     await waitFor(() => expect(asked).toEqual([["openid", ...DRIVE]]));
@@ -358,7 +368,7 @@ describe("A sign-in to Google that left something out", () => {
     ).toBeDefined();
     expect(
       block.getByText(
-        "It can't be added to this connection yet. To use Calendar now, connect another Google account for Design and allow it there.",
+        "It can't be added to this connection yet. For now, connect another Google account for Design and allow everything Google asks for.",
       ),
     ).toBeDefined();
     expect(block.queryByRole("button")).toBeNull();
@@ -379,7 +389,7 @@ describe("A sign-in to Google that left something out", () => {
     expect(await sheet.findByText("Quinn needs them")).toBeDefined();
     expect(
       sheet.getByText(
-        "They can't be added to this connection yet. To use Drive, Calendar and sending in Gmail now, connect another Google account for Design and allow them there.",
+        "They can't be added to this connection yet. For now, connect another Google account for Design and allow everything Google asks for.",
       ),
     ).toBeDefined();
   });
@@ -416,29 +426,110 @@ describe("A sign-in to Google that left something out", () => {
     ).toBeDefined();
     expect(
       block.getByText(
-        "It can't be added to this connection yet. To use it now, connect another Google account for Design and allow it there.",
+        "It can't be added to this connection yet. For now, connect another Google account for Design and allow everything Google asks for.",
       ),
     ).toBeDefined();
   });
 
-  it.each([
-    [[READ_MAIL, SEND_MAIL], [CHANGE_MAIL]],
-    [[CALENDAR[1]], [CALENDAR[0]]],
-  ])(
-    "misses nothing that another permission covers (%#)",
-    async (needs, has) => {
-      const quinn = expertWith(workflow("Month-end pack", needs));
+  // A run takes one connection, and looks for each permission by its name.
+  describe("with two Google accounts", () => {
+    const PM = { id: "google-2", username: "pm@acme.test" };
+
+    function openTwo(
+      workflows: ExpertWorkflowRef[],
+      first: string[],
+      second: string[],
+      uses = [GOOGLE.id, PM.id],
+    ) {
+      const quinn = expertWith(...workflows);
       openTab({
         experts: [quinn],
-        connections: [google(has)],
-        uses: { [quinn.id]: [GOOGLE.id] },
+        connections: [google(first), google(second, PM)],
+        uses: { [quinn.id]: uses },
       });
-      const list = await screen.findByRole("listitem", { name: "Google" });
-      await within(list).findByText(/Quinn uses it/);
-      expect(list.textContent).not.toMatch(/in (Gmail|Calendar)/);
+    }
+
+    it("doesn't add up what each of them allows", async () => {
+      openTwo(
+        [workflow("Reply to invoices", [READ_MAIL, SEND_MAIL])],
+        [READ_MAIL, CHANGE_MAIL],
+        [SEND_MAIL],
+      );
+      const sheet = await openSheet(/Needs sending in Gmail$/);
+      expect(
+        await sheet.findByText(
+          "Design's Google (design@acme.test) is connected without sending in Gmail. Reply to invoices waits for it.",
+        ),
+      ).toBeDefined();
+      expect(sheet.getAllByText("Quinn needs it")).toHaveLength(1);
+      expect(
+        sheet.getByText(
+          "Signs in as pm@acme.test · without Drive, Calendar and reading in Gmail",
+        ),
+      ).toBeDefined();
+    });
+
+    it("needs nothing when one of them allows it all", async () => {
+      openTwo(
+        [workflow("Reply to invoices", [READ_MAIL, SEND_MAIL])],
+        [READ_MAIL],
+        [READ_MAIL, SEND_MAIL],
+      );
+      const sheet = await openSheet(/What can Quinn use\?$/);
+      await sheet.findAllByRole("switch", { name: /^Quinn can use Google, / });
+      expect(sheet.queryByText(/is connected without/)).toBeNull();
       expect(screen.queryByText(/^Needs /)).toBeNull();
-    },
-  );
+      expect(screen.queryByText(/without sending/)).toBeNull();
+    });
+
+    it("lets each serve a workflow of its own", async () => {
+      openTwo(
+        [
+          workflow("Inbox digest", [READ_MAIL]),
+          workflow("Month-end pack", CALENDAR),
+        ],
+        [READ_MAIL],
+        CALENDAR,
+      );
+      const sheet = await openSheet(/What can Quinn use\?$/);
+      await sheet.findAllByRole("switch", { name: /^Quinn can use Google, / });
+      expect(sheet.queryByText(/needs it/)).toBeNull();
+      expect(screen.queryByText(/^Needs /)).toBeNull();
+    });
+
+    it("says of each which workflow waits for what", async () => {
+      openTwo(
+        [
+          workflow("Reply to invoices", [READ_MAIL, SEND_MAIL]),
+          workflow("Month-end pack", [...CALENDAR, ...DRIVE]),
+        ],
+        [READ_MAIL],
+        CALENDAR,
+      );
+      const sheet = await openSheet(/Needs /);
+      expect(
+        await sheet.findByText(
+          "Design's Google (design@acme.test) is connected without sending in Gmail. Reply to invoices waits for it.",
+        ),
+      ).toBeDefined();
+      expect(
+        sheet.getByText(
+          "Design's Google (pm@acme.test) is connected without Drive. Month-end pack waits for it.",
+        ),
+      ).toBeDefined();
+    });
+  });
+
+  it("goes by the name of a permission, as the run does", async () => {
+    // At Google, changing mail covers sending; our run doesn't look there.
+    const quinn = expertWith(workflow("Reply to invoices", [SEND_MAIL]));
+    openTab({
+      experts: [quinn],
+      connections: [google([CHANGE_MAIL])],
+      uses: { [quinn.id]: [GOOGLE.id] },
+    });
+    await openSheet(/Needs sending in Gmail$/);
+  });
 
   it("tells a member who can connect one", async () => {
     signInAs(GRACE);
@@ -457,7 +548,7 @@ describe("A sign-in to Google that left something out", () => {
     );
     expect(
       await sheet.findByText(
-        "Design's Google is connected without Calendar. Nadia can connect one that allows it.",
+        "Design's Google is connected without Calendar. Nadia can connect another Google account that allows everything.",
       ),
     ).toBeDefined();
     expect(sheet.queryByText(/can't be added/)).toBeNull();
@@ -548,6 +639,69 @@ describe("A sign-in to Google that left something out", () => {
     },
   );
 
+  it("doesn't tell of Google's gap when another service was connected", async () => {
+    const quinn = teamExpert("Quinn", {
+      workflows: [
+        workflow("Month-end pack", CALENDAR),
+        { ...workflow("Tasks", null), integration_providers: ["todoist"] },
+      ],
+    });
+    openTab({
+      experts: [quinn],
+      connections: [google(GMAIL)],
+      uses: { [quinn.id]: [GOOGLE.id] },
+    });
+    serveSignIn({ provider: "todoist", service: "todoist", scopes: [] });
+    const sheet = await openSheet(/Needs /);
+    await userEvent.click(
+      within(await sheet.findByRole("region", { name: "Todoist" })).getByRole(
+        "button",
+        { name: "Connect for Design" },
+      ),
+    );
+    const form = within(
+      await screen.findByRole("dialog", { name: "Connect a service" }),
+    );
+    await userEvent.click(
+      await form.findByRole("button", { name: "Sign in for Design" }),
+    );
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Design has Todoist, signed in as design@acme.test",
+          description: "Quinn can use it.",
+        }),
+      ),
+    );
+  });
+
+  it("doesn't call a second account that allows the other half enough", async () => {
+    const quinn = expertWith(
+      workflow("Reply to invoices", [READ_MAIL, SEND_MAIL]),
+    );
+    openTab({
+      experts: [quinn],
+      connections: [google([READ_MAIL])],
+      uses: { [quinn.id]: [GOOGLE.id] },
+      asks: [ask("google", [READ_MAIL, SEND_MAIL], "needs_these")],
+    });
+    const asked = serveSignIn({ scopes: [SEND_MAIL] });
+    const sheet = await openSheet(/Needs sending in Gmail$/);
+    await userEvent.click(sheet.getByRole("button", { name: "Done" }));
+    const form = await openForm("google");
+    await form.findByText(/^Google will ask/);
+    await userEvent.click(
+      form.getByRole("button", { name: "Sign in for Design" }),
+    );
+    // All that the workflow needs, not only what was missing.
+    await waitFor(() =>
+      expect(asked).toEqual([["openid", READ_MAIL, SEND_MAIL]]),
+    );
+    expect(
+      await screen.findByRole("button", { name: /Needs sending in Gmail$/ }),
+    ).toBeDefined();
+  });
+
   it("doesn't mistake a key for a sign-in", async () => {
     const quinn = expertWith(workflow("Month-end pack", CALENDAR));
     openTab({
@@ -555,7 +709,21 @@ describe("A sign-in to Google that left something out", () => {
       connections: [connection("google-3", "google", { title: "A key" })],
       uses: { [quinn.id]: ["google-3"] },
     });
-    await openSheet(/What can Quinn use\?$/);
+    const sheet = await openSheet(/What can Quinn use\?$/);
+    await sheet.findByRole("switch", { name: /^Quinn can use Google, / });
     expect(screen.queryByText(/without/)).toBeNull();
+  });
+
+  it("isn't silenced by a key beside the sign-in", async () => {
+    const quinn = expertWith(workflow("Month-end pack", CALENDAR));
+    openTab({
+      experts: [quinn],
+      connections: [
+        google(GMAIL),
+        connection("google-3", "google", { title: "A key" }),
+      ],
+      uses: { [quinn.id]: [GOOGLE.id, "google-3"] },
+    });
+    await openSheet(/Needs Google Calendar$/);
   });
 });

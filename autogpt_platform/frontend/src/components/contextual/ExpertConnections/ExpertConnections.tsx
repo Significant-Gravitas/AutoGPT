@@ -79,6 +79,8 @@ export function ExpertConnections({
     memberCount: team.member_count,
   };
 
+  const waiting = choice.gaps.flatMap(({ workflows }) => workflows);
+
   const groups = [
     { name: `${startOfSentence}'s`, connections: ofTeam },
     { name: `${orgName}'s`, connections: ofOrg },
@@ -124,20 +126,17 @@ export function ExpertConnections({
               ) : null}
             </MissingService>
           ))}
-          {choice.withoutParts.length > 0 ? (
+          {choice.gaps.map((gap) => (
             <MissingParts
+              key={gap.connectionID}
               expert={expert}
-              parts={choice.withoutParts}
-              ownerName={
-                ofTeam.some(({ provider }) => provider === GOOGLE_PROVIDER)
-                  ? startOfSentence
-                  : orgName
-              }
+              gap={gap}
+              connectionName={nameGoogle(gap.connectionID)}
               teamName={inSentence}
               canConnect={canConnect}
               adminNames={choice.adminNames}
             />
-          ) : null}
+          ))}
           {isEmpty ? (
             <NothingConnected
               name={team.name}
@@ -167,7 +166,7 @@ export function ExpertConnections({
                   <ConnectionRow
                     key={connection.id}
                     connection={connection}
-                    detail={accountLine(connection, expert.workflows)}
+                    detail={accountLine(connection, waiting)}
                     note={whichRoutinesUseIt(choice.routinesOf(connection))}
                     mark={
                       choice.needs(connection) && !choice.isUsed(connection) ? (
@@ -288,6 +287,17 @@ export function ExpertConnections({
       ) : null}
     </div>
   );
+
+  // "Design's Google", or "Design's Google (pm@acme.com)" among several.
+  function nameGoogle(connectionID: string) {
+    const google = [...ofTeam, ...ofOrg].filter(
+      ({ provider }) => provider === GOOGLE_PROVIDER,
+    );
+    const connection = google.find(({ id }) => id === connectionID);
+    const owner = connection?.team_id ? startOfSentence : orgName;
+    const account = google.length > 1 ? connection?.username : null;
+    return `${owner}'s Google${account ? ` (${account})` : ""}`;
+  }
 
   function switchLabel(connection: SharedCredentialMeta) {
     return `${expert.name} can use ${serviceName(connection)}, ${accountLine(connection)}`;

@@ -12,37 +12,24 @@ import {
 /** "Gmail, Drive and Calendar". */
 export const NAMES = new Intl.ListFormat("en-GB", { type: "conjunction" });
 
-interface Permission {
-  /** What our steps do with it: "sending", said with "in Gmail". */
-  doing: readonly string[];
-  /** What Google allows with it as well. */
-  covers?: readonly string[];
-}
-
 const AUTH = "https://www.googleapis.com/auth/";
 
-/** Every permission our Google steps ask for. */
-export const GOOGLE_PERMISSIONS: Readonly<Record<string, Permission>> = {
-  [`${AUTH}gmail.readonly`]: { doing: ["reading"] },
-  [`${AUTH}gmail.send`]: { doing: ["sending"] },
-  [`${AUTH}gmail.labels`]: { doing: ["listing labels"] },
-  [`${AUTH}gmail.modify`]: {
-    doing: ["drafting", "labelling"],
-    covers: [
-      `${AUTH}gmail.readonly`,
-      `${AUTH}gmail.send`,
-      `${AUTH}gmail.labels`,
-    ],
-  },
-  [`${AUTH}drive.file`]: { doing: ["working with files"] },
-  [`${AUTH}calendar.readonly`]: { doing: ["seeing events"] },
-  [`${AUTH}calendar`]: {
-    doing: ["changing events"],
-    covers: [`${AUTH}calendar.readonly`],
-  },
+/** What our steps do with each permission they ask for: "sending", said with
+ *  "in Gmail". */
+export const GOOGLE_PERMISSIONS: Readonly<Record<string, readonly string[]>> = {
+  [`${AUTH}gmail.readonly`]: ["reading"],
+  [`${AUTH}gmail.send`]: ["sending"],
+  [`${AUTH}gmail.labels`]: ["listing labels"],
+  [`${AUTH}gmail.modify`]: ["drafting", "labelling"],
+  [`${AUTH}drive.file`]: ["working with files"],
+  [`${AUTH}calendar.readonly`]: ["seeing events"],
+  [`${AUTH}calendar`]: ["changing events"],
 };
 
-type Connection = Pick<SharedCredentialMeta, "provider" | "type" | "scopes">;
+type Connection = Pick<
+  SharedCredentialMeta,
+  "id" | "provider" | "type" | "scopes"
+>;
 
 /** What is missing of one part of Google: all of it, or some of what is
  *  needed. */
@@ -52,6 +39,8 @@ export interface MissingPart {
   /** The same after "without": "Calendar", "sending in Gmail". */
   short: string;
   isWhole: boolean;
+  /** "Google Calendar", also where only changing events there is missing. */
+  service: string;
   scopes: string[];
 }
 
@@ -65,7 +54,7 @@ export function namePartsOf(scopes: string[]) {
 }
 
 /** " · without Calendar", for a sign-in to Google that allows nothing there,
- *  and " · without sending in Gmail" where the workflows need that. */
+ *  and " · without sending in Gmail" where workflows that wait need that. */
 export function withoutWhat(
   connection: Connection,
   workflows: ExpertWorkflowRef[] = [],
@@ -73,45 +62,98 @@ export function withoutWhat(
   const allowed = allowedBy(connection);
   if (!allowed) return "";
   const needed = missingFrom(allowed, scopesNeeded(workflows));
-  const without = GOOGLE_SERVICES.flatMap((part) =>
-    allowsNothing(allowed, part)
-      ? [shortName(part)]
-      : needed.filter(({ scopes }) => isOf(part, scopes)).map((p) => p.short),
-  );
+  const without = [
+    ...GOOGLE_SERVICES.filter((part) => allowsNothing(allowed, part)).map(
+      shortName,
+    ),
+    // Last, or "sending in Gmail, Drive" would read as sending in both.
+    ...needed.filter(({ isWhole }) => !isWhole).map(({ short }) => short),
+  ];
   return without.length > 0 ? ` · without ${NAMES.format(without)}` : "";
 }
 
-/** What the workflows need of Google that none of these connections allows.
- *  Nothing without any, or where it isn't known: Google itself is missing
- *  then, or nothing can be said. */
-export function missingParts(
+/** Workflows that wait, for what the connection that comes nearest lacks. */
+export interface Gap {
+  /** Whose connection that is: several can be to Google. */
+  connectionID: string;
+  workflows: ExpertWorkflowRef[];
+  parts: MissingPart[];
+}
+
+/** A workflow runs with one connection to Google for all its steps, which has
+ *  to allow by name everything they ask for (`find_matching_credential` in
+ *  copilot/tools/utils.py). Two that allow a half each don't make one. So each
+ *  workflow is served by a single one of these, or it waits. Nothing without
+ *  any, or where it isn't known: Google itself is missing then, or nothing can
+ *  be said. */
+export function gapsIn(
   workflows: ExpertWorkflowRef[],
   connections: Connection[],
-): MissingPart[] {
-  const known = connections
-    .filter(({ provider }) => provider === GOOGLE_PROVIDER)
-    .map(allowedBy);
-  if (known.length === 0 || known.some((scopes) => !scopes)) return [];
+): Gap[] {
+  // None of our steps runs with a key there.
+  const google = connections.filter(
+    ({ provider, type }) => provider === GOOGLE_PROVIDER && type === "oauth2",
+  );
+  const known = google.flatMap((connection) => {
+    const allowed = allowedBy(connection);
+    return allowed ? [{ id: connection.id, allowed }] : [];
+  });
+  if (known.length < google.length) return [];
+  const gaps = new Map<string, ExpertWorkflowRef[]>();
+  for (const workflow of workflows) {
+    const needed = scopesNeeded([workflow]);
+    const [nearest] = known
+      .map(({ id, allowed }) => ({
+        id,
+        lacks: lacking(allowed, needed).length,
+      }))
+      .sort((a, b) => a.lacks - b.lacks);
+    if (nearest?.lacks)
+      gaps.set(nearest.id, [...(gaps.get(nearest.id) ?? []), workflow]);
+  }
+  return known.flatMap(({ id, allowed }) => {
+    const waiting = gaps.get(id);
+    return waiting
+      ? [
+          {
+            connectionID: id,
+            workflows: waiting,
+            parts: missingFrom(allowed, scopesNeeded(waiting)),
+          },
+        ]
+      : [];
+  });
+}
+
+/** Whether a workflow that waits could run with this one. */
+export function wouldServe(connection: Connection, gaps: Gap[]) {
+  const allowed = allowedBy(connection);
+  return gaps.some(({ workflows }) =>
+    workflows.some(
+      (workflow) =>
+        allowed && lacking(allowed, scopesNeeded([workflow])).length === 0,
+    ),
+  );
+}
+
+/** What the workflows that wait need and this one doesn't allow. */
+export function lackingFor(connection: Connection, gaps: Gap[]) {
   return missingFrom(
-    known.flatMap((scopes) => scopes ?? []),
-    scopesNeeded(workflows),
+    allowedBy(connection) ?? [],
+    scopesNeeded(gaps.flatMap(({ workflows }) => workflows)),
   );
 }
 
-/** The workflows that wait for one of these parts. */
-export function waitingForParts(
-  workflows: ExpertWorkflowRef[],
-  parts: MissingPart[],
-) {
-  const scopes = parts.flatMap((part) => part.scopes);
-  return workflows.filter((workflow) =>
-    scopesNeeded([workflow]).some((scope) => scopes.includes(scope)),
+/** "Google Drive", "sending in Gmail", each once. What is missing as a whole
+ *  somewhere is named as a whole. */
+export function namesOf(parts: MissingPart[]) {
+  const whole = new Set(
+    parts.filter(({ isWhole }) => isWhole).map(({ service }) => service),
   );
-}
-
-/** "Google Drive and Google Calendar", "sending in Gmail". */
-export function nameParts(parts: MissingPart[]) {
-  return NAMES.format(parts.map(({ name }) => name));
+  const named = parts.filter(
+    ({ isWhole, service }) => isWhole || !whole.has(service),
+  );
+  return [...new Set(named.map(({ name }) => name))];
 }
 
 /** "Drive and Calendar", "sending in Gmail". */
@@ -120,19 +162,25 @@ export function namePartsInSentence(parts: MissingPart[]) {
 }
 
 function missingFrom(allowed: string[], needed: string[]): MissingPart[] {
-  const missing = needed.filter((scope) => !allowed.includes(scope));
+  const missing = lacking(allowed, needed);
   const parts = GOOGLE_SERVICES.flatMap((part) => {
     const scopes = part.scopes.filter((scope) => missing.includes(scope));
     if (scopes.length === 0) return [];
     if (allowsNothing(allowed, part))
       return [
-        { name: part.name, short: shortName(part), isWhole: true, scopes },
+        {
+          name: part.name,
+          short: shortName(part),
+          isWhole: true,
+          service: part.name,
+          scopes,
+        },
       ];
     const doing = NAMES.format(
-      scopes.flatMap((scope) => GOOGLE_PERMISSIONS[scope]?.doing ?? []),
+      scopes.flatMap((scope) => GOOGLE_PERMISSIONS[scope] ?? []),
     );
     const name = `${doing} in ${shortName(part)}`;
-    return [{ name, short: name, isWhole: false, scopes }];
+    return [{ name, short: name, isWhole: false, service: part.name, scopes }];
   });
   // "Google Calendar and sending in Gmail", so that "in Gmail" ends it.
   return parts.sort((a, b) => Number(b.isWhole) - Number(a.isWhole));
@@ -156,12 +204,11 @@ function scopesNeeded(workflows: ExpertWorkflowRef[]) {
   );
 }
 
-/** What it allows, with what that covers. Null for what isn't a sign-in to
- *  Google, or doesn't say. */
+function lacking(allowed: string[], needed: string[]) {
+  return needed.filter((scope) => !allowed.includes(scope));
+}
+
+/** Null for what isn't a sign-in to Google, or doesn't say. */
 function allowedBy({ provider, type, scopes }: Connection) {
-  if (provider !== GOOGLE_PROVIDER || type !== "oauth2" || !scopes) return null;
-  return scopes.flatMap((scope) => [
-    scope,
-    ...(GOOGLE_PERMISSIONS[scope]?.covers ?? []),
-  ]);
+  return provider === GOOGLE_PROVIDER && type === "oauth2" ? scopes : null;
 }

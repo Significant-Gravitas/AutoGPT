@@ -1,9 +1,9 @@
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import {
-  nameParts,
+  NAMES,
+  namesOf,
   namePartsInSentence,
-  waitingForParts,
-  type MissingPart,
+  type Gap,
 } from "@/components/contextual/SharedConnections/google-parts";
 import { startSentence } from "@/components/molecules/TeamRow/helpers";
 import { GOOGLE_PROVIDER } from "@/lib/google-access";
@@ -13,9 +13,10 @@ import { whatWaits, whoCan } from "./helpers";
 
 interface Props {
   expert: TeamExpert;
-  parts: MissingPart[];
-  /** Whose Google it is: "Design", or the organization. */
-  ownerName: string;
+  gap: Gap;
+  /** Which connection it is about: "Design's Google", with the account where
+   *  there are several. */
+  connectionName: string;
   /** The team, where a sentence says it. */
   teamName: string;
   canConnect: boolean;
@@ -26,8 +27,8 @@ interface Props {
  *  added to a connection that others use, so there is nothing to press. */
 export function MissingParts({
   expert,
-  parts,
-  ownerName,
+  gap: { parts, workflows },
+  connectionName,
   teamName,
   canConnect,
   adminNames,
@@ -35,21 +36,20 @@ export function MissingParts({
   const names = namePartsInSentence(parts);
   const isOne = parts.length === 1;
   const them = isOne ? "it" : "them";
-  const isUsable = !isOne || parts[0].isWhole;
-  const isWithout = `${ownerName}'s Google is connected without ${names}.`;
+  const isWithout = `${connectionName} is connected without ${names}.`;
   return (
     <MissingService
       provider={GOOGLE_PROVIDER}
-      name={startSentence(nameParts(parts))}
+      name={startSentence(NAMES.format(namesOf(parts)))}
       mark={`${expert.name} needs ${them}`}
       sentence={
         canConnect
-          ? `${isWithout} ${whatWaits(waitingForParts(expert.workflows, parts), them)}`
-          : `${isWithout} ${whoCan(adminNames, "connect one that allows it")}`
+          ? `${isWithout} ${whatWaits(workflows, them)}`
+          : `${isWithout} ${whoCan(adminNames, "connect another Google account that allows everything")}`
       }
       more={
         canConnect
-          ? `${isOne ? "It" : "They"} can't be added to this connection yet. To use ${isUsable ? names : them} now, connect another Google account for ${teamName} and allow ${them} there.`
+          ? `${isOne ? "It" : "They"} can't be added to this connection yet. For now, connect another Google account for ${teamName} and allow everything Google asks for.`
           : null
       }
     />
