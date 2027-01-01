@@ -106,7 +106,7 @@ def _discovering(
     ):
         auth_server = dict(auth_server)
         mcp_client.return_value.discover_auth = AsyncMock(
-            return_value=protected_resource
+            return_value=(protected_resource, False)
         )
         mcp_client.return_value.discover_auth_server_metadata = AsyncMock(
             return_value=(auth_server, issuer)
