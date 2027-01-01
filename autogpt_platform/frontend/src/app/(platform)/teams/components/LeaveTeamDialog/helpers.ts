@@ -24,6 +24,21 @@ export function describeFiles(count: number, isMore: boolean) {
   return `${files} you made or added here, and their folders`;
 }
 
+/** Two of many, and how many more. */
+function nameSome(names: string[]) {
+  return names.length > 3
+    ? `${names[0]}, ${names[1]} and ${names.length - 2} others`
+    : joinNames(names);
+}
+
+/** The workflows that go with the last person in the team. `names`: null when
+ *  they couldn't be read, and there may be some. */
+export function describeOwnWorkflows(names: string[] | null, teamName: string) {
+  if (!names) return `Workflows in ${teamName} that are yours, not the team's`;
+  if (!names.length) return null;
+  return `${nameSome(names)}, which ${names.length === 1 ? "is" : "are"} yours, not the team's`;
+}
+
 /** "Alex, Quinn and Casey, your own experts here", or two of them and how many
  *  more. `mayHaveFired`: some they fired may be here too. */
 export function describeExperts(
@@ -36,13 +51,9 @@ export function describeExperts(
       : line("No experts of your own here", false);
   }
   const goesToo = withExperts(names.length === 1 ? names[0] : undefined);
-  const named =
-    names.length > 3
-      ? `${names[0]}, ${names[1]} and ${names.length - 2} others`
-      : joinNames(names);
   return {
     ...line(
-      `${named}, your own ${names.length === 1 ? "expert" : "experts"} here`,
+      `${nameSome(names)}, your own ${names.length === 1 ? "expert" : "experts"} here`,
       true,
     ),
     detail: mayHaveFired ? `${goesToo} And any you fired here.` : goesToo,

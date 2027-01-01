@@ -286,10 +286,35 @@ describe("Leaving a team", () => {
 
       expect((await lines(await openLeave())).slice(-2)).toEqual([
         "Workflows you made in DesignThey stay with the teamKept",
-        `Workflows in Design that are yours, not the team's${sentence}Deleted`,
+        `From before, which is yours, not the team's${sentence}Deleted`,
       ]);
     },
   );
+
+  it.each([
+    [["Alt text", "Banners"], "Alt text and Banners"],
+    [
+      ["Alt text", "Banners", "Captions", "Drafts"],
+      "Alt text, Banners and 2 others",
+    ],
+  ])("names the person's own workflows (%s)", async (names, named) => {
+    openPage({
+      team: { ...DESIGN, member_count: 1 },
+      members: [teamMember(GRACE)],
+      workflows: names.map((name) =>
+        workflow({
+          id: name,
+          name,
+          owner_type: "USER",
+          can_access_graph: true,
+        }),
+      ),
+    });
+
+    expect((await lines(await openLeave())).at(-1)).toContain(
+      `${named}, which are yours, not the team's`,
+    );
+  });
 
   it("says nothing of them while somebody else is there to take them over", async () => {
     openPage({

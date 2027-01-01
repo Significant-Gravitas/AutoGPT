@@ -137,9 +137,9 @@ describe("A private team, looked into", () => {
         `You're not a member of Secret. ${role} you can see who is in it, add or remove people and change the team. Nobody's chats are shown to you. To join, ask Nadia or Priya to add you.`,
       ),
     ).toBeDefined();
-    expect(
-      await screen.findByText("Private team · 3 members · 4 workflows"),
-    ).toBeDefined();
+    for (const part of ["Private team", "3 members", "4 workflows"]) {
+      expect(await screen.findByText(part)).toBeDefined();
+    }
     const box = await teamBox("Secret");
     expect(box.getByText("3 members share 4 workflows")).toBeDefined();
     expect(screen.queryByRole("button", { name: /Join/ })).toBeNull();

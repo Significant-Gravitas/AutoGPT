@@ -18,9 +18,9 @@ interface Args {
   isEnabled: boolean;
 }
 
-/** Whether the person may still own workflows in this team, which go when the
- *  last person does. A workflow made in a team is the team's own and stays;
- *  these are from before. True as well when the list can't tell. */
+/** The names of the workflows in this team that are still the person's own,
+ *  which go when the last person does. A workflow made in a team is the team's
+ *  own and stays; these are from before. Null when the list can't tell. */
 export function useOwnWorkflowsHere({ orgID, teamID, isEnabled }: Args) {
   const params = { page_size: PAGE_SIZE };
   const { data, isLoading } = useGetV2ListLibraryAgents(params, {
@@ -36,14 +36,18 @@ export function useOwnWorkflowsHere({ orgID, teamID, isEnabled }: Args) {
     request: getTenantRequestInit(orgID, teamID),
   });
 
+  const isWhole =
+    data !== undefined && data.pagination.total_items <= data.agents.length;
+
   return {
     isLoading,
-    mayHaveOwn:
-      !data ||
-      data.pagination.total_items > data.agents.length ||
-      data.agents.some(
-        // Somebody else's, added from the Marketplace, can't be opened.
-        (entry) => entry.owner_type === "USER" && entry.can_access_graph,
-      ),
+    names: isWhole
+      ? data.agents
+          .filter(
+            // Somebody else's, added from the Marketplace, can't be opened.
+            (entry) => entry.owner_type === "USER" && entry.can_access_graph,
+          )
+          .map((entry) => entry.name)
+      : null,
   };
 }

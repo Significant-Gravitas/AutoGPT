@@ -14,7 +14,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 
 import { isPrivate } from "../../../helpers";
-import { describeTeamPlace } from "../../helpers";
+import { countTeamPlace, describeTeamPlace } from "../../helpers";
 
 interface Props {
   team: TeamResponse;
@@ -50,18 +50,18 @@ export function TeamPlaceHeader({ team, orgName, onEdit }: Props) {
               {team.name}
             </Text>
             {about ? (
+              <Text variant="body" tone="secondary" className="break-words">
+                {about}
+              </Text>
+            ) : !team.is_member && isPrivate(team) ? (
               <div className="flex min-w-0 items-start gap-1.5">
-                {!team.is_member && isPrivate(team) ? (
-                  <Icon
-                    icon={SquareLock01Icon}
-                    size={14}
-                    tone="secondary"
-                    className="mt-1 shrink-0"
-                  />
-                ) : null}
-                <Text variant="body" tone="secondary" className="break-words">
-                  {about}
-                </Text>
+                <Icon
+                  icon={SquareLock01Icon}
+                  size={14}
+                  tone="secondary"
+                  className="mt-1 shrink-0"
+                />
+                <DottedLine parts={countTeamPlace(team)} />
               </div>
             ) : onEdit ? (
               <Button
@@ -79,6 +79,29 @@ export function TeamPlaceHeader({ team, orgName, onEdit }: Props) {
         {onEdit ? <TeamSettingsButton onClick={onEdit} /> : null}
       </div>
     </header>
+  );
+}
+
+/** Parts with a dot between two on one line, and none where the line wraps:
+ *  each part's dot stands in a margin that is cut off at a line's start. */
+function DottedLine({ parts }: { parts: string[] }) {
+  return (
+    <div className="min-w-0 overflow-hidden">
+      <Text
+        variant="body"
+        tone="secondary"
+        className="-ml-3 flex flex-wrap whitespace-nowrap"
+      >
+        {parts.map((part) => (
+          <span key={part} className="flex">
+            <span aria-hidden className="w-3 text-center">
+              ·
+            </span>
+            <span>{part}</span>
+          </span>
+        ))}
+      </Text>
+    </div>
   );
 }
 

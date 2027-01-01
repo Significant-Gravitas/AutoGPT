@@ -15,6 +15,7 @@ import {
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
+import { teamInSentence } from "../../../helpers";
 import { firstName } from "../../../people";
 import { useOwnExpertsHere } from "../../../useOwnExpertsHere";
 import { useOwnWorkflowsHere } from "../../../useOwnWorkflowsHere";
@@ -23,7 +24,12 @@ import { useTeamChats } from "../../../useTeamChats";
 import { useTeamFileCount } from "../../../useTeamFileCount";
 import { useTeamRights } from "../../../useTeamRights";
 import { line, withExperts } from "../../FateList/fates";
-import { describeChats, describeExperts, describeFiles } from "../helpers";
+import {
+  describeChats,
+  describeExperts,
+  describeFiles,
+  describeOwnWorkflows,
+} from "../helpers";
 
 interface Args {
   orgID: string;
@@ -130,7 +136,9 @@ export function useLeaveQuestion({
         (key) =>
           key.team_id_restriction === team.id && key.status !== "REVOKED",
       ),
-    losesOwnWorkflows: isAlone && ownWorkflows.mayHaveOwn,
+    ownWorkflows: isAlone
+      ? describeOwnWorkflows(ownWorkflows.names, teamInSentence(team.name))
+      : null,
     isLoading:
       keys.isLoading ||
       ownWorkflows.isLoading ||
