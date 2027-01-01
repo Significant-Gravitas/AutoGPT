@@ -24,9 +24,6 @@ export function useDrawerPlan({
       ? authProvider !== undefined && spendsPlatformBudget(authProvider)
       : newTaskOffReason !== null,
   });
-  return {
-    ...chatPlan,
-    ...useChatExtras(organizationID),
-    newTaskOffReason,
-  };
+  const { uploadOffReason } = useChatExtras(organizationID);
+  return { ...chatPlan, uploadOffReason, newTaskOffReason };
 }

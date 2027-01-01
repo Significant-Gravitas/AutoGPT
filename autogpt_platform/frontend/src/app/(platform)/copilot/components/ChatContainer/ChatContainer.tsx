@@ -64,7 +64,6 @@ import { AutopilotModeSelector } from "../ChatInput/components/AutopilotModeSele
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { useChatExtras } from "../../useChatExtras";
-import { VoiceOffReasonContext } from "../../VoiceOffReasonContext";
 import { useChatPlan } from "../../useChatPlan";
 import { isHeldCallRow } from "../ChatMessagesContainer/heldCallRows";
 import {
@@ -623,36 +622,34 @@ export const ChatContainer = ({
                       hideComputer={isLocalSession}
                     />
                   </div>
-                  <VoiceOffReasonContext value={voiceOffReason}>
-                    <ChatMessagesContainer
-                      messages={messages}
-                      status={status}
-                      error={error}
-                      isLoading={isLoadingSession}
-                      isRestoringActiveSession={isRestoringActiveSession}
-                      isTurnSettling={!!isReconnecting || !!isFinishProbing}
-                      restoreStatusMessage={restoreStatusMessage}
-                      activeStreamStartedAt={activeStreamStartedAt}
-                      sessionID={sessionId}
-                      organizationId={sessionOrganizationId}
-                      teamId={sessionTeamId}
-                      hasPlanLine={hasPlanLine}
-                      sessionChatStatus={sessionChatStatus}
-                      sessionSentFrom={sessionSentFrom}
-                      hasMoreMessages={hasMoreMessages}
-                      isLoadingMore={isLoadingMore}
-                      onLoadMore={onLoadMore}
-                      onRetry={handleRetry}
-                      onResend={canResend ? onResendUnconfirmed : undefined}
-                      turnStats={turnStats}
-                      queuedMessages={queuedMessages}
-                      pendingSend={pendingSend}
-                      bottomContentPadding={usageCardHeight + composerTabInset}
-                      expertIdentity={expertIdentity}
-                      isResolvingExpertIdentity={isResolvingExpertIdentity}
-                      floatingControls={floatingControls}
-                    />
-                  </VoiceOffReasonContext>
+                  <ChatMessagesContainer
+                    messages={messages}
+                    status={status}
+                    error={error}
+                    isLoading={isLoadingSession}
+                    isRestoringActiveSession={isRestoringActiveSession}
+                    isTurnSettling={!!isReconnecting || !!isFinishProbing}
+                    restoreStatusMessage={restoreStatusMessage}
+                    activeStreamStartedAt={activeStreamStartedAt}
+                    sessionID={sessionId}
+                    organizationId={sessionOrganizationId}
+                    teamId={sessionTeamId}
+                    hasPlanLine={hasPlanLine}
+                    sessionChatStatus={sessionChatStatus}
+                    sessionSentFrom={sessionSentFrom}
+                    hasMoreMessages={hasMoreMessages}
+                    isLoadingMore={isLoadingMore}
+                    onLoadMore={onLoadMore}
+                    onRetry={handleRetry}
+                    onResend={canResend ? onResendUnconfirmed : undefined}
+                    turnStats={turnStats}
+                    queuedMessages={queuedMessages}
+                    pendingSend={pendingSend}
+                    bottomContentPadding={usageCardHeight + composerTabInset}
+                    expertIdentity={expertIdentity}
+                    isResolvingExpertIdentity={isResolvingExpertIdentity}
+                    floatingControls={floatingControls}
+                  />
                   {isRoutineRun || archivedExpertIdentity ? (
                     <>
                       {hasComposerTab && (

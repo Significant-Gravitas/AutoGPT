@@ -63,6 +63,8 @@ import { Clock01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ChatErrorBanner } from "./components/ChatErrorBanner/ChatErrorBanner";
 import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
+import { VoiceOffReasonContext } from "../../VoiceOffReasonContext";
 import { UnconfirmedSendError } from "../../stream/turnRuntime";
 import { getAuthorLabel, type ChatAuthors } from "../../sharing/helpers";
 
@@ -330,6 +332,7 @@ export function ChatMessagesContainer({
     ownOrganizationId === undefined
       ? surroundingScope
       : { organizationId: ownOrganizationId, teamId: ownTeamId ?? null };
+  const { offReason: voiceOffReason } = useOrgWork(organizationId);
   const isCompact = variant === "compact";
   const messages = useMemo(
     () => hideKickoffMessages(allMessages),
@@ -739,11 +742,14 @@ export function ChatMessagesContainer({
 
   // Every chat surface renders through here, so the pending-answer state
   // (clarifying questions, a hire's onboarding, held calls) lives here too
-  // instead of in each host. Read-only viewers receive saved answers only.
+  // instead of in each host, and so does why the server reads nothing aloud.
+  // Read-only viewers receive saved answers only.
   return (
-    <PendingAnswerContexts messages={allMessages} readOnly={readOnly}>
-      {thread}
-    </PendingAnswerContexts>
+    <VoiceOffReasonContext value={voiceOffReason}>
+      <PendingAnswerContexts messages={allMessages} readOnly={readOnly}>
+        {thread}
+      </PendingAnswerContexts>
+    </VoiceOffReasonContext>
   );
 }
 

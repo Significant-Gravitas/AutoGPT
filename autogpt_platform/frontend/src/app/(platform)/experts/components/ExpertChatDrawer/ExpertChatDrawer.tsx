@@ -7,7 +7,6 @@ import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
 import { ChatUsageOrganizationContext } from "@/app/(platform)/copilot/ChatUsageOrganizationContext";
-import { VoiceOffReasonContext } from "@/app/(platform)/copilot/VoiceOffReasonContext";
 import { CopilotTenantScopeProvider } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { Button } from "@/components/atoms/Button/Button";
@@ -167,24 +166,22 @@ function ChatPanelBody({ target, identity, chat, plan }: BodyProps) {
           </div>
         ) : sessionId || pendingSend ? (
           <div className="flex min-h-0 flex-1 flex-col">
-            <VoiceOffReasonContext value={plan.voiceOffReason}>
-              <ChatMessagesContainer
-                messages={messages}
-                status={status}
-                error={error}
-                isLoading={false}
-                sessionID={sessionId}
-                organizationId={chat.chatScope.organizationId}
-                teamId={chat.chatScope.teamId}
-                queuedMessages={queuedMessages}
-                pendingSend={pendingSend}
-                turnStats={chat.turnStats}
-                isTurnSettling={chat.isTurnSettling}
-                variant="compact"
-                showThreadHeader={false}
-                hasPlanLine={isPlanLineShown}
-              />
-            </VoiceOffReasonContext>
+            <ChatMessagesContainer
+              messages={messages}
+              status={status}
+              error={error}
+              isLoading={false}
+              sessionID={sessionId}
+              organizationId={chat.chatScope.organizationId}
+              teamId={chat.chatScope.teamId}
+              queuedMessages={queuedMessages}
+              pendingSend={pendingSend}
+              turnStats={chat.turnStats}
+              isTurnSettling={chat.isTurnSettling}
+              variant="compact"
+              showThreadHeader={false}
+              hasPlanLine={isPlanLineShown}
+            />
           </div>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-6 text-center">
