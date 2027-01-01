@@ -649,7 +649,7 @@ def _called(
     says = [] if row.provider == "mcp" else [provider_name(row.provider)]
     if with_date:
         connected = row.createdAt.astimezone(UTC)
-        says.append(f"connected on {connected.day} {connected:%B %Y}")
+        says.append(f"connected on {connected:%b} {connected.day}, {connected.year}")
     return f"{row.displayName} ({', '.join(says)})" if says else row.displayName
 
 

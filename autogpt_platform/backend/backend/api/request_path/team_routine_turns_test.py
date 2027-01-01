@@ -609,7 +609,7 @@ async def test_two_connections_of_one_name_are_told_apart_by_their_day(
 
     said = (await _switch_on(api, scene, routine, [first, second, third])).json()
 
-    early, late = (f"WORK (GitHub, connected on {day} March 2026)" for day in (3, 4))
+    early, late = (f"WORK (GitHub, connected on Mar {day}, 2026)" for day in (3, 4))
     uses = said["notice"].split("It may use ")[1].split(". ")[0]
     assert sorted(uses.replace("), ", ")|").split("|")) == sorted(
         [early, f"2 connections called {late}"]
@@ -1078,7 +1078,7 @@ async def test_a_manager_names_its_connections_in_a_chat(
         data={"displayName": "github", "createdAt": datetime(2026, 3, 4, tzinfo=UTC)},
     )
     alike = await switches_on(routine_id=row.id, integrations=[second])
-    told_apart = "It may use github (GitHub, connected on 4 March 2026)."
+    told_apart = "It may use github (GitHub, connected on Mar 4, 2026)."
     assert told_apart in alike["message"], alike
 
 
