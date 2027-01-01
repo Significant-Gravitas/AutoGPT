@@ -15,6 +15,7 @@ interface Args {
   /** Resolves true once the chat can take a turn, false when it was left. */
   waitForTurn: (sessionId: string) => Promise<boolean>;
   dispatch: (input: SendInput) => void;
+  isShown: (sessionId: string) => boolean;
   /** Keeps the text for its own chat, which is no longer on screen. */
   setAside: (sessionId: string, text: string) => void;
   /** Why it didn't go out when its chat was left. */
@@ -32,6 +33,7 @@ export function useAttachmentSend({
   tenantScope,
   waitForTurn,
   dispatch,
+  isShown,
   setAside,
   leftReason,
 }: Args) {
@@ -43,16 +45,21 @@ export function useAttachmentSend({
     if (!validateAttachments(message))
       throw new ReportedSendError("The files can't be sent");
     let wentOut = false;
-    await sendWithAttachments({
-      sessionId: forSessionId,
-      message,
-      scope: tenantScope,
-      waitUntilReady: () => waitForTurn(forSessionId),
-      async sendMessage(input) {
-        wentOut = true;
-        dispatch(input);
-      },
-    });
+    try {
+      await sendWithAttachments({
+        sessionId: forSessionId,
+        message,
+        scope: tenantScope,
+        waitUntilReady: () => waitForTurn(forSessionId),
+        async sendMessage(input) {
+          wentOut = true;
+          dispatch(input);
+        },
+      });
+    } catch (error) {
+      // The composer that would put it all back is gone with its chat.
+      if (isShown(forSessionId)) throw error;
+    }
     if (wentOut) return;
     if (message.text) setAside(forSessionId, message.text);
     toast({

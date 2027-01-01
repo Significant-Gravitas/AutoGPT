@@ -58,7 +58,12 @@ async function attachAndSend() {
   );
   await panel.findByText("Answer 1.");
   const box = panel.getByLabelText<HTMLTextAreaElement>("Chat message input");
-  await waitFor(() => expect(box.disabled).toBe(false));
+  // Off until the answer has ended, as a pasted file is.
+  await waitFor(() =>
+    expect(
+      panel.getByRole("button", { name: "Add files and more" }),
+    ).toHaveProperty("disabled", false),
+  );
 
   fireEvent.paste(box, {
     clipboardData: { files: [PRICES], items: [], getData: () => "" },

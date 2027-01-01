@@ -102,6 +102,7 @@ export function useBuilderChatSend({
     tenantScope,
     waitForTurn,
     dispatch,
+    isShown,
     setAside: keepForItsChat,
     leftReason: setAsideReason ?? "You left the chat before it went out.",
   });
@@ -224,7 +225,7 @@ export function useBuilderChatSend({
       held.release(followUp);
     } catch (error) {
       Sentry.captureException(error);
-      if (isOwnChatShown(followUp)) {
+      if (isShown(followUp.sessionId)) {
         held.release(followUp);
         returnFailedFollowUp(followUp.text, error);
       } else {
@@ -235,8 +236,8 @@ export function useBuilderChatSend({
     return true;
   }
 
-  function isOwnChatShown(followUp: HeldFollowUp) {
-    return isMountedRef.current && sessionIdRef.current === followUp.sessionId;
+  function isShown(forSessionId: string) {
+    return isMountedRef.current && sessionIdRef.current === forSessionId;
   }
 
   function dispatch(input: SendInput) {

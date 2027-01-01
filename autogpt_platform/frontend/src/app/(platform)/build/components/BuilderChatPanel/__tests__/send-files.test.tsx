@@ -1,6 +1,6 @@
 import type { ChatStatus, UIMessage } from "ai";
 import { useState } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { act, renderHook, waitFor } from "@/tests/integrations/test-utils";
@@ -140,7 +140,7 @@ it("waits until the last answer has settled", async () => {
 });
 
 it("fails aloud when nothing could be uploaded, for the composer to put it back", async () => {
-  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  silenceUploadError();
   uploadFileDirect.mockRejectedValue(new Error("offline"));
   const view = renderChat();
 
@@ -148,47 +148,82 @@ it("fails aloud when nothing could be uploaded, for the composer to put it back"
   expect(sendMessage).not.toHaveBeenCalled();
 });
 
-it("sends nothing into another workflow's chat, keeps the words and says so", async () => {
-  const upload = Promise.withResolvers<typeof UPLOADED>();
-  uploadFileDirect.mockReturnValue(upload.promise);
-  const view = renderChat();
-  const sent = view.send("Use these prices", [PRICES]);
+interface Upload {
+  promise: Promise<typeof UPLOADED>;
+  end: () => void;
+}
 
-  view.update({ sessionId: "session-2" });
-  upload.resolve(UPLOADED);
-  await act(() => sent);
+const UPLOADS: [string, () => Upload][] = [
+  [
+    "worked",
+    () => {
+      const { promise, resolve } = Promise.withResolvers<typeof UPLOADED>();
+      return { promise, end: () => resolve(UPLOADED) };
+    },
+  ],
+  [
+    "failed",
+    () => {
+      silenceUploadError();
+      const { promise, reject } = Promise.withResolvers<typeof UPLOADED>();
+      return { promise, end: () => reject(new Error("offline")) };
+    },
+  ],
+];
 
-  expect(sendMessage).not.toHaveBeenCalled();
-  expect(useCopilotUIStore.getState().recoveredDraft).toBeNull();
-  expect(toast).toHaveBeenCalledWith({
-    title: "Message not sent",
-    description:
-      "You opened another workflow before it went out. Its text will be back in its chat's composer; attach the files again.",
-  });
+it.each(UPLOADS)(
+  "sends nothing into another workflow's chat, keeps the words and says so, whether the upload %s",
+  async (_, startUpload) => {
+    const upload = startUpload();
+    uploadFileDirect.mockReturnValue(upload.promise);
+    const view = renderChat();
+    const sent = view.send("Use these prices", [PRICES]);
 
-  view.update({ sessionId: "session-1" });
-  await waitFor(() =>
-    expect(useCopilotUIStore.getState().recoveredDraft).toBe(
-      "Use these prices",
-    ),
-  );
-});
+    view.update({ sessionId: "session-2" });
+    upload.end();
+    await act(() => sent);
 
-it("keeps the words when the builder was left while the file uploaded", async () => {
-  const upload = Promise.withResolvers<typeof UPLOADED>();
-  uploadFileDirect.mockReturnValue(upload.promise);
-  const left = renderChat();
-  const sent = left.send("Use these prices", [PRICES]);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(useCopilotUIStore.getState().recoveredDraft).toBeNull();
+    expect(toast).toHaveBeenCalledWith({
+      title: "Message not sent",
+      description:
+        "You opened another workflow before it went out. Its text will be back in its chat's composer; attach the files again.",
+    });
 
-  left.unmount();
-  upload.resolve(UPLOADED);
-  await act(() => sent);
-  expect(sendMessage).not.toHaveBeenCalled();
+    view.update({ sessionId: "session-1" });
+    await waitFor(() =>
+      expect(useCopilotUIStore.getState().recoveredDraft).toBe(
+        "Use these prices",
+      ),
+    );
+  },
+);
 
-  renderChat();
-  await waitFor(() =>
-    expect(useCopilotUIStore.getState().recoveredDraft).toBe(
-      "Use these prices",
-    ),
-  );
-});
+it.each(UPLOADS)(
+  "keeps the words when the builder was left while the file uploaded, whether that %s",
+  async (_, startUpload) => {
+    const upload = startUpload();
+    uploadFileDirect.mockReturnValue(upload.promise);
+    const left = renderChat();
+    const sent = left.send("Use these prices", [PRICES]);
+
+    left.unmount();
+    upload.end();
+    await act(() => sent);
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    renderChat();
+    await waitFor(() =>
+      expect(useCopilotUIStore.getState().recoveredDraft).toBe(
+        "Use these prices",
+      ),
+    );
+  },
+);
+
+// The upload's failure is logged as well as shown.
+function silenceUploadError() {
+  const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  onTestFinished(() => log.mockRestore());
+}
