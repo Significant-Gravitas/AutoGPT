@@ -17,6 +17,21 @@
     }
   },
   {
+    "name": "mcp_7shifts",
+    "display_name": "7shifts",
+    "description": "Look up restaurant shifts, time punches, wages, staff and locations in 7shifts.",
+    "mcp_server": {
+      "server_url": "https://developers.7shifts.com/mcp",
+      "documentation_url": "https://developers.7shifts.com/docs/mcp-server",
+      "setup_instructions": "A 7shifts company admin creates an access token under Company Settings > Developer Tools > Access Tokens. Paste it here. The server only reads: it can't change shifts, punches or pay. The token has admin-level access to one company, including employee records and wages, and what it returns depends on your 7shifts plan.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "7shifts"
+    }
+  },
+  {
     "name": "mcp_aave",
     "display_name": "Aave",
     "description": "Inspect lending markets and wallet positions, and prepare unsigned transactions.",
@@ -730,6 +745,24 @@
     }
   },
   {
+    "name": "mcp_cisco_meraki",
+    "display_name": "Cisco Meraki",
+    "description": "Check Meraki networks, devices, clients, uplinks and security events from the Meraki Dashboard.",
+    "mcp_server": {
+      "server_url": "https://mcp.meraki.com/mcp",
+      "documentation_url": "https://developer.cisco.com/meraki/api-v1/mcp-server/",
+      "setup_instructions": "In the Meraki Dashboard, open Organization > API & Webhooks and generate an API key, then paste it here. The server only reads. Cisco recommends a key from an admin account with read-only Dashboard access. It works with accounts on meraki.com, not with federal, GovCloud or localized Meraki dashboards.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "cisco_meraki",
+      "aliases": [
+        "meraki"
+      ]
+    }
+  },
+  {
     "name": "mcp_clay",
     "display_name": "Clay",
     "description": "Research and enrich companies and people through Clay workflows.",
@@ -1130,6 +1163,39 @@
         }
       ],
       "icon_id": "drata"
+    }
+  },
+  {
+    "name": "mcp_efax",
+    "display_name": "eFax",
+    "description": "Send faxes, check their delivery status, and list and download faxes sent or received.",
+    "mcp_server": {
+      "server_url": "https://mcp.efax.com/mcp",
+      "documentation_url": "https://www.efax.com/integrations/fax-api",
+      "setup_instructions": "Requires an eFax Business plan with the eFax API add-on. In the eFax Web Portal, open API Settings, create an API credential and paste it here. The credential expires after 60 to 180 days, so create a new one and reconnect before then. Faxes go to real recipients and bill on your eFax plan. Each request is limited to 1 MiB, documents included.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "efax"
+    }
+  },
+  {
+    "name": "mcp_ergo_next",
+    "display_name": "ERGO NEXT Insurance",
+    "description": "Check whether ERGO NEXT insures a type of US small business and get a starting price for its cover.",
+    "mcp_server": {
+      "server_url": "https://quote-mcp.nextinsurance.com/mcp",
+      "documentation_url": "https://www.nextinsurance.com/mcp/",
+      "setup_instructions": "No account or key is needed. The details you give about the business, such as its trade, ZIP code, staff and revenue, go to ERGO NEXT to price the cover. It quotes general liability, workers' compensation, business owner's, professional liability and tools cover for US businesses. It can't buy a policy or open an existing one: you finish the quote on nextinsurance.com.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "none"
+      ],
+      "icon_id": "ergo_next",
+      "aliases": [
+        "next_insurance"
+      ]
     }
   },
   {
@@ -1558,6 +1624,21 @@
     }
   },
   {
+    "name": "mcp_highergov",
+    "display_name": "HigherGov",
+    "description": "Search federal, state and local government contract opportunities, awards, grants and contractors.",
+    "mcp_server": {
+      "server_url": "https://www.highergov.com/mcp",
+      "documentation_url": "https://docs.highergov.com/import-and-export/highergov-mcp",
+      "setup_instructions": "Requires a HigherGov subscription. A HigherGov admin selects the gear icon, then API > Generate Key. Copy the key right away, because it's shown once, and paste it here. The server only reads. Each subscription includes 10,000 records a month, shared with the HigherGov API.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "highergov"
+    }
+  },
+  {
     "name": "mcp_highlevel",
     "display_name": "HighLevel",
     "description": "Look up contacts, conversations, opportunities, calendars and payments, update CRM records, send messages and publish posts for a HighLevel sub-account.",
@@ -1915,6 +1996,21 @@
     }
   },
   {
+    "name": "mcp_limble",
+    "display_name": "Limble CMMS",
+    "description": "Review maintenance work orders, assets, schedules and parts inventory in Limble.",
+    "mcp_server": {
+      "server_url": "https://mcp.limblecmms.com/mcp",
+      "documentation_url": "https://help.limblecmms.com/en/articles/12902567-limble-mcp-user-setup-guide",
+      "setup_instructions": "Requires a Limble plan with API access. A Limble Super User opens Settings > Configuration > API Keys, selects Add, and copies the Client ID and Client Secret. The secret is shown once. Paste the Base64 of ClientID:ClientSecret here. The server only reads, and the key covers every location in the account.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "basic"
+      ],
+      "icon_id": "limble"
+    }
+  },
+  {
     "name": "mcp_linear",
     "display_name": "Linear",
     "description": "Search and update issues, projects, and documents.",
@@ -2240,6 +2336,20 @@
         "default"
       ],
       "provider": "notion"
+    }
+  },
+  {
+    "name": "mcp_odoo",
+    "display_name": "Odoo",
+    "description": "Look up and report on sales, invoices, inventory, contacts and other records in your Odoo database.",
+    "mcp_server": {
+      "documentation_url": "https://www.odoo.com/documentation/20.0/applications/productivity/ai/mcp_server.html",
+      "setup_instructions": "Requires Odoo 20. Enter your Odoo address followed by /mcp, such as https://example.odoo.com/mcp. In Odoo, open My Preferences > Security > Create API Key, choose the MCP scope, and paste the key here. The key acts with your Odoo permissions and stops working on the expiry date you pick. Odoo offers only read tools at first. To allow changes, an admin turns on developer mode, opens Settings > Technical > Server Actions and selects Available in MCP on each extra tool.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "odoo"
     }
   },
   {
@@ -2854,6 +2964,21 @@
     }
   },
   {
+    "name": "mcp_stax",
+    "display_name": "Stax",
+    "description": "Take and refund payments, and manage customers, invoices and transactions in Stax Pay.",
+    "mcp_server": {
+      "server_url": "https://docs.staxpayments.com/mcp",
+      "documentation_url": "https://docs.staxpayments.com/docs/mcp",
+      "setup_instructions": "In Stax Pay, open Apps > API Keys > Launch, select New Key and give it a role limited to what you need. Copy the key and paste it here. A key from your live account moves real money: it can charge cards and issue refunds. To try it out first, switch to your sandbox account before you create the key.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "bearer"
+      ],
+      "icon_id": "stax"
+    }
+  },
+  {
     "name": "mcp_stripe",
     "display_name": "Stripe",
     "description": "Inspect Stripe customers, invoices, subscriptions, and payments, and use permitted account operations.",
@@ -3307,6 +3432,21 @@
         "oauth"
       ],
       "icon_id": "wonder"
+    }
+  },
+  {
+    "name": "mcp_wordpress",
+    "display_name": "WordPress",
+    "description": "Read and manage a self-hosted WordPress site through its MCP Adapter plugin.",
+    "mcp_server": {
+      "documentation_url": "https://wordpress.org/plugins/mcp-adapter/",
+      "setup_instructions": "Install and activate the MCP Adapter plugin from WordPress.org on your site. Enter your site address followed by /wp-json/mcp/mcp-adapter-default-server. In WordPress, open Users > Profile > Application Passwords, add one, and paste the Base64 of username:application password here. What Otto can do depends on that user's role and on which abilities WordPress and your other plugins share, so use an account with only the access you need.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "basic"
+      ],
+      "icon_id": "wordpress",
+      "provider": "wordpress"
     }
   },
   {

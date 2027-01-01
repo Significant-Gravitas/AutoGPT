@@ -20,7 +20,7 @@ import { useStickToBottomContext } from "use-stick-to-bottom";
 import { isToolCallPending } from "../ToolChain/helpers";
 import { TurnEndAnnouncer } from "../JobStatsBar/TurnEndAnnouncer";
 import { useElapsedAnchor } from "../JobStatsBar/useElapsedTimer";
-import { CopilotPendingReviews } from "../CopilotPendingReviews/CopilotPendingReviews";
+import { ChatReviews } from "../CopilotPendingReviews/ChatReviews";
 import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages";
 import { hideKickoffMessages } from "../../expertKickoff";
 import { Text } from "@/components/atoms/Text/Text";
@@ -678,16 +678,9 @@ export function ChatMessagesContainer({
               </MessageContent>
             </Message>
           )}
-          {!readOnly && reviewTargets.runs.length > 0 && (
-            <CopilotPendingReviews
+          {!readOnly && (
+            <ChatReviews
               runs={reviewTargets.runs}
-              hasPlanLine={hasPlanLine}
-              organizationId={organizationId}
-              teamId={teamId}
-            />
-          )}
-          {!readOnly && sessionID && (
-            <CopilotPendingReviews
               chatSessionId={sessionID}
               hasPlanLine={hasPlanLine}
               organizationId={organizationId}
