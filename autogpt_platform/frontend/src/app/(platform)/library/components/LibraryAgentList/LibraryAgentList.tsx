@@ -4,6 +4,8 @@ import { LibraryAgentSort } from "@/app/api/__generated__/models/libraryAgentSor
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { InfiniteScroll } from "@/components/contextual/InfiniteScroll/InfiniteScroll";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { CompanyWideEmpty } from "../CompanyWideEmpty/CompanyWideEmpty";
 import { LibraryAgentCard } from "../LibraryAgentCard/LibraryAgentCard";
 import { LibraryFolder } from "../LibraryFolder/LibraryFolder";
 import { LibrarySubSection } from "../LibrarySubSection/LibrarySubSection";
@@ -20,6 +22,7 @@ import { LibraryEmptyState } from "../LibraryEmptyState/LibraryEmptyState";
 import { SchedulesUnavailableNotice } from "@/components/contextual/SchedulesUnavailableNotice/SchedulesUnavailableNotice";
 import type { LibraryTab, AgentStatusFilter, FleetSummary } from "../../types";
 import { useLibraryAgentList } from "./useLibraryAgentList";
+import { useScrollToTabs } from "./useScrollToTabs";
 import { AgentBriefingPanel } from "../AgentBriefingPanel/AgentBriefingPanel";
 import { LowCreditBanner } from "@/components/layout/TopUpPrompt/LowCreditBanner/LowCreditBanner";
 import { useAgentStatusMap, getAgentStatus } from "../../hooks/useAgentStatus";
@@ -76,6 +79,8 @@ interface Props {
   onFolderSelect: (folderId: string | null) => void;
   tabs: LibraryTab[];
   activeTab: string;
+  /** A link opened the page on this tab. */
+  isTabFromLink?: boolean;
   onTabChange: (tabId: string) => void;
   statusFilter?: AgentStatusFilter;
   onStatusFilterChange?: (filter: AgentStatusFilter) => void;
@@ -91,6 +96,7 @@ export function LibraryAgentList({
   onFolderSelect,
   tabs,
   activeTab,
+  isTabFromLink = false,
   onTabChange,
   statusFilter = "all",
   onStatusFilterChange,
@@ -109,6 +115,9 @@ export function LibraryAgentList({
 
   const {
     isFavoritesTab,
+    isCompanyWideTab,
+    companyWideFailed,
+    refetchCompanyWide,
     agentLoading,
     displayedCount,
     favoritesCount,
@@ -138,13 +147,22 @@ export function LibraryAgentList({
     statusFilter,
   });
 
+  const tabsRef = useScrollToTabs(
+    isTabFromLink && isCompanyWideTab && !agentLoading,
+  );
   const agentStatusMap = useAgentStatusMap(agents);
 
   const hasNoFolders =
     !showFolders || (foldersData?.folders?.length ?? 0) === 0;
+  const isCompanyWideEmpty =
+    isCompanyWideTab &&
+    agents.length === 0 &&
+    !searchTerm &&
+    statusFilter === "all";
   const isPristineEmpty =
     !agentLoading &&
     !isFavoritesTab &&
+    !isCompanyWideTab &&
     agents.length === 0 &&
     hasNoFolders &&
     !searchTerm &&
@@ -166,18 +184,20 @@ export function LibraryAgentList({
         )}
 
       {!selectedFolderId && (
-        <LibrarySubSection
-          tabs={tabs}
-          activeTab={activeTab}
-          onTabChange={onTabChange}
-          allCount={displayedCount}
-          favoritesCount={favoritesCount}
-          librarySort={librarySort}
-          setLibrarySort={setLibrarySort}
-          statusFilter={statusFilter}
-          onStatusFilterChange={onStatusFilterChange}
-          fleetSummary={fleetSummary}
-        />
+        <div ref={tabsRef} data-slot="library-tabs" className="scroll-mt-4">
+          <LibrarySubSection
+            tabs={tabs}
+            activeTab={activeTab}
+            onTabChange={onTabChange}
+            allCount={displayedCount}
+            favoritesCount={favoritesCount}
+            librarySort={librarySort}
+            setLibrarySort={setLibrarySort}
+            statusFilter={statusFilter}
+            onStatusFilterChange={onStatusFilterChange}
+            fleetSummary={fleetSummary}
+          />
+        </div>
       )}
 
       <div className="pt-4">
@@ -218,6 +238,16 @@ export function LibraryAgentList({
           <div className="flex h-[200px] items-center justify-center">
             <LoadingSpinner size="large" />
           </div>
+        ) : companyWideFailed ? (
+          <ErrorCard
+            context="workflows"
+            responseError={{
+              message: "Couldn't load the company-wide workflows.",
+            }}
+            onRetry={() => void refetchCompanyWide()}
+          />
+        ) : isCompanyWideEmpty ? (
+          <CompanyWideEmpty />
         ) : isFavoritesTab && favoritesCount === 0 ? (
           <div className="flex h-[200px] flex-col items-center justify-center gap-2 text-foreground-tertiary">
             <Icon icon={FavouriteIcon} className="h-10 w-10" />

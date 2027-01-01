@@ -25,9 +25,13 @@ export function WorkflowsTab({ expert, teamName, canManage }: Props) {
   const { name, workflows } = expert;
   const { offReason } = useOrgWork(expert.organization_id);
   const [isAdding, setIsAdding] = useState(false);
-  const [removingID, setRemovingID] = useState<string | null>(null);
+  // Each opening of the question is an object of its own, also for the same
+  // workflow.
+  const [question, setQuestion] = useState<{ workflowID: string } | null>(null);
   // Gone once the expert is read again without it, which closes the question.
-  const removing = workflows.find((workflow) => workflow.id === removingID);
+  const removing = workflows.find(
+    (workflow) => workflow.id === question?.workflowID,
+  );
 
   return (
     <section
@@ -80,7 +84,9 @@ export function WorkflowsTab({ expert, teamName, canManage }: Props) {
               expert={expert}
               workflow={workflow}
               onRemove={
-                canManage ? () => setRemovingID(workflow.id) : undefined
+                canManage
+                  ? () => setQuestion({ workflowID: workflow.id })
+                  : undefined
               }
             />
           ))}
@@ -102,7 +108,7 @@ export function WorkflowsTab({ expert, teamName, canManage }: Props) {
           workflow={removing}
           // An answer that comes late closes its own question only.
           onClose={() =>
-            setRemovingID((id) => (id === removing.id ? null : id))
+            setQuestion((open) => (open === question ? null : open))
           }
         />
       ) : null}

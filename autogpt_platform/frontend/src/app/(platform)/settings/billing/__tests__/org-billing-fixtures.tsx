@@ -42,7 +42,7 @@ export const LAST_DAY_JUN_30 = new Date("2027-07-01T00:00:00Z");
 export const LAST_DAY_DEC_31 = new Date("2027-01-01T00:00:00Z");
 export const LAST_DAY_DEC_20 = new Date("2026-12-21T00:00:00Z");
 
-function person(
+export function person(
   name: string,
   role: Partial<OrgMemberResponse> = {},
 ): OrgMemberResponse {
