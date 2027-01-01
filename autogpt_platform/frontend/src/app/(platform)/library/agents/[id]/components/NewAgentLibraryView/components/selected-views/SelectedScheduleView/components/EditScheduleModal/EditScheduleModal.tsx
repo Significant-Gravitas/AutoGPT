@@ -23,7 +23,7 @@ type Props = {
   agent?: LibraryAgent;
   triggerClassName?: string;
   iconOnly?: boolean;
-  /** Why nothing can be saved now; the button is then off. */
+  /** Why nothing can be saved now; Edit and Save are then off. */
   offReason?: string | null;
 };
 
@@ -166,15 +166,19 @@ export function EditScheduleModal({
             >
               Cancel
             </Button>
-            <Button
-              variant="primary"
-              size="small"
-              onClick={handleSave}
-              loading={isPending}
-              className="min-w-32"
-            >
-              {isPending ? "Saving…" : "Save"}
-            </Button>
+            {/* Open since before the plan was known. */}
+            <ReadOnlyReasonTooltip reason={offReason}>
+              <Button
+                variant="primary"
+                size="small"
+                onClick={handleSave}
+                loading={isPending}
+                disabled={offReason !== null}
+                className="min-w-32"
+              >
+                {isPending ? "Saving…" : "Save"}
+              </Button>
+            </ReadOnlyReasonTooltip>
           </div>
         </Dialog.Footer>
       </Dialog.Content>

@@ -5,10 +5,10 @@ import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graph
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { server } from "@/mocks/mock-server";
+import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 import {
   ACME,
   PERSONAL,
-  PlanStateProbe,
   planStatus,
   workInAcme,
 } from "@/tests/integrations/org-plan-status";
@@ -22,7 +22,15 @@ import {
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import { serveChatConnections } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { RunAgentModal } from "../components/NewAgentLibraryView/components/modals/RunAgentModal/RunAgentModal";
 import { SelectedRunActions } from "../components/NewAgentLibraryView/components/selected-views/SelectedRunView/components/SelectedRunActions/SelectedRunActions";
@@ -88,12 +96,18 @@ const schedule = {
   input_credentials: {},
 } as unknown as GraphExecutionJobInfo;
 
+// Acme's plan as the controls read it, so a test can wait for their own answer.
+function PlanProbe() {
+  const { plan } = useOrgPlan(ACME.id);
+  return <output data-testid="plan-state">{plan?.state ?? "unknown"}</output>;
+}
+
 async function openRunDialog(workflow: LibraryAgent = agent) {
   const user = userEvent.setup();
   render(
     <>
       <RunAgentModal agent={workflow} triggerSlot={<button>Open</button>} />
-      <PlanStateProbe />
+      <PlanProbe />
     </>,
   );
   await user.click(await screen.findByRole("button", { name: "Open" }));
@@ -119,7 +133,7 @@ describe("running a workflow once its organization's plan ended", () => {
     await openRunDialog();
 
     await waitFor(() =>
-      expect(screen.getByTestId("plan-state").textContent).toBe("ending"),
+      expect(screen.getByTestId("plan-state").textContent).toBe("active"),
     );
     expect(screen.queryByText(RUN_LINE)).toBeNull();
     expect(isDisabled("Start Task")).toBe(false);
@@ -230,7 +244,7 @@ const VIEWS = [
       render(
         <>
           <ScheduleListItem agent={workflow} schedule={schedule} />
-          <PlanStateProbe />
+          <PlanProbe />
         </>,
       );
     },
@@ -253,7 +267,7 @@ const VIEWS = [
       render(
         <>
           <SelectedScheduleView agent={workflow} scheduleId={schedule.id} />
-          <PlanStateProbe />
+          <PlanProbe />
         </>,
       );
       expect(await screen.findByText("Every Monday")).toBeDefined();
@@ -367,7 +381,7 @@ describe("running a workflow again once its organization's plan ended", () => {
           schedule={schedule}
           canDelete={false}
         />
-        <PlanStateProbe />
+        <PlanProbe />
       </>,
     );
     await waitFor(() =>
@@ -420,12 +434,12 @@ describe("running a workflow again once its organization's plan ended", () => {
           run={finishedRun}
           actions={rerunActions()}
         />
-        <PlanStateProbe />
+        <PlanProbe />
       </>,
     );
 
     await waitFor(() =>
-      expect(screen.getByTestId("plan-state").textContent).toBe("ending"),
+      expect(screen.getByTestId("plan-state").textContent).toBe("active"),
     );
     expect(isDisabled("Run now")).toBe(false);
     expect(isDisabled("Rerun task")).toBe(false);
@@ -480,11 +494,11 @@ describe("templates and triggers once the plan ended", () => {
       render(
         <>
           {shown}
-          <PlanStateProbe />
+          <PlanProbe />
         </>,
       );
       await waitFor(() =>
-        expect(screen.getByTestId("plan-state").textContent).toBe("ending"),
+        expect(screen.getByTestId("plan-state").textContent).toBe("active"),
       );
       for (const name of off) expect(isDisabled(name)).toBe(false);
       expect(screen.queryByTestId("read-only-reason")).toBeNull();
@@ -499,7 +513,7 @@ describe("templates and triggers once the plan ended", () => {
           agent={agent}
           run={finishedRun as unknown as GraphExecutionMeta}
         />
-        <PlanStateProbe />
+        <PlanProbe />
       </>,
     );
     await waitFor(() =>
@@ -522,6 +536,88 @@ describe("templates and triggers once the plan ended", () => {
         .getByRole("menuitem", { name: "Delete task" })
         .getAttribute("aria-disabled"),
     ).toBeNull();
+  });
+});
+
+describe("a dialog opened before the plan is known", () => {
+  // The plan's answer waits until the test lets it through.
+  function holdPlan() {
+    const arrival = Promise.withResolvers<void>();
+    workInAcme(planStatus({ state: "ended" }));
+    server.use(
+      http.get("*/api/orgs/:orgId/plan", async () => {
+        await arrival.promise;
+        return HttpResponse.json({
+          org_id: ACME.id,
+          state: "ended",
+          tier: "BUSINESS",
+          ends_at: "2027-01-16T00:00:00Z",
+          full_access_until: "2027-01-16T00:00:00Z",
+          seats: null,
+          seats_in_use: null,
+          owner_name: "Dana",
+          can_renew: false,
+        });
+      }),
+    );
+    onTestFinished(() => arrival.resolve());
+    return () => arrival.resolve();
+  }
+
+  async function expectOffOnceKnown(name: string, tellPlan: () => void) {
+    expect(isDisabled(name)).toBe(false);
+    tellPlan();
+    await waitFor(() => expect(isDisabled(name)).toBe(true));
+    const frame = screen.getByRole("button", { name }).parentElement!;
+    expect(frame.dataset.testid).toBe("read-only-reason");
+    act(() => frame.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(OFF_REASON);
+    expect(isDisabled("Cancel")).toBe(false);
+  }
+
+  test("a schedule's editor can't save", async () => {
+    const tellPlan = holdPlan();
+    render(
+      <SelectedScheduleActions
+        agent={agent}
+        scheduleId={schedule.id}
+        schedule={schedule}
+        canDelete
+      />,
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Edit schedule" }),
+    );
+    await screen.findByRole("button", { name: "Save" });
+    await expectOffOnceKnown("Save", tellPlan);
+  });
+
+  test("a task's template can't be made", async () => {
+    const tellPlan = holdPlan();
+    render(
+      <TaskActionsDropdown
+        agent={agent}
+        run={finishedRun as unknown as GraphExecutionMeta}
+      />,
+    );
+    fireEvent.pointerDown(screen.getByLabelText("More actions"), {
+      button: 0,
+    });
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Save as template" }),
+    );
+    await userEvent.type(await screen.findByLabelText("Name"), "Weekly");
+    await expectOffOnceKnown("Create Template", tellPlan);
+  });
+
+  test("a new schedule can't be made", async () => {
+    const tellPlan = holdPlan();
+    await openRunDialog();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Schedule Task" }),
+    );
+    await screen.findByRole("button", { name: "Schedule" });
+    await expectOffOnceKnown("Schedule", tellPlan);
   });
 });
 
@@ -551,7 +647,7 @@ describe("a schedule answers for its own organization", () => {
           schedule={schedule}
           canDelete={false}
         />
-        <PlanStateProbe />
+        <PlanProbe />
       </>,
     );
 

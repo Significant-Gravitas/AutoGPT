@@ -74,9 +74,7 @@ async function openFixAddress(
 }
 
 function getSentence(dialog: Awaited<ReturnType<typeof findDialog>>) {
-  const said = dialog.queryAllByText(
-    /proved this address|theirs already|asked to delete/,
-  );
+  const said = dialog.queryAllByText(/proved this address|theirs already/);
   expect(said.length).toBeLessThan(2);
   return said[0]?.textContent ?? null;
 }
@@ -193,12 +191,7 @@ describe("what a move to another address gives at once", () => {
     ["no account", {}, undefined, null],
     // The card says why.
     ["a banned account", {}, { banned: true }, null],
-    [
-      "a closed account",
-      {},
-      { closed: true },
-      `The owner of ${NEW} asked to delete that account, so nothing is given while it is closed.`,
-    ],
+    ["a closed account", {}, { closed: true }, null],
     [
       "a setup without credits",
       { credits: null, credit_reference: null },

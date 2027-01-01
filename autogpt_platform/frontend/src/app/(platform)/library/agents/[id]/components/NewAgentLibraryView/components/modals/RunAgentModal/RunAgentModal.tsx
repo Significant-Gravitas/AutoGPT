@@ -229,10 +229,9 @@ export function RunAgentModal({
 
   function handleSafetyPopupAcknowledge() {
     setIsSafetyPopupOpen(false);
-    if (pendingRunAction) {
-      pendingRunAction();
-      setPendingRunAction(null);
-    }
+    // With the plan stopped meanwhile, the form below says why nothing starts.
+    if (!isBlocked) pendingRunAction?.();
+    setPendingRunAction(null);
   }
 
   return (
@@ -368,6 +367,7 @@ export function RunAgentModal({
                 inputCredentials={scheduleCredentials}
                 formCredentials={inputCredentials}
                 onScheduleCreated={handleScheduleCreated}
+                offReason={offReason}
               />
             </Dialog.Footer>
           </div>

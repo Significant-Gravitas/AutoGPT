@@ -8,6 +8,7 @@ import { AccountCard, getCheckedFacts } from "./AccountCard";
 import { AccountQuestion } from "./AccountQuestion";
 import { AddressField, CheckFailed } from "./AddressField";
 import { AlreadyWaiting } from "./AlreadyWaiting";
+import { describeBlocked } from "./timing";
 import type { AddressCheckState } from "./useAddressCheck";
 
 interface Props {
@@ -66,7 +67,7 @@ export function AddressCheck({
             email={check.account.user.email}
             name={check.account.user.name}
             image={check.account.user.image}
-            isBanned={check.account.user.banned}
+            blocked={describeBlocked(check.account)}
             facts={getCheckedFacts(check.account)}
           />
         ) : null}

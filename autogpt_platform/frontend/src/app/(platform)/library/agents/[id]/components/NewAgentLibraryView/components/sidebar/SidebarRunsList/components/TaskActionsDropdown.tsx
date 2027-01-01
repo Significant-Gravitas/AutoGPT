@@ -200,6 +200,7 @@ export function TaskActionsDropdown({ agent, run, onDeleted }: Props) {
         onClose={() => setIsCreateTemplateModalOpen(false)}
         onCreate={handleCreateTemplate}
         run={run as any}
+        offReason={offReason}
       />
     </>
   );
