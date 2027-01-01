@@ -38,6 +38,18 @@ export function isUnreadFor(provider: string, place: RunPlace) {
   return place.isUnread && place.ownOnly !== provider;
 }
 
+const SHAREABLE = ["oauth2", "api_key", "user_password"];
+// An MCP server's goes by its address, and ChatGPT's stays with its account.
+const NOT_SHAREABLE = ["mcp", "codex"];
+
+/** Whether a connection that serves here could be made for others. */
+export function canBeShared(provider: string, types: string[]) {
+  return (
+    !NOT_SHAREABLE.includes(provider) &&
+    types.some((type) => SHAREABLE.includes(type))
+  );
+}
+
 /** In place of "Finance has none." where that isn't known. */
 export function couldNotLoad(place: RunPlace) {
   return `Couldn't load ${place.team ? teamOf(place, "the team") : place.orgName}'s connections.`;
@@ -138,7 +150,10 @@ export function withShared(
       ...provider,
       hasUnreadShared: shared === null,
       savedCredentials: [
-        ...provider.savedCredentials,
+        // One that was just given away can still be on the person's own list.
+        ...provider.savedCredentials.filter(
+          (own) => !fitting.some(({ id }) => id === own.id),
+        ),
         ...fitting.map(toSavedCredential),
       ],
     };

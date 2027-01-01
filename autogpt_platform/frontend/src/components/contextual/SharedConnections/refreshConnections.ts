@@ -8,13 +8,15 @@ const TEAM_EXPERTS =
   /\/workspaces\/[^/]+\/experts(\/[^/]+(\/(connections|routines))?)?$/;
 
 /** Reads again whatever shows a team's or the organization's connections:
- *  their lists, the experts that use them, and the person's own list. */
+ *  their lists, the experts that use them, and the person's own list. Theirs
+ *  come first: a step takes a connection that is on no list for a deleted
+ *  one. */
 export async function refreshConnections(queryClient: QueryClient) {
+  await queryClient.invalidateQueries({
+    queryKey: getGetV1ListSharedCredentialsQueryKey(),
+  });
   await Promise.all([
     invalidateConnectionQueries(queryClient),
-    queryClient.invalidateQueries({
-      queryKey: getGetV1ListSharedCredentialsQueryKey(),
-    }),
     refreshTeamExperts(queryClient),
   ]);
 }

@@ -221,3 +221,19 @@ export function filterConnectableProviders(
       ) || matchesSearchDescription(p.description, query),
   );
 }
+
+/** The services with only the ways to connect them that a step can use. An MCP
+ *  server's connection is none of them. */
+export function onlyBy(
+  methods: string[] | undefined,
+  providers: ConnectableProvider[],
+) {
+  if (!methods) return providers;
+  return providers.map((provider) => ({
+    ...provider,
+    mcpServer: undefined,
+    supportedAuthTypes: provider.supportedAuthTypes.filter((method) =>
+      methods.includes(method),
+    ),
+  }));
+}
