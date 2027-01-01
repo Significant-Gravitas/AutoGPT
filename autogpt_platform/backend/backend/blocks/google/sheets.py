@@ -4330,7 +4330,8 @@ class GoogleSheetsRemoveDuplicatesBlock(Block):
                         f"Available columns: {', '.join(header)}"
                     )
         else:
-            col_indices = list(range(len(header)))
+            column_count = max(len(row) for row in all_rows)
+            col_indices = list(range(column_count))
 
         # Find duplicates
         seen: dict[tuple, int] = {}
