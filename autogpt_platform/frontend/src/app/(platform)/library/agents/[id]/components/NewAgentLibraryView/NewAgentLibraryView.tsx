@@ -35,6 +35,7 @@ import {
   isNewAgentTaskDisabled,
 } from "./helpers";
 import { useMarketplaceUpdate } from "./hooks/useMarketplaceUpdate";
+import { RunPlaceProvider } from "@/components/contextual/CredentialsInput/run-place/RunPlaceProvider";
 import { useNewAgentLibraryView } from "./useNewAgentLibraryView";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -42,6 +43,23 @@ import { getLibraryAgentHref } from "@/services/org-team/builder";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 export function NewAgentLibraryView() {
+  const view = useNewAgentLibraryView();
+  return (
+    <RunPlaceProvider
+      organizationID={view.agent?.organization_id}
+      teamID={view.agent?.team_id}
+      trigger={view.agent?.trigger_setup_info}
+    >
+      <LibraryView view={view} />
+    </RunPlaceProvider>
+  );
+}
+
+interface Props {
+  view: ReturnType<typeof useNewAgentLibraryView>;
+}
+
+function LibraryView({ view }: Props) {
   const {
     agent,
     ready,
@@ -64,7 +82,7 @@ export function NewAgentLibraryView() {
     onRunInitiated,
     onTriggerSetup,
     onScheduleCreated,
-  } = useNewAgentLibraryView();
+  } = view;
 
   const {
     hasAgentMarketplaceUpdate,

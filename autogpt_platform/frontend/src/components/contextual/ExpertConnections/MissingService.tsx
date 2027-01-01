@@ -10,8 +10,9 @@ interface Props {
   provider: string;
   /** What is missing of the service, in place of the service's name. */
   name?: string;
-  /** Beside the name: "Quinn needs it", "Missing". */
-  mark: string;
+  /** Beside the name: "Quinn needs it", "Missing". Null where neither is
+   *  known. */
+  mark: string | null;
   isNeeded?: boolean;
   sentence: string;
   /** What to do about it, where there is nothing to press. */
@@ -54,9 +55,11 @@ export function MissingService({
             <Text as="span" variant="body" weight="medium" tone="primary">
               {name}
             </Text>
-            <Badge variant={isNeeded ? "warning" : "info"} size="small">
-              {mark}
-            </Badge>
+            {mark ? (
+              <Badge variant={isNeeded ? "warning" : "info"} size="small">
+                {mark}
+              </Badge>
+            ) : null}
           </span>
           <Text
             as="span"

@@ -279,17 +279,22 @@ export function hasOwnCredentialFor(
   );
 }
 
-/** The first of a field's providers the user has a key of their own for that fits the field. */
+/** The first of a field's providers the user has a key of their own for that
+ *  fits the field, or else the first their team or organization has one for. */
 export function findOwnCredentialProvider(
   schema: CredentialFieldSchema,
   allProviders: CredentialsProvidersContextType | null,
 ) {
-  return (schema.credentials_provider ?? []).find((providerName) =>
-    (allProviders?.[providerName]?.savedCredentials ?? []).some(
-      (credential) =>
-        !isSystemCredential(credential) && isUnderField(credential, schema),
-    ),
-  );
+  const findProvider = (isShared: boolean) =>
+    (schema.credentials_provider ?? []).find((providerName) =>
+      (allProviders?.[providerName]?.savedCredentials ?? []).some(
+        (credential) =>
+          Boolean(credential.owner_type) === isShared &&
+          !isSystemCredential(credential) &&
+          isUnderField(credential, schema),
+      ),
+    );
+  return findProvider(false) ?? findProvider(true);
 }
 
 export function toCredentialsInput(
