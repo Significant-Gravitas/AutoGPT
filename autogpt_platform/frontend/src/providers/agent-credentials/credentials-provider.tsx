@@ -213,6 +213,7 @@ function ScopedCredentialsProvider({
   const pendingUpsertsRef = useRef<
     Partial<Record<CredentialsProviderName, CredentialsMetaResponse[]>>
   >({});
+  const deletedRef = useRef(new Set<string>());
   // Only the newest list request may publish or retire; an older one can
   // resolve last with a response that predates an upsert.
   const loadGenerationRef = useRef(0);
@@ -269,17 +270,26 @@ function ScopedCredentialsProvider({
     [upsertCredentials],
   );
 
-  // A list that can't be read doesn't undo what was just made.
-  const isListed = useCallback(
-    async (id: string) => {
+  /** Adds what a sign-in made, where the person's list has it. A list that
+   *  can't be read doesn't undo it: it is shown until the next one decides. */
+  const addIfListed = useCallback(
+    async (
+      provider: CredentialsProviderName,
+      credentials: CredentialsMetaResponse,
+    ) => {
       try {
         const saved = await api.listCredentials();
-        return saved.some((credential) => credential.id === id);
+        if (!saved.some(({ id }) => id === credentials.id)) return;
+        upsertCredentials(provider, credentials);
       } catch {
-        return true;
+        if (deletedRef.current.has(credentials.id)) return;
+        setProviders((prev) =>
+          upsertProviderCredentials(prev, provider, credentials),
+        );
       }
+      refreshConnectionLists();
     },
-    [api],
+    [api, upsertCredentials, refreshConnectionLists],
   );
 
   /** Wraps `BackendAPI.oAuthCallback`, and adds the result to the internal
@@ -291,13 +301,10 @@ function ScopedCredentialsProvider({
       state_token: string,
     ): Promise<CredentialsMetaResponse> => {
       const credsMeta = await api.oAuthCallback(provider, code, state_token);
-      if (await isListed(credsMeta.id)) {
-        upsertCredentials(provider, credsMeta);
-        refreshConnectionLists();
-      }
+      await addIfListed(provider, credsMeta);
       return credsMeta;
     },
-    [api, isListed, upsertCredentials, refreshConnectionLists],
+    [api, addIfListed],
   );
 
   /** Exchanges an MCP OAuth code for tokens and adds the result to the internal
@@ -324,13 +331,10 @@ function ScopedCredentialsProvider({
         username: response.data.username ?? undefined,
         host: response.data.host ?? undefined,
       };
-      if (await isListed(credsMeta.id)) {
-        upsertCredentials("mcp", credsMeta);
-        refreshConnectionLists();
-      }
+      await addIfListed("mcp", credsMeta);
       return credsMeta;
     },
-    [isListed, upsertCredentials, refreshConnectionLists, organizationID],
+    [addIfListed, organizationID],
   );
 
   /** Stores a manual MCP credential, and adds the result to the internal credentials store. */
@@ -444,6 +448,7 @@ function ScopedCredentialsProvider({
         // A list request that started before the delete would otherwise
         // resolve afterwards with the deleted credential and republish it.
         loadGenerationRef.current += 1;
+        deletedRef.current.add(id);
         // A credential deleted while still pending would otherwise be merged
         // straight back into the picker by the next load.
         const pendingForProvider = pendingUpsertsRef.current[provider];

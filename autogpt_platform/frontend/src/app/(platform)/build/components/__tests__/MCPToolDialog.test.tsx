@@ -14,6 +14,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  CredentialsActionsContext,
   CredentialsProvidersContext,
   type CredentialsProvidersContextType,
 } from "@/providers/agent-credentials/credentials-provider";
@@ -250,9 +251,12 @@ describe("MCPToolDialog credential binding", () => {
       popupBlocked: false,
       fallbackBlocked: false,
     });
+    const reload = vi.fn();
     render(
       <>
-        <MCPToolDialog open onClose={() => {}} onConfirm={vi.fn()} />
+        <CredentialsActionsContext.Provider value={{ reload, upsert: vi.fn() }}>
+          <MCPToolDialog open onClose={() => {}} onConfirm={vi.fn()} />
+        </CredentialsActionsContext.Provider>
         <Toaster />
       </>,
     );
@@ -260,15 +264,17 @@ describe("MCPToolDialog credential binding", () => {
       target: { value: PRIVATE_SERVER_URL },
     });
     fireEvent.click(screen.getByRole("button", { name: "Discover Tools" }));
+    return reload;
   }
 
   it("says in the dialog that the server refused the sign-in", async () => {
-    await discoverAndSignIn(
+    const reload = await discoverAndSignIn(
       Promise.reject(new OAuthCallbackError("refused", undefined)),
     );
     const line = await screen.findByText(
       /^private\.example\.com refused the sign-in\. Nothing changed\./,
     );
+    expect(reload).not.toHaveBeenCalled();
     expect(line.closest("[data-sonner-toast]")).toBeNull();
   });
 
@@ -279,7 +285,7 @@ describe("MCPToolDialog credential binding", () => {
     vi.mocked(postV2ExchangeOauthCodeForMcpTokens).mockRejectedValueOnce(
       new TypeError("Failed to fetch"),
     );
-    await discoverAndSignIn(
+    const reload = await discoverAndSignIn(
       Promise.resolve({ code: "auth-code", state: "state" }),
     );
     expect(
@@ -287,6 +293,7 @@ describe("MCPToolDialog credential binding", () => {
         "We don't know whether private.example.com is connected now. The answer got lost. Look for it in your connections before you try again.",
       ),
     ).toBeDefined();
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("says in a message that the window was closed", async () => {

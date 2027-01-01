@@ -177,9 +177,10 @@ function hasAvailableSystemCredential(
   return false;
 }
 
-/** The platform's key for the first service that has one, or else the only key
- *  that fits. The team's and the organization's come after the person's own of
- *  every service. */
+/** The key a field starts on. The person's own and the platform's come first,
+ *  for all of its services, and only then the team's and the organization's.
+ *  Each time the first service with a key that fits decides: its platform key
+ *  before another, and none where several fit. */
 export function findSavedCredentialByProviderAndType(
   providerNames: string[],
   credentialTypes: string[],
@@ -194,7 +195,7 @@ export function findSavedCredentialByProviderAndType(
   });
 }
 
-/** The same without the platform's. */
+/** The same, without the platform's keys. */
 export function findSavedUserCredentialByProviderAndType(
   providerNames: string[],
   credentialTypes: string[],

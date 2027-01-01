@@ -102,6 +102,7 @@ function setMockLiveCreds(
   mockLiveCredsError = opts.isError ?? false;
 }
 vi.mock("@/app/api/__generated__/endpoints/integrations/integrations", () => ({
+  getGetV1ListCredentialsQueryKey: () => ["/api/integrations/credentials"],
   useGetV1ListCredentials: () => ({
     data: mockLiveCreds,
     isLoading: false,
