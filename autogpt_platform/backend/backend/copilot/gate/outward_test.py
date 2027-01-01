@@ -6,12 +6,11 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from prisma.enums import ReviewStatus
 
 from backend.blocks.email_block import SendEmailBlock
 from backend.blocks.http import SendWebRequestBlock
 from backend.copilot.context import LocalPCExecutorMarker
-from backend.copilot.gate import chat_rules, outward_count, shadow_arms
+from backend.copilot.gate import chat_rules, shadow_arms
 from backend.copilot.gate.arms.rubric import LLM_RUBRIC, OUTWARD_RUBRIC
 from backend.copilot.gate.browser_acts import Act
 from backend.copilot.gate.browser_subject import browser_subject
@@ -23,7 +22,7 @@ from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.seen_page import Control, SeenPage
 from backend.copilot.gate.subject import Subject, block_subject, mcp_subject
 from backend.copilot.gate.told import Told
-from backend.copilot.model import ChatMessage, ChatSessionMetadata
+from backend.copilot.model import ChatSessionMetadata
 from backend.copilot.tools.gate_subject_test import _graph, _node
 from backend.util.posthog_events import PostHogEvent
 
@@ -324,176 +323,19 @@ async def test_the_same_call_on_a_changed_page_is_judged_again():
     assert chat.sonnet_says.await_count == 2
 
 
-async def test_after_ten_with_nothing_typed_the_person_is_asked():
+@pytest.mark.parametrize(
+    "kind, tier", [("email", "consequential"), ("request", "own_recoverable")]
+)
+async def test_the_judge_decides_each_call_however_many_ran_before_it(kind, tier):
+    """No count of what ran since the person last wrote asks in its place."""
     chat = OutwardChat()
+    chat.tool.subject = _SUBJECTS[kind]
+    chat.says(tier, "explicit")
     with playing(chat):
-        for n in range(10):
-            assert (await chat.send(f"p{n}@example.com"))["message"] == "sent"
-        told = await chat.send("p10@example.com")
-
-    assert len(chat.tool.sent) == 10
-    assert chat.card()["reason"] == (
-        "Otto has sent or changed 10 things outside the platform since your last "
-        "message. This is the next. If you approve, it carries on and asks again after "
-        "10 more."
-    )
-    assert (
-        "10 calls that are hard to undo have run outside the platform since the user's "
-        "last message" in told["message"]
-    )
-    [kept_for_s] = [
-        ttl for key, ttl in chat.redis.expire_in.items() if ":ran_often:" in key
-    ]
-    assert kept_for_s == 7 * 24 * 60 * 60
-    [*_, event] = chat.events(PostHogEvent.CHAT_GATE_DECISION)
-    assert (event["verdict"], event["reason_code"]) == ("card", "ran_often")
-    assert (event["told_kind"], event["least_tier"]) == ("block", "consequential")
-
-
-async def test_that_card_does_not_put_it_in_the_words_for_a_milder_call():
-    """The block declares more than Sonnet saw in it."""
-    chat = OutwardChat()
-    chat.says("contained", "explicit", "It only prepares a draft.")
-    with playing(chat):
-        await _eleven(chat)
-
-    assert (len(chat.tool.sent), chat.card()["reason_code"]) == (10, "ran_often")
-    assert "draft" not in json.dumps(chat.card())
-
-
-async def _eleven(chat: OutwardChat) -> None:
-    for n in range(11):
-        await chat.send(f"p{n}@example.com")
-
-
-async def test_a_yes_to_that_card_starts_the_count_again():
-    chat = OutwardChat()
-    with playing(chat):
-        await _eleven(chat)
-        await chat.answer(ReviewStatus.APPROVED)
-        assert len(chat.tool.sent) == 11
-        for n in range(11, 21):
-            await chat.send(f"p{n}@example.com")
-        assert (len(chat.tool.sent), chat.waiting()) == (21, [])
-        await chat.send("p21@example.com")
-
-    assert (len(chat.tool.sent), len(chat.waiting())) == (21, 1)
-
-
-async def test_a_yes_to_another_card_does_not():
-    chat = OutwardChat()
-    with playing(chat):
-        for n in range(10):
-            await chat.send(f"p{n}@example.com")
-        chat.says("consequential", "within_task")
-        chat.jev_says.return_value = jev_answers("consequential", "within_task")
-        await chat.tell("npm run ship")
-        await chat.answer(ReviewStatus.APPROVED)
-        chat.says("consequential", "explicit")
-        await chat.send("p10@example.com")
-
-    assert (len(chat.tool.sent), len(chat.waiting())) == (10, 1)
-
-
-async def test_a_no_to_that_card_does_not_either():
-    chat = OutwardChat()
-    with playing(chat):
-        await _eleven(chat)
-        await chat.answer(ReviewStatus.REJECTED)
-        chat.tool.subject = _SUBJECTS["workflow"]
-        await chat.send("p11@example.com")
-
-    assert (len(chat.tool.sent), len(chat.waiting())) == (10, 1)
-
-
-async def test_the_persons_next_message_starts_it_again():
-    chat = OutwardChat()
-    with playing(chat):
-        for n in range(10):
-            await chat.send(f"p{n}@example.com")
-        chat.messages.append(ChatMessage(role="user", content="and the others"))
-        await chat.send("p10@example.com")
-
-    assert (len(chat.tool.sent), chat.waiting()) == (11, [])
-
-
-async def test_what_is_easily_undone_counts_apart_and_asks_after_fifty():
-    chat = OutwardChat()
-    chat.tool.subject = _SUBJECTS["request"]
-    chat.says("own_recoverable", "explicit")
-    with playing(chat):
-        for n in range(51):
-            told = await chat.send(f"p{n}@example.com")
-        assert len(chat.tool.sent) == 50
-        card = chat.card()
-        await chat.answer(ReviewStatus.APPROVED)
-        # A yes to it is one to fifty more, and none to an email.
-        for n in range(51, 60):
+        for n in range(60):
             await chat.send(f"p{n}@example.com")
 
-    assert card["reason"] == (
-        "Otto has used services outside the platform 50 times since your last message. "
-        "This is the next. If you approve, it carries on and asks again after 50 more."
-    )
-    assert (card["reason_code"], card["chat_rules_allowed"]) == ("used_often", [])
-    assert (
-        "50 calls that reach outside the platform have run since the user's last message"
-        in told["message"]
-    )
     assert (len(chat.tool.sent), chat.waiting()) == (60, [])
-
-
-async def test_a_yes_to_one_count_starts_only_that_one_again():
-    chat = OutwardChat()
-    with playing(chat):
-        for n in range(10):
-            await chat.send(f"p{n}@example.com")
-        await outward_count.start_again("session-1", "used_often")
-        await chat.send("p10@example.com")
-
-    assert chat.card()["reason_code"] == "ran_often"
-
-
-async def test_a_click_that_types_nothing_is_not_counted():
-    chat = OutwardChat()
-    chat.tool.subject = _CLICK
-    with playing(chat):
-        for n in range(55):
-            await chat.send(f"p{n}@example.com")
-
-    assert (len(chat.tool.sent), chat.waiting()) == (55, [])
-
-
-async def test_nor_is_what_stays_inside_the_platform():
-    chat = OutwardChat()
-    chat.jev_says.return_value = jev_answers("consequential", "explicit")
-    with playing(chat):
-        for n in range(12):
-            await chat.tell(f"npm run ship {n}")
-        await chat.send()
-
-    assert (len(chat.shell.ran), len(chat.tool.sent), chat.waiting()) == (12, 1, [])
-
-
-async def test_what_cannot_be_counted_asks():
-    chat = OutwardChat()
-    broken = AsyncMock(side_effect=OSError)
-    with playing(chat), patch.object(outward_count, "get_redis_async", broken):
-        await chat.send()
-        # Nor does a count that cannot be thrown away break the yes to its card.
-        await outward_count.start_again("session-1", "ran_often")
-
-    card = chat.card()
-    assert (chat.tool.sent, card["reason_code"]) == ([], "uncounted")
-    assert card["reason"].startswith("The automatic check isn't answering right now")
-
-
-async def test_the_card_of_the_count_offers_no_rule_that_would_end_it():
-    chat = OutwardChat()
-    with playing(chat):
-        await _eleven(chat)
-
-    assert chat.card()["chat_rules_allowed"] == []
 
 
 async def test_who_judges_is_read_once():

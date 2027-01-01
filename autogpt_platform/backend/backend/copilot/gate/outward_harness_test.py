@@ -65,9 +65,7 @@ class OutwardChat(TunedChat):
 
     def stand_ins(self) -> dict[str, Any]:
         tools = {tool.name: tool for tool in (self.tool, self.shell, *self.others)}
-        redis = AsyncMock(return_value=self.redis)
         return super().stand_ins() | {
-            f"{_GATE}.outward_count.get_redis_async": redis,
             f"{_GATE}.their_day.user_db": lambda: self.people,
             "backend.copilot.tools.get_tool": tools.get,
         }

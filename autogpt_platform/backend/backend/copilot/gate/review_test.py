@@ -26,7 +26,6 @@ from backend.copilot.gate.review import (
     find_decision,
     node_id_for,
     payload_headline,
-    reason_code,
     review_id_for,
     review_payload,
 )
@@ -382,20 +381,6 @@ def test_a_card_says_nothing_twice_where_the_rule_asks():
 
     assert (by_the_rule["reason"], by_the_rule["details"]) == (" ".join(lines), [])
     assert (by_a_judge["reason"], by_a_judge["details"]) == ("It pays.", lines)
-
-
-@pytest.mark.parametrize(
-    "payload, code",
-    [
-        ({"reason_code": "ran_often"}, "ran_often"),
-        ({"reason_code": None}, ""),
-        ({}, ""),
-        # Every other kind of review is in the same table.
-        ("a string", ""),
-    ],
-)
-def test_the_reason_code_of_a_card(payload, code):
-    assert reason_code(MagicMock(payload=payload)) == code
 
 
 def test_a_shell_command_held_by_a_rule_nobody_can_read_offers_a_new_one():

@@ -255,15 +255,13 @@ def review_payload(
 def _is_for_one_call(
     judgement: Judgement | None, subject: "GateSubject | None"
 ) -> bool:
-    """A rule from this card would end a count, or let a browser do anything on every
-    site."""
+    """A rule from this card would let a browser do anything on every site."""
     if subject is not None and subject.asks_each_time:
         return True
     if judgement is None or judgement.tuned is None:
         return False
     told = subject.told if subject is not None else None
-    in_browser = told is not None and told.kind == "browser"
-    return in_browser or judgement.code in ("ran_often", "used_often")
+    return told is not None and told.kind == "browser"
 
 
 def _acts_on(subject: "GateSubject | None", reason: str) -> list[str]:
@@ -312,12 +310,6 @@ def subject_key(review: PendingHumanReviewModel) -> str | None:
     subject = payload.get("subject")
     key = subject.get("key") if isinstance(subject, dict) else None
     return key if isinstance(key, str) else None
-
-
-def reason_code(review: PendingHumanReviewModel) -> str:
-    """Why the judge asked, where one did."""
-    payload = review.payload if isinstance(review.payload, dict) else {}
-    return str(payload.get("reason_code") or "")
 
 
 def approve_covers_chat(review: PendingHumanReviewModel) -> bool:

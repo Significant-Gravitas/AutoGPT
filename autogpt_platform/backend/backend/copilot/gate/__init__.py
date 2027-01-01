@@ -52,7 +52,6 @@ from . import (
     decision_events,
     declined,
     held,
-    outward_count,
     repeat,
 )
 from . import review as review_store
@@ -445,7 +444,6 @@ async def _approved(
     here, whatever then becomes of the call."""
     if review_store.is_spend_card(card):
         await raise_ceiling(CEILING_UNIT_MICRODOLLARS)
-    await outward_count.start_again(session.session_id, review_store.reason_code(card))
     await declined.approve(session.session_id, user_id, card)
     return Decision(
         allowed=True,
