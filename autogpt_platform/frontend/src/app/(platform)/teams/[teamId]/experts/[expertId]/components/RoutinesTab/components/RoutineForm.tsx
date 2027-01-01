@@ -13,6 +13,9 @@ import {
   TabsLineList,
   TabsLineTrigger,
 } from "@/components/molecules/TabsLine/TabsLine";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
+import { WithTimeZone } from "@/app/(platform)/experts/components/WithTimeZone";
+import type { ReaderTimeZone } from "@/services/experts/useReaderTimeZone";
 import { RoutineNotice } from "@/components/molecules/RoutineNotice/RoutineNotice";
 
 import { NEW_ROUTINE, type RoutineRequests } from "../useRoutineRequests";
@@ -25,7 +28,9 @@ interface Props {
   /** The routine to change; none to add one. */
   shown: ShownRoutine | null;
   expertName: string;
-  timeZone: string;
+  zone: ReaderTimeZone;
+  /** Why none can be added now: the plan has stopped, maybe since this opened. */
+  offReason: string | null;
   requests: RoutineRequests;
   onClose: () => void;
   /** The new routine is off until it is switched on. */
@@ -37,7 +42,8 @@ interface Props {
 export function RoutineForm({
   shown,
   expertName,
-  timeZone,
+  zone,
+  offReason,
   requests,
   onClose,
   onAdded,
@@ -45,12 +51,15 @@ export function RoutineForm({
 }: Props) {
   const form = useRoutineForm({
     shown,
-    timeZone,
+    timeZone: zone.known,
     requests,
     onClose,
     onAdded,
     onNewNotice,
   });
+
+  // Changing one still works then.
+  const addingOff = shown ? null : offReason;
 
   return (
     <Dialog
@@ -116,11 +125,13 @@ export function RoutineForm({
                     </Button>
                   </div>
                 ) : null}
-                <TimeFields form={form} />
-                <Text variant="small" tone="muted">
-                  Times are in your time zone, {timeZone}. A routine can run
-                  once an hour at most.
-                </Text>
+                <WithTimeZone zone={zone}>
+                  <TimeFields form={form} />
+                  <Text variant="small" tone="muted">
+                    Times are in your time zone, {zone.timeZone}. A routine can
+                    run once an hour at most.
+                  </Text>
+                </WithTimeZone>
               </>
             ) : (
               <div className="flex items-center gap-3">
@@ -163,14 +174,16 @@ export function RoutineForm({
             >
               Cancel
             </Button>
-            <Button
-              type="submit"
-              size="small"
-              loading={requests.isPending(shown?.routine.id ?? NEW_ROUTINE)}
-              disabled={!form.canSave}
-            >
-              {shown ? "Save changes" : "Add routine"}
-            </Button>
+            <ReadOnlyReasonTooltip reason={addingOff}>
+              <Button
+                type="submit"
+                size="small"
+                loading={requests.isPending(shown?.routine.id ?? NEW_ROUTINE)}
+                disabled={!form.canSave || addingOff !== null}
+              >
+                {shown ? "Save changes" : "Add routine"}
+              </Button>
+            </ReadOnlyReasonTooltip>
           </Dialog.Footer>
         </form>
       </Dialog.Content>

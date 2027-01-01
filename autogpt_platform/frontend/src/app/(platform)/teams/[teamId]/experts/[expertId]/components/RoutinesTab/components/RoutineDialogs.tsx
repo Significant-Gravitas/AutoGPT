@@ -8,10 +8,16 @@ interface Props {
   tab: ReturnType<typeof useRoutinesTab>;
   managing: RoutineManaging;
   expertName: string;
+  offReason: string | null;
 }
 
 /** The one dialog that is open, if any, but for a new notice: that is the page's. */
-export function RoutineDialogs({ tab, managing, expertName }: Props) {
+export function RoutineDialogs({
+  tab,
+  managing,
+  expertName,
+  offReason,
+}: Props) {
   const { dialog, requests } = managing;
   if (!dialog || dialog.kind === "new-notice") return null;
   const close = () => managing.closeDialog(dialog);
@@ -23,7 +29,8 @@ export function RoutineDialogs({ tab, managing, expertName }: Props) {
         key={shown?.routine.id}
         shown={shown}
         expertName={expertName}
-        timeZone={tab.timeZone}
+        zone={tab.zone}
+        offReason={offReason}
         requests={requests}
         onClose={close}
         onAdded={(routine) => managing.askAfterAdding(dialog, routine)}
@@ -57,7 +64,8 @@ export function RoutineDialogs({ tab, managing, expertName }: Props) {
       connections={tab.connections}
       isConnectionsError={tab.isConnectionsError}
       isTakeOver={dialog.kind === "take-over"}
-      timeZone={tab.timeZone}
+      zone={tab.zone}
+      offReason={offReason}
       requests={requests}
       onClose={close}
       onNewNotice={(routine, notice) =>

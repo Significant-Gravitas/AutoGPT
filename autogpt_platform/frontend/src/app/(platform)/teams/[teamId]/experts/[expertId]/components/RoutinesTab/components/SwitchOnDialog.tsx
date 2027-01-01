@@ -1,9 +1,9 @@
-import { useState } from "react";
-
 import type { TeamExpertConnection } from "@/app/api/__generated__/models/teamExpertConnection";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { Button } from "@/components/atoms/Button/Button";
-import { DateTimeInput } from "@/components/atoms/DateTimeInput/DateTimeInput";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
+import { NewTimeField } from "@/app/(platform)/experts/components/NewTimeField";
+import type { ReaderTimeZone } from "@/services/experts/useReaderTimeZone";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
@@ -25,7 +25,9 @@ interface Props {
   isConnectionsError: boolean;
   /** Of one that is on with nobody responsible: it keeps what it may use. */
   isTakeOver: boolean;
-  timeZone: string;
+  zone: ReaderTimeZone;
+  /** Why it can't be done now: the plan has stopped, maybe since this opened. */
+  offReason: string | null;
   requests: RoutineRequests;
   onClose: () => void;
   /** On, with another choice than the notice here was about. */
@@ -40,32 +42,24 @@ export function SwitchOnDialog({
   connections,
   isConnectionsError,
   isTakeOver,
-  timeZone,
+  zone,
+  offReason,
   requests,
   onClose,
   onNewNotice,
 }: Props) {
-  const [isPicking, setIsPicking] = useState(false);
   const { routine, words } = shown;
   const isLoading = !isTakeOver && connections === null && !isConnectionsError;
-  const {
-    ticked,
-    tick,
-    isOtherChoice,
-    removed,
-    newTime,
-    canSwitchOn,
-    refusal,
-    switchOn,
-  } = useSwitchOn({
-    routine,
-    connections,
-    isTakeOver,
-    timeZone,
-    requests,
-    onClose,
-    onNewNotice,
-  });
+  const { ticked, tick, isOtherChoice, removed, time, refusal, switchOn } =
+    useSwitchOn({
+      routine,
+      connections,
+      isTakeOver,
+      timeZone: zone.known,
+      requests,
+      onClose,
+      onNewNotice,
+    });
 
   return (
     <Dialog
@@ -144,16 +138,11 @@ export function SwitchOnDialog({
             ) : null}
             {routine.notice ? <RoutineNotice notice={routine.notice} /> : null}
           </Part>
-          {newTime ? (
-            <DateTimeInput
+          {time.isNeeded ? (
+            <NewTimeField
               id={`new-time-${routine.id}`}
-              label="New time"
-              value={newTime.value}
-              onChange={newTime.onChange}
-              onOpenChange={setIsPicking}
-              // Its outline stands a pixel outside, where a drawer cuts it off.
-              wrapperClassName="mx-px"
-              error={isPicking ? undefined : newTime.error}
+              field={time.field}
+              zone={zone}
             />
           ) : null}
         </div>
@@ -161,14 +150,16 @@ export function SwitchOnDialog({
           <Button variant="secondary" size="small" onClick={onClose}>
             Not now
           </Button>
-          <Button
-            size="small"
-            disabled={isLoading || !canSwitchOn}
-            loading={requests.isPending(routine.id)}
-            onClick={switchOn}
-          >
-            {isTakeOver ? "Take it over" : "Switch it on"}
-          </Button>
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              size="small"
+              disabled={isLoading || !time.isReady || offReason !== null}
+              loading={requests.isPending(routine.id)}
+              onClick={switchOn}
+            >
+              {isTakeOver ? "Take it over" : "Switch it on"}
+            </Button>
+          </ReadOnlyReasonTooltip>
         </Dialog.Footer>
       </Dialog.Content>
     </Dialog>

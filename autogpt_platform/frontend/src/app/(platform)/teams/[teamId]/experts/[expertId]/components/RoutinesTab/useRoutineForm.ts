@@ -10,7 +10,8 @@ import type { ShownRoutine } from "./useRoutinesTab";
 
 interface Args {
   shown: ShownRoutine | null;
-  timeZone: string;
+  /** The reader's. Null until it is known: until then no time can be set. */
+  timeZone: string | null;
   requests: RoutineRequests;
   onClose: () => void;
   onAdded: (routine: TeamExpertRoutine) => void;
@@ -39,29 +40,37 @@ export function useRoutineForm({
   const [isOnce, setIsOnce] = useState(!!routine?.run_at);
   const [cron, setCron] = useState("");
   const [at, setAt] = useState("");
+  const [openedTerms] = useState(routine && termsOf(routine));
+  // What the last press was kept back for, and how often one was.
+  const [warnedOf, setWarnedOf] = useState<string | null>(null);
   const [stops, setStops] = useState(0);
 
   const isTimeOpen = replaces !== null;
-  const runAt = isOnce && at ? readZoned(at, timeZone) : null;
-  const hasTime = isOnce ? runAt !== null : cron !== "";
+  const runAt =
+    isOnce && at && timeZone !== null ? readZoned(at, timeZone) : null;
+  const hasTime = timeZone !== null && (isOnce ? runAt !== null : cron !== "");
   const time = isOnce ? { run_at: runAt } : { crons: [cron] };
   const doesOther = prompt.isNew() || (isTimeOpen && hasTime);
   const isTimeBehind =
     routine !== null && isTimeOpen && hasTime && timeOf(routine) !== replaces;
 
-  /** Whether saving would do something that the form doesn't show yet. */
-  function isNews(latest: TeamExpertRoutine, seen: TeamExpertRoutine) {
-    return (
-      (title.isBehind(latest.title) && latest.title !== seen.title) ||
-      (prompt.isBehind(latest.prompt) && latest.prompt !== seen.prompt) ||
-      (isTimeOpen && hasTime && timeOf(latest) !== timeOf(seen)) ||
-      // It makes them responsible, for what the note says.
-      (doesOther &&
-        latest.enabled &&
-        (!seen.enabled ||
-          latest.responsible_user_id !== seen.responsible_user_id ||
-          latest.notice !== seen.notice))
-    );
+  /** What saving would do that they haven't agreed to: replace something newer
+   *  than what they wrote on, or make them responsible for other terms than they
+   *  opened it with. Null for nothing. The first press only leads to it, and the
+   *  next one agrees to just that. */
+  function warnOf(latest: TeamExpertRoutine) {
+    const isTimeNewer = isTimeOpen && hasTime && timeOf(latest) !== replaces;
+    const areTermsNew =
+      doesOther && latest.enabled && termsOf(latest) !== openedTerms;
+    const warning = [
+      title.isBehind(latest.title) ? latest.title : null,
+      prompt.isBehind(latest.prompt) ? latest.prompt : null,
+      isTimeNewer ? timeOf(latest) : null,
+      areTermsNew ? termsOf(latest) : null,
+    ];
+    return warning.some((part) => part !== null)
+      ? JSON.stringify(warning)
+      : null;
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -78,7 +87,12 @@ export function useRoutineForm({
     // The server takes a change whatever it was written on, so look once more.
     const latest = await requests.readNow(routine.id);
     if (!latest) return;
-    if (isNews(latest, routine)) return setStops((count) => count + 1);
+    const warning = warnOf(latest);
+    if (warning !== null && warning !== warnedOf) {
+      setWarnedOf(warning);
+      setStops((count) => count + 1);
+      return;
+    }
     const isPromptNew = prompt.isNew(latest.prompt);
     const changed = await requests.change(latest, {
       ...(title.isNew(latest.title) ? { title: title.value.trim() } : {}),
@@ -127,7 +141,7 @@ export function useRoutineForm({
     setCron,
     at,
     setAt,
-    timeError: isOnce ? sayLeftOut(at, timeZone) : null,
+    timeError: isOnce && timeZone !== null ? sayLeftOut(at, timeZone) : null,
     save,
     canSave:
       title.value.trim() !== "" &&
@@ -142,6 +156,11 @@ export function useRoutineForm({
 
 function timeOf({ crons, timezone, run_at }: TeamExpertRoutine) {
   return JSON.stringify([crons, timezone, run_at]);
+}
+
+function termsOf(routine: TeamExpertRoutine) {
+  const { enabled, responsible_user_id, notice } = routine;
+  return JSON.stringify([enabled, responsible_user_id, notice]);
 }
 
 interface Change {

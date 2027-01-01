@@ -134,7 +134,12 @@ export function RoutinesTab({
         onClose={() => tab.open && tab.closeRoutine(tab.open.routine.id)}
       />
       {manage ? (
-        <RoutineDialogs tab={tab} managing={managing} expertName={name} />
+        <RoutineDialogs
+          tab={tab}
+          managing={managing}
+          expertName={name}
+          offReason={offReason}
+        />
       ) : null}
     </section>
   );

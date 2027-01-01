@@ -4,15 +4,23 @@ import { readZoned, sayLeftOut } from "./reader-dates";
 import { hasPassed, proposeNewTime } from "./routine-once";
 
 /** The new time of a routine that runs once and whose own has passed: tomorrow at
- *  its hour until another is picked. `timeZone` is the reader's. */
+ *  its hour until another is picked. `timeZone` is the reader's, and null until it
+ *  is known: until then none can be set. */
 export function useNewTime(
   runAt: Date | string | null | undefined,
-  timeZone: string,
+  timeZone: string | null,
 ) {
   const [picked, setPicked] = useState<string | null>(null);
   const old = runAt ? new Date(runAt) : null;
-  if (old === null || !hasPassed(old)) {
-    return { field: null, newTime: undefined, isReady: true, reset };
+  const isNeeded = old !== null && hasPassed(old);
+  if (!isNeeded || timeZone === null) {
+    return {
+      isNeeded,
+      field: null,
+      newTime: undefined,
+      isReady: !isNeeded,
+      reset,
+    };
   }
 
   const value = picked ?? proposeNewTime(old, new Date(), timeZone);
@@ -24,7 +32,8 @@ export function useNewTime(
   }
 
   return {
-    /** For the `DateTimeInput`; null while the routine needs none. */
+    isNeeded,
+    /** For the `NewTimeField`; null while none can be set. */
     field: {
       value,
       onChange: (next: string | undefined) => setPicked(next ?? ""),
