@@ -1,11 +1,11 @@
 "use client";
 
 import { useGetV2GetLibraryAgent } from "@/app/api/__generated__/endpoints/library/library";
+import { SpokenTitle } from "@/app/(platform)/components/SpokenTitle/SpokenTitle";
 import { okData } from "@/app/api/helpers";
 import { PLAIN_TITLE_ATTRIBUTE } from "@/services/analytics/page-title";
 import { useParams } from "next/navigation";
 import { retryUnlessClientError } from "../NewAgentLibraryView/helpers";
-import { SpokenTitle } from "./SpokenTitle";
 
 const LIBRARY_TITLE = "Library – AutoGPT Platform";
 // Not the Library's: Next announces a page only when this changes.

@@ -1,26 +1,29 @@
-import { Mail01Icon, RefreshIcon } from "@hugeicons/core-free-icons";
+import { RefreshIcon } from "@hugeicons/core-free-icons";
 import { useId, useState } from "react";
 
-import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import { Button } from "@/components/atoms/Button/Button";
-import { Icon } from "@/components/atoms/Icon/Icon";
+import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
-import { BillingLink } from "@/services/usageExperience/BillingLink";
+import { AskOwner } from "@/components/contextual/PlanContact/AskOwner";
+import { EmailAutoGPT } from "@/components/contextual/PlanContact/EmailAutoGPT";
+import { cn } from "@/lib/utils";
+import { useOrgPeople } from "@/services/org-team/useOrgPeople";
+import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 
-import { getCardCopy, PLAN_EMAIL_PATH, type PlanNoticeKind } from "./helpers";
+import { getCardCopy, type PlanNotice } from "./helpers";
 
 interface Props {
-  kind: PlanNoticeKind;
-  status: OrgPlanStatus;
+  notice: PlanNotice;
   /** Resolves to whether the plan could be read. */
   onCheckAgain: () => Promise<boolean>;
 }
 
 /** Over Home's message box, while the plan keeps it off. */
-export function PlanCard({ kind, status, onCheckAgain }: Props) {
+export function PlanCard({ notice, onCheckAgain }: Props) {
   const [check, setCheck] = useState<"checking" | "checked" | null>(null);
   const titleId = useId();
-  const { title, description, action, stillOff } = getCardCopy(kind, status);
+  const { title, description, stillOff } = getCardCopy(notice);
+  const { canRenew } = notice;
 
   async function checkAgain() {
     setCheck("checking");
@@ -46,17 +49,9 @@ export function PlanCard({ kind, status, onCheckAgain }: Props) {
           {description}
         </Text>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <BillingLink
-          organizationId={status.org_id}
-          href={status.can_renew ? PLAN_EMAIL_PATH : undefined}
-          variant="primary"
-          size="small"
-        >
-          <Icon icon={Mail01Icon} size={16} />
-          {action}
-        </BillingLink>
-        {status.can_renew ? (
+      {canRenew ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <ContactButton notice={notice} />
           <Button
             variant="ghost"
             size="small"
@@ -67,8 +62,12 @@ export function PlanCard({ kind, status, onCheckAgain }: Props) {
           >
             {check === "checking" ? "Checking" : "Check again"}
           </Button>
-        ) : null}
-      </div>
+        </div>
+      ) : (
+        <div className="flex empty:hidden">
+          <ContactButton notice={notice} />
+        </div>
+      )}
       <div role="status" className="empty:hidden">
         {check === "checked" ? (
           <Text variant="small" tone="secondary">
@@ -77,5 +76,30 @@ export function PlanCard({ kind, status, onCheckAgain }: Props) {
         ) : null}
       </div>
     </section>
+  );
+}
+
+// A shape keeps the button's place until the first answer, good or bad. The
+// button is there from the start and draws itself once it can: mounted only
+// then, it would ask for a failed answer again, and that without end.
+function ContactButton({ notice }: Pick<Props, "notice">) {
+  const { organizationId, canRenew } = notice;
+  const [hasAnswer, setHasAnswer] = useState(false);
+  const { isLoading: isPlanLoading } = useOrgPlan(organizationId);
+  const { isLoading: arePeopleLoading } = useOrgPeople(organizationId);
+  // Only the message to the owner needs to know the members first.
+  const isWaiting = isPlanLoading || (!canRenew && arePeopleLoading);
+  if (!hasAnswer && !isWaiting) setHasAnswer(true);
+  const Contact = canRenew ? EmailAutoGPT : AskOwner;
+  return (
+    <>
+      {hasAnswer ? null : (
+        <Skeleton
+          data-testid="plan-button-loading"
+          className={cn("h-9 rounded-pill", canRenew ? "w-52" : "w-32")}
+        />
+      )}
+      <Contact organizationID={organizationId} look="card" />
+    </>
   );
 }

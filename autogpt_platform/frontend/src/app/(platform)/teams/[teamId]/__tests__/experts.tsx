@@ -7,6 +7,7 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
+import type { SignInScopes } from "@/app/api/__generated__/models/signInScopes";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { server } from "@/mocks/mock-server";
@@ -53,6 +54,7 @@ export function teamExpert(
     workflows: [],
     budgets: null,
     connected_providers: [],
+    soul_version: "as-read",
     autopilot_mode: null,
     paused_at: null,
     setup_status: "ready",
@@ -106,36 +108,88 @@ interface ServedExperts {
   connections?: SharedCredentialMeta[];
   // By expert, the ids of the connections it uses.
   uses?: Record<string, string[]>;
+  // Of every expert: a title, and the ids of the connections it may use.
+  routines?: Record<string, string[]>;
+  // What a sign-in for the team asks each service for.
+  asks?: SignInScopes[];
 }
 
-/** The team's experts and connections as the server answers for them. */
+/** The team's experts and connections as the server answers for them. Gives
+ *  back what was switched, in order. */
 export function serveTeamExperts({
   experts = [MARIA, QUINN],
   permissions = MANAGES,
   connections = [],
   uses = {},
+  routines = {},
+  asks = [],
 }: ServedExperts = {}) {
+  const used: Record<string, string[]> = { ...uses };
+  const routinesNow = { ...routines };
+  const switched: [string, "on" | "off"][] = [];
+  const usedBy = (expertID: string) =>
+    connections.filter(({ id }) => used[expertID]?.includes(id));
+  const expertPath =
+    "*/api/orgs/:orgId/workspaces/:teamId/experts/:expertId/connections";
+  const listFor = (expertID: string) =>
+    HttpResponse.json({
+      permissions,
+      connections: usedBy(expertID).map((each) => ({
+        ...each,
+        owner: each.team_id ? "team" : "organization",
+      })),
+    });
   server.use(
     http.get("*/api/orgs/:orgId/workspaces/:teamId/experts", () =>
-      HttpResponse.json({ experts, permissions }),
+      HttpResponse.json({
+        experts: experts.map((expert) => ({
+          ...expert,
+          connected_providers: used[expert.id]
+            ? usedBy(expert.id).map(({ provider }) => provider)
+            : expert.connected_providers,
+        })),
+        permissions,
+      }),
     ),
     http.get("*/api/integrations/shared-credentials", () =>
       HttpResponse.json(connections),
     ),
-    http.get(
-      "*/api/orgs/:orgId/workspaces/:teamId/experts/:expertId/connections",
-      ({ params }) =>
-        HttpResponse.json({
-          permissions,
-          connections: connections
-            .filter(({ id }) => uses[String(params.expertId)]?.includes(id))
-            .map((each) => ({
-              ...each,
-              owner: each.team_id ? "team" : "organization",
-            })),
-        }),
+    http.get("*/api/integrations/shared-credentials/sign-in-scopes", () =>
+      HttpResponse.json(asks),
     ),
+    http.get("*/api/orgs/:orgId/workspaces/:teamId/experts/:id/routines", () =>
+      HttpResponse.json({
+        permissions,
+        routines: Object.entries(routinesNow).map(([title, ids]) => ({
+          id: title,
+          title,
+          connection_ids: ids,
+        })),
+      }),
+    ),
+    http.get(expertPath, ({ params }) => listFor(String(params.expertId))),
+    http.post(expertPath, async ({ params, request }) => {
+      const { credential_id: id } = (await request.json()) as {
+        credential_id: string;
+      };
+      const expertID = String(params.expertId);
+      switched.push([id, "on"]);
+      used[expertID] = [...(used[expertID] ?? []), id];
+      return listFor(expertID);
+    }),
+    http.delete(`${expertPath}/:id`, ({ params }) => {
+      const expertID = String(params.expertId);
+      switched.push([String(params.id), "off"]);
+      used[expertID] = (used[expertID] ?? []).filter((id) => id !== params.id);
+      // As the server does; giving it back to the expert doesn't undo it.
+      for (const title of Object.keys(routinesNow))
+        routinesNow[title] = routinesNow[title].filter(
+          (id) => id !== params.id,
+        );
+      return new HttpResponse(null, { status: 204 });
+    }),
   );
+  return switched;
 }
 
 /** The team's page, open on its experts. */

@@ -55,14 +55,14 @@ export function FixAddressDialog({
       onClose={onClose}
     >
       <Text variant="body" weight="medium" className="break-all">
-        {setup.email}
+        {fix.setup.email}
       </Text>
       {stop ? (
         <Text variant="body" tone="secondary" className="break-words">
           {stop.why}
         </Text>
       ) : (
-        <MoveForm setup={setup} fix={fix} onShowSetup={onShowSetup} />
+        <MoveForm fix={fix} onShowSetup={onShowSetup} />
       )}
     </StaffDialog>
   );

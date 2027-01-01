@@ -1,31 +1,37 @@
-import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import { AccountCard, getServerFacts } from "../AddressCheck/AccountCard";
 import { AccountQuestion } from "../AddressCheck/AccountQuestion";
 import { AddressCheck } from "../AddressCheck/AddressCheck";
+import { normalizeAddress } from "../AddressCheck/checkAddress";
 import { ORGANIZATION_NAME_MAX_LENGTH } from "../CustomerSetups/helpers";
 import { DestinationPicker } from "../SetupFixes/components/DestinationPicker";
 import { describeNewOne } from "../SetupFixes/newOne";
-import {
-  describeGivenAtOnce,
-  describeMaybeAtOnce,
-  describeSoFar,
-} from "./helpers";
+import { describeAtOnce } from "./atOnce";
+import { describeSoFar } from "./helpers";
 import type { useFixAddress } from "./useFixAddress";
 
 interface Props {
-  setup: PendingCustomerSetup;
   fix: ReturnType<typeof useFixAddress>;
   onShowSetup: (setupID: string) => void;
 }
 
 /** The new address, and what the server asks before it moves the setup. */
-export function MoveForm({ setup, fix, onShowSetup }: Props) {
-  const { check, askedAbout, choice, name, isSending } = fix;
+export function MoveForm({ fix, onShowSetup }: Props) {
+  const { setup, check, askedAbout, choice, name, isSending } = fix;
+  // After a move without an answer it can be at the new address already.
+  const turnsOff =
+    setup.gave_access && normalizeAddress(setup.email) !== check.checked;
   const soFar = describeSoFar(fix.unanswered);
   const isSettled = check.isSettled && !fix.isThereAlready;
-  const atOnce = isSettled ? describeGivenAtOnce(setup, check.account) : null;
+  const atOnce = isSettled
+    ? describeAtOnce({
+        setup,
+        email: check.checked ?? "",
+        buyer: askedAbout ? "asked" : check.account,
+        hasPlace: fix.hasPlace,
+      })
+    : null;
 
   return (
     <>
@@ -45,10 +51,16 @@ export function MoveForm({ setup, fix, onShowSetup }: Props) {
       {isSettled ? (
         <Text variant="body" tone="secondary" className="break-words">
           {`The setup moves to ${check.checked}, with the same plan, seats, last day and credits.`}
-          {setup.gave_access
+          {turnsOff
             ? ` Organizations turn off for ${setup.email}, except one that has a plan. An account that only changed its address keeps them.`
             : null}
         </Text>
+      ) : null}
+      {askedAbout ? (
+        <AccountCard
+          email={check.checked ?? ""}
+          facts={getServerFacts(askedAbout)}
+        />
       ) : null}
       {atOnce ? (
         <Text variant="body" className="break-words">
@@ -56,20 +68,11 @@ export function MoveForm({ setup, fix, onShowSetup }: Props) {
         </Text>
       ) : null}
       {askedAbout ? (
-        <div className="flex flex-col gap-3">
-          <AccountCard
-            email={check.checked ?? ""}
-            facts={getServerFacts(askedAbout)}
-          />
-          <Text variant="body" className="break-words">
-            {describeMaybeAtOnce(setup)}
-          </Text>
-          <AccountQuestion
-            disabled={isSending}
-            nothingYet={soFar}
-            onConfirm={() => fix.confirm(askedAbout.id)}
-          />
-        </div>
+        <AccountQuestion
+          disabled={isSending}
+          nothingYet={soFar}
+          onConfirm={() => fix.confirm(askedAbout.id)}
+        />
       ) : null}
       {choice ? (
         <div className="flex flex-col gap-2">

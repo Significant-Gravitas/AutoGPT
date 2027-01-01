@@ -68,7 +68,15 @@ import {
 } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
 import { format, subDays } from "date-fns";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import {
   heldRead,
   realCard,
@@ -947,6 +955,114 @@ describe("ExpertDetailPage", () => {
     expect(screen.getByText("No workflows match.")).toBeDefined();
   });
 
+  describe("text in the Soul that isn't saved", () => {
+    const WAITING = "Edit Soul. Your changes aren't saved yet.";
+    const HERE = "Your changes are still here. They aren't saved yet.";
+    const identity = () =>
+      screen.getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Identity and personality",
+      });
+
+    async function typeCrisp() {
+      const user = userEvent.setup();
+      render(
+        <>
+          <ExpertDetailPage />
+          <Toaster />
+        </>,
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "Edit Soul" }),
+      );
+      expect(screen.queryByText(HERE)).toBeNull();
+      await user.clear(identity());
+      await user.type(identity(), "Crisp.");
+      return user;
+    }
+
+    test("waits when the panel is closed, until it is cancelled", async () => {
+      const user = await typeCrisp();
+      await user.click(
+        screen.getByRole("button", { name: "Close Soul panel" }),
+      );
+      await user.click(await screen.findByRole("button", { name: WAITING }));
+      expect(identity().value).toBe("Crisp.");
+      expect(screen.getByText(HERE)).toBeDefined();
+
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await user.click(
+        await screen.findByRole("button", { name: "Edit Soul" }),
+      );
+      expect(identity().value).toBe(maria.identity);
+      expect(screen.queryByText(HERE)).toBeNull();
+    });
+
+    test("waits while the chat has its place, which leads back to it", async () => {
+      server.use(
+        getGetV2ListSessionsMockHandler200({ sessions: [], total: 0 }),
+      );
+      const user = await typeCrisp();
+      await user.click(screen.getByRole("button", { name: "Chat" }));
+      const chat = await screen.findByRole("complementary", {
+        name: "Chat with Maria",
+      });
+      expect(
+        within(chat).getByText(
+          "Your changes to Maria's Soul aren't saved, so they don't shape these replies yet.",
+        ),
+      ).toBeDefined();
+      await user.click(
+        within(chat).getByRole("button", { name: "Back to the Soul" }),
+      );
+      expect(identity().value).toBe("Crisp.");
+    });
+
+    test("is none once it reads as before", async () => {
+      const user = await typeCrisp();
+      await user.clear(identity());
+      await user.type(identity(), maria.identity);
+      await user.click(
+        screen.getByRole("button", { name: "Close Soul panel" }),
+      );
+      expect(
+        await screen.findByRole("button", { name: "Edit Soul" }),
+      ).toBeDefined();
+    });
+
+    test.each([
+      ["is gone once a save ends", 200, "Edit Soul"],
+      ["waits on when a save fails", 500, WAITING],
+    ])("%s after the panel was closed", async (_, status, name) => {
+      let answer = () => {};
+      const isHeld = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      onTestFinished(() => answer());
+      server.use(
+        http.patch("*/api/experts/:expertID/soul", async () => {
+          await isHeld;
+          return HttpResponse.json(maria, { status });
+        }),
+      );
+      const user = await typeCrisp();
+      await user.click(screen.getByRole("button", { name: "Save Soul" }));
+      await user.click(
+        screen.getByRole("button", { name: "Close Soul panel" }),
+      );
+      expect(
+        await screen.findByRole("button", { name: WAITING }),
+      ).toBeDefined();
+
+      answer();
+      expect(
+        await screen.findByText(
+          status === 200 ? "Soul saved" : "Couldn't save Soul",
+        ),
+      ).toBeDefined();
+      expect(await screen.findByRole("button", { name })).toBeDefined();
+    });
+  });
+
   test("keeps an open Soul, and what was typed, when it is asked for again", async () => {
     const user = userEvent.setup();
     render(<ExpertDetailPage />);
@@ -1214,7 +1330,9 @@ describe("ExpertDetailPage", () => {
     const dialog = await screen.findByRole("dialog");
     const row = await within(dialog).findByTestId("install-workflow-option");
     expect(within(row).getByText("My Private Agent")).toBeDefined();
-    await user.click(within(row).getByRole("button", { name: "Install" }));
+    await user.click(
+      within(row).getByRole("button", { name: "Install My Private Agent" }),
+    );
 
     await waitFor(() =>
       expect(installBody).toEqual({ library_agent_id: "lib-private" }),
@@ -1223,7 +1341,11 @@ describe("ExpertDetailPage", () => {
 
   test("hides an already-installed workflow from the Install picker", async () => {
     const user = userEvent.setup();
-    const installed = { ...ownLibraryAgent, id: "lib-1" } as LibraryAgent;
+    const installed = {
+      ...ownLibraryAgent,
+      id: "lib-1",
+      graph_id: "graph-1",
+    } as LibraryAgent;
     server.use(
       getListExpertsMockHandler([maria]),
       getGetV2ListLibraryAgentsMockHandler200(libraryResponse([installed])),
@@ -1251,7 +1373,14 @@ describe("ExpertDetailPage", () => {
         pages.push(page);
         const agents =
           page === 1
-            ? [{ ...ownLibraryAgent, id: "lib-1", name: "Already installed" }]
+            ? [
+                {
+                  ...ownLibraryAgent,
+                  id: "lib-1",
+                  graph_id: "graph-1",
+                  name: "Already installed",
+                },
+              ]
             : page === 2
               ? [ownLibraryAgent]
               : [
@@ -1290,6 +1419,77 @@ describe("ExpertDetailPage", () => {
     expect(
       within(dialog).queryByRole("button", { name: "Load more workflows" }),
     ).toBeNull();
+  });
+
+  test("starts anew each time it opens, and adds no second version of a workflow", async () => {
+    const user = userEvent.setup();
+    const held = maria.workflows[0];
+    let hasAsked = false;
+    server.use(
+      getListExpertsMockHandler([maria]),
+      getGetV2ListLibraryAgentsMockHandler200(
+        libraryResponse([ownLibraryAgent]),
+      ),
+      http.get("*/api/store/agents", () =>
+        HttpResponse.json({
+          agents: [
+            {
+              slug: "held",
+              agent_name: "Held already",
+              agent_image: "",
+              creator: "someone",
+              creator_avatar: "",
+              sub_heading: "",
+              description: "",
+              runs: 1,
+              rating: 1,
+              // The same one, whose latest version isn't the one she has.
+              agent_graph_id: held.graph_id,
+            },
+          ],
+          pagination: libraryResponse([]).pagination,
+        }),
+      ),
+      getInstallExpertWorkflowMockHandler(() => {
+        hasAsked = true;
+        return held;
+      }),
+    );
+    render(
+      <>
+        <ExpertDetailPage />
+        <Toaster />
+      </>,
+    );
+    await screen.findByRole("heading", { name: "Maria" });
+    await openTab("Workflows");
+    const open = screen.getByRole("button", { name: "Install workflow" });
+    await user.click(open);
+    let dialog = await screen.findByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Marketplace" }),
+    );
+    await user.type(
+      within(dialog).getByPlaceholderText("Search the Marketplace"),
+      "held",
+    );
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Install Held already",
+      }),
+    );
+    expect(await screen.findByText("Already installed on Maria")).toBeDefined();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(hasAsked).toBe(false);
+
+    await user.click(open);
+    dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByPlaceholderText<HTMLInputElement>(
+        "Search your workflows",
+      ).value,
+    ).toBe("");
+    expect(await within(dialog).findByText("My Private Agent")).toBeDefined();
   });
 
   test("shows the workflow description rather than an unknown creator", async () => {

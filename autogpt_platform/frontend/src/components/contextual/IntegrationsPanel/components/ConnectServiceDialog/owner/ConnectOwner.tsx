@@ -13,6 +13,7 @@ import {
 import { teamInSentence } from "@/app/(platform)/teams/helpers";
 
 import { useConnectOwners } from "./useConnectOwners";
+import { useSignInAsks } from "./useSignInAsks";
 
 /** Whose a new connection will be: the person's, a team's, or the whole
  *  organization's. */
@@ -30,7 +31,9 @@ export const JUST_YOU: ConnectOwner = {
   memberCount: null,
 };
 
-interface ConnectOwnerChoice extends ReturnType<typeof useConnectOwners> {
+interface ConnectOwnerChoice
+  extends ReturnType<typeof useConnectOwners>,
+    ReturnType<typeof useSignInAsks> {
   owner: ConnectOwner;
   setOwner: (owner: ConnectOwner) => void;
   /** The choices are open, rather than one row that says what was chosen. */
@@ -39,6 +42,18 @@ interface ConnectOwnerChoice extends ReturnType<typeof useConnectOwners> {
   /** Something is being connected, for whoever was chosen when it began. */
   isSettled: boolean;
   setRunning: Dispatch<SetStateAction<number>>;
+  ownListRead: () => Promise<void>;
+  /** "Just you" is no answer. */
+  isForOthers: boolean;
+}
+
+/** Has a dialog ask whose a new connection is going to be. */
+export interface AskWhose {
+  orgID: string;
+  /** Answers the question before it is asked, for a team's own page. */
+  preset: ConnectOwner | null;
+  /** It is for a team's expert, which never uses anybody's own. */
+  isForOthers?: boolean;
 }
 
 const ConnectOwnerContext = createContext<ConnectOwnerChoice | null>(null);
@@ -49,10 +64,12 @@ interface Props {
   setOwner: (owner: ConnectOwner) => void;
   /** Nothing is chosen yet, as on a page that is about no team. */
   isAskedFirst: boolean;
+  isForOthers: boolean;
   /** How many connections are being made. The dialog counts them, because a
    *  form can be gone before what it sent is answered. */
   running: number;
   setRunning: Dispatch<SetStateAction<number>>;
+  ownListRead: () => Promise<void>;
   children: ReactNode;
 }
 
@@ -62,23 +79,29 @@ export function ConnectOwnerProvider({
   owner,
   setOwner,
   isAskedFirst,
+  isForOthers,
   running,
   setRunning,
+  ownListRead,
   children,
 }: Props) {
   const owners = useConnectOwners(orgID);
+  const asks = useSignInAsks(orgID, owner);
   const [isAsking, setIsAsking] = useState(isAskedFirst);
 
   return (
     <ConnectOwnerContext.Provider
       value={{
         ...owners,
+        ...asks,
         owner,
         setOwner,
         isAsking,
         setIsAsking,
+        isForOthers,
         isSettled: running > 0,
         setRunning,
+        ownListRead,
       }}
     >
       {children}
@@ -109,10 +132,17 @@ export function useIsForOthers() {
  *  the choice as it is from `hold()` until what that returns is called, also
  *  when the form is gone by then. */
 export function useConnectingFor() {
-  const setRunning = useConnectOwner()?.setRunning;
+  const choice = useConnectOwner();
+  const isForOthers = useIsForOthers();
   return {
-    isForOthers: useIsForOthers(),
-    hold: () => holdChoice(setRunning),
+    isForOthers,
+    hold: () => holdChoice(choice?.setRunning),
+    /** What to ask the service for, when it is for others. */
+    scopesToAsk: async (provider: string) => choice?.scopesToAsk(provider),
+    /** To wait for before the server makes the connection. */
+    readyToMake: async () => {
+      if (isForOthers) await choice?.ownListRead();
+    },
   };
 }
 

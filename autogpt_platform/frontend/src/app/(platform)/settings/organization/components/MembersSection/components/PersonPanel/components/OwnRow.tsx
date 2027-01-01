@@ -3,6 +3,7 @@ import { CreditCardIcon, Logout03Icon } from "@hugeicons/core-free-icons";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { Text } from "@/components/atoms/Text/Text";
+import { theOwner } from "@/components/contextual/PlanContact/message";
 
 import { flagsToRole } from "../../../../../roleAccess";
 import { ASK_TO_DELETE_URL, hasBilling } from "../../../plan";
@@ -13,7 +14,7 @@ import { ownRole } from "../helpers";
 interface Props {
   orgName: string;
   member: OrgMemberResponse;
-  ownerName: string;
+  ownerName: string | null;
   plan: OrgPlanResponse | undefined;
   isAlone: boolean;
   onLeave: () => void;
@@ -38,7 +39,7 @@ export function OwnRow({
         <Text variant="small" tone="muted">
           {member.is_owner
             ? `To hand it over, open the person who should take over.${isAlone ? " Invite someone first." : ""}`
-            : `${own.detail} Only ${ownerName} can change your role.`}
+            : `${own.detail} Only ${theOwner(ownerName)} can change your role.`}
         </Text>
         {member.is_owner && plan ? (
           <Text variant="small" tone="muted">
@@ -66,7 +67,7 @@ export function OwnRow({
           detail={
             role === "member"
               ? "You can't leave by yourself yet. See who can remove you, and what is deleted."
-              : `Only ${ownerName} can remove you, because you have a role.`
+              : `Only ${theOwner(ownerName)} can remove you, because you have a role.`
           }
           action={onLeave}
         />

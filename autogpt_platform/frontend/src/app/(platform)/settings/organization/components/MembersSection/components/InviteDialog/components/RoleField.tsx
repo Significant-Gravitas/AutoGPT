@@ -1,6 +1,7 @@
 import { Select } from "@/components/atoms/Select/Select";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
+import { theOwner } from "@/components/contextual/PlanContact/message";
 
 import {
   ORG_ROLE_OPTIONS,
@@ -14,7 +15,7 @@ interface Props {
   role: OrgRole;
   onChange: (role: OrgRole) => void;
   isOwner: boolean;
-  ownerName: string;
+  ownerName: string | null;
   disabled: boolean;
 }
 
@@ -25,18 +26,19 @@ export function RoleField({
   ownerName,
   disabled,
 }: Props) {
-  if (!isOwner)
+  if (!isOwner) {
+    const owner = ownerName ? `${ownerName}, the owner,` : theOwner(null);
     return (
       <div className="flex flex-col">
         <Text variant="body" weight="medium">
           Role
         </Text>
         <Text variant="small" tone="secondary">
-          They join as members. Only {ownerName}, the owner, can invite someone
-          with a role.
+          They join as members. Only {owner} can invite someone with a role.
         </Text>
       </div>
     );
+  }
 
   return (
     <div className="flex flex-col gap-2">

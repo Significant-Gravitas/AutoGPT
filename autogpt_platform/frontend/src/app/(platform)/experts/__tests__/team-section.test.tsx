@@ -13,13 +13,17 @@ import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__g
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
-import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
+import {
+  getLastUsedTeam,
+  setLastUsedTeam,
+} from "@/components/contextual/TeamPicker/helpers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useHireTargetStore } from "@/services/experts/hire-target";
 import { type Team, useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -28,7 +32,23 @@ import {
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  NuqsTestingAdapter,
+  type OnUrlUpdateFunction,
+} from "nuqs/adapters/testing";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  servePlan,
+  STOPPED,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import ExpertsPage from "../page";
 
 const EXPERTS_URL = "*/api/orgs/org-acme/workspaces/:teamID/experts";
@@ -74,6 +94,7 @@ function teamExpert(name: string, over: Partial<TeamExpert> = {}): TeamExpert {
     workflows: [],
     budgets: null,
     connected_providers: [],
+    soul_version: "as-read",
     paused_at: null,
     setup_status: "ready",
     setup_failures: [],
@@ -122,12 +143,38 @@ function setScreenWidth(width: number) {
 
 const COMPUTER = window.innerWidth;
 
-function renderPage() {
+interface PageOptions {
+  queryClient?: QueryClient;
+  onUrlUpdate?: OnUrlUpdateFunction;
+}
+
+function renderPage(
+  search = "",
+  { queryClient, onUrlUpdate }: PageOptions = {},
+) {
   render(
-    <>
+    <NuqsTestingAdapter
+      searchParams={search}
+      hasMemory
+      // Else what the page changes as it opens is lost.
+      resetUrlUpdateQueueOnMount={!onUrlUpdate}
+      onUrlUpdate={onUrlUpdate}
+    >
       <ExpertsPage />
       <Toaster />
-    </>,
+    </NuqsTestingAdapter>,
+    { queryClient },
+  );
+}
+
+async function pickTeam(from: string, to: string) {
+  await userEvent.click(
+    within(await findSection(from)).getByRole("button", {
+      name: `${from}. Show another team's experts`,
+    }),
+  );
+  await userEvent.click(
+    await screen.findByRole("radio", { name: new RegExp(`^${to}\\b`) }),
   );
 }
 
@@ -192,24 +239,195 @@ describe("One team's experts on the Experts page", () => {
   it.each([
     ["never picked", null],
     ["left", "gone"],
-  ])("starts on General when a team was %s", async (_, teamID) => {
-    setLastUsedTeam("org-acme", teamID);
-    renderPage();
+  ])(
+    "starts on General when a team was %s, and none has experts",
+    async (_, teamID) => {
+      setLastUsedTeam("org-acme", teamID);
+      experts = {};
+      renderPage();
 
-    const section = await findSection("General");
+      const section = await findSection("General");
+      expect(
+        await within(section).findByText("General has no experts yet"),
+      ).toBeDefined();
+      expect(
+        within(section).getByText(
+          "An expert for everyone at Acme is not possible yet.",
+        ),
+      ).toBeDefined();
+      expect(within(section).queryByText(/sees these/)).toBeNull();
+      expect(within(section).getByRole("heading").textContent).toBe(
+        "GGeneralexperts",
+      );
+    },
+  );
+
+  describe("when it would open on General", () => {
+    const maria = teamExpert("Maria");
+    const sasha = teamExpert("Sasha", { team_id: "sales" });
+
+    beforeEach(() => setLastUsedTeam("org-acme", "general"));
+
+    it.each([
+      [
+        "the first in the sidebar's order",
+        { sales: [sasha], design: [maria] },
+        "Sales",
+      ],
+      ["one after a team without any", { design: [maria] }, "Design"],
+    ])("opens on a team that has experts: %s", async (_, given, name) => {
+      experts = given;
+      renderPage();
+      expect(await findSection(name)).toBeDefined();
+      expect(useHireTargetStore.getState().chosen).toBeNull();
+    });
+
+    it("waits for the first team rather than show another, or General", async () => {
+      experts = { design: [maria], sales: [sasha] };
+      let answer = () => {};
+      const isHeld = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      onTestFinished(() => answer());
+      let designAnswered = false;
+      // Every section and box that was ever there, however briefly.
+      const seen = new Set<string>();
+      const observer = new MutationObserver(() => {
+        for (const section of screen.queryAllByRole("region")) {
+          seen.add(section.getAttribute("aria-label") ?? "");
+        }
+        if (screen.queryByText("General has no experts yet")) seen.add("box");
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      onTestFinished(() => observer.disconnect());
+      server.use(
+        http.get(EXPERTS_URL, async ({ params }) => {
+          if (params.teamID === "sales") await isHeld;
+          else designAnswered = true;
+          return HttpResponse.json({
+            experts: experts[String(params.teamID)] ?? [],
+            permissions,
+          });
+        }),
+      );
+      renderPage();
+      await waitFor(() => expect(designAnswered).toBe(true));
+      expect(screen.queryByRole("region", { name: / experts$/ })).toBeNull();
+
+      answer();
+      expect(await findSection("Sales")).toBeDefined();
+      expect([...seen]).not.toContain("General experts");
+      expect([...seen]).not.toContain("Design experts");
+      expect([...seen]).not.toContain("box");
+    });
+
+    it("isn't held up by a team that can't be asked", async () => {
+      server.use(
+        http.get("*/api/orgs/org-acme/workspaces/sales/experts", () =>
+          HttpResponse.json({ detail: "Down" }, { status: 500 }),
+        ),
+      );
+      // As in the app, it is asked again, and not at once.
+      renderPage("", {
+        queryClient: new QueryClient({
+          defaultOptions: { queries: { retry: 1, retryDelay: 60_000 } },
+        }),
+      });
+      expect(await findSection("Design")).toBeDefined();
+    });
+
+    it("drops a link to a team that isn't the open organization's", async () => {
+      const onUrlUpdate = vi.fn();
+      renderPage("?team=elsewhere", { onUrlUpdate });
+      expect(await findSection("Design")).toBeDefined();
+      await waitFor(() =>
+        expect(onUrlUpdate).toHaveBeenCalledWith(
+          expect.objectContaining({ queryString: "" }),
+        ),
+      );
+    });
+
+    it("keeps the link until the teams are loaded", async () => {
+      const onUrlUpdate = vi.fn();
+      const teams = useOrgTeamStore.getState().teams;
+      useOrgTeamStore.setState({
+        isLoaded: false,
+        teams: teams.filter(({ id }) => id !== "design"),
+      });
+      renderPage("?team=design", { onUrlUpdate });
+      await screen.findByRole("heading", { level: 1 });
+
+      act(() => useOrgTeamStore.setState({ isLoaded: true, teams }));
+      expect(await findSection("Design")).toBeDefined();
+      expect(onUrlUpdate).not.toHaveBeenCalled();
+    });
+
+    it("shows General's own box to whoever picks it", async () => {
+      renderPage();
+      await pickTeam("Design", "General");
+      expect(
+        await within(await findSection("General")).findByText(
+          "General has no experts yet",
+        ),
+      ).toBeDefined();
+    });
+
+    it("ticks the team for a hire only once it was picked", async () => {
+      experts = { design: [maria], sales: [sasha] };
+      renderPage();
+      await findSection("Sales");
+      await userEvent.click(screen.getByRole("link", { name: "Hire expert" }));
+      expect(useHireTargetStore.getState().chosen).toBeNull();
+      // Nor does creating one start with a team, or the app move to it.
+      await userEvent.click(
+        screen.getAllByRole("link", { name: "Create an expert" })[0],
+      );
+      expect(useHireTargetStore.getState().chosen).toBeNull();
+      expect(getLastUsedTeam("org-acme")).toBe("general");
+
+      await pickTeam("Sales", "Design");
+      await findSection("Design");
+      await userEvent.click(screen.getByRole("link", { name: "Hire expert" }));
+      expect(useHireTargetStore.getState().chosen).toEqual({
+        orgID: "org-acme",
+        ids: ["design"],
+      });
+    });
+  });
+
+  it("stays on the team the person works in, though it has no experts", async () => {
+    setLastUsedTeam("org-acme", "sales");
+    renderPage();
     expect(
-      await within(section).findByText("General has no experts yet"),
-    ).toBeDefined();
-    expect(
-      within(section).getByText(
-        "An expert for everyone at Acme is not possible yet.",
+      await within(await findSection("Sales")).findByText(
+        "Sales has no experts yet",
       ),
     ).toBeDefined();
-    expect(within(section).queryByText(/sees these/)).toBeNull();
-    expect(within(section).getByRole("heading").textContent).toBe(
-      "GGeneralexperts",
-    );
   });
+
+  it.each([
+    ["General", "general"],
+    ["another team", "sales"],
+  ])(
+    "opens on the team the message names, with the app on %s",
+    async (_, lastUsed) => {
+      setLastUsedTeam("org-acme", lastUsed);
+      // Sales comes first and has experts too.
+      experts.sales = [teamExpert("Sasha", { team_id: "sales" })];
+      renderPage("?team=design");
+      expect(
+        await within(await findSection("Design")).findByRole("article", {
+          name: "Maria",
+        }),
+      ).toBeDefined();
+      await userEvent.click(screen.getByRole("link", { name: "Hire expert" }));
+      expect(useHireTargetStore.getState().chosen?.ids).toEqual(["design"]);
+      expect(getLastUsedTeam("org-acme")).toBe(lastUsed);
+
+      await pickTeam("Design", "Sales");
+      expect(await findSection("Sales")).toBeDefined();
+    },
+  );
 
   it("lists your teams with their experts, and shows the one you pick", async () => {
     experts.sales = ["Sasha", "Zara", "Max", "Vera"].map((name) =>
@@ -834,6 +1052,106 @@ describe("One team's experts on the Experts page", () => {
     expect(await within(section).findByText(line)).toBeDefined();
     expect(within(section).queryByRole("article")).toBeNull();
   });
+
+  it("installs a workflow on the card's expert, for the team's managers", async () => {
+    const added: unknown[] = [];
+    server.use(
+      http.get("*/api/library/agents", ({ request }) =>
+        HttpResponse.json({
+          agents:
+            request.headers.get("X-Team-Id") === "design"
+              ? [
+                  {
+                    id: "library-seo",
+                    graph_id: "g-seo",
+                    name: "SEO report",
+                    description: "",
+                    owner_type: "TEAM",
+                    can_access_graph: true,
+                  },
+                ]
+              : [],
+          pagination: {
+            total_items: 1,
+            total_pages: 1,
+            current_page: 1,
+            page_size: 10,
+          },
+        }),
+      ),
+      http.post(
+        `${EXPERTS_URL}/:expertID/workflows`,
+        async ({ request, params }) => {
+          added.push([params.expertID, await request.json()]);
+          experts.design = [
+            teamExpert("Maria", {
+              workflows: [
+                {
+                  id: "w-seo",
+                  name: "SEO report",
+                  description: null,
+                  store_listing_version_id: null,
+                  library_agent_id: "library-seo",
+                  graph_id: "g-seo",
+                },
+              ],
+            }),
+          ];
+          return HttpResponse.json({ expert: experts.design[0], permissions });
+        },
+      ),
+    );
+    renderPage();
+    const section = await findSection("Design");
+    const card = await within(section).findByRole("article", { name: "Maria" });
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Install workflow" }),
+    );
+    const picker = await screen.findByRole("dialog", {
+      name: "Install a workflow on Maria",
+    });
+    await userEvent.click(
+      await within(picker).findByRole("button", { name: "Install SEO report" }),
+    );
+
+    expect(await screen.findByText("Installed on Maria")).toBeDefined();
+    expect(added).toEqual([
+      ["expert-maria", { library_agent_id: "library-seo" }],
+    ]);
+    await waitFor(() => expect(card.textContent).toContain("1Workflows"));
+  });
+
+  it("leaves installing out for whoever doesn't manage the experts", async () => {
+    permissions = MEMBER;
+    renderPage();
+    const section = await findSection("Design");
+    const card = await within(section).findByRole("article", { name: "Maria" });
+    expect(
+      within(card).queryByRole("button", { name: "Install workflow" }),
+    ).toBeNull();
+  });
+
+  it.each(STOPPED)(
+    "installs nothing once the plan is %s, and says why",
+    async (state, reason) => {
+      servePlan(state);
+      renderPage();
+      const section = await findSection("Design");
+      const card = await within(section).findByRole("article", {
+        name: "Maria",
+      });
+      const off = await within(card).findByTestId("read-only-reason");
+      expect(
+        within(off)
+          .getByRole("button", { name: "Install workflow" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      await userEvent.hover(off);
+      expect((await screen.findByRole("tooltip")).textContent).toContain(
+        reason,
+      );
+    },
+  );
 
   it("is a row on a phone, and the list of teams a drawer", async () => {
     setScreenWidth(390);

@@ -175,7 +175,7 @@ Their roles stay until someone removes them in Discord. `/unlink` does both.
 
 **The CPU budget.** Workers Free allows 10 ms of CPU per request and per cron run, and 50 outbound requests per run. Waiting on Discord, GitHub or D1 isn't CPU. The expensive step is the RSA signature for the GitHub App token. The token is cached, encrypted, in D1, and the cron re-mints it once it has under ten minutes left, so the signature runs about once an hour. To check the budget, read P50 and P99 CPU time per route and for the cron in the Worker's metrics, and look for `exceededCpu` outcomes.
 
-**Throughput.** The cron handles `SYNC_BATCH_SIZE` members per run, 5 by default, which is about 1,440 a day. Members with new PRs, due roles and the daily recount share those slots, so with more than about 1,400 linked members the recount for everyone happens less often than daily. Members with new PRs still go first.
+**Throughput.** The cron handles `SYNC_BATCH_SIZE` members per run, 5 by default, which is about 1,440 a day. Members with new PRs, due roles and the daily recount share those slots, so with more than about 1,400 linked members the recount for everyone happens less often than daily. Members with new PRs still go first. Members who aren't in the server, or haven't accepted its rules, are left out of the daily recount; a PR still recounts them.
 
 If P99 nears the limit, try these in order:
 1. Lower `SYNC_BATCH_SIZE`.
@@ -184,7 +184,7 @@ If P99 nears the limit, try these in order:
 
 ## Privacy
 
-Stored: Discord user id, GitHub user id and login, the opened and merged PR counts, the roles given or seen already held and when, and when the member linked and their PRs were last checked. A separate table counts joins through the link by day and outcome, with no account ids.
+Stored: Discord user id, GitHub user id and login, the opened and merged PR counts, the roles given or seen already held and when, and when the member linked and their PRs were last checked. If the Worker finds the member isn't in the server, or hasn't accepted its rules, also when it first saw that, kept until it next sets their roles or they sign in again. A separate table counts joins through the link by day and outcome, with no account ids.
 
 Not stored: Discord or GitHub tokens, emails, IP addresses or messages.
 

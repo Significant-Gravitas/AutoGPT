@@ -224,11 +224,11 @@ describe("Setting a customer up", () => {
     await fillIn(panel);
     press(panel, "Review");
     expect(
-      panel.getByText(`Created now, with ${EMAIL} as its owner.`),
+      panel.getByText(`May be created at once, with ${EMAIL} as its owner.`),
     ).toBeDefined();
     expect(
       panel.getByText(
-        "For INV-1042. Goes in now and can't be taken back here.",
+        "For INV-1042. May go in at once, and can't be taken back here.",
       ),
     ).toBeDefined();
     press(panel, "Set up Acme");
@@ -300,7 +300,7 @@ describe("Setting a customer up", () => {
     fireEvent.click(panel.getByRole("radio", { name: /^Acme Two/ }));
     press(panel, "Review");
     expect(
-      panel.getByText("They made it. The plan goes on it now."),
+      panel.getByText("It has no plan yet. This one may go on it at once."),
     ).toBeDefined();
     press(panel, "Set up Acme Two");
 
@@ -706,7 +706,7 @@ describe("Setting a customer up", () => {
       [
         "Organization",
         "They name it",
-        "The plan waits for the organization they create.",
+        "The plan goes on the organization they made, or waits for the one they create.",
       ],
     ]);
     press(panel, "Set up this customer");
@@ -852,7 +852,12 @@ Dana, AutoGPT`,
     expect(panel.getByText("Their account, made Mar 4, 2025.")).toBeDefined();
     expect(
       panel.getByText(
-        "Created now if they have verified this address, and otherwise when they sign in.",
+        "May be created at once if they have verified this address, and otherwise when they sign in.",
+      ),
+    ).toBeDefined();
+    expect(
+      panel.getByText(
+        "For INV-1042. May go in at once, and can't be taken back here.",
       ),
     ).toBeDefined();
     press(panel, "Set up Acme");

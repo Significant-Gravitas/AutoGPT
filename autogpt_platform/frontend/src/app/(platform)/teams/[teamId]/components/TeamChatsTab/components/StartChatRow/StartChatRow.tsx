@@ -2,12 +2,14 @@
 
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { useRouter } from "next/navigation";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 
 import { newChatInTeam } from "../../../../startInTeam";
 import type { OwnExpert } from "../../../../../useOwnExpertsHere";
@@ -29,14 +31,14 @@ interface Props {
  *  line. The team's experts aren't here: nobody can chat with one yet. */
 export function StartChatRow({ orgID, teamID, experts }: Props) {
   const router = useRouter();
-  const { readOnlyReason } = useOrgPlanStatus(orgID);
+  const { offReason } = useChatWork(orgID);
   const { rowRef, fitting } = useFittingPills([
     OTTO,
     ...experts.map((expert) => expert.id),
   ]);
   const shown = experts.slice(0, Math.max(fitting - 1, 0));
   const rest = experts.slice(shown.length);
-  const isOff = readOnlyReason !== null;
+  const isOff = offReason !== null;
 
   function start(expertID: string | null) {
     router.push(newChatInTeam(orgID, teamID, expertID));
@@ -55,57 +57,65 @@ export function StartChatRow({ orgID, teamID, experts }: Props) {
         Start a chat with
       </Text>
       <div ref={rowRef} className="flex min-w-0 items-center gap-2">
-        <Pill disabled={isOff} onClick={() => start(null)}>
+        <Pill offReason={offReason} onClick={() => start(null)}>
           <ChatFace expert={null} size={28} />
           {AUTOPILOT_NAME}
         </Pill>
         {shown.map((expert) => (
           <Pill
             key={expert.id}
-            disabled={isOff}
+            offReason={offReason}
             onClick={() => start(expert.id)}
           >
             <ChatFace expert={expert} size={28} />
             {expert.name}
           </Pill>
         ))}
-        {rest.length ? (
+        {rest.length && offReason ? (
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <MoreButton disabled />
+          </ReadOnlyReasonTooltip>
+        ) : rest.length ? (
           <MoreExperts experts={rest} onPick={start}>
-            <button
-              type="button"
-              aria-label="More experts"
-              disabled={isOff}
-              className={`inline-flex w-10 justify-center ${PILL_CLASS}`}
-            >
-              <Icon icon={MoreHorizontalIcon} size={16} tone="secondary" />
-            </button>
+            <MoreButton />
           </MoreExperts>
         ) : null}
       </div>
-      {isOff ? (
-        <Text variant="small" tone="secondary">
-          {readOnlyReason}
-        </Text>
-      ) : null}
+      {isOff ? <PlanLine organizationID={orgID} /> : null}
     </section>
   );
 }
 
 interface PillProps {
-  disabled: boolean;
+  offReason: string | null;
   onClick: () => void;
   children: ReactNode;
 }
 
-function Pill({ disabled, onClick, children }: PillProps) {
+function Pill({ offReason, onClick, children }: PillProps) {
+  return (
+    <ReadOnlyReasonTooltip reason={offReason}>
+      <button
+        type="button"
+        disabled={offReason !== null}
+        onClick={onClick}
+        className={`inline-flex gap-2 pr-3 pl-1.5 text-body font-medium ${PILL_CLASS}`}
+      >
+        {children}
+      </button>
+    </ReadOnlyReasonTooltip>
+  );
+}
+
+function MoreButton(props: ComponentProps<"button">) {
   return (
     <button
       type="button"
-      disabled={disabled}
-      onClick={onClick}
-      className={`inline-flex gap-2 pr-3 pl-1.5 text-body font-medium ${PILL_CLASS}`}
+      aria-label="More experts"
+      className={`inline-flex w-10 justify-center ${PILL_CLASS}`}
+      {...props}
     >
-      {children}
+      <Icon icon={MoreHorizontalIcon} size={16} tone="secondary" />
     </button>
   );
 }

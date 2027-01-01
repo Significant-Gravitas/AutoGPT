@@ -1,9 +1,12 @@
 """Sign-in to MCP servers that offer no Dynamic Client Registration.
 
-The HubSpot metadata below is what mcp.hubspot.com served on 2026-10-10: no
-``registration_endpoint`` and confidential clients only.
+The HubSpot metadata below is what mcp.hubspot.com served on 2026-10-10, and
+the Asana metadata what mcp.asana.com and app.asana.com served on 2026-12-31:
+no ``registration_endpoint`` and confidential clients only.
 """
 
+from contextlib import contextmanager
+from typing import Any
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -15,7 +18,9 @@ from autogpt_libs.auth import get_request_context
 from autogpt_libs.auth.models import RequestContext
 
 from backend.api.credential_scope import credential_user_id
+from backend.api.features.mcp.oauth_registration import PREREGISTERED_APPS
 from backend.api.features.mcp.routes import NO_OAUTH_CODE, router
+from backend.util.settings import Secrets
 
 
 def _request_context(user_id: str) -> RequestContext:
@@ -54,6 +59,29 @@ HUBSPOT_AUTH_SERVER = {
     "token_endpoint_auth_methods_supported": ["client_secret_post"],
     "code_challenge_methods_supported": ["S256"],
 }
+ASANA_PROTECTED_RESOURCE = {
+    "resource": "https://mcp.asana.com/v2/mcp",
+    "authorization_servers": ["https://app.asana.com"],
+    "scopes_supported": ["default"],
+    "bearer_methods_supported": ["header"],
+}
+ASANA_AUTH_SERVER = {
+    "issuer": "https://app.asana.com",
+    "authorization_endpoint": "https://app.asana.com/-/oauth_authorize",
+    "token_endpoint": "https://app.asana.com/-/oauth_token",
+    "revocation_endpoint": "https://app.asana.com/-/oauth_revoke",
+    "response_types_supported": ["code"],
+    "grant_types_supported": [
+        "authorization_code",
+        "refresh_token",
+        "urn:ietf:params:oauth:grant-type:jwt-bearer",
+    ],
+    "token_endpoint_auth_methods_supported": [
+        "client_secret_post",
+        "client_secret_basic",
+    ],
+    "code_challenge_methods_supported": ["S256"],
+}
 
 
 @pytest_asyncio.fixture(scope="module")
@@ -63,8 +91,10 @@ async def client():
         yield c
 
 
-@pytest.fixture
-def login():
+@contextmanager
+def _discovering(
+    protected_resource: dict[str, Any], auth_server: dict[str, Any], issuer: str
+):
     with (
         patch("backend.api.features.mcp.routes.MCPClient") as mcp_client,
         patch("backend.api.features.mcp.routes.creds_manager") as manager,
@@ -74,17 +104,25 @@ def login():
             new_callable=AsyncMock,
         ),
     ):
-        auth_server = dict(HUBSPOT_AUTH_SERVER)
+        auth_server = dict(auth_server)
         mcp_client.return_value.discover_auth = AsyncMock(
-            return_value=HUBSPOT_PROTECTED_RESOURCE
+            return_value=protected_resource
         )
         mcp_client.return_value.discover_auth_server_metadata = AsyncMock(
-            return_value=(auth_server, "https://mcp.hubspot.com")
+            return_value=(auth_server, issuer)
         )
         manager.store.store_state_token = AsyncMock(
             return_value=("state-abc", "challenge-xyz")
         )
         settings.config.frontend_base_url = "https://platform.example.com"
+        yield auth_server, settings, manager
+
+
+@pytest.fixture
+def login():
+    with _discovering(
+        HUBSPOT_PROTECTED_RESOURCE, HUBSPOT_AUTH_SERVER, "https://mcp.hubspot.com"
+    ) as (auth_server, settings, manager):
         settings.secrets.hubspot_mcp_client_id = ""
         settings.secrets.hubspot_mcp_client_secret = ""
         yield auth_server, settings, manager
@@ -121,6 +159,44 @@ async def test_hubspot_signs_in_with_the_configured_app(client, login):
     assert state["client_secret"] == "hubspot-secret"
     assert state["token_endpoint_auth_method"] == "client_secret_post"
     assert state["token_url"] == "https://mcp.hubspot.com/oauth/v3/token"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_asana_signs_in_with_the_configured_app(client):
+    with _discovering(
+        ASANA_PROTECTED_RESOURCE, ASANA_AUTH_SERVER, "https://app.asana.com"
+    ) as (_, settings, manager):
+        settings.secrets.asana_mcp_client_id = "1200000000000001"
+        settings.secrets.asana_mcp_client_secret = "asana-secret"
+
+        response = await client.post(
+            "/oauth/login", json={"server_url": "https://mcp.asana.com/v2/mcp"}
+        )
+
+    assert response.status_code == 200
+    login_url = urlsplit(response.json()["login_url"])
+    assert (login_url.scheme, login_url.hostname, login_url.path) == (
+        "https",
+        "app.asana.com",
+        "/-/oauth_authorize",
+    )
+    query = parse_qs(login_url.query)
+    assert query["client_id"] == ["1200000000000001"]
+    assert query["resource"] == ["https://mcp.asana.com/v2/mcp"]
+    assert query["scope"] == ["default"]
+    assert "asana-secret" not in login_url.query
+    state = manager.store.store_state_token.call_args.kwargs["state_metadata"]
+    assert state["client_secret"] == "asana-secret"
+    assert state["token_endpoint_auth_method"] == "client_secret_basic"
+    assert state["token_url"] == "https://app.asana.com/-/oauth_token"
+    assert state["revoke_url"] == "https://app.asana.com/-/oauth_revoke"
+
+
+@pytest.mark.parametrize(
+    "host,app", PREREGISTERED_APPS.items(), ids=list(PREREGISTERED_APPS)
+)
+def test_every_registered_app_reads_settings_that_exist(host, app):
+    assert {app.client_id_field, app.client_secret_field} <= Secrets.model_fields.keys()
 
 
 @pytest.mark.asyncio(loop_scope="session")

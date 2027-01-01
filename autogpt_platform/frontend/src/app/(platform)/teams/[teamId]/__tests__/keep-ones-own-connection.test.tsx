@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getGetV1ListProvidersMockHandler } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
 import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { openOAuthPopup } from "@/lib/oauth-popup";
 import { server } from "@/mocks/mock-server";
 import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 
@@ -65,9 +66,13 @@ const OUTLOOK = account("mine", "microsoft", "nadia@acme.test");
 const GOOGLE = account("mine", "google", "nadia@acme.test");
 
 /** The person's own list, and a sign-in that leaves `after` in it and gives
- *  `made` back. */
+ *  `made` back. The server says that it is new when its id is. */
 function serveSignIn(before: Account[], made: Account, after: Account[]) {
   let own = before;
+  const answer = {
+    ...made,
+    made_new: before.every(({ id }) => id !== made.id),
+  };
   const given: unknown[] = [];
   server.use(
     http.get("*/api/integrations/credentials", () => HttpResponse.json(own)),
@@ -84,7 +89,7 @@ function serveSignIn(before: Account[], made: Account, after: Account[]) {
     ),
     http.post("*/api/integrations/:provider/callback", () => {
       own = after;
-      return HttpResponse.json(made);
+      return HttpResponse.json(answer);
     }),
     http.post("*/api/mcp/oauth/login", () =>
       HttpResponse.json({
@@ -94,7 +99,7 @@ function serveSignIn(before: Account[], made: Account, after: Account[]) {
     ),
     http.post("*/api/mcp/oauth/callback", () => {
       own = after;
-      return HttpResponse.json(made);
+      return HttpResponse.json(answer);
     }),
     http.post("*/api/integrations/credentials/:id/give", ({ params }) => {
       given.push(params.id);
@@ -153,7 +158,11 @@ describe("Connecting for a team with a sign-in", () => {
     await userEvent.click(
       await dialog.findByRole("button", { name: "Sign in for Design" }),
     );
-    await waitFor(() => expect(said()).toEqual(["Design has Google"]));
+    await waitFor(() =>
+      expect(said()).toEqual([
+        "Design has Google, signed in as design@acme.test",
+      ]),
+    );
     expect(given).toEqual(["made-here"]);
     expect(ownIDs()).toEqual(["mine"]);
   });
@@ -268,7 +277,7 @@ describe("Connecting for a team with a sign-in", () => {
     [
       "is on nobody's list but the team's",
       true,
-      { title: "Design has Google" },
+      { title: "Design has Google, signed in as design@acme.test" },
     ],
     [
       "can't be looked up",
@@ -316,6 +325,98 @@ describe("Connecting for a team with a sign-in", () => {
         expect(
           await screen.findByRole("listitem", { name: "Google" }),
         ).toBeDefined();
+    },
+  );
+
+  // The person comes back from the service while their own list isn't there yet.
+  async function comeBackBeforeTheList() {
+    const other = account("made-here", "google", "design@acme.test");
+    const { given } = serveSignIn([], other, [other]);
+    let list = () => {};
+    const listed = new Promise<void>((resolve) => {
+      list = resolve;
+    });
+    let isMade = false;
+    server.use(
+      http.get("*/api/integrations/credentials", async () => {
+        await listed;
+        return HttpResponse.json(isMade ? [other] : []);
+      }),
+      http.post("*/api/integrations/:provider/callback", () => {
+        isMade = true;
+        return HttpResponse.json({ ...other, made_new: true });
+      }),
+    );
+    const popup = vi.mocked(openOAuthPopup);
+    popup.mockClear();
+    const dialog = await openService("google", /^Google/);
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Sign in for Design" }),
+    );
+    await waitFor(() => expect(popup).toHaveBeenCalled());
+    await signedIn.now;
+    await aMoment();
+    return { given, list: () => list(), isMade: () => isMade };
+  }
+
+  const aMoment = () => new Promise((resolve) => setTimeout(resolve, 200));
+
+  it("waits for what the person had before the sign-in is made a connection", async () => {
+    const { given, list, isMade } = await comeBackBeforeTheList();
+    try {
+      expect(isMade()).toBe(false);
+    } finally {
+      list();
+    }
+    await waitFor(() => expect(given).toEqual(["made-here"]));
+  });
+
+  it("makes nothing of a sign-in once the dialog was closed", async () => {
+    const { given, list, isMade } = await comeBackBeforeTheList();
+    try {
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    } finally {
+      list();
+    }
+    await aMoment();
+    expect(isMade()).toBe(false);
+    expect(given).toEqual([]);
+  });
+
+  it.each([
+    [
+      "says that it isn't new",
+      { made_new: false },
+      "Design didn't get design@acme.test",
+    ],
+    [
+      "doesn't say whether it is new",
+      {},
+      "Connected, but it is still only yours",
+    ],
+  ])(
+    "gives nothing that isn't on their list from before when the server %s",
+    async (_, says, title) => {
+      // As after connecting the same account in another tab meanwhile.
+      const other = account("made-elsewhere", "google", "design@acme.test");
+      const { given } = serveSignIn([], other, [other]);
+      let isSignedIn = false;
+      server.use(
+        http.get("*/api/integrations/credentials", () =>
+          HttpResponse.json(isSignedIn ? [other] : []),
+        ),
+        http.post("*/api/integrations/:provider/callback", () => {
+          isSignedIn = true;
+          return HttpResponse.json({ ...other, ...says });
+        }),
+      );
+      const dialog = await openService("google", /^Google/);
+      await userEvent.click(
+        await dialog.findByRole("button", { name: "Sign in for Design" }),
+      );
+      await waitFor(() => expect(said()).toEqual([title]));
+      expect(given).toEqual([]);
     },
   );
 

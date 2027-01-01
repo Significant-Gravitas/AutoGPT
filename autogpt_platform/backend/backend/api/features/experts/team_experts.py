@@ -36,14 +36,16 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertLimitsUsed,
     TeamExpertList,
     TeamExpertPermissions,
+    TeamExpertProfileUpdate,
     UsedOfALimit,
 )
-from backend.api.features.experts.team_expert_pause import pause_of
+from backend.api.features.experts.team_expert_pause import pauses_of
 from backend.api.features.experts.team_expert_writes import (
     EXPERT_NOT_FOUND,
     TEAM_NOT_FOUND,
     changing_team_experts,
 )
+from backend.api.features.integrations.sign_in_scopes import scopes_of_graphs
 from backend.api.features.orgs.rollout import (
     org_collaboration_enabled,
     team_expert_chats_enabled,
@@ -61,7 +63,12 @@ from backend.data.expert_access import (
 from backend.data.team_expert_connections import ConnectionPlace, granted_rows
 from backend.integrations.credential_scope import TeamExpertActor
 from backend.integrations.expert_connections import team_expert_actor
-from backend.util.exceptions import ExpertNotFoundError, NotFoundError
+from backend.util.exceptions import (
+    CodedError,
+    ConflictError,
+    ExpertNotFoundError,
+    NotFoundError,
+)
 
 
 async def list_team_experts(
@@ -79,8 +86,9 @@ async def list_team_experts(
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
     services = await _connected_services(standing, rows)
-    pauses = await asyncio.gather(*(_pause_for(standing, row) for row in rows))
+    pauses = await _pauses_for(standing, rows)
     waiting = await _need_someone_responsible(standing, rows)
+    scopes = await _workflow_scopes(organization_id, rows)
     return TeamExpertList(
         experts=[
             TeamExpert.of(
@@ -88,9 +96,10 @@ async def list_team_experts(
                 standing,
                 services.get(row.id, []),
                 needs_someone_responsible=row.id in waiting,
-                pause=pause,
+                pause=pauses.get(row.id),
+                workflow_scopes=scopes,
             )
-            for row, pause in zip(rows, pauses)
+            for row in rows
         ],
         permissions=await permissions_of(user_id, standing),
     )
@@ -119,7 +128,8 @@ async def get_team_expert(
         needs_someone_responsible=bool(
             await _need_someone_responsible(standing, [row])
         ),
-        pause=await _pause_for(standing, row),
+        pause=(await _pauses_for(standing, [row])).get(row.id),
+        workflow_scopes=await _workflow_scopes(organization_id, [row]),
     )
     # What is used and whether it waits for approval are of the same moment.
     now = expert_spend.spend_now()
@@ -134,11 +144,21 @@ async def get_team_expert(
         waits_for_spend_approval=(
             limits_used is not None
             and await approval_needed_by_team(
-                row, spent=_in_the_approval_window(limits_used) or 0, now=now
+                row, now, spent=_in_the_approval_window(limits_used) or 0
             )
             is not None
         ),
     )
+
+
+class SoulChangedError(CodedError, ConflictError):
+    def __init__(
+        self,
+        message: str = "This expert was changed since you opened it, so nothing was "
+        "saved.",
+        code: str = "soul_changed",
+    ) -> None:
+        super().__init__(message, code)
 
 
 async def update_profile(
@@ -146,9 +166,22 @@ async def update_profile(
     organization_id: str,
     team_id: str,
     expert_id: str,
-    profile: ExpertSoulUpdate,
+    profile: TeamExpertProfileUpdate,
 ) -> None:
+    """Save the expert's name and Soul, unless they aren't the ones *profile* was
+    written on any more.
+
+    Raises:
+        NotFoundError: no such team or expert, or *user_id* may not see it.
+        NotAuthorizedError: they may not manage the team's experts.
+        SoulChangedError: somebody saved others since. Nothing changes.
+    """
     async with changing_team_experts(user_id, organization_id, team_id) as change:
+        row = await change.lock_expert(expert_id)
+        if profile.is_saved_in(row):
+            return  # Sent twice, or opened and saved as it was.
+        if not profile.was_written_on(row):
+            raise SoulChangedError()
         await change.update(
             expert_id,
             {
@@ -328,11 +361,11 @@ async def _chat_refusal(user_id: str, expert_id: str, *, chats: bool) -> str | N
     )
 
 
-async def _pause_for(
-    standing: TeamExpertStanding, row: prisma.models.Expert
-) -> PauseOfTeamExpert | None:
+async def _pauses_for(
+    standing: TeamExpertStanding, rows: list[prisma.models.Expert]
+) -> dict[str, PauseOfTeamExpert]:
     """Not read for somebody who isn't told."""
-    return None if standing.only_looks else await pause_of(row)
+    return {} if standing.only_looks else await pauses_of(rows)
 
 
 async def _limits_used(expert_id: str, now: datetime) -> TeamExpertLimitsUsed:
@@ -378,6 +411,22 @@ async def _connected_services(
     return services
 
 
+async def _workflow_scopes(
+    organization_id: str,
+    rows: list[prisma.models.Expert],
+) -> dict[str, dict[str, list[str]] | None]:
+    """By workflow of the experts *rows*, what its steps need of a sign-in."""
+    graphs = {
+        workflow.id: workflow.LibraryAgent.AgentGraph
+        for row in rows
+        for workflow in row.Workflows or []
+        if workflow.LibraryAgent and workflow.LibraryAgent.AgentGraph
+    }
+    return dict(
+        zip(graphs, await scopes_of_graphs(list(graphs.values()), organization_id))
+    )
+
+
 async def _need_someone_responsible(
     standing: TeamExpertStanding, experts: list[prisma.models.Expert]
 ) -> set[str]:
@@ -387,6 +436,9 @@ async def _need_someone_responsible(
         where={"expertId": {"in": [expert.id for expert in experts]}, **STILL_ON}
     )
     managers = Managers(standing.organization_id)
+    await managers.ask_of_responsible(
+        (routine, standing.team_id) for routine in routines
+    )
     return {
         routine.expertId
         for routine in routines

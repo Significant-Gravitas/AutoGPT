@@ -2,21 +2,27 @@ import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
+import { InstallTeamWorkflowPicker } from "@/components/molecules/InstallWorkflowPicker/InstallTeamWorkflowPicker";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { getExpertTitle } from "@/services/experts/expert-role-label";
 import type { Team } from "@/services/org-team/store";
 import { getTeamExpertHref } from "@/services/experts/team-expert-href";
-import { FlashIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import {
+  FlashIcon,
+  PencilEdit02Icon,
+  PlusSignIcon,
+} from "@hugeicons/core-free-icons";
 import Link from "next/link";
-import { EditBudgetDialog } from "../../[expertId]/components/EditBudgetDialog/EditBudgetDialog";
+import { useState } from "react";
 import { getExpertCover } from "../../helpers";
 import { CardStat } from "../CardStats";
 import { ExpertRow } from "../ExpertRow/ExpertRow";
 import { ExpertCardBody } from "../ExpertTeamCard/components/ExpertCardBody";
 import { IntegrationIcons } from "../ExpertTeamCard/components/IntegrationIcons";
 import { SetupStatus } from "../ExpertTeamCard/components/SetupStatus";
-import { describeShare } from "./helpers";
-import { FireTeamExpertDialog } from "./FireTeamExpertDialog";
+import { TeamExpertDialogs } from "./TeamExpertDialogs";
 import { TeamExpertMenu } from "./TeamExpertMenu";
 import { useTeamExpertActions } from "@/services/experts/useTeamExpertActions";
 
@@ -40,6 +46,8 @@ export function TeamExpertItem({
   isRow,
 }: Props) {
   const actions = useTeamExpertActions(expert);
+  const { offReason } = useOrgWork(expert.organization_id);
+  const [isInstalling, setIsInstalling] = useState(false);
   const isPaused = expert.paused_at !== null;
   const href = getTeamExpertHref(expert);
   const { color } = getExpertCover(expert);
@@ -62,23 +70,12 @@ export function TeamExpertItem({
         isReadOnly={isReadOnly}
         onRetry={permissions.can_manage ? actions.retrySetup : undefined}
       />
-      {permissions.can_manage && expert.budgets ? (
-        <EditBudgetDialog
-          expert={{
-            id: expert.id,
-            name: expert.name,
-            // Null is no limit here, which the field says with 0.
-            weekly_budget: expert.budgets.weekly ?? 0,
-            daily_budget: expert.budgets.daily,
-            five_hour_budget: expert.budgets.five_hour,
-          }}
-          team={{ orgID: expert.organization_id, teamID: expert.team_id }}
-          note={describeShare(team)}
-          open={actions.isBudgetOpen}
-          onClose={actions.closeBudget}
-        />
-      ) : null}
-      <FireTeamExpertDialog expert={expert} team={team} actions={actions} />
+      <TeamExpertDialogs
+        expert={expert}
+        team={team}
+        permissions={permissions}
+        actions={actions}
+      />
     </>
   );
 
@@ -150,6 +147,28 @@ export function TeamExpertItem({
         />
       </Link>
       {rest}
+      {permissions.can_manage ? (
+        <div className="flex flex-col px-4 pb-3">
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              variant="secondary"
+              size="small"
+              className="w-full"
+              leadingIcon={PlusSignIcon}
+              disabled={offReason !== null}
+              onClick={() => setIsInstalling(true)}
+            >
+              Install workflow
+            </Button>
+          </ReadOnlyReasonTooltip>
+          <InstallTeamWorkflowPicker
+            expert={expert}
+            teamName={team.name}
+            isOpen={isInstalling}
+            onClose={() => setIsInstalling(false)}
+          />
+        </div>
+      ) : null}
       <Text variant="small" tone="muted" className="mx-7 mb-5">
         Chat with a team&apos;s expert is not ready yet.
       </Text>
