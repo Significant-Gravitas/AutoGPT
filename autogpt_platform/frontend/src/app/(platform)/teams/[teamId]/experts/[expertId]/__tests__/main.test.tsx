@@ -356,13 +356,14 @@ describe("A team's expert's page", () => {
         .getAllByRole("listitem")
         .map((row) => row.textContent),
     ).toEqual(["Search audit", "Content brief"]);
-    // One from the Marketplace opens nothing.
+    // One from the Marketplace opens too.
     expect(
       within(list)
         .getAllByRole("link")
         .map((link) => link.getAttribute("href")),
     ).toEqual([
       // In the expert's team, whichever one the person works in.
+      "/library/agents/library-1?organizationId=org-acme&teamId=design",
       "/library/agents/library-2?organizationId=org-acme&teamId=design",
     ]);
     await waitFor(() =>

@@ -8,7 +8,9 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateTeamExpert } from "@/services/experts/invalidate-team-experts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { isOn, readListingVersion, type WorkflowInstallData } from "./helpers";
+import { okData } from "@/app/api/helpers";
+import { readListingVersion, type WorkflowInstallData } from "./helpers";
+import { sayInstalled } from "./sayInstalled";
 import { useStillSameOpening } from "./useStillSameOpening";
 
 interface Args {
@@ -31,26 +33,25 @@ export function useInstallTeamWorkflowPicker({
 
   async function install(
     key: string,
-    graphID: string,
     readData: () => Promise<WorkflowInstallData>,
   ) {
     const isStillOpen = startAsking();
     setPendingKey(key);
     try {
-      const isInstalled = isOn(expert.workflows, graphID);
-      if (!isInstalled) {
+      const added = okData(
         await addWorkflow({
           orgId: expert.organization_id,
           wsId: expert.team_id,
           expertId: expert.id,
           data: await readData(),
-        });
-      }
-      toast({
-        title: isInstalled
-          ? `Already installed on ${expert.name}`
-          : `Installed on ${expert.name}`,
-        variant: "success",
+        }),
+      );
+      sayInstalled({
+        expert,
+        workflow: added?.expert.workflows.find(
+          ({ id }) => id === added.workflow_id,
+        ),
+        alreadyThere: added?.already_there ?? null,
       });
       if (isStillOpen()) onClose();
     } catch (error: unknown) {
@@ -75,11 +76,11 @@ export function useInstallTeamWorkflowPicker({
     /** The one being installed. */
     pendingKey,
     installTeams: (agent: LibraryAgent) =>
-      install(agent.id, agent.graph_id, async () => ({
+      install(agent.id, async () => ({
         library_agent_id: agent.id,
       })),
     installFromListing: (agent: StoreAgent) =>
-      install(agent.agent_graph_id, agent.agent_graph_id, async () => ({
+      install(agent.agent_graph_id, async () => ({
         store_listing_version_id: await readListingVersion(agent),
       })),
   };

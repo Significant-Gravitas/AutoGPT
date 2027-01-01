@@ -19,6 +19,7 @@ import {
   getGetV2ListMySubmissionsResponseMock,
 } from "@/app/api/__generated__/endpoints/store/store.msw";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import {
@@ -34,6 +35,7 @@ import {
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, expect, test, vi } from "vitest";
 import AgentLibraryPage from "../page";
@@ -281,4 +283,22 @@ test("a workflow with runs offers the newer Marketplace version too", async () =
   await waitFor(() =>
     expect(updateRequests).toHaveBeenCalledWith({ graph_version: 2 }),
   );
+});
+
+test("says why somebody may not update one that a team's expert has", async () => {
+  const reason =
+    "One of the team's experts has this workflow. Only someone who manages the team's experts can change its version.";
+  serveMarketplaceCopy({ listedVersions: ["1", "2"] });
+  server.use(
+    http.patch("*/api/library/agents/library-agent", () =>
+      HttpResponse.json({ detail: reason }, { status: 403 }),
+    ),
+  );
+  renderPage();
+  render(<Toaster />);
+
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Update workflow" }),
+  );
+  expect(await screen.findByText(reason)).toBeDefined();
 });

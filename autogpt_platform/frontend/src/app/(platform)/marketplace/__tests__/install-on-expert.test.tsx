@@ -126,52 +126,75 @@ describe("Install on Expert from marketplace detail", () => {
     expect(installBody).toEqual({ store_listing_version_id: "listing-1" });
   });
 
-  test("toasts success when the workflow is already installed", async () => {
-    let installCalled = false;
-    useStoreHandlers();
-    server.use(
-      getListExpertsMockHandler([
-        {
-          ...hiredMaria,
-          workflows: [
-            {
-              id: "wf-1",
-              store_listing_version_id: "listing-1",
-              library_agent_id: null,
-              graph_id: null,
-              name: "Deterministic Agent",
-              description: null,
-            },
-          ],
-        },
-      ]),
-      getInstallExpertWorkflowMockHandler(() => {
-        installCalled = true;
-        return {
-          id: "wf-1",
-          store_listing_version_id: "listing-1",
-          library_agent_id: null,
-          graph_id: null,
-          name: "Deterministic Agent",
-          description: null,
-          already_there: null,
-        };
-      }),
-    );
+  // The page lists the second version; she has the one of the row.
+  test.each([
+    ["the same", "listing-2", "this_version"],
+    ["an older one", "listing-1", "older_version"],
+    ["a newer one", "listing-3", "newer_version"],
+  ] as const)(
+    "says that she has it already: %s",
+    async (_what, held, alreadyThere) => {
+      const asked: unknown[] = [];
+      const workflow = {
+        id: "wf-1",
+        store_listing_version_id: held,
+        library_agent_id: "library-finder",
+        graph_id: "graph-finder",
+        name: "Keyword finder",
+        description: null,
+      };
+      server.use(
+        getGetV2GetSpecificAgentMockHandler({
+          ...agentDetails,
+          versions: ["1", "2"],
+          active_version_id: "listing-2",
+          store_listing_version_id: "listing-2",
+        }),
+        getGetV2ListStoreAgentsMockHandler(
+          getGetV2ListStoreAgentsResponseMock({ agents: [] }),
+        ),
+        getListExpertsMockHandler([
+          {
+            ...hiredMaria,
+            organization_id: "org-acme",
+            team_id: "general",
+            workflows: [workflow],
+          },
+        ]),
+        getInstallExpertWorkflowMockHandler(async ({ request }) => {
+          asked.push(await request.json());
+          return { ...workflow, already_there: alreadyThere };
+        }),
+      );
 
-    renderAgentPage();
+      renderAgentPage();
 
-    await screen.findByTestId("agent-title");
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Install on Expert…" }),
-    );
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Install" }),
-    );
+      await screen.findByTestId("agent-title");
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Install on Expert…" }),
+      );
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Install" }),
+      );
 
-    expect(await screen.findByText("Already installed on Maria")).toBeDefined();
-    expect(installCalled).toBe(false);
-  });
+      const title = {
+        this_version: "Already installed on Maria",
+        older_version: "Maria already has an older version of Keyword finder",
+        newer_version: "Maria already has a newer version of Keyword finder",
+      }[alreadyThere];
+      expect(await screen.findByText(title)).toBeDefined();
+      expect(asked).toEqual([{ store_listing_version_id: "listing-2" }]);
+      expect(screen.queryByText("Installed on Maria")).toBeNull();
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      const link = screen.queryByRole("link", { name: "Open workflow" });
+      // Only an older one has something to do on its page.
+      expect(link?.getAttribute("href")).toBe(
+        alreadyThere === "older_version"
+          ? "/library/agents/library-finder?organizationId=org-acme&teamId=general"
+          : undefined,
+      );
+    },
+  );
 
   test("hides the action when the user has no hired experts", async () => {
     let expertsRequested = false;

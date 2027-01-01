@@ -68,7 +68,11 @@ export function useMarketplaceUpdate({ agent }: UseMarketplaceUpdateProps) {
       onError: (err) => {
         toast({
           title: "Update Failed",
-          description: "Failed to update workflow to latest version",
+          // Who may not update one that a team's expert has reads why.
+          description:
+            err instanceof Error && err.message
+              ? err.message
+              : "Failed to update workflow to latest version",
           variant: "destructive",
         });
         console.error("Failed to update agent:", err);

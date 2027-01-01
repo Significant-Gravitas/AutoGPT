@@ -1087,7 +1087,12 @@ describe("One team's experts on the Experts page", () => {
               ],
             }),
           ];
-          return HttpResponse.json({ expert: experts.design[0], permissions });
+          return HttpResponse.json({
+            expert: experts.design[0],
+            permissions,
+            workflow_id: "w-seo",
+            already_there: null,
+          });
         },
       ),
     );
