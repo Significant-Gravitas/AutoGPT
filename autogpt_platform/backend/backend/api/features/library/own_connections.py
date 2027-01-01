@@ -34,6 +34,15 @@ class LeftOut(BaseModel):
     value: dict[str, Any]
 
 
+class _Steps(BaseModel):
+    """Those of a workflow, each under the id it is stored under."""
+
+    by_id: dict[str, Node]
+    feeding: dict[str, set[tuple[str, str, str]]]
+    """What the inputs of each take over links: the input, and the step and the output
+    that it is from."""
+
+
 async def own_connections_left_out(
     graph: GraphModel,
     stored_ids: Mapping[str, str],
@@ -54,21 +63,33 @@ async def own_connections_left_out(
     rows = await AgentNode.prisma().find_many(
         where={"id": {"in": ids}, "agentGraphId": graph.id}, include={"Input": True}
     )
-    stored = {row.id: row for row in rows}
-    left_out: list[tuple[Node, AgentNode, LeftOut, str]] = []
+    stored = _Steps(
+        by_id={
+            row.id: Node(
+                block_id=row.agentBlockId,
+                input_default=cast(dict[str, Any], row.constantInput),
+            )
+            for row in rows
+        },
+        feeding=_feeding(
+            (Link.from_db(link) for row in rows for link in row.Input or []), {}
+        ),
+    )
+    sent = _Steps(
+        by_id={stored_ids[step.id]: step for step in graph.nodes},
+        feeding=_feeding(graph.links, stored_ids),
+    )
+    left_out: list[tuple[LeftOut, str]] = []
     for step in graph.nodes:
-        row = stored.get(stored_ids[step.id])
-        if row is None or row.agentBlockId != step.block_id:
+        was = stored.by_id.get(stored_ids[step.id])
+        if was is None or was.block_id != step.block_id:
             continue
-        values = cast(dict[str, Any], row.constantInput)
         left_out += [
             (
-                step,
-                row,
-                LeftOut(step_id=step.id, name=name, value=values[name]),
+                LeftOut(step_id=step.id, name=name, value=was.input_default[name]),
                 connection,
             )
-            for name, connection in _connections(step.block_id, values).items()
+            for name, connection in _connections(was).items()
             if not step.input_default.get(name)
         ]
     if not left_out:
@@ -77,18 +98,10 @@ async def own_connections_left_out(
     own = {each.id: each for each in await store.get_all_creds(user_id)}
     return [
         each
-        for step, row, each, connection in left_out
+        for each, connection in left_out
         if connection in own
         and _still_fits(
-            own[connection],
-            each.name,
-            step,
-            _feeding(step.id, graph.links, stored_ids),
-            Node(
-                block_id=row.agentBlockId,
-                input_default=cast(dict[str, Any], row.constantInput),
-            ),
-            _feeding(row.id, [Link.from_db(link) for link in row.Input or []], {}),
+            own[connection], each.name, stored_ids[each.step_id], sent, stored
         )
     ]
 
@@ -100,41 +113,43 @@ def put_back(graph: GraphModel, left_out: list[LeftOut]) -> None:
         steps[each.step_id].input_default[each.name] = each.value
 
 
-# What feeds the inputs of a step: for each, the steps and which of their outputs.
-_Feeding = dict[str, set[tuple[str, str]]]
-
-
 def _feeding(
-    step_id: str, links: Iterable[Link], stored_ids: Mapping[str, str]
-) -> _Feeding:
-    feeding: _Feeding = defaultdict(set)
+    links: Iterable[Link], stored_ids: Mapping[str, str]
+) -> dict[str, set[tuple[str, str, str]]]:
+    feeding: dict[str, set[tuple[str, str, str]]] = defaultdict(set)
     for link in links:
-        if link.sink_id == step_id:
-            source = stored_ids.get(link.source_id, link.source_id)
-            feeding[sanitize_pin_name(link.sink_name)].add((source, link.source_name))
+        sink, source = (stored_ids.get(id, id) for id in (link.sink_id, link.source_id))
+        feeding[sink].add((link.sink_name, source, link.source_name))
     return feeding
 
 
 def _still_fits(
-    connection: Credentials,
-    name: str,
-    step: Node,
-    feeding: _Feeding,
-    stored: Node,
-    fed: _Feeding,
+    connection: Credentials, name: str, step_id: str, sent: _Steps, stored: _Steps
 ) -> bool:
-    """Whether the input *name* of *step* still is for the service that *connection* is
+    """Whether the input *name* of a step still is for the service that *connection* is
     for. Another input can decide that (its discriminator), such as the model or the
     address, and a key for one service must not be sent to another."""
+    step = sent.by_id[step_id]
     field = step.block.input_schema.get_credentials_fields_info().get(name)
     if field is None or field.is_auto_credential or not field.discriminator:
         return True
     decides = sanitize_pin_name(field.discriminator)
-    if feeding.get(decides) or fed.get(decides):
-        # What comes over a link is known only as it runs.
-        return feeding.get(decides) == fed.get(decides)
+    links, before = (
+        {
+            link
+            for link in steps.feeding.get(step_id, set())
+            if sanitize_pin_name(link[0]) == decides
+        }
+        for steps in (sent, stored)
+    )
+    if links or before:
+        # What comes over a link is known only as it runs. It is the same if what it
+        # comes from is.
+        return links == before and _as_stored(
+            {source for _, source, _ in links}, sent, stored
+        )
     value = selected_discriminator_value(step, field)
-    if value == selected_discriminator_value(stored, field):
+    if value == selected_discriminator_value(stored.by_id[step_id], field):
         return True
     if not field.discriminator_mapping:
         return False
@@ -148,19 +163,38 @@ def _still_fits(
     )
 
 
-def _connections(block_id: str, values: dict[str, Any]) -> dict[str, str]:
+def _as_stored(ids: set[str], sent: _Steps, stored: _Steps) -> bool:
+    """Whether the steps *ids* are as they are stored, and so is all that feeds them,
+    however far up."""
+    seen = set[str]()
+    while ahead := ids - seen:
+        for id in ahead:
+            step, was = sent.by_id.get(id), stored.by_id.get(id)
+            if step is None or was is None or step.block_id != was.block_id:
+                return False
+            links = sent.feeding.get(id, set())
+            if links != stored.feeding.get(id, set()):
+                return False
+            # As it was shown to Otto.
+            if step.input_default != was.stripped_for_export().input_default:
+                return False
+            ids = ids | {source for _, source, _ in links}
+        seen |= ahead
+    return True
+
+
+def _connections(step: Node) -> dict[str, str]:
     """The id of the connection that each input of a step names, or that its file was
     picked with."""
-    block = get_block_definition(block_id)
+    block = get_block_definition(step.block_id)
     if block is None:
         return {}
-    step = Node(block_id=block_id, input_default=values)
     keys = {name: "id" for name in block.input_schema.get_credentials_fields()} | {
         name: "_credentials_id" for name in auto_credentials_field_names(step)
     }
     return {
         name: value[key]
         for name, key in keys.items()
-        if isinstance(value := values.get(name), dict)
+        if isinstance(value := step.input_default.get(name), dict)
         and isinstance(value.get(key), str)
     }
