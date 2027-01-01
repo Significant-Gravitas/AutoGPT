@@ -1,5 +1,7 @@
+import { useState } from "react";
+
 import type { RoutineManaging } from "../useRoutineManaging";
-import type { useRoutinesTab } from "../useRoutinesTab";
+import type { ShownRoutine, useRoutinesTab } from "../useRoutinesTab";
 import { RemoveDialog } from "./RemoveDialog";
 import { RoutineForm } from "./RoutineForm";
 import { SwitchOnDialog } from "./SwitchOnDialog";
@@ -19,9 +21,14 @@ export function RoutineDialogs({
   offReason,
 }: Props) {
   const { dialog, requests } = managing;
+  const found = dialog && "id" in dialog ? tab.find(dialog.id) : null;
+  const [last, setLast] = useState<ShownRoutine | null>(null);
+  if (found && found.routine !== last?.routine) setLast(found);
   if (!dialog || dialog.kind === "new-notice") return null;
   const close = () => managing.closeDialog(dialog);
-  const shown = dialog.kind === "add" ? null : tab.find(dialog.id);
+  // What was typed over one stays, also once somebody else has removed it.
+  const isKept = dialog.kind === "change" && last?.routine.id === dialog.id;
+  const shown = found ?? (isKept ? last : null);
 
   if (dialog.kind === "add" || (dialog.kind === "change" && shown)) {
     return (

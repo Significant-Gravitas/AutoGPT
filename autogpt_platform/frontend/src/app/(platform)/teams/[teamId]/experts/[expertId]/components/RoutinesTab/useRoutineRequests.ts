@@ -4,7 +4,7 @@ import {
   enableTeamExpertRoutine,
   getListTeamExpertConnectionsQueryKey,
   getListTeamExpertRoutinesQueryKey,
-  getListTeamExpertRoutinesQueryOptions,
+  type listTeamExpertRoutinesResponse,
   removeTeamExpertRoutine,
   updateTeamExpertRoutine,
 } from "@/app/api/__generated__/endpoints/experts/experts";
@@ -14,7 +14,9 @@ import type { ChangeTeamExpertRoutineRequest } from "@/app/api/__generated__/mod
 import type { SwitchTeamExpertRoutineOnRequest } from "@/app/api/__generated__/models/switchTeamExpertRoutineOnRequest";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
+import type { TeamExpertRoutineRefusal } from "@/app/api/__generated__/models/teamExpertRoutineRefusal";
 import { okData } from "@/app/api/helpers";
+import { transformDates } from "@/app/api/mutators/date-transformer";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
@@ -66,22 +68,28 @@ export function useRoutineRequests(expert: TeamExpert) {
     }
   }
 
+  /** The page shows it as the server just said, also if it can't be read again. */
+  function keep(now: TeamExpertRoutine) {
+    queryClient.setQueryData<listTeamExpertRoutinesResponse>(
+      getListTeamExpertRoutinesQueryKey(...place),
+      (list) =>
+        list?.status === 200
+          ? {
+              ...list,
+              data: {
+                ...list.data,
+                routines: list.data.routines.map((routine) =>
+                  routine.id === now.id ? now : routine,
+                ),
+              },
+            }
+          : list,
+    );
+  }
+
   return {
     /** Of that routine, or `NEW_ROUTINE`. */
     isPending: (about: string) => running.includes(about),
-    /** The routine as it is now, read anew. Null when that failed, which it says,
-     *  or when somebody has removed it. */
-    readNow: async (id: string) => {
-      const list = await ask(id, async () =>
-        okData(
-          await queryClient.fetchQuery({
-            ...getListTeamExpertRoutinesQueryOptions(...place, { request }),
-            staleTime: 0,
-          }),
-        ),
-      );
-      return list?.routines.find((routine) => routine.id === id) ?? null;
-    },
     /** `onConflict`: it isn't the routine they agreed to any more, or it still
      *  asks something. It says whether anybody was told. */
     switchOn: (
@@ -110,16 +118,36 @@ export function useRoutineRequests(expert: TeamExpert) {
       ask(NEW_ROUTINE, async () =>
         okData(await addTeamExpertRoutine(...place, wanted, request)),
       ),
+    /** Only as long as it is the routine that was shown. `onOther`: it isn't, and
+     *  this is how it is now. */
     change: (
-      { id }: TeamExpertRoutine,
+      { id, version }: TeamExpertRoutine,
       wanted: ChangeTeamExpertRoutineRequest,
+      onOther: (now: TeamExpertRoutine) => void,
     ) =>
-      ask(id, async () =>
-        okData(await updateTeamExpertRoutine(...place, id, wanted, request)),
+      ask(
+        id,
+        async () =>
+          okData(
+            await updateTeamExpertRoutine(
+              ...place,
+              id,
+              { ...wanted, version },
+              request,
+            ),
+          ),
+        (error) => {
+          const now = readOther(error);
+          if (!now) return false;
+          keep(now);
+          onOther(now);
+          return true;
+        },
       ),
-    remove: async ({ id, title }: TeamExpertRoutine) => {
+    /** Only as long as it is the routine that was shown. */
+    remove: async ({ id, title, version }: TeamExpertRoutine) => {
       const removed = await ask(id, () =>
-        removeTeamExpertRoutine(...place, id, request),
+        removeTeamExpertRoutine(...place, id, { version }, request),
       );
       if (removed) toast({ title: `“${title}” was removed` });
       return removed !== null;
@@ -128,3 +156,14 @@ export function useRoutineRequests(expert: TeamExpert) {
 }
 
 export type RoutineRequests = ReturnType<typeof useRoutineRequests>;
+
+/** The routine as it is now, where that is why the server refused. Null for any
+ *  other reason, and once it has been removed. */
+function readOther(error: unknown) {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  // Unlike an answer, a refusal comes with its dates unread.
+  const refusal: TeamExpertRoutineRefusal | null = transformDates(
+    error.response,
+  );
+  return refusal?.code === "routine_changed" ? (refusal.routine ?? null) : null;
+}
