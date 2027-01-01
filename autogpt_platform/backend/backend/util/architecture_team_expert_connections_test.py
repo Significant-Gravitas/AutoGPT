@@ -50,6 +50,8 @@ _PERSONS_ONLY = {
     "api/features/integrations/codex.py",
     "api/features/integrations/router.py",
     "api/features/library/db.py",
+    # What Otto saves: a team's expert has no tool that changes a workflow.
+    "api/features/library/own_connections.py",
     "api/features/mcp/routes.py",
     "integrations/inbox_discovery/service.py",
     # What a person's own expert was given. A team's is answered before it.
