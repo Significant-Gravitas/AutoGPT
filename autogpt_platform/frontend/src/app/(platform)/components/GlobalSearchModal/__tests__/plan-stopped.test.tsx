@@ -7,7 +7,7 @@ import type { GlobalSearchResponse } from "@/app/api/__generated__/models/global
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 
 import { servePlan, untilPlanDrawn } from "../../PlanLine/__tests__/serve-plan";
 import { GlobalSearchModal } from "../GlobalSearchModal";
@@ -27,7 +27,12 @@ const RECENT: GlobalSearchResponse = {
 };
 let asked: (string | null)[];
 
+// Well past the wait for the next letter.
+const SETTLED_MS = 1000;
+const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+
 beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   openCompany();
   asked = [];
   server.use(
@@ -41,7 +46,14 @@ beforeEach(() => {
   );
 });
 
-afterEach(leaveCompany);
+afterEach(() => {
+  leaveCompany();
+  vi.useRealTimers();
+});
+
+function settle() {
+  return act(() => vi.advanceTimersByTimeAsync(SETTLED_MS));
+}
 
 async function openSearch(state: OrgPlanResponse["state"]) {
   const queryClient = new QueryClient();
@@ -63,25 +75,61 @@ it.each<[OrgPlanResponse["state"], string]>([
   ["none", `${WHAT} when Acme has a plan.`],
 ])("doesn't ask for what the server refuses (%s)", async (state, sentence) => {
   const field = await openSearch(state);
-  await userEvent.type(field, "user");
+  await user.type(field, "user");
 
   expect(await screen.findByText(sentence)).toBeDefined();
   // The search's own entries still answer, and nothing old stands among them.
   expect(screen.getByRole("dialog").textContent).toMatch(/Copy user ID/i);
   expect(screen.queryByText("Charlie chat")).toBeNull();
-  // Longer than it waits for the next letter.
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  await settle();
   expect(asked).toEqual([""]);
   expect(screen.queryByText(/went wrong/)).toBeNull();
 
-  await userEvent.clear(field);
+  await user.clear(field);
   expect(await screen.findByText("Charlie chat")).toBeDefined();
   expect(screen.queryByText(sentence)).toBeNull();
 });
 
 it("searches while the plan runs", async () => {
   const field = await openSearch("active");
-  await userEvent.type(field, "user");
+  await user.type(field, "user");
   await waitFor(() => expect(asked).toContain("user"));
   expect(screen.queryByText(new RegExp(WHAT))).toBeNull();
 });
+
+it.each<[OrgPlanResponse["state"], string[]]>([
+  ["active", ["", "user"]],
+  ["ended", [""]],
+])(
+  "waits with a typed word until the plan is known to be %s",
+  async (state, searches) => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const plan = servePlan(state);
+    let tellThePlan = () => {};
+    const known = new Promise<void>((resolve) => (tellThePlan = resolve));
+    server.use(
+      http.get("*/api/orgs/org-acme/plan", async () => {
+        await known;
+        // Now what `servePlan` answers.
+      }),
+    );
+    render(
+      <GlobalSearchModal isOpen onClose={vi.fn()} onSelectItem={vi.fn()} />,
+      { queryClient },
+    );
+    await screen.findByText("Charlie chat");
+    await user.type(
+      screen.getByRole("textbox", { name: "Global search" }),
+      "user",
+    );
+    await settle();
+    expect(asked).toEqual([""]);
+
+    tellThePlan();
+    await untilPlanDrawn(plan, queryClient);
+    await settle();
+    expect(asked).toEqual(searches);
+  },
+);

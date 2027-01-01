@@ -3,8 +3,10 @@
 import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
+import { PlanLink } from "@/app/(platform)/components/PlanLine/PlanLink";
 import { PlanNote } from "@/app/(platform)/components/PlanLine/PlanNote";
 import { waitsUntil } from "@/services/org-team/plan-status";
+import { useBillingOrg } from "@/services/usageExperience/useBillingOrg";
 import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -57,11 +59,24 @@ export function ScheduledChatNoticeCard({ notice, sessionID = null }: Props) {
   const organizationID = useChatUsageOrganization();
   const { stoppedPlan, orgName, offReason } = useOrgWork(organizationID);
   const { offReason: chatOffReason } = useChatWork(organizationID);
+  const { isTeamOrg } = useBillingOrg(organizationID);
   const isWaiting =
     stoppedPlan !== null &&
     notice.actions.some(({ kind }) => WORK_ACTIONS.includes(kind));
 
   function renderAction(action: NoticeAction) {
+    // Nobody chooses a company's plan here: its owner writes to AutoGPT, and a
+    // member to the owner. Once it runs again there is nothing to ask for.
+    if (action.kind === "link" && notice.reason === "no_plan" && isTeamOrg) {
+      return stoppedPlan ? (
+        <PlanLink
+          key="plan"
+          plan={stoppedPlan}
+          organizationID={organizationID}
+          look="button"
+        />
+      ) : null;
+    }
     if (action.kind === "link") {
       return (
         <Button

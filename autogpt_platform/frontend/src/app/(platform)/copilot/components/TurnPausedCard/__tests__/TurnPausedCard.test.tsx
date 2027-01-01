@@ -510,10 +510,7 @@ describe("TurnPausedCard — Keep going", () => {
     backend();
     server.use(
       http.post("*/api/chat/sessions/:id/continue", () =>
-        HttpResponse.json(
-          { detail: "Choose a plan to keep using AutoPilot" },
-          { status: 402 },
-        ),
+        HttpResponse.json({}, { status: 402 }),
       ),
     );
     renderCard(pause({ reason: "task", resets_at: null }));
@@ -578,9 +575,38 @@ describe("TurnPausedCard — Keep going", () => {
       );
     });
 
-    it("passes on the server's words when the plan stopped meanwhile", async () => {
-      const words =
-        "This organization needs an active plan to chat. Ask its owner to contact AutoGPT about a team plan.";
+    it.each(["none", "canceled"] as const)(
+      "is off on our own models with the plan %s",
+      async (state) => {
+        backend();
+        servePlan(state);
+        renderCard(pause({ reason: "task", resets_at: null }));
+        await waitFor(() => expect(whatIsOff()).toEqual(["Keep going"]));
+      },
+    );
+
+    it.each([
+      ["ended", [/^Resume at/, /^Continue on ChatGPT/]],
+      ["canceled", [/^Resume at/]],
+    ] as const)(
+      "with the plan %s, moving on to ChatGPT is off only where that needs the plan too",
+      async (state, off) => {
+        servePlan(state);
+        backend({ offers: [PLATFORM, CHATGPT] });
+        renderCard(pause());
+        await screen.findByRole("button", { name: "Continue on ChatGPT" });
+        await waitFor(() =>
+          expect(whatIsOff()).toEqual(
+            off.map((name) => expect.stringMatching(name)),
+          ),
+        );
+      },
+    );
+
+    it.each([
+      "This organization needs an active plan to send messages. Ask its owner to contact AutoGPT about a team plan.",
+      "This is in your personal organization, where a subscription is required to send messages. Upgrade to continue.",
+    ])("passes on the server's words: %s", async (words) => {
       backend();
       servePlan("active");
       server.use(
