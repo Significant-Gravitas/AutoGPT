@@ -114,7 +114,11 @@ async def find_workflow(
     client: Prisma, expert_id: str, graph_id: str, version: int
 ) -> Attached | None:
     """The expert's workflow *graph_id*, in whichever version. One whose library entry
-    was deleted isn't there any more."""
+    was deleted isn't there any more.
+
+    Who writes a row by what this finds holds the expert's workflows in *client*'s
+    transaction: by `hold_workflows`, or for a team's expert by the team's expert lock
+    (`TeamExpertChange.lock_team`)."""
     row = await client.expertworkflow.find_first(
         where={
             "expertId": expert_id,

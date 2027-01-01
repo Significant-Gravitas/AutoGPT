@@ -209,10 +209,11 @@ async def install_marketplace_workflow(
 ) -> None:
     """Install a marketplace listing and attach it to the expert.
 
-    A concurrent or retried raise can win the ExpertWorkflow insert; that row
-    is the same attachment, so a unique violation counts as success. The
-    re-check runs after the failed transaction has rolled back, never inside
-    it — Postgres aborts a transaction on the first failed statement.
+    One that is there already stays (`workflow_once`). Only a server that still runs
+    the code from before that, during a deployment, can win the insert; its row is the
+    same attachment, so a unique violation counts as success. The re-check runs after
+    the failed transaction has rolled back, never inside it — Postgres aborts a
+    transaction on the first failed statement.
     """
     try:
         await _install_marketplace_workflow_once(

@@ -146,8 +146,10 @@ async def test_where_their_own_plan_does_not_matter_nothing_is_looked_up(
     monkeypatch.setattr(rate_limit, "is_user_paywalled", unreadable)
     monkeypatch.setattr(entitlement, "get_org_plan_snapshot", unreadable)
 
+    # From the expert's page, which sends the first message itself: when the server
+    # sends it, that reads the plan.
     for headers in (person.headers(), person.signed_in()):
-        hired = await _hire(api, company, headers)
+        hired = await _hire(api, company, headers, surface="expert_page")
         assert hired.status_code == 200, hired.text
     unreadable.assert_not_awaited()
 
@@ -174,13 +176,15 @@ async def test_where_nobody_pays_an_organization_needs_no_plan(
 
 
 async def _hire(
-    api: httpx.AsyncClient, company: Company, headers: dict[str, str]
+    api: httpx.AsyncClient, company: Company, headers: dict[str, str], **asked: str
 ) -> httpx.Response:
     """What a hire starts behind its answer, and what that starts, is done when this
     returns: it holds rows that the clean-up deletes."""
     before = set(_background_tasks)
     answer = await api.post(
-        "/api/experts", json={"template_id": company.template_id}, headers=headers
+        "/api/experts",
+        json={"template_id": company.template_id, **asked},
+        headers=headers,
     )
     async with asyncio.timeout(60):
         while started := _background_tasks - before:

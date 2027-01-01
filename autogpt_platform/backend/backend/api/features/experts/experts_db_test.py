@@ -27,7 +27,7 @@ from backend.api.features.experts import experts_db, raise_attachments
 from backend.api.features.experts import reset as expert_reset
 from backend.api.features.experts import routine_jobs, routines, scheduling, seed
 from backend.api.features.experts import setup as expert_setup
-from backend.api.features.experts import visibility
+from backend.api.features.experts import visibility, workflow_once
 from backend.api.features.experts.models import (
     EXPERT_DAY_ONE_MAX_ITEMS,
     Expert,
@@ -7568,8 +7568,21 @@ async def test_two_installs_at_once_make_one_row_and_one_event(
     slv_id = await _seed_store_listing(server)
     template = await _seed_template(name="Maria", preload_listings=[])
     hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    find, both = workflow_once.find_workflow, asyncio.Barrier(2)
 
-    with patch.object(experts_db, "emit_funnel_event") as emit:
+    async def together(*asked):
+        """Each has looked before the other installs, if nothing holds one back."""
+        found = await find(*asked)
+        try:
+            await asyncio.wait_for(both.wait(), 2)
+        except (TimeoutError, asyncio.BrokenBarrierError):
+            pass
+        return found
+
+    with (
+        patch.object(workflow_once, "find_workflow", together),
+        patch.object(experts_db, "emit_funnel_event") as emit,
+    ):
         one, other = await asyncio.gather(
             *(
                 experts_db.install_workflow(
