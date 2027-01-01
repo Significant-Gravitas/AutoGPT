@@ -20045,7 +20045,7 @@
             "description": "No such team or expert, or not one the caller may see"
           },
           "409": {
-            "description": "It has changed since `version`",
+            "description": "It has changed since `version`, or its runs wouldn't start for the caller",
             "content": {
               "application/json": {
                 "schema": {
@@ -20061,7 +20061,8 @@
                 "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
-          }
+          },
+          "503": { "description": "Whether they would couldn't be read" }
         }
       }
     },
@@ -20195,7 +20196,7 @@
             "description": "No such team or expert, or not one the caller may see"
           },
           "409": {
-            "description": "It has questions to answer first, or has changed",
+            "description": "It has questions to answer first, has changed, or its runs wouldn't start for the caller",
             "content": {
               "application/json": {
                 "schema": {
@@ -20211,7 +20212,8 @@
                 "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
-          }
+          },
+          "503": { "description": "Whether they would couldn't be read" }
         }
       }
     },
@@ -22524,6 +22526,7 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": { "description": "Its runs wouldn't start for the caller" },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -22531,7 +22534,8 @@
                 "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
-          }
+          },
+          "503": { "description": "It couldn't be resumed just now" }
         }
       }
     },
@@ -38100,6 +38104,20 @@
             "title": "Needs A New Time",
             "default": false
           },
+          "refused": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["approvals_off", "approvals_unread"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Refused"
+          },
+          "refusal": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Refusal"
+          },
           "paused_by_a_person": {
             "type": "boolean",
             "title": "Paused By A Person",
@@ -43187,7 +43205,25 @@
             "format": "date-time",
             "title": "Paused At"
           },
-          "routine": { "type": "boolean", "title": "Routine", "default": false }
+          "routine": {
+            "type": "boolean",
+            "title": "Routine",
+            "default": false
+          },
+          "refused": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["approvals_off", "approvals_unread"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Refused"
+          },
+          "refusal": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Refusal"
+          }
         },
         "type": "object",
         "required": [
@@ -48372,6 +48408,43 @@
         "title": "StopExecutionsRequest",
         "description": "Request model for stopping multiple executions"
       },
+      "StoppedRoutine": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "title": { "type": "string", "title": "Title" },
+          "stopped_by": {
+            "type": "string",
+            "enum": ["nobody_responsible", "not_a_manager", "approvals_off"],
+            "title": "Stopped By",
+            "description": "As in the list of its routines."
+          },
+          "responsible_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Responsible User Id"
+          },
+          "responsible_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Responsible Name",
+            "description": "Null for somebody who gave no name."
+          },
+          "needs_a_new_time": {
+            "type": "boolean",
+            "title": "Needs A New Time",
+            "description": "It was to run a single time, which has passed: taking it over takes a new one."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "stopped_by",
+          "responsible_user_id",
+          "responsible_name",
+          "needs_a_new_time"
+        ],
+        "title": "StoppedRoutine",
+        "description": "A routine that is on and doesn't run until somebody who manages the team's\nexperts takes it over, or it can run for whoever is responsible."
+      },
       "StorageUsageResponse": {
         "properties": {
           "used_bytes": { "type": "integer", "title": "Used Bytes" },
@@ -50044,6 +50117,13 @@
           "permissions": {
             "$ref": "#/components/schemas/TeamExpertPermissions"
           },
+          "stopped_routines": {
+            "items": { "$ref": "#/components/schemas/StoppedRoutine" },
+            "type": "array",
+            "title": "Stopped Routines",
+            "description": "Its routines that are on and don't run, oldest first. Empty for someone who only looks at the team.",
+            "default": []
+          },
           "waits_for_spend_approval": {
             "type": "boolean",
             "title": "Waits For Spend Approval",
@@ -50104,6 +50184,17 @@
             "title": "Can Chat",
             "description": "Start a chat with one of its experts.",
             "default": false
+          },
+          "routines_refused": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["approvals_off", "approvals_unread"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Routines Refused",
+            "description": "Why the caller can't be responsible for a routine, so that switching one on, taking it over, changing what it does while it is on and resuming it are refused: its runs wouldn't start for them, or whether they would couldn't be read just now. Null when they can, and for someone who may not manage the experts anyway."
           }
         },
         "type": "object",
@@ -50231,12 +50322,12 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": ["nobody_responsible", "not_a_manager"]
+                "enum": ["nobody_responsible", "not_a_manager", "approvals_off"]
               },
               { "type": "null" }
             ],
             "title": "Stopped By",
-            "description": "Why it doesn't run although it is on, in the list: whoever was responsible has no account any more, or doesn't manage the team's experts now. Switching it on makes the caller responsible. A run can also be left out for another reason, such as an organization without a plan."
+            "description": "Why it doesn't run although it is on, in the list: whoever was responsible has no account any more, or doesn't manage the team's experts now, or approvals aren't on for them. Switching it on makes the caller responsible. A run can also be left out for another reason, such as an organization without a plan. 'approvals_off' also says why one that is off never ran its single time, which has passed."
           },
           "version": {
             "type": "string",
@@ -50301,18 +50392,21 @@
           "detail": { "type": "string", "title": "Detail" },
           "code": {
             "anyOf": [
-              { "type": "string", "const": "routine_changed" },
+              {
+                "type": "string",
+                "enum": ["routine_changed", "approvals_off", "approvals_unread"]
+              },
               { "type": "null" }
             ],
             "title": "Code",
-            "description": "Set when it isn't the `version` that was sent."
+            "description": "'routine_changed' when it isn't the `version` that was sent. 'approvals_off' when the caller would become responsible, and its runs only start where approvals are on for whoever is; 'approvals_unread' when that couldn't be read, so that it can be tried again."
           },
           "routine": {
             "anyOf": [
               { "$ref": "#/components/schemas/TeamExpertRoutine" },
               { "type": "null" }
             ],
-            "description": "With that code, the routine as it is now. None if it was removed in the same moment."
+            "description": "With 'routine_changed', the routine as it is now. None if it was removed in the same moment."
           }
         },
         "type": "object",
@@ -50459,6 +50553,13 @@
           },
           "permissions": {
             "$ref": "#/components/schemas/TeamExpertPermissions"
+          },
+          "stopped_routines": {
+            "items": { "$ref": "#/components/schemas/StoppedRoutine" },
+            "type": "array",
+            "title": "Stopped Routines",
+            "description": "Its routines that are on and don't run, oldest first. Empty for someone who only looks at the team.",
+            "default": []
           },
           "waits_for_spend_approval": {
             "type": "boolean",

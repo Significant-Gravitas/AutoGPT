@@ -19,6 +19,12 @@ from prisma.types import (
 )
 from pydantic import BaseModel, ValidationError
 
+from backend.api.features.experts.team_routine_approvals import (
+    ApprovalsRefusal,
+    approvals_of,
+    cant_run,
+    refuse_without,
+)
 from backend.copilot.scheduled_chats import alerts
 from backend.copilot.scheduled_chats.failure_notices import (
     failing_notice,
@@ -32,6 +38,7 @@ from backend.copilot.scheduled_chats.jobs import (
     may_resume,
     pause_jobs,
     resume_jobs,
+    team_expert_of,
     team_routine_key,
     unpause,
 )
@@ -73,6 +80,10 @@ class PausedScheduledChat(BaseModel):
     paused_at: datetime
     # A routine is deleted with its expert, not from this list.
     routine: bool = False
+    # Why it can't be resumed, as a code and as the sentence to show: a routine of a
+    # team's expert whose runs wouldn't start for this person. Null when it can.
+    refused: ApprovalsRefusal | None = None
+    refusal: str | None = None
 
 
 async def record_scheduled_run(run: ScheduledRun) -> None:
@@ -145,6 +156,10 @@ async def resume_scheduled_chat(user_id: str, schedule_key: str) -> bool:
     Its jobs are resumed before the streak is cleared, all of them or none:
     a failure keeps the row, so the chat still reads as paused and Resume can
     be tried again. So does one that isn't theirs to resume any more (`may_resume`).
+
+    Raises:
+        ApprovalsOffError, ApprovalsUnreadError: it is a routine of a team's expert, and
+            its runs wouldn't start for them, or whether they would isn't known.
     """
     row = await ScheduledChatStreak.prisma().find_unique(
         where=_key(user_id, schedule_key)
@@ -153,6 +168,8 @@ async def resume_scheduled_chat(user_id: str, schedule_key: str) -> bool:
         return False
     if not await may_resume(user_id, row.scheduleIds):
         return False
+    if (expert := await team_expert_of(row.scheduleIds)) is not None:
+        refuse_without(await approvals_of(user_id), expert)
     await resume_jobs(user_id, row.scheduleIds)
     await ScheduledChatStreak.prisma().delete(where={"id": row.id})
     await resolve_alert(user_id, schedule_key)
@@ -229,6 +246,8 @@ async def list_paused_scheduled_chats(user_id: str) -> list[PausedScheduledChat]
         streak = _streak_of(row)
         if streak is None or row.pausedAt is None:
             continue
+        expert = await team_expert_of(row.scheduleIds)
+        is_refused = expert is not None and await approvals_of(user_id) == "off"
         paused.append(
             PausedScheduledChat(
                 schedule_key=row.scheduleKey,
@@ -239,6 +258,8 @@ async def list_paused_scheduled_chats(user_id: str) -> list[PausedScheduledChat]
                 summary=pause_summary(streak.failure),
                 paused_at=row.pausedAt,
                 routine=row.scheduleKey in routine_ids,
+                refused="approvals_off" if is_refused else None,
+                refusal=cant_run(expert) if is_refused and expert else None,
             )
         )
     return paused

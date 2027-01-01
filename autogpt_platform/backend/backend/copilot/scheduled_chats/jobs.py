@@ -36,6 +36,17 @@ def _team_routine(schedule_ids: list[str]) -> str | None:
     return keys[0].removeprefix(_TEAM_ROUTINE) if keys else None
 
 
+async def team_expert_of(schedule_ids: list[str]) -> str | None:
+    """The name of the team's expert whose routine it is; None for anything else."""
+    routine_id = _team_routine(schedule_ids)
+    if routine_id is None:
+        return None
+    row = await ExpertRoutine.prisma().find_unique(
+        where={"id": routine_id}, include={"Expert": True}
+    )
+    return row.Expert.name if row and row.Expert else None
+
+
 async def _switch_team_routine(user_id: str, routine_id: str, *, on: bool) -> bool:
     """Whether this call switched it. Not once somebody else is responsible, or has
     switched it off, which leaves nobody responsible."""

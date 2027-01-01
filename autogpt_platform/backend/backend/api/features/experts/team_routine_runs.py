@@ -29,6 +29,10 @@ from backend.api.features.experts.scheduling import (
     short_window_used_up,
 )
 from backend.api.features.experts.team_expert_models import LATEST, TeamExpertRoutine
+from backend.api.features.experts.team_routine_approvals import (
+    approvals_of,
+    never_ran,
+)
 from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.copilot.active_turns import get_inflight_turn_limit
 from backend.copilot.constants import (
@@ -178,7 +182,8 @@ async def _claimed(row: prisma.models.ExpertRoutine, now: datetime) -> bool:
         # Its only run hasn't started until `start_team_routine_once` says so.
         data["nextRunAt"] = now + TRY_AGAIN
     else:
-        await give_up_team_routine(row.id, row.runAt)
+        if await give_up_team_routine(row.id, row.runAt):
+            await _log_never_ran(row)
         return False
     moved = await prisma.models.ExpertRoutine.prisma().update_many(
         where={
@@ -220,13 +225,13 @@ async def start_team_routine_once(routine_id: str, run_at: datetime | None) -> b
     return done > 0
 
 
-async def give_up_team_routine(routine_id: str, run_at: datetime | None) -> None:
+async def give_up_team_routine(routine_id: str, run_at: datetime | None) -> bool:
     """The run for *run_at* is left out for good: one that runs a single time is
     switched off without having run, with nobody responsible for it any more, unless it
-    got another time meanwhile."""
+    got another time meanwhile. Whether this call did that."""
     if run_at is None:
-        return
-    await execute_raw_with_schema(
+        return False
+    given_up = await execute_raw_with_schema(
         """
         UPDATE {schema_prefix}"ExpertRoutine"
         SET "enabledAt" = NULL, "nextRunAt" = NULL, "responsibleUserId" = NULL
@@ -235,6 +240,58 @@ async def give_up_team_routine(routine_id: str, run_at: datetime | None) -> None
         routine_id,
         run_at.astimezone(UTC).replace(tzinfo=None).isoformat(),
     )
+    return given_up > 0
+
+
+async def _log_never_ran(row: prisma.models.ExpertRoutine) -> None:
+    """Keep why one that was to run a single time never did, if approvals are what it
+    lacked: for the team to read, and for the routine to say (`stopped_by`)."""
+    if row.responsibleUserId is None:
+        return
+    if await approvals_of(row.responsibleUserId) != "off":
+        return
+    expert = await prisma.models.Expert.prisma().find_unique(
+        where={"id": str(row.expertId)}
+    )
+    if expert is None:
+        return
+    log_id = _never_ran_id(row)
+    await create_activity_event(
+        row.responsibleUserId,
+        finished_event(
+            routine_id=row.id,
+            team_expert_id=expert.id,
+            turn_id=log_id,
+            session_id=None,
+            title=row.title,
+            status="failed",
+            reason=never_ran(expert.name),
+        ),
+        event_id=log_id,
+    )
+
+
+async def never_ran_without_approvals(
+    rows: list[prisma.models.ExpertRoutine],
+) -> set[str]:
+    """Which of these routines were to run a single time, and never did for lack of
+    approvals. Not one that has got a new time since, or is on again."""
+    given_up = {
+        _never_ran_id(row): row.id
+        for row in rows
+        if row.runAt is not None and row.enabledAt is None and row.firedAt is None
+    }
+    if not given_up:
+        return set()
+    logged = await prisma.models.ActivityEvent.prisma().find_many(
+        where={"id": {"in": list(given_up)}}
+    )
+    return {given_up[entry.id] for entry in logged}
+
+
+def _never_ran_id(row: prisma.models.ExpertRoutine) -> str:
+    """The id of the log's entry for it, which its time is part of."""
+    return str(uuid.uuid5(_LEFT_OUT, f"{row.id}:{row.runAt}:approvals_off"))
 
 
 async def team_routine_not_started(routine_id: str, run_at: datetime | None) -> None:

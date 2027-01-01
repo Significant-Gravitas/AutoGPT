@@ -22,7 +22,11 @@ from backend.api.features.experts.models import ExpertSoulUpdate
 from backend.api.features.experts.routine_responsibility import (
     STILL_ON,
     Managers,
+    WhyStopped,
+    names_of,
+    time_has_passed,
     why_nobody,
+    why_stopped,
 )
 from backend.api.features.experts.spend_approval import (
     approval_needed_by_team,
@@ -30,6 +34,7 @@ from backend.api.features.experts.spend_approval import (
 )
 from backend.api.features.experts.team_expert_models import (
     PauseOfTeamExpert,
+    StoppedRoutine,
     TeamExpert,
     TeamExpertBudgetUpdate,
     TeamExpertDetail,
@@ -48,6 +53,7 @@ from backend.api.features.experts.team_expert_writes import (
 from backend.api.features.integrations.sign_in_scopes import scopes_of_graphs
 from backend.api.features.orgs.rollout import (
     org_collaboration_enabled,
+    team_expert_chats_answer,
     team_expert_chats_enabled,
 )
 from backend.copilot.autopilot_mode import AutopilotMode
@@ -140,6 +146,7 @@ async def get_team_expert(
         expert=expert,
         limits_used=limits_used,
         permissions=await permissions_of(user_id, standing),
+        stopped_routines=await _stopped_routines(standing, expert_id),
         # Said to those who see its limits.
         waits_for_spend_approval=(
             limits_used is not None
@@ -333,7 +340,7 @@ async def team_expert_for_chat(user_id: str, expert_id: str) -> TeamExpertActor 
 async def permissions_of(
     user_id: str, standing: TeamExpertStanding
 ) -> TeamExpertPermissions:
-    chats = await team_expert_chats_enabled(user_id)
+    chats = await team_expert_chats_answer(user_id)
     return TeamExpertPermissions.of(standing, chats=chats)
 
 
@@ -445,6 +452,37 @@ async def _need_someone_responsible(
         if routine.expertId is not None
         and await why_nobody(routine, standing.team_id, managers)
     }
+
+
+async def _stopped_routines(
+    standing: TeamExpertStanding, expert_id: str
+) -> list[StoppedRoutine]:
+    if standing.only_looks:
+        return []
+    rows = await prisma.models.ExpertRoutine.prisma().find_many(
+        where={"expertId": expert_id, **STILL_ON},
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
+    )
+    managers = Managers(standing.organization_id)
+    await managers.ask_of_responsible((row, standing.team_id) for row in rows)
+    why: dict[str, WhyStopped | None] = {
+        row.id: await why_stopped(row, standing.team_id, managers) for row in rows
+    }
+    names = await names_of(
+        row.responsibleUserId for row in rows if why[row.id] and row.responsibleUserId
+    )
+    return [
+        StoppedRoutine(
+            id=row.id,
+            title=row.title,
+            stopped_by=reason,
+            responsible_user_id=row.responsibleUserId,
+            responsible_name=names.get(row.responsibleUserId or ""),
+            needs_a_new_time=time_has_passed(row),
+        )
+        for row in rows
+        if (reason := why[row.id]) is not None
+    ]
 
 
 async def team_standing(
