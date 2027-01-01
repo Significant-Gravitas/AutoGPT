@@ -9,7 +9,9 @@ Precision rules (empirically validated against real work inboxes):
 - Drop external relay senders (``"Alice via Linear"``), third-party Stripe
   merchant receipts, a Zendesk help desk's mail to its customers and a
   business's invoices sent through QuickBooks, so tools used by *someone
-  else* are not attributed to the user.
+  else* are not attributed to the user. Any other tool whose vendor mails
+  people outside its own accounts (``mails_outsiders``) counts only for
+  billing or security proof in a subject that names the tool.
 - Drop 1:1 replies/forwards unless they come from an automated local-part with
   explicit transactional proof.
 - Subject proof override: billing or security proof in the subject overrides
@@ -22,6 +24,7 @@ Precision rules (empirically validated against real work inboxes):
   transactional sender.
 """
 
+import functools
 import re
 from collections import defaultdict
 from collections.abc import Sequence
@@ -203,6 +206,15 @@ def _normalize_from(header: InboxMessageHeader) -> tuple[str, str]:
     return name.strip(" \"'"), email_addr.lower().strip(" <>\"'")
 
 
+@functools.cache
+def _name_pattern(display_name: str) -> re.Pattern[str]:
+    """Finds the tool's name as words of its own: "Recruit CRM" or
+    "RecruitCRM", but not the "Greenhouse" in "MyGreenhouse", the account of
+    someone applying for a job there."""
+    words = r"\s*".join(re.escape(word) for word in display_name.split())
+    return re.compile(rf"(?<!\w){words}(?!\w)", re.IGNORECASE)
+
+
 def _classify_message(
     header: InboxMessageHeader,
     *,
@@ -288,6 +300,19 @@ def _classify_message(
 
     has_billing = bool(_BILLING_PROOF_RE.search(subject))
     has_security = bool(_SECURITY_PROOF_RE.search(subject))
+    # A buyer is told a parcel is on its way and a payer that a payment went
+    # through. Only someone with an account is billed by the tool itself
+    # ("Your Shiprocket invoice") or signs in to it ("Reset your Shiprocket
+    # password").
+    if (
+        supported is not None
+        and supported.mails_outsiders
+        and not (
+            (has_billing or has_security)
+            and _name_pattern(supported.display_name).search(subject)
+        )
+    ):
+        return None, None, None
     # A Zendesk assignment notice is workspace proof too: it reaches only an
     # agent, and Graph never says whether it carried List-Unsubscribe.
     has_workspace = bool(_WORKSPACE_PROOF_RE.search(subject)) or is_zendesk_assignment

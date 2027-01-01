@@ -11,6 +11,7 @@ Two strictly disjoint static catalogs:
 """
 
 import functools
+from dataclasses import replace
 from typing import TypeVar
 
 from publicsuffixlist import PublicSuffixList
@@ -30,6 +31,10 @@ class SupportedToolEntry:
     # High-volume notification senders get their own dedicated inbox search slot
     # so they cannot crowd out quieter tools inside a shared OR bucket.
     dedicated_query: bool = False
+    # The vendor also mails people who have no account with it, such as a
+    # shop's buyers or a job's applicants, so most of its mail says nothing
+    # about who uses the tool.
+    mails_outsiders: bool = False
 
 
 @dataclass(frozen=True)
@@ -39,6 +44,91 @@ class UnsupportedToolEntry:
     domains: tuple[str, ...]
     category: str
 
+
+def _server(
+    name: str,
+    display_name: str,
+    domains: tuple[str, ...],
+    category: str,
+    *,
+    dedicated_query: bool = False,
+) -> SupportedToolEntry:
+    """A tool connected only through the MCP catalog's server *name*."""
+    return SupportedToolEntry(
+        slug=name,
+        display_name=display_name,
+        domains=domains,
+        category=category,
+        mcp_name=name,
+        dedicated_query=dedicated_query,
+    )
+
+
+# Servers whose vendors also mail people outside their own accounts
+# (``mails_outsiders``).
+_SERVERS_THAT_MAIL_OUTSIDERS: tuple[SupportedToolEntry, ...] = (
+    # Shops, shipping and bookings: a buyer, or a guest.
+    _server(
+        "mcp_shiprocket", "Shiprocket", ("shiprocket.in", "shiprocket.com"), "shipping"
+    ),
+    _server("mcp_shippo", "Shippo", ("goshippo.com", "shippo.com"), "shipping"),
+    _server("mcp_detrack", "Detrack", ("detrack.com",), "shipping"),
+    _server("mcp_loop_returns", "Loop", ("loopreturns.com",), "ecommerce"),
+    _server(
+        "mcp_recharge",
+        "Recharge",
+        ("rechargeapps.com", "rechargepayments.com", "getrecharge.com"),
+        "ecommerce",
+    ),
+    _server("mcp_gorgias", "Gorgias", ("gorgias.com",), "support"),
+    _server("mcp_katana", "Katana", ("katanamrp.com",), "operations"),
+    _server("mcp_cal_com", "Cal.com", ("cal.com",), "scheduling"),
+    _server("mcp_hospitable", "Hospitable", ("hospitable.com",), "property"),
+    _server("mcp_wisk", "WISK", ("wisk.ai",), "operations"),
+    # Money: whoever is billed or paid.
+    _server("mcp_cashfree", "Cashfree", ("cashfree.com",), "payments"),
+    _server("mcp_stax", "Stax", ("staxpayments.com",), "payments"),
+    _server("mcp_tabs", "Tabs", ("tabs.com",), "finance"),
+    _server("mcp_found", "Found", ("found.com",), "finance"),
+    _server("mcp_lili", "Lili", ("lili.co",), "finance"),
+    _server("mcp_mercury", "Mercury", ("mercury.com",), "finance"),
+    _server("mcp_ramp", "Ramp", ("ramp.com",), "finance"),
+    _server("mcp_ottimate", "Ottimate", ("ottimate.com",), "finance"),
+    _server("mcp_avalara", "Avalara", ("avalara.com",), "finance"),
+    # Proposals, jobs and files: the client they are sent to.
+    _server("mcp_proposify", "Proposify", ("proposify.com",), "sales"),
+    _server("mcp_qwilr", "Qwilr", ("qwilr.com",), "sales"),
+    _server("mcp_ignition", "Ignition", ("ignitionapp.com",), "sales"),
+    _server("mcp_productive", "Productive", ("productive.io",), "project_management"),
+    _server(
+        "mcp_harvest",
+        "Harvest",
+        ("harvestapp.com", "getharvest.com"),
+        "project_management",
+    ),
+    _server("mcp_lofty", "Lofty", ("lofty.com",), "crm"),
+    _server("mcp_servicem8", "ServiceM8", ("servicem8.com",), "field_service"),
+    _server("mcp_quoteiq", "QuoteIQ", ("myquoteiq.com",), "field_service"),
+    _server("mcp_handoff", "Handoff", ("handoff.ai",), "field_service"),
+    _server("mcp_albi", "Albi", ("albiware.com",), "field_service"),
+    _server("mcp_stack", "STACK", ("stackct.com",), "field_service"),
+    # Requests, forms and messages: whoever sent or got one.
+    _server("mcp_msg91", "MSG91", ("msg91.com",), "communication"),
+    _server("mcp_efax", "eFax", ("efax.com",), "communication"),
+    _server("mcp_jotform", "Jotform", ("jotform.com",), "forms", dedicated_query=True),
+    _server(
+        "mcp_maintainx",
+        "MaintainX",
+        ("maintainx.com", "getmaintainx.com"),
+        "operations",
+    ),
+    _server("mcp_limble", "Limble", ("limblecmms.com",), "operations"),
+    _server("mcp_cisco_meraki", "Meraki", ("meraki.com",), "infra"),
+    # People looked up or hired: the person themselves.
+    _server("mcp_greenhouse", "Greenhouse", ("greenhouse.io",), "recruiting"),
+    _server("mcp_recruit_crm", "Recruit CRM", ("recruitcrm.io",), "recruiting"),
+    _server("mcp_zoominfo", "ZoomInfo", ("zoominfo.com",), "sales"),
+)
 
 # Supported AutoGPT integrations: native connectable providers + official MCP catalog.
 SUPPORTED_TOOL_CATALOG: tuple[SupportedToolEntry, ...] = (
@@ -67,6 +157,7 @@ SUPPORTED_TOOL_CATALOG: tuple[SupportedToolEntry, ...] = (
         domains=("slack.com",),
         category="communication",
         native_provider="slack",
+        mcp_name="mcp_slack",
         dedicated_query=True,
     ),
     SupportedToolEntry(
@@ -117,7 +208,7 @@ SUPPORTED_TOOL_CATALOG: tuple[SupportedToolEntry, ...] = (
     SupportedToolEntry(
         slug="mcp_atlassian",
         display_name="Atlassian (Jira / Confluence)",
-        domains=("atlassian.com", "atlassian.net", "trello.com"),
+        domains=("atlassian.com", "atlassian.net"),
         category="project_management",
         mcp_name="mcp_atlassian",
         dedicated_query=True,
@@ -194,6 +285,7 @@ SUPPORTED_TOOL_CATALOG: tuple[SupportedToolEntry, ...] = (
         domains=("asana.com",),
         category="project_management",
         native_provider="asana",
+        mcp_name="mcp_asana",
     ),
     SupportedToolEntry(
         slug="quickbooks",
@@ -408,6 +500,49 @@ SUPPORTED_TOOL_CATALOG: tuple[SupportedToolEntry, ...] = (
         category="seo",
         native_provider="dataforseo",
     ),
+    SupportedToolEntry(
+        slug="aiml_api",
+        display_name="AI/ML API",
+        domains=("aimlapi.com",),
+        category="ai",
+        native_provider="aiml_api",
+        mcp_name="mcp_aimlapi",
+    ),
+    SupportedToolEntry(
+        slug="anysearch",
+        display_name="AnySearch",
+        domains=("anysearch.com",),
+        category="data",
+        native_provider="anysearch",
+        mcp_name="mcp_anysearch",
+    ),
+    SupportedToolEntry(
+        slug="parallel",
+        display_name="Parallel",
+        domains=("parallel.ai",),
+        category="data",
+        native_provider="parallel",
+        mcp_name="mcp_parallel",
+    ),
+    SupportedToolEntry(
+        slug="treg",
+        display_name="Treg",
+        domains=("treg.to",),
+        category="automation",
+        native_provider="treg",
+        mcp_name="mcp_treg",
+    ),
+    SupportedToolEntry(
+        slug="xero",
+        display_name="Xero",
+        # Xero sends its users' invoices to their customers from post.xero.com.
+        domains=("xero.com",),
+        category="finance",
+        native_provider="xero",
+        mcp_name="mcp_xero",
+        dedicated_query=True,
+        mails_outsiders=True,
+    ),
     # --- Hosted MCP catalog integrations (bucketed) ---
     SupportedToolEntry(
         slug="mcp_monday",
@@ -619,9 +754,91 @@ SUPPORTED_TOOL_CATALOG: tuple[SupportedToolEntry, ...] = (
         category="communication",
         mcp_name="mcp_bird",
     ),
+    _server(
+        "mcp_clickup",
+        "ClickUp",
+        ("clickup.com",),
+        "project_management",
+        dedicated_query=True,
+    ),
+    _server(
+        "mcp_trello",
+        "Trello",
+        ("trello.com",),
+        "project_management",
+        dedicated_query=True,
+    ),
+    _server(
+        "mcp_basecamp",
+        "Basecamp",
+        ("basecamp.com",),
+        "project_management",
+        dedicated_query=True,
+    ),
+    _server("mcp_wrike", "Wrike", ("wrike.com",), "project_management"),
+    _server("mcp_evernote", "Evernote", ("evernote.com",), "docs"),
+    _server("mcp_trainual", "Trainual", ("trainual.com",), "docs"),
+    _server("mcp_ando", "Ando", ("ando.so",), "communication"),
+    _server(
+        "mcp_quo",
+        "Quo",
+        ("quo.com", "openphone.com"),
+        "communication",
+        dedicated_query=True,
+    ),
+    _server("mcp_dial", "Dial", ("getdial.ai",), "communication"),
+    _server("mcp_pipedrive", "Pipedrive", ("pipedrive.com",), "crm"),
+    _server("mcp_highlevel", "HighLevel", ("gohighlevel.com",), "crm"),
+    _server("mcp_follow_up_boss", "Follow Up Boss", ("followupboss.com",), "crm"),
+    _server("mcp_companyenrich", "CompanyEnrich", ("companyenrich.com",), "sales"),
+    _server("mcp_crustdata", "Crustdata", ("crustdata.com",), "sales"),
+    _server("mcp_gojiberry_ai", "Gojiberry", ("gojiberry.ai",), "sales"),
+    _server("mcp_harmonic", "Harmonic", ("harmonic.ai",), "sales"),
+    _server("mcp_highergov", "HigherGov", ("highergov.com",), "sales"),
+    _server("mcp_monid", "Monid", ("monid.ai",), "data"),
+    _server("mcp_superme", "SuperMe", ("superme.ai",), "sales"),
+    _server("mcp_seekout", "SeekOut", ("seekout.com", "seekout.io"), "recruiting"),
+    _server("mcp_mailchimp", "Mailchimp", ("mailchimp.com",), "marketing"),
+    _server(
+        "mcp_activecampaign", "ActiveCampaign", ("activecampaign.com",), "marketing"
+    ),
+    _server("mcp_kit", "Kit", ("kit.com", "convertkit.com"), "marketing"),
+    _server("mcp_buffer", "Buffer", ("buffer.com",), "social"),
+    _server("mcp_openseo", "OpenSEO", ("openseo.so",), "seo"),
+    _server("mcp_whitespark", "Whitespark", ("whitespark.ca",), "seo"),
+    _server("mcp_databox", "Databox", ("databox.com",), "analytics"),
+    _server("mcp_higgsfield", "Higgsfield", ("higgsfield.ai",), "ai"),
+    _server("mcp_mobbin", "Mobbin", ("mobbin.com",), "design"),
+    _server("mcp_wonder", "Wonder", ("wonder.so",), "design"),
+    _server("mcp_bigcommerce", "BigCommerce", ("bigcommerce.com",), "ecommerce"),
+    _server("mcp_dsers", "DSers", ("dsers.com",), "ecommerce"),
+    _server("mcp_helium_10", "Helium 10", ("helium10.com",), "ecommerce"),
+    _server("mcp_godaddy", "GoDaddy", ("godaddy.com",), "infra"),
+    _server("mcp_netlify", "Netlify", ("netlify.com",), "infra"),
+    _server("mcp_depot", "Depot", ("depot.dev",), "dev"),
+    _server("mcp_launchdarkly", "LaunchDarkly", ("launchdarkly.com",), "dev"),
+    _server("mcp_opsera", "Opsera", ("opsera.io", "opsera.ai"), "dev"),
+    _server("mcp_antimetal", "Antimetal", ("antimetal.com",), "observability"),
+    _server("mcp_atlan", "Atlan", ("atlan.com",), "data"),
+    _server("mcp_context_dev", "Context.dev", ("context.dev",), "data"),
+    _server("mcp_dext", "Dext", ("dext.com",), "finance"),
+    _server("mcp_fathom_finance", "Fathom", ("fathomhq.com",), "finance"),
+    _server("mcp_marginedge", "MarginEdge", ("marginedge.com",), "finance"),
+    _server("mcp_synder", "Synder", ("synder.com",), "finance"),
+    _server("mcp_flexport", "Flexport", ("flexport.com",), "shipping"),
+    _server("mcp_fleetx", "Fleetx", ("fleetx.io", "fleetx.ai"), "operations"),
+    _server("mcp_magicplan", "magicplan", ("magicplan.app",), "field_service"),
+    _server("mcp_togal_ai", "Togal.AI", ("togal.ai",), "field_service"),
+    _server("mcp_tire_library", "Tire Library", ("tireweb.com",), "operations"),
+    _server("mcp_minut", "Minut", ("minut.com",), "property"),
+    _server("mcp_wheelhouse", "Wheelhouse", ("usewheelhouse.com",), "property"),
+    _server("mcp_scalepad", "ScalePad", ("scalepad.com",), "operations"),
+    _server("mcp_teamviewer", "TeamViewer", ("teamviewer.com",), "operations"),
+    *(replace(entry, mails_outsiders=True) for entry in _SERVERS_THAT_MAIL_OUTSIDERS),
 )
 
-# Static allowlist of popular SaaS tools NOT yet in AutoGPT's integration catalog.
+# Static allowlist of popular SaaS tools nobody can connect to AutoGPT in one
+# step: ones it doesn't integrate, and MCP servers at each customer's own address.
 # Used strictly for aggregate PostHog roadmap demand measurement — never matched
 # to arbitrary/unknown/personal domains.
 UNSUPPORTED_SAAS_CATALOG: tuple[UnsupportedToolEntry, ...] = (
@@ -631,7 +848,6 @@ UNSUPPORTED_SAAS_CATALOG: tuple[UnsupportedToolEntry, ...] = (
     UnsupportedToolEntry("render", "Render", ("render.com",), "infra"),
     UnsupportedToolEntry("railway", "Railway", ("railway.app", "railway.com"), "infra"),
     UnsupportedToolEntry("fly_io", "Fly.io", ("fly.io",), "infra"),
-    UnsupportedToolEntry("netlify", "Netlify", ("netlify.com",), "infra"),
     UnsupportedToolEntry("heroku", "Heroku", ("heroku.com",), "infra"),
     UnsupportedToolEntry(
         "digitalocean", "DigitalOcean", ("digitalocean.com",), "infra"
@@ -690,7 +906,6 @@ UNSUPPORTED_SAAS_CATALOG: tuple[UnsupportedToolEntry, ...] = (
     ),
     UnsupportedToolEntry("rootly", "Rootly", ("rootly.com",), "observability"),
     UnsupportedToolEntry("checkly", "Checkly", ("checklyhq.com",), "observability"),
-    UnsupportedToolEntry("launchdarkly", "LaunchDarkly", ("launchdarkly.com",), "dev"),
     UnsupportedToolEntry("statsig", "Statsig", ("statsig.com",), "analytics"),
     UnsupportedToolEntry("mixpanel", "Mixpanel", ("mixpanel.com",), "analytics"),
     UnsupportedToolEntry("segment", "Segment", ("segment.com",), "analytics"),
@@ -705,17 +920,12 @@ UNSUPPORTED_SAAS_CATALOG: tuple[UnsupportedToolEntry, ...] = (
     UnsupportedToolEntry("vanta", "Vanta", ("vanta.com",), "security"),
     UnsupportedToolEntry("drata", "Drata", ("drata.com",), "security"),
     # Project Management & Docs
-    UnsupportedToolEntry("clickup", "ClickUp", ("clickup.com",), "project_management"),
-    UnsupportedToolEntry(
-        "basecamp", "Basecamp", ("basecamp.com",), "project_management"
-    ),
     UnsupportedToolEntry(
         "shortcut", "Shortcut", ("shortcut.com",), "project_management"
     ),
     UnsupportedToolEntry(
         "smartsheet", "Smartsheet", ("smartsheet.com",), "project_management"
     ),
-    UnsupportedToolEntry("wrike", "Wrike", ("wrike.com",), "project_management"),
     UnsupportedToolEntry(
         "productboard", "Productboard", ("productboard.com",), "project_management"
     ),
@@ -744,7 +954,6 @@ UNSUPPORTED_SAAS_CATALOG: tuple[UnsupportedToolEntry, ...] = (
     UnsupportedToolEntry("gamma", "Gamma", ("gamma.app",), "docs"),
     # CRM, Sales & Support
     UnsupportedToolEntry("salesforce", "Salesforce", ("salesforce.com",), "crm"),
-    UnsupportedToolEntry("pipedrive", "Pipedrive", ("pipedrive.com",), "crm"),
     UnsupportedToolEntry("zoho", "Zoho", ("zoho.com", "zohocorp.com"), "crm"),
     UnsupportedToolEntry("close", "Close", ("close.com",), "crm"),
     UnsupportedToolEntry("folk", "Folk", ("folk.app",), "crm"),
@@ -761,7 +970,6 @@ UNSUPPORTED_SAAS_CATALOG: tuple[UnsupportedToolEntry, ...] = (
     UnsupportedToolEntry("lemlist", "lemlist", ("lemlist.com",), "sales"),
     UnsupportedToolEntry("instantly", "Instantly", ("instantly.ai",), "sales"),
     # Marketing, Email & Forms
-    UnsupportedToolEntry("mailchimp", "Mailchimp", ("mailchimp.com",), "marketing"),
     UnsupportedToolEntry(
         "sendgrid", "SendGrid", ("sendgrid.com", "sendgrid.net"), "email"
     ),
@@ -769,12 +977,6 @@ UNSUPPORTED_SAAS_CATALOG: tuple[UnsupportedToolEntry, ...] = (
     UnsupportedToolEntry("postmark", "Postmark", ("postmarkapp.com",), "email"),
     UnsupportedToolEntry("loops", "Loops", ("loops.so",), "marketing"),
     UnsupportedToolEntry("beehiiv", "beehiiv", ("beehiiv.com",), "marketing"),
-    UnsupportedToolEntry(
-        "convertkit", "Kit (ConvertKit)", ("kit.com", "convertkit.com"), "marketing"
-    ),
-    UnsupportedToolEntry(
-        "activecampaign", "ActiveCampaign", ("activecampaign.com",), "marketing"
-    ),
     UnsupportedToolEntry("braze", "Braze", ("braze.com",), "marketing"),
     UnsupportedToolEntry("typeform", "Typeform", ("typeform.com",), "forms"),
     UnsupportedToolEntry("tally", "Tally", ("tally.so",), "forms"),
@@ -782,7 +984,6 @@ UNSUPPORTED_SAAS_CATALOG: tuple[UnsupportedToolEntry, ...] = (
         "surveymonkey", "SurveyMonkey", ("surveymonkey.com",), "forms"
     ),
     UnsupportedToolEntry("twilio", "Twilio", ("twilio.com",), "communication"),
-    UnsupportedToolEntry("cal_com", "Cal.com", ("cal.com",), "scheduling"),
     # Ecommerce, CMS & Social
     UnsupportedToolEntry("shopify", "Shopify", ("shopify.com",), "ecommerce"),
     UnsupportedToolEntry("squarespace", "Squarespace", ("squarespace.com",), "cms"),
@@ -796,24 +997,17 @@ UNSUPPORTED_SAAS_CATALOG: tuple[UnsupportedToolEntry, ...] = (
     UnsupportedToolEntry("polar", "Polar", ("polar.sh",), "payments"),
     UnsupportedToolEntry("gumroad", "Gumroad", ("gumroad.com",), "ecommerce"),
     UnsupportedToolEntry("linkedin", "LinkedIn", ("linkedin.com",), "social"),
-    UnsupportedToolEntry("buffer", "Buffer", ("buffer.com",), "social"),
     UnsupportedToolEntry("hootsuite", "Hootsuite", ("hootsuite.com",), "social"),
     UnsupportedToolEntry("ahrefs", "Ahrefs", ("ahrefs.com",), "seo"),
     UnsupportedToolEntry("semrush", "Semrush", ("semrush.com",), "seo"),
     # Finance, HR & Recruiting
-    UnsupportedToolEntry("xero", "Xero", ("xero.com",), "finance"),
-    UnsupportedToolEntry("ramp", "Ramp", ("ramp.com",), "finance"),
-    UnsupportedToolEntry("mercury", "Mercury", ("mercury.com",), "finance"),
     UnsupportedToolEntry("wise", "Wise", ("wise.com",), "finance"),
     UnsupportedToolEntry("bill_com", "BILL", ("bill.com",), "finance"),
     UnsupportedToolEntry("expensify", "Expensify", ("expensify.com",), "finance"),
     UnsupportedToolEntry("carta", "Carta", ("carta.com",), "finance"),
-    UnsupportedToolEntry("gusto", "Gusto", ("gusto.com",), "hr"),
     UnsupportedToolEntry("rippling", "Rippling", ("rippling.com",), "hr"),
-    UnsupportedToolEntry("deel", "Deel", ("deel.com", "letsdeel.com"), "hr"),
     UnsupportedToolEntry("remote", "Remote", ("remote.com",), "hr"),
     UnsupportedToolEntry("ashby", "Ashby", ("ashbyhq.com",), "recruiting"),
-    UnsupportedToolEntry("greenhouse", "Greenhouse", ("greenhouse.io",), "recruiting"),
     UnsupportedToolEntry("lever", "Lever", ("lever.co",), "recruiting"),
     UnsupportedToolEntry("bamboohr", "BambooHR", ("bamboohr.com",), "hr"),
     UnsupportedToolEntry("lattice", "Lattice", ("lattice.com",), "hr"),
@@ -825,7 +1019,6 @@ UNSUPPORTED_SAAS_CATALOG: tuple[UnsupportedToolEntry, ...] = (
     # Mobile & Domains
     UnsupportedToolEntry("expo", "Expo", ("expo.dev",), "mobile"),
     UnsupportedToolEntry("revenuecat", "RevenueCat", ("revenuecat.com",), "mobile"),
-    UnsupportedToolEntry("godaddy", "GoDaddy", ("godaddy.com",), "infra"),
     UnsupportedToolEntry("namecheap", "Namecheap", ("namecheap.com",), "infra"),
     UnsupportedToolEntry("porkbun", "Porkbun", ("porkbun.com",), "infra"),
 )

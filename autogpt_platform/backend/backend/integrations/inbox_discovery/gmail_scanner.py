@@ -1,7 +1,7 @@
 """Gmail metadata-only batch scanner for inbox tool discovery.
 
 Uses Gmail's ``multipart/mixed`` batch endpoint in two bounded passes:
-1. Pass 1 (1 batch HTTP request): per-domain ``messages.list`` queries
+1. Pass 1 (batches of <= 40 requests): per-domain ``messages.list`` queries
    (``maxResults=3`` for high-volume tools, compact OR buckets with
    ``maxResults=8`` for long-tail tools) plus one wide roadmap-discovery query
    (``maxResults=50``).
@@ -459,8 +459,9 @@ async def scan_gmail_inbox(
     partial = False
     refused = False
     queries_run = 0
-    # message_id -> best priority (lower is higher priority)
-    discovered_ids: dict[str, int] = {}
+    # message_id -> the best place a search found it at, lowest first: the
+    # search's priority, then its place among that search's hits.
+    discovered_ids: dict[str, tuple[int, int]] = {}
     headers: list[InboxMessageHeader] = []
 
     owns_client = client is None
@@ -490,13 +491,14 @@ async def scan_gmail_inbox(
 
             for cid, payload in outcome.answered.items():
                 prio = priority_by_id.get(cid, WIDE_DISCOVERY_PRIORITY)
-                for msg in payload.get("messages") or []:
+                for rank, msg in enumerate(payload.get("messages") or []):
                     msg_id = msg.get("id") if isinstance(msg, dict) else None
                     if not isinstance(msg_id, str) or not msg_id:
                         continue
+                    place = (prio, rank)
                     prev = discovered_ids.get(msg_id)
-                    if prev is None or prio < prev:
-                        discovered_ids[msg_id] = prio
+                    if prev is None or place < prev:
+                        discovered_ids[msg_id] = place
             # Pass 1 retries nothing, so a throttled search goes unread too.
             if outcome.throttled or outcome.failed or outcome.refused:
                 partial = True
@@ -528,19 +530,21 @@ async def scan_gmail_inbox(
     )
 
 
-def _select_for_metadata(discovered_ids: dict[str, int]) -> list[str]:
+def _select_for_metadata(discovered_ids: dict[str, tuple[int, int]]) -> list[str]:
     """The messages Pass 2 reads: at most ``MAX_METADATA_MESSAGES``, dedicated
     catalog hits before bucket hits, with up to
     ``WIDE_DISCOVERY_RESERVED_MESSAGES`` of the cap kept for messages only the
-    wide query found."""
+    wide query found. Within a priority, every search's first hit comes before
+    any search's second, so the cap never leaves one bucket unread while
+    another is read to the end."""
     ranked = [
         msg_id
         for msg_id, _ in sorted(
             discovered_ids.items(), key=lambda pair: (pair[1], pair[0])
         )
     ]
-    wide = [m for m in ranked if discovered_ids[m] == WIDE_DISCOVERY_PRIORITY]
-    catalog = [m for m in ranked if discovered_ids[m] != WIDE_DISCOVERY_PRIORITY]
+    wide = [m for m in ranked if discovered_ids[m][0] == WIDE_DISCOVERY_PRIORITY]
+    catalog = [m for m in ranked if discovered_ids[m][0] != WIDE_DISCOVERY_PRIORITY]
     reserved = min(len(wide), WIDE_DISCOVERY_RESERVED_MESSAGES)
     kept = catalog[: MAX_METADATA_MESSAGES - reserved]
     return kept + wide[: MAX_METADATA_MESSAGES - len(kept)]
