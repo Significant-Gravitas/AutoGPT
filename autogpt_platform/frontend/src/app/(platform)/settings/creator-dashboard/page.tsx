@@ -71,7 +71,7 @@ export default function SettingsCreatorDashboardPage() {
         onOpenSubmit={openPublishModal}
         onRequestEdit={onEditFromReview}
       />
-      <PlanLine className="pl-4" />
+      <PlanLine place="submissions" className="pl-4" />
 
       {isEmpty ? (
         <EmptyState />

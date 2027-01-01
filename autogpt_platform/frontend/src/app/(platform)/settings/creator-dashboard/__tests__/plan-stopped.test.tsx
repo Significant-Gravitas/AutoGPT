@@ -66,7 +66,10 @@ it.each(STOPPED)("publishes and edits nothing (%s)", async (state, reason) => {
   servePlan(state);
   render(<SettingsCreatorDashboardPage />);
 
-  await screen.findByText(/^Acme('s plan| has no plan)/);
+  const line = await screen.findByText(/^Acme('s plan| has no plan)/);
+  expect(line.textContent).toContain(
+    state === "ended" ? "It's read-only" : "Workflows can be submitted",
+  );
   expect(
     screen.getByRole("button", { name: "Submit workflow" }),
   ).toHaveProperty("disabled", true);

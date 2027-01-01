@@ -43,7 +43,10 @@ it.each(STOPPED)(
     servePlan(state);
     render(<SkillsPanel onGuidedPrompt={vi.fn()} />);
 
-    await screen.findByText(/^Acme('s plan| has no plan)/);
+    const line = await screen.findByText(/^Acme('s plan| has no plan)/);
+    expect(line.textContent).toContain(
+      state === "ended" ? "It's read-only" : "Skills can be added, changed",
+    );
     await screen.findByText("weekly-report");
     expect(whatIsOff()).toEqual(OFF);
   },

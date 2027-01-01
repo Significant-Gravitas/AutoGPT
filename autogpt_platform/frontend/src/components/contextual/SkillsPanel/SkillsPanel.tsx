@@ -73,7 +73,7 @@ export function SkillsPanel({ onGuidedPrompt, withHeading = true }: Props) {
           )}
         </div>
       </header>
-      {withHeading ? <PlanLine /> : null}
+      {withHeading ? <PlanLine place="skills" /> : null}
 
       {error ? (
         <ErrorCard

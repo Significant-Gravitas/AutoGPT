@@ -1,5 +1,6 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { ExpertSidePanel } from "@/app/(platform)/experts/components/ExpertSidePanel/ExpertSidePanel";
@@ -159,6 +160,7 @@ function SheetBody({
       data-slot="skill-learning-sheet-body"
       className="flex min-h-0 flex-1 flex-col"
     >
+      <PlanLine place="skills" className="px-5 pt-4" />
       <div
         data-slot="skill-learning-sheet-scroll"
         className="min-h-0 flex-1 overflow-y-auto px-5 py-4"

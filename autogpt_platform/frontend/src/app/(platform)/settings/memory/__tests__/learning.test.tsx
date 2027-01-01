@@ -303,6 +303,40 @@ describe("Settings memory page — learning", () => {
     expect(screen.getAllByText(/^Acme's plan ended on/)).toHaveLength(1);
   });
 
+  it("says in a skill's drawer, on every tab, that its skills can't be changed", async () => {
+    openCompany();
+    onTestFinished(leaveCompany);
+    servePlan("canceled");
+    server.use(
+      getGetSkillLearningDetailMockHandler200({
+        skill_name: "csv-import-checks",
+        expert_id: null,
+        state: "needs_decision",
+        state_label: "Needs your decision",
+        current_version: null,
+        open_decision: proposal,
+        versions: [proposal],
+        policy: {},
+        use: proposal.use!,
+      }),
+    );
+    window.history.replaceState(
+      {},
+      "",
+      "/settings/memory?skill=csv-import-checks",
+    );
+    render(<SettingsMemoryPage />);
+
+    const drawer = within(
+      await screen.findByRole("complementary", { name: "csv-import-checks" }),
+    );
+    await drawer.findByText(/^Acme's plan was canceled\. Skills can be added/);
+    for (const name of ["Changes", "Sources", "History"]) {
+      await userEvent.click(drawer.getByRole("tab", { name }));
+      expect(drawer.getAllByText(/^Acme's plan was canceled/)).toHaveLength(1);
+    }
+  });
+
   it("starts a chat on the person's own AI connection without a plan, and decides nothing", async () => {
     openCompany();
     onTestFinished(leaveCompany);

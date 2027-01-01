@@ -6,8 +6,10 @@ import {
 // Where the line stands, which decides what it says of an ended plan.
 export type PlanLinePlace =
   | "page"
-  // Files, where adding is all that is off.
+  // Pages that say what is off on them (CAN_BE), not that chats and workflows are.
   | "files"
+  | "skills"
+  | "submissions"
   | "run"
   | "schedule"
   | "chat"
@@ -19,12 +21,12 @@ export type PlanLinePlace =
 // Connect and under the switches it says nothing of chats, and in a chat that is
 // off it is known.
 export function dependsOnConnection(place: PlanLinePlace) {
-  return !["connect", "switches", "chat", "files"].includes(place);
+  return !(place in CAN_BE || ["connect", "switches", "chat"].includes(place));
 }
 
 // The page's own line, and not one under a control.
 export function speaksForThePage(place: PlanLinePlace) {
-  return ["page", "files", "chat"].includes(place);
+  return place in CAN_BE || place === "page" || place === "chat";
 }
 
 interface Args {
@@ -43,10 +45,11 @@ export function planLineSentence({ plan, orgName, place, areChatsOff }: Args) {
   if (place === "switches")
     return `${stopped}, so nothing new can be turned on until ${WHEN_BACK[plan.state]}. Turning one off still works.`;
 
-  if (place === "files" && plan.state === "none")
-    return `${stopped}. Files can be added when it has one.`;
-  if (place === "files" && plan.state === "canceled")
-    return `${stopped}. Files can be added again with a new plan.`;
+  const canBe = CAN_BE[place];
+  if (canBe && plan.state === "none")
+    return `${stopped}. ${canBe} when it has one.`;
+  if (canBe && plan.state === "canceled")
+    return `${stopped}. ${canBe} again with a new plan.`;
 
   const what = areChatsOff ? "Chats and workflows" : "Workflows";
   if (plan.state === "none")
@@ -57,6 +60,8 @@ export function planLineSentence({ plan, orgName, place, areChatsOff }: Args) {
   switch (place) {
     case "page":
     case "files":
+    case "skills":
+    case "submissions":
       return `${stopped}. It's read-only for now, and everything is saved.`;
     case "run":
       return `${stopped}. Runs start again when it's renewed.`;
@@ -66,6 +71,12 @@ export function planLineSentence({ plan, orgName, place, areChatsOff }: Args) {
       return `${stopped}. This chat is open to read, and everything is saved.`;
   }
 }
+
+const CAN_BE: Partial<Record<PlanLinePlace, string>> = {
+  files: "Files can be added",
+  skills: "Skills can be added, changed and published",
+  submissions: "Workflows can be submitted",
+};
 
 const WHEN_BACK: Record<StoppedPlan["state"], string> = {
   ended: "it's renewed",
