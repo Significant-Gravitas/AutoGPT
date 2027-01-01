@@ -11167,7 +11167,7 @@
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "402": {
-            "description": "The plan of the organization the expert is in"
+            "description": "The plan of the organization the expert is in. Only removing needs none"
           },
           "404": { "description": "Expert or skill not found" },
           "422": {
