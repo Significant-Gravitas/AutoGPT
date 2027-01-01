@@ -972,6 +972,7 @@ def test_setup_gives_the_redirect_address_an_admin_must_allow(name):
     "name, url",
     [
         ("mcp_cashfree", "https://mcp.cashfree.com/mcp"),
+        ("mcp_deepvue", "https://mcp.deepvue.ai/mcp"),
         ("mcp_fleetx", "https://mcp.fleetx.io/mcp"),
         ("mcp_msg91", "https://mcp.msg91.com/mcp"),
         ("mcp_salarybox", "https://mcp.salarybox.in/mcp"),
@@ -989,6 +990,14 @@ def test_shiprocket_setup_says_which_login_its_sign_in_page_takes():
     # The hosted connector's sign-in asks for an API user's email and password.
     entry = next(e for e in get_mcp_catalog() if e.name == "mcp_shiprocket")
     assert "API user, not your usual login" in entry.mcp_server.setup_instructions
+
+
+def test_deepvue_setup_says_checks_are_charged_and_need_the_persons_consent():
+    # Deepvue bills every check to the account's wallet, and only its DigiLocker
+    # check asks the person it looks up for consent itself.
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_deepvue")
+    assert "charged" in entry.mcp_server.setup_instructions
+    assert "consent" in entry.mcp_server.setup_instructions
 
 
 @pytest.mark.parametrize(

@@ -1093,6 +1093,21 @@
     }
   },
   {
+    "name": "mcp_deepvue",
+    "display_name": "Deepvue",
+    "description": "Verify Indian PANs, GSTINs, companies and directors, screen people against court, police (FIR), PEP and sanctions records, and start DigiLocker KYC that the person approves.",
+    "mcp_server": {
+      "server_url": "https://mcp.deepvue.ai/mcp",
+      "documentation_url": "https://docs.deepvue.ai/mcp",
+      "setup_instructions": "You need a Deepvue account with money in its wallet: every check is charged to it, from ₹2 a check. On Deepvue's page, sign in to your Deepvue dashboard, choose the account that pays for the checks and press Approve. If it says MCP is off for the account, turn it on under Account → MCP sessions in your Deepvue dashboard and approve again; you can end the connection there too. Get a person's consent before Otto checks their PAN or their court, police or PEP records: only the DigiLocker check asks them itself.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "deepvue"
+    }
+  },
+  {
     "name": "mcp_depot",
     "display_name": "Depot",
     "description": "Find out why a CI run or container build failed, read its logs, retry CI runs, and check build usage in Depot.",
