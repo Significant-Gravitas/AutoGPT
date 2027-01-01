@@ -204,6 +204,23 @@ describe("what a move to another address gives at once", () => {
   });
 
   it.each([
+    [
+      { banned: true },
+      "This account is banned, so nothing is given while it is.",
+    ],
+    [
+      { closed: true },
+      "The owner of this account asked to delete it, so nothing is given while it is closed.",
+    ],
+  ])(
+    "says on the account's card why it gets nothing: %o",
+    async (account, why) => {
+      const dialog = await openFixAddress(SETUP, account);
+      expect(dialog.getByText(why)).toBeDefined();
+    },
+  );
+
+  it.each([
     ["a new one", NEW_ONE],
     ["one of theirs", ONE_OF_THEIRS],
     ["no one", NOWHERE],
