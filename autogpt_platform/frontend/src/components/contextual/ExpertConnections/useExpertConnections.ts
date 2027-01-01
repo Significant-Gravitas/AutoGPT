@@ -1,74 +1,61 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import {
-  getListTeamExpertConnectionsQueryKey,
-  giveTeamExpertConnection,
-  listTeamExpertConnections,
-  takeTeamExpertConnection,
-} from "@/app/api/__generated__/endpoints/experts/experts";
+import { firstName } from "@/app/(platform)/teams/people";
+import { useTeamRights } from "@/app/(platform)/teams/useTeamRights";
+import { useGetV2ListWorkspaceMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { okData } from "@/app/api/helpers";
 import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
 import {
   sayGiven,
   whatItHas,
 } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/useGiveNewConnection";
-import { refreshTeamExperts } from "@/components/contextual/SharedConnections/refreshConnections";
+import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
+import {
+  gapsIn,
+  lackingFor,
+  namePartsInSentence,
+  wouldServe,
+} from "@/components/contextual/SharedConnections/google-parts";
 import { useStoppedConnecting } from "@/components/contextual/SharedConnections/useStoppedConnecting";
 import { useTeamConnections } from "@/components/contextual/SharedConnections/useTeamConnections";
-import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { GOOGLE_PROVIDER } from "@/lib/google-access";
 
 import { neededProviders } from "./helpers";
 import { useRoutineConnections } from "./useRoutineConnections";
-
-const CANT_TELL =
-  "We couldn't check whether that was saved. Load this page again to see.";
-
-function wasRefused(error: unknown) {
-  return error instanceof ApiError && error.status >= 400 && error.status < 500;
-}
-
-type UsedList = Awaited<ReturnType<typeof listTeamExpertConnections>>;
-
-function without(list: UsedList, connectionID: string): UsedList {
-  if (list.status !== 200) return list;
-  const connections = list.data.connections.filter(
-    ({ id }) => id !== connectionID,
-  );
-  return { ...list, data: { ...list.data, connections } };
-}
+import { useSwitches } from "./useSwitches";
 
 interface Args {
   orgID: string;
   team: TeamResponse;
   expert: TeamExpert;
   canChoose: boolean;
+  isShown: boolean;
 }
 
-export function useExpertConnections({ orgID, team, expert, canChoose }: Args) {
-  const queryClient = useQueryClient();
-  const request = getTenantRequestInit(orgID, null);
-  // What is known to be saved is kept, also when reading it again fails.
-  const usedKey = getListTeamExpertConnectionsQueryKey(
-    orgID,
-    team.id,
-    expert.id,
-  );
+export function useExpertConnections({
+  orgID,
+  team,
+  expert,
+  canChoose,
+  isShown,
+}: Args) {
   const connections = useTeamConnections({
     orgID,
     teamID: team.id,
     experts: [expert],
   });
-  // What was just switched, until the server's own answer shows it.
-  const [switched, setSwitched] = useState<Record<string, boolean>>({});
-  const [failure, setFailure] = useState<string | null>(null);
+  const { change, switchedTo, failures } = useSwitches({
+    orgID,
+    expert,
+    isShown,
+  });
   const [isConnecting, setIsConnecting] = useState(false);
   const [wantedProvider, setWantedProvider] = useState<string | null>(null);
   const { stopped, stoppedSwitching } = useStoppedConnecting(orgID);
@@ -77,77 +64,29 @@ export function useExpertConnections({ orgID, team, expert, canChoose }: Args) {
       expert,
       canChoose,
     });
+  const canConnect = useTeamRights(orgID).canChange(team);
+  const { data: members } = useGetV2ListWorkspaceMembers(orgID, team.id, {
+    query: { select: okData, enabled: !canConnect },
+  });
   const all = [...connections.ofTeam, ...connections.ofOrg];
-
-  async function change(connectionID: string, isOn: boolean) {
-    if (isOn) {
-      const list = await giveTeamExpertConnection(
-        orgID,
-        team.id,
-        expert.id,
-        { credential_id: connectionID },
-        request,
-      );
-      queryClient.setQueryData(usedKey, list);
-    } else {
-      await takeTeamExpertConnection(
-        orgID,
-        team.id,
-        expert.id,
-        connectionID,
-        request,
-      );
-      queryClient.setQueryData<UsedList>(
-        usedKey,
-        (list) => list && without(list, connectionID),
-      );
-    }
-    void refreshTeamExperts(queryClient);
-  }
-
-  // The server may have done it although its answer got lost. Null when that
-  // can't be read either.
-  async function readIsOn(connectionID: string) {
-    try {
-      const response = await listTeamExpertConnections(
-        orgID,
-        team.id,
-        expert.id,
-        request,
-      );
-      queryClient.setQueryData(usedKey, response);
-      void refreshTeamExperts(queryClient);
-      return response.status === 200
-        ? response.data.connections.some(({ id }) => id === connectionID)
-        : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function noteFailure(error: unknown) {
-    // A plan that is missing or has ended: the server says whom to ask.
-    const why =
-      error instanceof ApiError && error.status === 402
-        ? error.message
-        : "Please try again.";
-    setFailure(`Couldn't change what ${expert.name} uses. ${why}`);
-  }
+  const needed = neededProviders(expert);
+  const used = all.filter(({ id }) => isUsedByID(id));
+  // Connecting takes a while, and the switches can be pressed meanwhile.
+  const usedNow = useRef(used);
+  useEffect(() => {
+    usedNow.current = used;
+  });
+  // What none of the ones it uses allows.
+  const lacking = gapsIn(expert.workflows, used);
 
   async function handleSwitch(connection: SharedCredentialMeta, isOn: boolean) {
     const noteLost = isOn ? null : beforeTakingAway(connection);
-    setFailure(null);
-    setSwitched((before) => ({ ...before, [connection.id]: isOn }));
-    try {
-      await change(connection.id, isOn);
-      noteLost?.();
-    } catch (error) {
-      const isOnNow = wasRefused(error) ? !isOn : await readIsOn(connection.id);
-      if (isOnNow === isOn) noteLost?.();
-      else if (isOnNow === null) setFailure(CANT_TELL);
-      else noteFailure(error);
-    }
-    setSwitched(({ [connection.id]: _, ...rest }) => rest);
+    const isSaved = await change({
+      connectionID: connection.id,
+      service: serviceName(connection),
+      isOn,
+    });
+    if (isSaved) noteLost?.();
   }
 
   // Connected from here, so it is for this expert too.
@@ -158,21 +97,35 @@ export function useExpertConnections({ orgID, team, expert, canChoose }: Args) {
     const isWithinReach =
       owner.kind === "organization" ||
       (owner.kind === "team" && owner.id === team.id);
-    if (!isWithinReach) {
+    const isUsed =
+      isWithinReach &&
+      (await change({
+        connectionID: credential.id,
+        service: serviceName(credential),
+        isOn: true,
+      }));
+    if (!isUsed) {
       sayGiven(credential, owner);
       return;
     }
-    setFailure(null);
-    try {
-      await change(credential.id, true);
-    } catch (error) {
-      const isOnNow = wasRefused(error) ? false : await readIsOn(credential.id);
-      if (!isOnNow) {
-        sayGiven(credential, owner);
-        if (isOnNow === null) setFailure(CANT_TELL);
-        else noteFailure(error);
-        return;
-      }
+    const without =
+      credential.provider === GOOGLE_PROVIDER
+        ? lackingFor(
+            credential,
+            gapsIn(expert.workflows, [
+              ...usedNow.current.filter(({ id }) => id !== credential.id),
+              credential,
+            ]),
+          )
+        : [];
+    if (without.length > 0) {
+      const names = namePartsInSentence(without);
+      toast({
+        title: `${owner.name} has ${serviceName(credential)}, without ${names}`,
+        description: `${expert.name} still needs ${without.length > 1 ? "them" : names}.`,
+        variant: "info",
+      });
+      return;
     }
     toast({
       title: whatItHas(credential, owner),
@@ -185,7 +138,7 @@ export function useExpertConnections({ orgID, team, expert, canChoose }: Args) {
     const connection = all.find(({ id }) => id === connectionID);
     if (!connection) return false;
     return (
-      switched[connectionID] ??
+      switchedTo(connectionID) ??
       (connections.usersOf(connection)?.length ?? 0) > 0
     );
   }
@@ -196,17 +149,23 @@ export function useExpertConnections({ orgID, team, expert, canChoose }: Args) {
     isLoading: connections.isLoading || connections.areUsersLoading,
     isError: connections.isError || connections.areUsersUnknown,
     retry: connections.refetch,
-    missing: neededProviders(expert).filter(
+    canConnect,
+    adminNames: (members ?? [])
+      .filter((member) => member.is_admin)
+      .map(firstName),
+    missing: needed.filter(
       (provider) => !all.some((connection) => connection.provider === provider),
     ),
+    /** What its workflows wait for: no connection to Google here allows all
+     *  that one of them needs. */
+    gaps: gapsIn(expert.workflows, all),
     needs: (connection: SharedCredentialMeta) =>
-      neededProviders(expert).includes(connection.provider),
+      needed.includes(connection.provider) || wouldServe(connection, lacking),
     isUsed: ({ id }: SharedCredentialMeta) => isUsedByID(id),
     isUsedByID,
-    isSwitching: (connection: SharedCredentialMeta) =>
-      connection.id in switched,
+    isSwitching: ({ id }: SharedCredentialMeta) => switchedTo(id) !== undefined,
     handleSwitch,
-    failure,
+    failures,
     mayHaveRoutines,
     routinesOf,
     lost,
