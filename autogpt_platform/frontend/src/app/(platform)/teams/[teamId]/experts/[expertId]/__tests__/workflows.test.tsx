@@ -620,6 +620,32 @@ describe("Removing a workflow from a team's expert", () => {
       }),
     ).toBeDefined();
   });
+
+  it("leaves a question alone that was asked anew for the same workflow", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      // The list still has it: it is read again only later.
+      http.delete(`${EXPERT_URL}/workflows/w-audit`, async () => {
+        await held;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    await openTab();
+    const first = await askToRemove("Search audit");
+    await userEvent.click(
+      within(first).getByRole("button", { name: "Remove" }),
+    );
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await askToRemove("Search audit");
+    answer();
+    expect(await screen.findByText("“Search audit” was removed")).toBeDefined();
+    expect(
+      screen.getByRole("dialog", { name: "Remove “Search audit” from Maria?" }),
+    ).toBeDefined();
+  });
 });
 
 describe("Who may change a team's expert's workflows", () => {
