@@ -16,6 +16,7 @@ import {
 } from "react";
 
 import { handleStreamError } from "./copilotStreamErrorHandlers";
+import { giveBackLastSend } from "./helpers/giveBackLastSend";
 import { attachmentsOfMessage } from "./helpers/workspaceAttachments";
 import { useCopilotStreamStore } from "./copilotStreamStore";
 import {
@@ -36,7 +37,7 @@ import {
   providerFailureFingerprint,
   type ProviderFailure,
 } from "./providerFailure";
-import { useCopilotUIStore, type CopilotLlmModel } from "./store";
+import type { CopilotLlmModel } from "./store";
 import {
   createAssistantRunJoiner,
   createTailRenderer,
@@ -104,7 +105,6 @@ export function useCopilotRuntimeStream({
   copilotModel,
 }: Args) {
   const queryClient = useQueryClient();
-  const giveBackRefused = useCopilotUIStore((s) => s.giveBackRefused);
   const [rateLimitMessage, setRateLimitMessage] = useState<string | null>(null);
   const [platformLimitFailure, setPlatformLimitFailure] =
     useState<ProviderFailure | null>(null);
@@ -165,19 +165,11 @@ export function useCopilotRuntimeStream({
         lastSubmittedKickoffExpertId: null,
         lastSubmittedKickoffAttemptToken: null,
       });
-    // The backend refuses a turn over our cap (429), without a plan (402) or
-    // while another reply holds the chat (409) before persisting its prompt:
-    // hand it back to the composer, files included, and drop the bubble.
+    // A refused message went back to its box as the refusal came, in the
+    // runtime. This is for a provider's limit, met on the stream.
     function restoreUnsentSend() {
-      const {
-        lastSubmittedMessageText: text,
-        lastSubmittedAttachments: files,
-      } = coord;
-      if (!text && files.length === 0) return;
-      clearRecovery();
-      runtime?.dropUnsentUserRow();
-      if (!kickoffExpertId && sessionId)
-        giveBackRefused(sessionId, { text: text ?? "", attachments: files });
+      if (sessionId && giveBackLastSend(sessionId))
+        runtime?.dropUnsentUserRow();
     }
     handleStreamError({
       error,

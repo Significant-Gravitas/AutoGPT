@@ -7,7 +7,7 @@ import {
   createCopilotTransport,
   type MutableValue,
 } from "./copilotStreamTransport";
-import { isRefusedSend } from "./copilotStreamErrorHandlers";
+import { giveBackLastSend, isRefusedSend } from "./helpers/giveBackLastSend";
 import { countAnswerTowardStarToast } from "./helpers/githubStarToast";
 import type { CopilotLlmModel } from "./store";
 import type { CopilotTenantScope } from "./helpers";
@@ -22,8 +22,6 @@ interface CopilotChatRuntime {
   }) => void | Promise<void>;
   onError?: (error: Error) => void;
   onData?: (dataPart: { type: string; data?: unknown }) => void;
-  /** A refusal that came while no page showed the chat. */
-  missedRefusal?: Error;
 }
 
 interface CopilotChatRuntimeStore {
@@ -74,6 +72,13 @@ function isTransientStreamDisconnect(error: Error) {
   );
 }
 
+/** The server never saved a refused message, so its bubble goes. */
+export function dropUnsentRow(chat: Chat<UIMessage>) {
+  if (chat.messages.at(-1)?.role !== "user") return;
+  chat.messages = chat.messages.slice(0, -1);
+  useCopilotStreamStore.getState().setMessageSnapshot(chat.id, chat.messages);
+}
+
 export function getOrCreateCopilotChatRuntime(sessionId: string) {
   const existing = copilotChatRuntimes.get(sessionId);
   if (existing) return existing;
@@ -104,14 +109,15 @@ export function getOrCreateCopilotChatRuntime(sessionId: string) {
       if (isTransientStreamDisconnect(error)) {
         markChatRuntimeDisconnected(sessionId);
       }
-      if (callbacks.onError) callbacks.onError(error);
-      else if (isRefusedSend(error)) runtime.missedRefusal = error;
+      if (isRefusedSend(error) && giveBackLastSend(sessionId))
+        dropUnsentRow(chat);
+      return callbacks.onError?.(error);
     },
     onData: (dataPart) => {
       callbacks.onData?.(dataPart);
     },
   });
-  const runtime: CopilotChatRuntime = {
+  const runtime = {
     chat,
     copilotModelRef,
     tenantScopeRef,
@@ -133,7 +139,7 @@ export function getOrCreateCopilotChatRuntime(sessionId: string) {
     set onError(value) {
       callbacks.onError = value;
     },
-  };
+  } satisfies CopilotChatRuntime;
 
   copilotChatRuntimes.set(sessionId, runtime);
   return runtime;
@@ -164,10 +170,6 @@ export function attachCopilotChatRuntimeCallbacks(
   runtime.onFinish = callbacks.onFinish;
   runtime.onError = callbacks.onError;
   runtime.onData = callbacks.onData;
-  const { missedRefusal } = runtime;
-  if (!missedRefusal) return;
-  runtime.missedRefusal = undefined;
-  callbacks.onError(missedRefusal);
 }
 
 /** Leaves callbacks a newer mount attached in the meantime in place. */

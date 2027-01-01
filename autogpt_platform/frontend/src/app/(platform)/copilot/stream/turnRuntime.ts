@@ -13,13 +13,13 @@ import type { FileUIPart, UIMessage } from "ai";
 import { v4 as uuidv4 } from "uuid";
 
 import { holdBehindStops } from "../chatRequestOrder";
-import { isRefusedSend } from "../copilotStreamErrorHandlers";
 import { streamRequestBody } from "../copilotStreamTransport";
 import {
   CopilotAuthError,
   getCopilotAuthHeaders,
   isEngineSwitchPart,
 } from "../helpers";
+import { giveBackLastSend, isRefusedSend } from "../helpers/giveBackLastSend";
 import type { CopilotLlmModel } from "../store";
 import { isTokenDevtoolEnabled } from "../tokenDevtool/gate";
 import { createUsageCapturingFetch } from "../tokenDevtool/usageTap";
@@ -266,8 +266,6 @@ export class TurnRuntime {
   private listeners = new Set<() => void>();
   private snapshot: RuntimeSnapshot;
   private handlers: RuntimeHandlers = {};
-  // A refusal that came while no page showed the chat.
-  private missedRefusal: Error | null = null;
   private boundFetchSession: (() => Promise<SessionView | null>) | null = null;
   private disposed = false;
   private probes = 0;
@@ -313,11 +311,6 @@ export class TurnRuntime {
   ) {
     this.handlers = handlers;
     this.boundFetchSession = fetchSession;
-    const missed = this.missedRefusal;
-    if (missed && handlers.onError) {
-      this.missedRefusal = null;
-      handlers.onError(missed, null);
-    }
     return () => {
       if (this.handlers === handlers) this.handlers = {};
       if (this.boundFetchSession === fetchSession)
@@ -956,8 +949,9 @@ export class TurnRuntime {
       this.error = new SendRefusedError(refusalText(end), end.status);
     }
     this.emitNow();
-    if (this.handlers.onError) this.handlers.onError(this.error, null);
-    else if (isRefusedSend(this.error)) this.missedRefusal = this.error;
+    if (isRefusedSend(this.error) && giveBackLastSend(this.sessionId))
+      this.dropUnsentUserRow();
+    this.handlers.onError?.(this.error, null);
     // No turn ran, so no end-of-turn read will cover a word owed meanwhile.
     this.settleOwedReread();
   }

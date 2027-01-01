@@ -148,7 +148,7 @@ it("waits until the last answer has settled", async () => {
 
 it("lets a follow-up that starts first have its turn", async () => {
   // The server's turn has ended, so the follow-up is held for the next one.
-  queueFollowUpMessage.mockRejectedValue(
+  queueFollowUpMessage.mockRejectedValueOnce(
     Object.assign(new Error("no turn"), {
       name: "QueueFollowUpNotActiveError",
     }),

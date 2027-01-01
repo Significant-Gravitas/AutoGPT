@@ -354,8 +354,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Each card mounts five full chat surfaces and the coverage checks read every
-// source file under app/ — well past the 5s default on a loaded runner.
 // A message the server refuses comes back to the box that names its chat.
 it.each([MAIN, ...OTHER_SURFACES])(
   "tells its message box which chat it writes to: $name",
@@ -366,6 +364,8 @@ it.each([MAIN, ...OTHER_SURFACES])(
   },
 );
 
+// Each card mounts five full chat surfaces and the coverage checks read every
+// source file under app/ — well past the 5s default on a loaded runner.
 describe("chat surface parity", { timeout: 30_000 }, () => {
   it("covers every chat that renders the shared thread", () => {
     expect(filesRendering("ChatMessagesContainer")).toEqual(

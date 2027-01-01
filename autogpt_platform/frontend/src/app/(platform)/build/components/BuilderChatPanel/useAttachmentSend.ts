@@ -67,7 +67,8 @@ export function useAttachmentSend({
         sendMessage(input) {
           // A held follow-up can start a turn between the wait and this.
           wentOut = dispatch(forSessionId, input);
-          return wentOut && Promise.resolve();
+          if (!wentOut) return false;
+          return Promise.resolve();
         },
       });
     } catch (error) {

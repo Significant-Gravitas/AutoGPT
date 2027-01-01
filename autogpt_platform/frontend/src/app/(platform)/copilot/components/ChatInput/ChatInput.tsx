@@ -334,7 +334,7 @@ export const ChatInput = memo(function ChatInput({
 
   useRefusedMessage({
     sessionId,
-    isFree: !value && !hasAttachments,
+    isFree: !value.trim() && !hasAttachments && !droppedFiles?.length,
     putBack(refused) {
       setValue(refused.text);
       if (refused.attachments.length > 0) addAttachments(refused.attachments);

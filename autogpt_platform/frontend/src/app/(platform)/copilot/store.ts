@@ -251,9 +251,9 @@ interface CopilotUIState {
   restoreDraft: (text: string) => void;
   clearRecoveredDraft: () => void;
 
-  /** Messages the server refused, by chat, until that chat's box takes them
-   *  back (`useRefusedMessage`). */
-  refusedMessages: Record<string, RefusedMessage>;
+  /** Messages the server refused, by chat, oldest first, until that chat's box
+   *  takes them back one by one (`useRefusedMessage`). */
+  refusedMessages: Record<string, RefusedMessage[]>;
   giveBackRefused: (sessionId: string, message: RefusedMessage) => void;
   takeRefused: (sessionId: string) => void;
 
@@ -431,20 +431,21 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
 
   refusedMessages: {},
   giveBackRefused: (sessionId, message) =>
-    set(({ refusedMessages }) => {
-      const earlier = refusedMessages[sessionId];
-      const both = earlier && {
-        text: [earlier.text, message.text].filter(Boolean).join("\n\n"),
-        attachments: [...earlier.attachments, ...message.attachments],
-      };
-      return {
-        refusedMessages: { ...refusedMessages, [sessionId]: both ?? message },
-      };
-    }),
+    set(({ refusedMessages }) => ({
+      refusedMessages: {
+        ...refusedMessages,
+        [sessionId]: [...(refusedMessages[sessionId] ?? []), message],
+      },
+    })),
   takeRefused: (sessionId) =>
     set(({ refusedMessages }) => {
-      const { [sessionId]: _, ...others } = refusedMessages;
-      return { refusedMessages: others };
+      const { [sessionId]: waiting = [], ...others } = refusedMessages;
+      const rest = waiting.slice(1);
+      return {
+        refusedMessages: rest.length
+          ? { ...others, [sessionId]: rest }
+          : others,
+      };
     }),
 
   sentMessageCount: 0,
