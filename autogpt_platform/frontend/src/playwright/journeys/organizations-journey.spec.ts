@@ -154,9 +154,9 @@ const REFUSED_AS_REMOVED: ExpectedResponse = {
   url: /\/api\//,
   header: REFUSED_AS_REMOVED_MARK,
 };
-// The line above the run dialog's buttons.
-const RUNS_STOPPED =
-  /'s plan ended on .+\. Runs start again when it's renewed\./;
+// The line on the page of a workflow while it can't run.
+const WORKFLOW_READ_ONLY =
+  /'s plan ended on .+\. It's read-only for now, and everything is saved\./;
 // What Home's message box says then, under a card that gives the reason.
 const PLAN_ENDED_IN_CHAT_INPUT =
   "New chats start again when the plan is renewed";
@@ -622,7 +622,7 @@ test.describe("organizations journey: a plan that ends", () => {
   test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
   test.use({ flagOverrides: ORGANIZATIONS_ON });
 
-  test("once staff end its plan, a member still opens the organization's workflow, but Home's card and Run say why nothing new starts, Otto's chat input is off, and the server refuses the run; once staff extend the plan, the member runs it", async ({
+  test("once staff end its plan, a member still opens the organization's workflow, but Home's card and the workflow's page say why nothing new starts, Otto's chat input is off, and the server refuses the run; once staff extend the plan, the member runs it", async ({
     page,
     journeyUser: _owner,
     teamOrgs,
@@ -679,15 +679,17 @@ test.describe("organizations journey: a plan that ends", () => {
     // Opened from the Library, as a person does: the app keeps the
     // organization it has open, so the page asks for the workflow in it.
     await openLibraryInApp(member.page);
-    const readOnly = await openRunDialog(member.page, workflow);
-    await readOnly.getByTestId("agent-input-note").fill("Read-only");
+    const offSetUp = await openWorkflowPage(member.page, workflow);
     await expect(
-      readOnly.getByText(RUNS_STOPPED),
-      "the run dialog should say why it can't run",
+      member.page.getByText(WORKFLOW_READ_ONLY),
+      "the workflow's page should say why it can't run",
     ).toBeVisible();
-    await expect(
-      readOnly.getByRole("button", { name: "Start Task", exact: true }),
-    ).toBeDisabled();
+    await expect(offSetUp).toBeDisabled();
+    // The button takes no pointer itself; the frame around it has the reason.
+    await offSetUp.locator("..").hover();
+    await expect(member.page.getByRole("tooltip")).toHaveText(
+      `Read-only until ${team.name}'s plan is renewed`,
+    );
     const refused = await (
       await inOrg(member.page, team)
     ).post(`/graphs/${workflow.graphID}/execute/${workflow.graphVersion}`, {
@@ -714,7 +716,7 @@ test.describe("organizations journey: a plan that ends", () => {
     await openLibrary(member.page);
     const dialog = await openRunDialog(member.page, workflow);
     await dialog.getByTestId("agent-input-note").fill("Renewed");
-    await expect(dialog.getByText(RUNS_STOPPED)).toHaveCount(0);
+    await expect(member.page.getByText(WORKFLOW_READ_ONLY)).toHaveCount(0);
     const started = member.page.waitForResponse(isRunStart(workflow.graphID));
     await dialog
       .getByRole("button", { name: "Start Task", exact: true })
@@ -1216,16 +1218,20 @@ function whose(ids: string[], personal: Workflow, team: Workflow) {
 /** The journey user's personal organization and a team one they own, with a
  * workflow made in each. */
 // The workflow's page, opened from its card on the Library page the person
-// is on, settled, with its run dialog open: a workflow that has never run
-// shows "Setup your task".
-async function openRunDialog(page: Page, workflow: Workflow) {
+// is on, settled. A workflow that has never run shows "Setup your task", which
+// is returned.
+async function openWorkflowPage(page: Page, workflow: Workflow) {
   const card = workflowCard(page, workflow);
   await expect(card).toBeVisible();
   await card.getByTestId("library-agent-card-see-runs-link").click();
   await waitForAgentPageLoad(page);
   const setUp = page.getByRole("button", { name: "Setup your task" });
   await expect(setUp).toBeVisible();
-  await setUp.click();
+  return setUp;
+}
+
+async function openRunDialog(page: Page, workflow: Workflow) {
+  await (await openWorkflowPage(page, workflow)).click();
   const dialog = page.getByRole("dialog", { name: "Run Workflow" });
   await expect(dialog).toBeVisible();
   return dialog;
