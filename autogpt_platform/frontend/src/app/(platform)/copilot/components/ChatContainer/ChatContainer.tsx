@@ -612,9 +612,6 @@ export const ChatContainer = ({
                     sessionID={sessionId}
                     organizationId={sessionOrganizationId}
                     teamId={sessionTeamId}
-                    hasPlanLine={
-                      isLimitReached && usage?.experience.needsTeamPlan === true
-                    }
                     sessionChatStatus={sessionChatStatus}
                     sessionSentFrom={sessionSentFrom}
                     hasMoreMessages={hasMoreMessages}

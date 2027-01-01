@@ -41,6 +41,7 @@ afterEach(() => {
 });
 
 const NOTES: Partial<Record<OrgPlanResponse["state"], string>> = {
+  ended: "This waits until Acme's plan is renewed.",
   none: "This waits until Acme has a plan.",
   canceled: "This waits until Acme has a plan again.",
 };
@@ -123,7 +124,6 @@ describe("a chat's cards while the plan has stopped", () => {
       await waitFor(() => expect(isOff("Approve")).toBe(true));
       expect(isOff("Reject")).toBe(true);
       expect(await reasonOn("Approve")).toBe(reason);
-      // An ended plan has its line on the message box.
       expect(screen.queryByText(/^This waits/)?.textContent ?? null).toBe(
         NOTES[state] ?? null,
       );

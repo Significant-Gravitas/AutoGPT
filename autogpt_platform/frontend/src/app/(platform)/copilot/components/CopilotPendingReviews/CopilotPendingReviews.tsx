@@ -15,7 +15,7 @@ import { useCopilotPendingReviews } from "./useCopilotPendingReviews";
 type Props = {
   organizationId: string | null;
   teamId: string | null;
-  // The chat's message box says already that the plan has stopped.
+  // The plan's line is on the page, by its own word (`onShownChange`).
   hasPlanLine?: boolean;
 } & (
   | { runs: RunReviewTarget[] }

@@ -17,7 +17,7 @@ import {
 import { PendingReviewsList } from "@/components/organisms/PendingReviewsList/PendingReviewsList";
 import { usePendingReviewsForExecution } from "@/hooks/usePendingReviews";
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { AgentInputsReadOnly } from "../../modals/AgentInputsReadOnly/AgentInputsReadOnly";
 import { LoadingSelectedContent } from "../LoadingSelectedContent";
 import { RunDetailCard } from "../RunDetailCard/RunDetailCard";
@@ -52,6 +52,7 @@ export function SelectedRunView({
   const { run, preset, isLoading, responseError, httpError } =
     useSelectedRunView(agent, runId);
 
+  const [hasPlanLine, setHasPlanLine] = useState(false);
   const breakpoint = useBreakpoint();
   const isLgScreenUp = isLargeScreen(breakpoint);
   // The actions' buttons move between two places at the lg breakpoint, so
@@ -107,6 +108,7 @@ export function SelectedRunView({
               className="px-4"
               // The workflow's, as for the actions: a rerun runs there.
               organizationID={agent.organization_id ?? null}
+              onShownChange={setHasPlanLine}
             />
 
             {!isLgScreenUp ? (
@@ -167,7 +169,7 @@ export function SelectedRunView({
                           <PendingReviewsList
                             reviews={pendingReviews}
                             onReviewComplete={refetchReviews}
-                            hasPlanLine
+                            hasPlanLine={hasPlanLine}
                             emptyMessage="No pending reviews for this execution"
                           />
                         ) : (

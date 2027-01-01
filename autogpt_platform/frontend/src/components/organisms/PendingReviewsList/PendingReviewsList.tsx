@@ -29,7 +29,7 @@ interface PendingReviewsListProps {
   reviews: PendingHumanReviewModel[];
   onReviewComplete?: () => void;
   emptyMessage?: string;
-  // The page, or the box of the chat, says already that the plan has stopped.
+  // The plan's line is on the page, by its own word (`onShownChange`).
   hasPlanLine?: boolean;
 }
 
@@ -95,9 +95,8 @@ export function PendingReviewsList({
   const { stoppedPlan, orgName, offReason } = useOrgWork(
     reviews[0]?.organization_id ?? null,
   );
-  // An ended plan switches every chat's box off, with a line of its own.
   const planNote =
-    stoppedPlan && stoppedPlan.state !== "ended" && !hasPlanLine
+    stoppedPlan && !hasPlanLine
       ? waitsUntil(stoppedPlan, orgName, reviews.length)
       : null;
 

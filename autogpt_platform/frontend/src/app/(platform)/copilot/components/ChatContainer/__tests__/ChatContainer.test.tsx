@@ -141,19 +141,16 @@ vi.mock("@/services/feature-flags/use-get-flag", () => ({
 vi.mock("../../ChatMessagesContainer/ChatMessagesContainer", () => ({
   ChatMessagesContainer: ({
     bottomContentPadding,
-    hasPlanLine,
     onRetry,
     onResend,
   }: {
     bottomContentPadding?: number;
-    hasPlanLine?: boolean;
     onRetry?: () => void;
     onResend?: () => void;
   }) => (
     <div
       data-testid="chat-messages-container"
       data-bottom-padding={bottomContentPadding ?? 0}
-      data-has-plan-line={hasPlanLine}
     >
       <button type="button" onClick={onRetry}>
         Retry message
@@ -550,29 +547,6 @@ describe("ChatContainer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send again" }));
     expect(onResendUnconfirmed).toHaveBeenCalledTimes(1);
   });
-
-  it.each([
-    ["is missing", true, true],
-    ["runs, with the usage used up", false, false],
-  ])(
-    "tells the cards in the chat whether its box speaks of the plan when it %s",
-    (_, needsTeamPlan, isSaid) => {
-      mockIsUsageLimitReached.mockReturnValue(true);
-      const { usage } = sendAtResetProps;
-      render(
-        <ChatContainer
-          {...baseProps}
-          usage={{
-            ...usage,
-            experience: { ...usage.experience, needsTeamPlan },
-          }}
-        />,
-      );
-      expect(
-        screen.getByTestId("chat-messages-container").dataset.hasPlanLine,
-      ).toBe(String(isSaid));
-    },
-  );
 
   it("holds Send again back while the usage limit pauses sending", () => {
     mockIsUsageLimitReached.mockReturnValue(true);

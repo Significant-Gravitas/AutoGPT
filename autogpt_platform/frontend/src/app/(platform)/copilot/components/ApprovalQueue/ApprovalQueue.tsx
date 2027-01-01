@@ -32,7 +32,7 @@ interface Props {
   // The chat's Expert, or null in a chat with Otto.
   expertName?: string | null;
   expert?: HomeExpert | null;
-  // The chat's message box says already that the plan has stopped.
+  // The plan's line is on the page, by its own word (`onShownChange`).
   hasPlanLine?: boolean;
   onAnswered: (turnFollows: boolean) => void;
   onContinued?: () => void;
@@ -66,12 +66,8 @@ export function ApprovalQueue({
   if (pending.length === 0 && receipts.length === 0 && !dialogOpen) return null;
 
   const compact = pending.length >= COMPACT_FROM;
-  // An ended plan switches every chat's box off, with a line of its own.
   const planNote =
-    stoppedPlan &&
-    stoppedPlan.state !== "ended" &&
-    !hasPlanLine &&
-    pending.length > 0
+    stoppedPlan && !hasPlanLine && pending.length > 0
       ? waitsUntil(stoppedPlan, orgName, pending.length)
       : null;
   const canRejectAll = pending.length >= 2 && !offReason;

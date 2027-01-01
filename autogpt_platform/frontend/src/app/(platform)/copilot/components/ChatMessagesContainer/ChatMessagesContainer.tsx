@@ -87,7 +87,7 @@ interface Props {
    *  it. Without one, both are the surrounding `CopilotTenantScopeProvider`'s. */
   organizationId?: string | null;
   teamId?: string | null;
-  /** The message box says already that the organization has no plan. */
+  /** The plan's line is on the page, by its own word (`onShownChange`). */
   hasPlanLine?: boolean;
   /** Session-level lifecycle: ``"idle" | "queued" | "running"``.
    *  The Queued badge anchors on the latest user message iff this is

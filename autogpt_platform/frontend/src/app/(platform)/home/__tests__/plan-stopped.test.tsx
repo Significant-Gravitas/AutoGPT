@@ -10,6 +10,7 @@ import type { Expert } from "@/app/api/__generated__/models/expert";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import type { HomeTeamExpertAction } from "@/app/api/__generated__/models/homeTeamExpertAction";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
+import { getPostV2ProcessReviewActionMockHandler200 } from "@/app/api/__generated__/endpoints/executions/executions.msw";
 import { getGetHomeDashboardMockHandler } from "@/app/api/__generated__/endpoints/home/home.msw";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -257,6 +258,35 @@ describe("Needs you while the plan has stopped", () => {
     await filterBy("Credits");
     await waitFor(() => expect(screen.queryByText(/ until Acme/)).toBeNull());
     expect(screen.getByText(CREDITS.title)).toBeDefined();
+  });
+
+  test("moves the focus on in the order that is shown, past what waits", async () => {
+    show("ended", [
+      held("a", "Alpha", PERSONAL.id),
+      held("b", "Beta"),
+      held("c", "Gamma", PERSONAL.id),
+    ]);
+    server.use(
+      getPostV2ProcessReviewActionMockHandler200({
+        approved_count: 1,
+        rejected_count: 0,
+        failed_count: 0,
+      }),
+    );
+    const line = await screen.findByText(`This waits ${WAITS.ended}`);
+    expect(listed("Alpha", "Beta", "Gamma", line.textContent!)).toEqual([
+      "Alpha",
+      "Gamma",
+      line.textContent,
+      "Beta",
+    ]);
+
+    await userEvent.click(button(/^Approve: .*Alpha/));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        button("Create library folder Gamma"),
+      ),
+    );
   });
 
   test("goes by the organization of each row, and steps through them in the list's order", async () => {
