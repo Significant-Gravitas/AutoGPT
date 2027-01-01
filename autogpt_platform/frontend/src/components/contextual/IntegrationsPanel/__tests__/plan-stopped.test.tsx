@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -71,6 +72,16 @@ const isDisabled = (button: HTMLElement) =>
 const theLine = () =>
   screen.queryAllByRole("button", { name: /^Ask Nicholas/ });
 
+/** Opens it and waits until everything it asks for is answered. */
+async function openSettled() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(<IntegrationsPanel />, { queryClient });
+  await screen.findByRole("button", { name: "Delete Team wiki" });
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+}
+
 describe("Integrations once the organization's plan has stopped", () => {
   it.each([
     [
@@ -95,7 +106,7 @@ describe("Integrations once the organization's plan has stopped", () => {
     expect(await screen.findByText(new RegExp(line))).toBeDefined();
     expect(theLine()).toHaveLength(1);
     await screen.findByRole("button", { name: /^ChatGPT/ });
-    await screen.findByRole("button", { name: /Code and issues/ });
+    await screen.findByRole("button", { name: /^GitHub.*Code and issues$/i });
     const off = screen
       .getAllByTestId("read-only-reason")
       .flatMap((wrapper) => within(wrapper).getAllByRole("button"));
@@ -124,9 +135,9 @@ describe("Integrations once the organization's plan has stopped", () => {
   it.each(RUNNING)(
     "changes nothing while work can start: %s",
     async (state) => {
-      servePlan(state);
-      render(<IntegrationsPanel />);
-      await screen.findByRole("button", { name: "Delete Team wiki" });
+      const asked = servePlan(state);
+      await openSettled();
+      expect(asked).toHaveBeenCalled();
       expect(
         screen
           .getAllByRole("button", { name: "Connect Service" })
@@ -140,13 +151,12 @@ describe("Integrations once the organization's plan has stopped", () => {
     useOrgTeamStore.setState(({ orgs }) => ({
       orgs: orgs.map((org) => ({ ...org, isPersonal: true })),
     }));
-    servePlan("none");
-    render(<IntegrationsPanel />);
+    const asked = servePlan("none");
+    await openSettled();
+    expect(asked).not.toHaveBeenCalled();
     const chatGPT = await screen.findByRole("button", { name: /^ChatGPT/ });
     expect(isDisabled(chatGPT)).toBe(false);
-    await waitFor(() =>
-      expect(screen.queryByTestId("read-only-reason")).toBeNull(),
-    );
+    expect(screen.queryByTestId("read-only-reason")).toBeNull();
     expect(theLine()).toHaveLength(0);
   });
 });

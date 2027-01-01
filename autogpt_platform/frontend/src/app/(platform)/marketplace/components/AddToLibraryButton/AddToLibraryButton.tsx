@@ -346,7 +346,8 @@ export function AddToLibraryButton({
         </Button>
       </ReadOnlyReasonTooltip>
     );
-    if (!tryAgain) return addButton;
+    // One that is off lets a press through, to the card behind it.
+    if (!tryAgain && offReason === null) return addButton;
     return (
       <span
         onClick={stopPropagation}

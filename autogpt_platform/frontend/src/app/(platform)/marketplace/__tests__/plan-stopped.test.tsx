@@ -1,4 +1,5 @@
 import userEvent from "@testing-library/user-event";
+import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -144,7 +145,13 @@ function whatIsOff() {
 const theLine = () =>
   screen.queryAllByRole("button", { name: /^Ask Nicholas/ });
 
+/** Waits until everything the page asks for is answered. */
+const settle = () => waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
 beforeEach(() => {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   // The day the plan ended reads without its year in the same year only.
   vi.useFakeTimers({
     toFake: ["Date"],
@@ -227,6 +234,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+let queryClient: QueryClient;
 const PAGES = {
   home: () => render(<MainMarkeplacePage />),
   search: () => render(<MainSearchResultPage searchTerm="key" sort="runs" />),
@@ -237,7 +245,7 @@ const PAGES = {
         params={{ creator: "rankwise", slug: "keyword-finder" }}
       />,
     ),
-  expert: () => render(<ExpertPage />),
+  expert: () => render(<ExpertPage />, { queryClient }),
   skill: () => render(<SkillPage slug="outreach-playbook" />),
 };
 type Page = keyof typeof PAGES;
@@ -278,12 +286,15 @@ describe("The Marketplace of an organization whose plan has stopped", () => {
   it.each(RUNNING)(
     "changes nothing while work can start: %s",
     async (state) => {
-      servePlan(state);
+      const asked = servePlan(state);
       PAGES.expert();
       const hire = await screen.findByRole<HTMLButtonElement>("button", {
         name: /^Hire/,
       });
+      await settle();
+      expect(asked).toHaveBeenCalled();
       expect(hire.disabled).toBe(false);
+      expect(whatIsOff()).toEqual([]);
       expect(theLine()).toHaveLength(0);
     },
   );
@@ -292,12 +303,13 @@ describe("The Marketplace of an organization whose plan has stopped", () => {
     useOrgTeamStore.setState(({ orgs }) => ({
       orgs: orgs.map((org) => ({ ...org, isPersonal: true })),
     }));
-    // Asked by nobody there.
-    servePlan("none");
+    const asked = servePlan("none");
     PAGES.expert();
     const hire = await screen.findByRole<HTMLButtonElement>("button", {
       name: "Hire Remy",
     });
+    await settle();
+    expect(asked).not.toHaveBeenCalled();
     expect(hire.disabled).toBe(false);
     expect(whatIsOff()).toEqual([]);
   });

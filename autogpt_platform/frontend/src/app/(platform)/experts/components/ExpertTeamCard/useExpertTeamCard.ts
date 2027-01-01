@@ -41,7 +41,7 @@ export function useExpertTeamCard(expert: Expert) {
         queryClient.invalidateQueries({ queryKey: getListExpertsQueryKey() });
       },
       onError: (error) => {
-        // It hires again.
+        // Trying the setup again is a hire to the server, which needs a plan.
         if (
           toastIfPlanRequired(
             error,

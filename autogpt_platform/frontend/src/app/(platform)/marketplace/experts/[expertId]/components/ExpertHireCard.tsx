@@ -37,7 +37,8 @@ export function ExpertHireCard({
   const workflowCount = expert.workflows.length;
   const words = useExpertsLabels();
   const { stoppedPlan } = useOrgWork();
-  // One that has ended comes back as it was.
+  // An ended plan is renewed as the same plan, so a hire is still included in it. One
+  // that was canceled, or never was, includes nothing.
   const hasPlan = !stoppedPlan || stoppedPlan.state === "ended";
   const hiring = useHiring({
     expert,

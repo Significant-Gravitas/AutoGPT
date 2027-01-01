@@ -83,7 +83,7 @@ export function ExpertHireActions({
           />
         )}
         {hiredExpert ? chat(hiredExpert) : null}
-        {/* Not where nothing is off. */}
+        {/* Why a button here is off: hiring, or the chat with one's own. */}
         {!isDone || isChatOff ? <PlanLine /> : null}
       </div>
     );
