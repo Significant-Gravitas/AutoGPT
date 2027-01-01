@@ -882,7 +882,9 @@ describe("A team's expert's page", () => {
     const saved: unknown[] = [];
     server.use(
       http.patch(`${EXPERT_URL}/profile`, async ({ request }) => {
-        saved.push(await request.json());
+        const soul = (await request.json()) as ExpertSoulUpdate;
+        saved.push(soul);
+        expert = { ...expert, ...soul };
         return HttpResponse.json({ expert, permissions });
       }),
     );

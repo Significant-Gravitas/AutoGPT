@@ -1,3 +1,4 @@
+import type { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdate";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import {
@@ -1061,9 +1062,10 @@ describe("ExpertDetailPage", () => {
       });
       onTestFinished(() => answer());
       server.use(
-        http.patch("*/api/experts/:expertID/soul", async () => {
+        http.patch("*/api/experts/:expertID/soul", async ({ request }) => {
+          const soul = (await request.json()) as ExpertSoulUpdate;
           await isHeld;
-          return HttpResponse.json(maria, { status });
+          return HttpResponse.json({ ...maria, ...soul }, { status });
         }),
       );
       const user = await typeCrisp();

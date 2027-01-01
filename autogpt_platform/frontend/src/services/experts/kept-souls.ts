@@ -28,6 +28,8 @@ export interface SoulState {
   panels: number;
 }
 
+/** A save is told from another by the very object it sent: "refused" and
+ *  "saved" have to name that one, not a copy. */
 export type SoulEvent =
   | { type: "opened" | "closed" | "cancelled" }
   | { type: "read"; soul: ExpertSoulUpdate; at: number }
@@ -86,7 +88,7 @@ function apply(state: SoulState, event: SoulEvent): SoulState {
         ? { ...state, sent: sent.filter((soul) => soul !== event.soul) }
         : state;
     case "saved": {
-      // Signed out meanwhile, say.
+      // One that isn't known any more, forgotten on sign-out, changes nothing.
       if (!sent.includes(event.sent)) return state;
       const soul = soulOf(event.soul);
       return {

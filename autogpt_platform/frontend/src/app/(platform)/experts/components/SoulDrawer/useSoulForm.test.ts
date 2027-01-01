@@ -32,6 +32,7 @@ it("says that it is saved, also when it can't be read again", async () => {
           ...soul,
           voice_preferences: soul.voice_preferences.trim(),
         }),
+      dropReads: () => Promise.resolve(),
       readAgain: () => Promise.reject(new Error("Down")),
       onClose,
     }),

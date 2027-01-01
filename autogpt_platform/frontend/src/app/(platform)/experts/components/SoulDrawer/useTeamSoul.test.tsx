@@ -154,6 +154,51 @@ test("offers no second try for edits that were cancelled during the save", async
   ]);
 });
 
+test("isn't undone by a read that was sent before the save", async () => {
+  let arrive = () => {};
+  const isHeld = new Promise<void>((resolve) => {
+    arrive = resolve;
+  });
+  let reads = 0;
+  server.use(
+    http.get(
+      "*/api/orgs/org-acme/workspaces/design/experts/maria",
+      async () => {
+        reads += 1;
+        if (reads > 1) {
+          return HttpResponse.json({
+            expert: { ...MARIA, voice_preferences: "Crisp." },
+            permissions: {},
+          });
+        }
+        await isHeld;
+        return HttpResponse.json({
+          expert: { ...MARIA, voice_preferences: "" },
+          permissions: {},
+        });
+      },
+    ),
+  );
+  const { isAsked, answer } = holdSave(200);
+  const { result } = renderSoul();
+  act(() => result.current.updateField("voice_preferences", "Crisp."));
+  let saving = Promise.resolve();
+  act(() => {
+    saving = result.current.save(SUBMIT);
+  });
+  await isAsked;
+  act(() => result.current.updateField("voice_preferences", "Friendly."));
+  answer();
+  await act(() => saving);
+  arrive();
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+  expect(reads).toBe(2);
+  expect(result.current.soul.voice_preferences).toBe("Friendly.");
+  // Nobody else has saved anything.
+  expect(result.current.changedName).toBeNull();
+});
+
 test.each([
   ["saved", 200, "Soul saved", undefined],
   [

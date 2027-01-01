@@ -1,4 +1,7 @@
-import { getGetExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
+import {
+  getGetExpertQueryKey,
+  getListExpertsQueryKey,
+} from "@/app/api/__generated__/endpoints/experts/experts";
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import { okData } from "@/app/api/helpers";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
@@ -27,6 +30,12 @@ export function useSoulDrawer({ expert, onClose }: Args) {
       if (response.status !== 200) throw new Error("The Soul wasn't saved");
       return response.data;
     },
+    dropReads: () =>
+      Promise.all(
+        [getListExpertsQueryKey(), getGetExpertQueryKey(expert.id)].map(
+          (queryKey) => queryClient.cancelQueries({ queryKey }),
+        ),
+      ),
     readAgain: () =>
       Promise.all([
         invalidateExpertRosterQueries(queryClient),

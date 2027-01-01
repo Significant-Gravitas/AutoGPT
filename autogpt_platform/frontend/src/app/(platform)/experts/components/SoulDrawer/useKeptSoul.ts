@@ -34,6 +34,7 @@ export function useIsSoulWaiting(expertID: string | null) {
  *  and the newest counts. */
 export function useReadSouls(experts: Expert[], at: number) {
   const keyOf = useSoulKey();
+  // After every render on purpose: an answer that is known changes nothing.
   useEffect(() => {
     for (const expert of experts) {
       tellSoul(keyOf(expert.id), { type: "read", soul: expert, at });

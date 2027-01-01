@@ -1,4 +1,6 @@
 import {
+  getGetTeamExpertQueryKey,
+  getListTeamExpertsQueryKey,
   useGetTeamExpert,
   useUpdateTeamExpertProfile,
 } from "@/app/api/__generated__/endpoints/experts/experts";
@@ -38,6 +40,17 @@ export function useTeamSoul({ expert, onClose }: Args) {
       if (response.status !== 200) throw new Error("The Soul wasn't saved");
       return response.data.expert;
     },
+    dropReads: () =>
+      Promise.all(
+        [
+          getListTeamExpertsQueryKey(expert.organization_id, expert.team_id),
+          getGetTeamExpertQueryKey(
+            expert.organization_id,
+            expert.team_id,
+            expert.id,
+          ),
+        ].map((queryKey) => queryClient.cancelQueries({ queryKey })),
+      ),
     readAgain: () => invalidateTeamExpert(queryClient, expert),
   });
   return { ...form, isPending };

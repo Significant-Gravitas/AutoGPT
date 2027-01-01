@@ -80,6 +80,7 @@ const TEAM_EXPERT: TeamExpert = {
   paused_at: null,
   setup_status: "ready",
   setup_failures: [],
+  soul_version: "v1",
 };
 
 const MANAGER = {
@@ -243,13 +244,6 @@ describe("Text in a Soul that isn't saved, on the Experts page", () => {
   it("is named only in the chat of the expert it waits for", async () => {
     renderPage();
     await type("Maria", "Crisp.");
-    const zara = await findCard("Zara");
-    await userEvent.click(zara.getByRole("button", { name: "Chat" }));
-    const other = await screen.findByRole("complementary", {
-      name: "Chat with Zara",
-    });
-    expect(within(other).queryByText(LINE)).toBeNull();
-
     const maria = await findCard("Maria");
     await userEvent.click(maria.getByRole("button", { name: "Chat" }));
     const chat = await screen.findByRole("complementary", {
@@ -260,6 +254,13 @@ describe("Text in a Soul that isn't saved, on the Experts page", () => {
       within(chat).getByRole("button", { name: "Back to the Soul" }),
     );
     await waitFor(() => expect(identity().value).toBe("Crisp."));
+
+    const zara = await findCard("Zara");
+    await userEvent.click(zara.getByRole("button", { name: "Chat" }));
+    const other = await screen.findByRole("complementary", {
+      name: "Chat with Zara",
+    });
+    expect(within(other).queryByText(LINE)).toBeNull();
   });
 
   it.each([

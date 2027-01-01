@@ -22,13 +22,23 @@ interface Args {
   read: { expert: Expert | undefined; at: number };
   /** Answers with the Soul as the server has it then. */
   send: (soul: ExpertSoulUpdate) => Promise<ExpertSoulUpdate>;
+  /** Gives up the reads on their way. Sent before a save was done, they may bring
+   *  the Soul from before it, and would count as newer. */
+  dropReads: () => Promise<unknown>;
   /** Has everything that shows the expert read it anew, after a save. */
   readAgain: () => Promise<unknown>;
   onClose: () => void;
 }
 
 /** The fields of an expert's Soul, one's own or a team's. */
-export function useSoulForm({ expert, read, send, readAgain, onClose }: Args) {
+export function useSoulForm({
+  expert,
+  read,
+  send,
+  dropReads,
+  readAgain,
+  onClose,
+}: Args) {
   const { key, state } = useKeptSoul(expert.id);
   const soul = soulToShow(state) ?? soulOf(expert);
   const isTextWaiting = isSoulWaiting(state);
@@ -44,7 +54,8 @@ export function useSoulForm({ expert, read, send, readAgain, onClose }: Args) {
       tellSoul(key, { type: "closed" });
     };
   }, [key]);
-  // Older than any answer, for when there is none yet.
+  // Older than any answer. Nothing can be typed before the store knows a Soul, so
+  // this lets the person begin while the first answer is on its way.
   useReadSouls([expert], 0);
   useReadSouls(read.expert ? [read.expert] : [], read.at);
 
@@ -53,6 +64,7 @@ export function useSoulForm({ expert, read, send, readAgain, onClose }: Args) {
     tellSoul(key, { type: "sent", soul });
     try {
       const answer = await send(soul);
+      await dropReads();
       tellSoul(key, {
         type: "saved",
         sent: soul,
