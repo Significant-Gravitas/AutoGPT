@@ -188,6 +188,7 @@ export function ConnectMethodView({
 
         {showMcp && provider.mcpServer ? (
           <McpFirstPanel
+            serviceName={provider.name}
             server={provider.mcpServer}
             nativeMethods={methods}
             onUseNative={() => mcpSignIn?.onShowNativeChange(true)}

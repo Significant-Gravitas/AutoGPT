@@ -6,7 +6,14 @@ import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/cre
 import type { MCPAuthScheme } from "@/lib/mcp-auth";
 import { getErrorMessage } from "@/lib/mcp-errors";
 import { normalizeMcpUrl } from "@/lib/mcp-url";
-import { OAUTH_ERROR_FLOW_CANCELED } from "@/lib/oauth-popup";
+import {
+  clearSignInFailure,
+  inOneLine,
+  isAnswerLost,
+  signInUnknown,
+  serverNameOf,
+  showSignInFailure,
+} from "@/lib/sign-in-failure";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { connectMCPOAuth } from "@/lib/mcp-oauth";
 import { pinToOpenOrg } from "@/services/org-team/headers";
@@ -16,6 +23,8 @@ import { useConnectingFor } from "../../owner/ConnectOwner";
 
 interface Args {
   onSuccess: (credential?: CredentialsMetaResponse) => void;
+  /** From our catalog; any other server goes by its address. */
+  serviceName?: string;
   initialServerURL: string;
   allowedAuthMethods?: ("oauth" | MCPAuthScheme)[];
   oauthScopes?: string[] | null;
@@ -24,6 +33,7 @@ interface Args {
 
 export function useMCPConnectPanel({
   onSuccess,
+  serviceName,
   initialServerURL,
   allowedAuthMethods = ["oauth", "bearer", "basic"],
   oauthScopes,
@@ -62,9 +72,11 @@ export function useMCPConnectPanel({
     )
       return;
     setError(null);
+    clearSignInFailure();
     setIsSubmitting(true);
     const release = hold();
     const signal = startRequest();
+    let isHandedOver = false;
     try {
       const credential = await connectMCPOAuth({
         serverURL: trimmedURL,
@@ -78,8 +90,12 @@ export function useMCPConnectPanel({
                 ]),
               ],
         signal,
-        beforeExchange: readyToMake,
+        beforeExchange: async () => {
+          await readyToMake();
+          isHandedOver = true;
+        },
       });
+      isHandedOver = false;
       signal.throwIfAborted();
       if (!credential || "reason" in credential) {
         const reason =
@@ -99,18 +115,17 @@ export function useMCPConnectPanel({
         );
         return;
       }
+      clearSignInFailure();
       await invalidateConnectionQueries(queryClient);
       signal.throwIfAborted();
       onSuccess(credential);
     } catch (error) {
       if (signal.aborted) return;
-      const message = getErrorMessage(error);
-      if (message === OAUTH_ERROR_FLOW_CANCELED) return;
-      setError(
-        message === "OAuth flow timed out"
-          ? "OAuth sign-in timed out. Please try again."
-          : message,
-      );
+      const service = serviceName ?? serverNameOf(trimmedURL);
+      if (isHandedOver && isAnswerLost(error)) {
+        void invalidateConnectionQueries(queryClient);
+        setError(inOneLine(signInUnknown(service)));
+      } else showSignInFailure(error, service, setError);
     } finally {
       release();
       if (activeRequest.current?.signal === signal) {
@@ -132,6 +147,7 @@ export function useMCPConnectPanel({
       return;
     }
     setError(null);
+    clearSignInFailure();
     setIsSubmitting(true);
     const release = hold();
     const request = pinToOpenOrg();

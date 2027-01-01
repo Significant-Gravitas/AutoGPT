@@ -423,9 +423,9 @@ describe("Removing a connection", () => {
       "The key is deleted here",
     ],
     [
-      "says of an older one only afterwards that it may",
+      "says of a sign-in to an MCP server that it may",
       {},
-      "It is deleted here",
+      "It may keep working at Tools until someone turns it off there.",
     ],
   ])("%s", async (_, fields, line) => {
     const tools = sharedConnection("mcp-1", "mcp", {
