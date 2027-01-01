@@ -178,6 +178,9 @@ describe("An open team, before joining", () => {
     await waitFor(() => expect(reads).toBe(2));
     expect(await screen.findByText("You're not in Ops")).toBeDefined();
     expect(screen.getByRole("button", { name: "Join Ops" })).toBeDefined();
+    const box = await teamBox("Ops");
+    expect(await box.findByText("Lee Chen")).toBeDefined();
+    expect(box.queryByText(/\(you\)/)).toBeNull();
   });
 
   it("lets an admin look after it too", async () => {
