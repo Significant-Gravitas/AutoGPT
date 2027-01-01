@@ -1,15 +1,12 @@
 import { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
 
 import {
-  getGetV2GetLibraryAgentQueryKey,
-  getGetV2ListFavoriteLibraryAgentsQueryKey,
-  getGetV2ListLibraryAgentsQueryKey,
   getV2ListFavoriteLibraryAgentsResponse,
   getV2ListLibraryAgentsResponse,
 } from "@/app/api/__generated__/endpoints/library/library";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { OwnerType } from "@/app/api/__generated__/models/ownerType";
-import { forgetDeleted } from "@/lib/react-query/forget-deleted";
+import { takeOut } from "@/services/library/forget-workflow";
 
 // Folders are a person's own, so a workflow its team or organization owns goes
 // in none, and the backend refuses to move one.
@@ -151,48 +148,4 @@ function isSearchedQuery(query: Query) {
     "search_term" in params &&
     Boolean(params.search_term)
   );
-}
-
-/** The loaded pages of one list without the workflow. Every page says how many
- *  there are in all, so each counts one less, if the workflow was among them. */
-function takeOut(pages: getV2ListLibraryAgentsResponse[], agentId: string) {
-  const isListed = pages.some(
-    (page) =>
-      page.status === 200 && page.data.agents.some(({ id }) => id === agentId),
-  );
-  if (!isListed) return pages;
-
-  return pages.map((page) => {
-    if (page.status !== 200) return page;
-    const { agents, pagination } = page.data;
-    return {
-      ...page,
-      data: {
-        ...page.data,
-        agents: agents.filter(({ id }) => id !== agentId),
-        pagination: { ...pagination, total_items: pagination.total_items - 1 },
-      },
-    };
-  });
-}
-
-/** A workflow was deleted: it is gone at once from the lists as they were last
- *  read, and they are read again meanwhile. Nobody has to wait for that. */
-export function forgetWorkflow(queryClient: QueryClient, agentId: string) {
-  for (const queryKey of [
-    getGetV2ListLibraryAgentsQueryKey(),
-    getGetV2ListFavoriteLibraryAgentsQueryKey(),
-  ]) {
-    queryClient.setQueriesData<
-      | getV2ListLibraryAgentsResponse
-      | InfiniteData<getV2ListLibraryAgentsResponse>
-    >({ queryKey }, (list) => {
-      if (!list) return list;
-      return "pages" in list
-        ? { ...list, pages: takeOut(list.pages, agentId) }
-        : takeOut([list], agentId)[0];
-    });
-    void queryClient.invalidateQueries({ queryKey });
-  }
-  forgetDeleted(queryClient, getGetV2GetLibraryAgentQueryKey(agentId)[0]);
 }

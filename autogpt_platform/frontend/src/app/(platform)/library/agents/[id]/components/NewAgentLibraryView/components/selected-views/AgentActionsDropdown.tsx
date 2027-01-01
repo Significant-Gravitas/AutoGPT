@@ -37,9 +37,9 @@ import { useState } from "react";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
-import { forgetWorkflow } from "@/app/(platform)/library/components/LibraryAgentCard/helpers";
 import { ShareAgentDialog } from "@/app/(platform)/library/components/ShareAgentDialog/ShareAgentDialog";
 import { canShareWithATeam } from "@/app/(platform)/library/components/ShareAgentDialog/helpers";
+import { forgetWorkflow } from "@/services/library/forget-workflow";
 import { getBuilderHref } from "@/services/org-team/builder";
 
 interface Props {

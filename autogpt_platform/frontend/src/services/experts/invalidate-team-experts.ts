@@ -30,8 +30,7 @@ export function invalidateTeamExpert(
   ]);
 }
 
-/** One of a team's experts was fired: it is gone at once from the team's list as
- *  it was last read, and with it what was read of the expert. */
+/** Takes a fired expert of a team, and what was read of it, out of the cache. */
 export function forgetFiredTeamExpert(
   queryClient: QueryClient,
   { id, organization_id, team_id }: Expert,

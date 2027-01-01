@@ -7,7 +7,7 @@ import {
 } from "@/app/api/__generated__/endpoints/library/library";
 import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { okData, unpaginate } from "@/app/api/helpers";
+import { getPaginatedTotalCount, okData, unpaginate } from "@/app/api/helpers";
 import { server } from "@/mocks/mock-server";
 import {
   render,
@@ -20,6 +20,7 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { beforeEach, expect, it, vi } from "vitest";
 import { AgentCardMenu } from "../components/LibraryAgentCard/components/AgentCardMenu";
+import { useFavoriteAgents } from "../hooks/useFavoriteAgents";
 
 const { push } = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock("next/navigation", async (importActual) => ({
@@ -45,7 +46,8 @@ interface Props {
   Delete: (props: { agent: LibraryAgent }) => React.ReactNode;
 }
 
-// The list of a page and the longer one of the Library, beside what deletes.
+// The list of a page, the longer one of the Library and the favorites, beside
+// what deletes.
 function Page({ Delete }: Props) {
   const own = useGetV2GetLibraryAgent(DIGEST.id, { query: { select: okData } });
   const list = useGetV2ListLibraryAgents(undefined, {
@@ -56,10 +58,18 @@ function Page({ Delete }: Props) {
     {
       query: {
         getNextPageParam: () => undefined,
-        select: (data) => unpaginate(data, "agents"),
+        select: (data) => ({
+          agents: unpaginate(data, "agents"),
+          total: getPaginatedTotalCount(data),
+        }),
       },
     },
   );
+  const favorites = useFavoriteAgents({
+    searchTerm: "",
+    organizationId: null,
+    teamId: null,
+  });
   return (
     <>
       <p>{own.isError ? "Not found" : own.data && "Here"}</p>
@@ -69,10 +79,17 @@ function Page({ Delete }: Props) {
         ))}
       </ul>
       <ul aria-label="Long list">
-        {pages.data?.map(({ id, name }) => (
+        {pages.data?.agents.map(({ id, name }) => (
           <li key={id}>{name}</li>
         ))}
       </ul>
+      <p>{pages.data?.total} in the Library</p>
+      <ul aria-label="Favorites">
+        {favorites.allAgents.map(({ id, name }) => (
+          <li key={id}>{name}</li>
+        ))}
+      </ul>
+      <p>{favorites.agentCount} favorites</p>
       <Delete agent={DIGEST} />
     </>
   );
@@ -109,6 +126,19 @@ it.each([
               },
             }),
       ),
+      http.get("*/api/library/agents/favorites", () =>
+        isDeleted
+          ? HttpResponse.json({ detail: "Try later" }, { status: 503 })
+          : HttpResponse.json({
+              agents: [DIGEST],
+              pagination: {
+                total_items: 1,
+                total_pages: 1,
+                current_page: 1,
+                page_size: 10,
+              },
+            }),
+      ),
       http.get(`*/api/library/agents/${DIGEST.id}`, ({ request }) => {
         if (!isDeleted) return HttpResponse.json(DIGEST);
         askedSince.push(request.url);
@@ -124,6 +154,7 @@ it.each([
     await waitFor(() => {
       expect(names("Short list")).toEqual([DIGEST.name, INVOICES.name]);
       expect(names("Long list")).toEqual([DIGEST.name, INVOICES.name]);
+      expect(names("Favorites")).toEqual([DIGEST.name]);
     });
     expect(await screen.findByText("Here")).toBeDefined();
 
@@ -148,6 +179,9 @@ it.each([
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(names("Short list")).toEqual([INVOICES.name]);
     expect(names("Long list")).toEqual([INVOICES.name]);
+    expect(screen.getByText("1 in the Library")).toBeDefined();
+    expect(names("Favorites")).toEqual([]);
+    expect(screen.getByText("0 favorites")).toBeDefined();
     // Its page stands until the Library opens.
     expect(screen.getByText("Here")).toBeDefined();
     expect(askedSince).toEqual([]);

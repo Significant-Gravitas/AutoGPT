@@ -20,8 +20,8 @@ export function invalidateExpertRosterQueries(queryClient: QueryClient) {
   ]);
 }
 
-/** The expert is gone at once from the roster as it was last read. What else
- *  depends on it is read again meanwhile: nobody has to wait for that. */
+/** Takes a fired expert, and what was read of it, out of the cache. Reads the
+ *  roster, Home and the schedules again where they are on screen. */
 export function forgetFiredExpert(queryClient: QueryClient, expertId: string) {
   queryClient.setQueriesData<listExpertsResponse>(
     { queryKey: getListExpertsQueryKey() },

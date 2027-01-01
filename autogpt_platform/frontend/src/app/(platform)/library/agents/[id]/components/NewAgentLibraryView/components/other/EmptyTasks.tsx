@@ -7,7 +7,6 @@ import { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutio
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
-import { forgetWorkflow } from "@/app/(platform)/library/components/LibraryAgentCard/helpers";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
@@ -23,6 +22,7 @@ import { useState } from "react";
 import { RunAgentModal } from "../modals/RunAgentModal/RunAgentModal";
 import { RunDetailCard } from "../selected-views/RunDetailCard/RunDetailCard";
 import { EmptyTasksIllustration } from "./EmptyTasksIllustration";
+import { forgetWorkflow } from "@/services/library/forget-workflow";
 import { getBuilderHref } from "@/services/org-team/builder";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";

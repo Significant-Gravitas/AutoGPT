@@ -100,4 +100,5 @@ it("leaves a fired expert's page at once, and never asks for the expert again", 
         .filter((address) => address.includes(OWN)),
     ).toEqual([]),
   );
+  expect(askedSince).toEqual([]);
 });

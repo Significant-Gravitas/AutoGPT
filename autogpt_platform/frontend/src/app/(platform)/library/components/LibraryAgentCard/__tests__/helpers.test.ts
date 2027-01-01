@@ -3,13 +3,11 @@ import { InfiniteData, QueryClient } from "@tanstack/react-query";
 
 import {
   getGetV2ListFavoriteLibraryAgentsQueryKey,
-  getGetV2ListLibraryAgentsQueryKey,
   getV2ListFavoriteLibraryAgentsResponse,
-  type getV2ListLibraryAgentsResponse,
 } from "@/app/api/__generated__/endpoints/library/library";
 import { getGetV2ListLibraryAgentsResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { forgetWorkflow, updateFavoriteInQueries } from "../helpers";
+import { updateFavoriteInQueries } from "../helpers";
 
 type FavoritesData = InfiniteData<
   getV2ListFavoriteLibraryAgentsResponse,
@@ -136,79 +134,5 @@ describe("updateFavoriteInQueries", () => {
         page.status === 200 ? page.data.pagination.total_items : null,
       ),
     ).toEqual([24, 24]);
-  });
-});
-
-describe("forgetWorkflow", () => {
-  const deleted = makeAgent({ id: "deleted" });
-  const other = makeAgent({ id: "other" });
-  const third = makeAgent({ id: "third" });
-  const listKey = getGetV2ListLibraryAgentsQueryKey;
-
-  function page(
-    agents: LibraryAgent[],
-    total_items: number,
-  ): getV2ListLibraryAgentsResponse {
-    return {
-      status: 200,
-      headers: new Headers(),
-      data: {
-        agents,
-        pagination: {
-          total_items,
-          total_pages: 2,
-          current_page: 1,
-          page_size: 10,
-        },
-      },
-    };
-  }
-
-  function read(response: getV2ListLibraryAgentsResponse) {
-    if (response.status !== 200) return null;
-    const { agents, pagination } = response.data;
-    return [agents.map(({ id }) => id), pagination.total_items];
-  }
-
-  test("takes it off every list it was in, and off the total on each loaded page", () => {
-    const queryClient = new QueryClient();
-    const long = listKey({ page: 1 });
-    queryClient.setQueryData(long, {
-      pageParams: [1, 2],
-      pages: [page([other], 12), page([deleted, third], 12)],
-    });
-    queryClient.setQueryData(listKey(), page([deleted, other], 2));
-    queryClient.setQueryData(unsearchedKey, favoritesData([deleted]));
-
-    forgetWorkflow(queryClient, deleted.id);
-
-    expect(
-      queryClient
-        .getQueryData<InfiniteData<getV2ListLibraryAgentsResponse>>(long)
-        ?.pages.map(read),
-    ).toEqual([
-      [["other"], 11],
-      [["third"], 11],
-    ]);
-    expect(
-      read(
-        queryClient.getQueryData<getV2ListLibraryAgentsResponse>(listKey())!,
-      ),
-    ).toEqual([["other"], 1]);
-    // The last favorite: with a total of none, Favorites says it is empty.
-    expect(
-      queryClient.getQueryData<FavoritesData>(unsearchedKey)?.pages.map(read),
-    ).toEqual([[[], 0]]);
-  });
-
-  test("leaves the total of a list it wasn't in", () => {
-    const queryClient = new QueryClient();
-    const searched = listKey({ page: 1, search_term: "other" });
-    const before = { pageParams: [1], pages: [page([other], 12)] };
-    queryClient.setQueryData(searched, before);
-
-    forgetWorkflow(queryClient, deleted.id);
-
-    expect(queryClient.getQueryData(searched)).toEqual(before);
   });
 });
