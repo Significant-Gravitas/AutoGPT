@@ -40,7 +40,8 @@ export function PaywallToastDescription({
 interface PlanRequiredProps {
   /** The backend's reason for the refusal, when it gave one. */
   detail?: string;
-  /** The organization it refused; the open one when it isn't given. */
+  /** The organization that refused; null for the person's own place, and the
+   *  open one when it isn't given. */
   organizationId?: string | null;
 }
 
