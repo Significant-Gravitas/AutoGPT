@@ -14,6 +14,7 @@ import {
   modeLabel,
   rowLine,
 } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { headlineButtonId, isInformed, shortAge } from "../helpers";
 import { HeldAvatar } from "./HeldAvatar";
 import { HeldPassageQuote } from "./HeldPassageQuote";
@@ -24,6 +25,7 @@ interface Props {
   status: CardStatus;
   failed: boolean;
   avatarSize: number | null;
+  offReason: string | null;
   onOpen: () => void;
   onDecide: (approved: boolean) => void;
 }
@@ -34,6 +36,7 @@ export function HeldCallRow({
   status,
   failed,
   avatarSize,
+  offReason,
   onOpen,
   onDecide,
 }: Props) {
@@ -135,16 +138,19 @@ export function HeldCallRow({
           </Text>
         ) : null}
         {isInformed(approval) ? (
-          <Button
-            variant="primary"
-            size="icon-sm"
-            shape="soft"
-            leadingIcon={Tick02Icon}
-            loading={status === "approving"}
-            disabled={busy}
-            aria-label={`${acceptLabel}: ${item.title}`}
-            onClick={() => onDecide(true)}
-          />
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              variant="primary"
+              size="icon-sm"
+              shape="soft"
+              leadingIcon={Tick02Icon}
+              loading={status === "approving"}
+              disabled={busy || offReason !== null}
+              withTooltip={!offReason}
+              aria-label={`${acceptLabel}: ${item.title}`}
+              onClick={() => onDecide(true)}
+            />
+          </ReadOnlyReasonTooltip>
         ) : (
           <Button
             variant="secondary"
@@ -156,17 +162,20 @@ export function HeldCallRow({
             Review
           </Button>
         )}
-        <Button
-          variant={confirmReject ? "destructive" : "icon"}
-          size="icon-sm"
-          shape="soft"
-          leadingIcon={Cancel01Icon}
-          loading={status === "rejecting"}
-          disabled={busy}
-          aria-label={`${confirmReject ? `Confirm ${rejectLabel.toLowerCase()}` : rejectLabel}: ${item.title}`}
-          onClick={handleReject}
-          onBlur={() => setConfirmReject(false)}
-        />
+        <ReadOnlyReasonTooltip reason={offReason}>
+          <Button
+            variant={confirmReject && !offReason ? "destructive" : "icon"}
+            size="icon-sm"
+            shape="soft"
+            leadingIcon={Cancel01Icon}
+            loading={status === "rejecting"}
+            disabled={busy || offReason !== null}
+            withTooltip={!offReason}
+            aria-label={`${confirmReject ? `Confirm ${rejectLabel.toLowerCase()}` : rejectLabel}: ${item.title}`}
+            onClick={handleReject}
+            onBlur={() => setConfirmReject(false)}
+          />
+        </ReadOnlyReasonTooltip>
       </div>
       <span className="sr-only" aria-live="polite">
         {confirmReject

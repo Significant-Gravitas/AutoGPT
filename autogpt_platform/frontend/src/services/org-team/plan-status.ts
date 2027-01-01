@@ -133,3 +133,16 @@ export function offReason(plan: StoppedPlan, orgName: string) {
       return `Starts when ${orgName} has a plan`;
   }
 }
+
+// Under an item that can't be answered, or over several: what they wait for.
+export function waitsUntil(plan: StoppedPlan, orgName: string, count = 1) {
+  const what = count === 1 ? "This waits" : "These wait";
+  switch (plan.state) {
+    case "ended":
+      return `${what} until ${orgName}'s plan is renewed.`;
+    case "canceled":
+      return `${what} until ${orgName} has a plan again.`;
+    case "none":
+      return `${what} until ${orgName} has a plan.`;
+  }
+}
