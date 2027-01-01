@@ -24,7 +24,9 @@ _ENTITLEMENT = "backend.data.entitlement"
 _NOW = datetime(2026, 10, 11, 14, 9, tzinfo=timezone.utc)
 _MIDNIGHT = datetime(2026, 10, 12, tzinfo=timezone.utc)
 _MONDAY = datetime(2026, 10, 12, tzinfo=timezone.utc)
+
 _ENDED = TurnRefusal(reason="'s plan has ended", kind="plan_ended")
+_UNREAD = PlanOrganization(certain=False)
 
 
 def _usage(window: str, resets_at: datetime | None = _MIDNIGHT) -> TurnRefusal:
@@ -232,6 +234,16 @@ def test_no_plan_offers_a_plan(refusal, headline):
             None,
             "Scheduled chats need a plan. Ask for it again once you have one.",
         ),
+        (
+            "recurring",
+            _UNREAD,
+            "Scheduled chats start again once there is a plan.",
+        ),
+        (
+            "dropped",
+            _UNREAD,
+            "Scheduled chats need a plan. Ask for it again once there is one.",
+        ),
     ],
 )
 def test_a_missing_plan_says_whose_and_what_to_do(run, organization, after):
@@ -285,13 +297,13 @@ async def test_the_organization_is_the_one_whose_plan_is_missing(
 
 
 @pytest.mark.asyncio
-async def test_an_organization_that_cant_be_read_keeps_the_owners_words():
+async def test_what_cant_be_read_isnt_called_an_organization():
     with patch(
         f"{_ENTITLEMENT}.get_org_plan_snapshot",
         AsyncMock(side_effect=RuntimeError("unreadable")),
     ):
         refusal = TurnRefusal(reason="paywalled", kind="no_plan")
-        assert await plan_organization(refusal, "org-1") is None
+        assert await plan_organization(refusal, "org-1") == _UNREAD
 
 
 @pytest.mark.asyncio
@@ -305,7 +317,7 @@ async def test_a_read_that_drops_the_time_limits_cancel_is_still_the_last(
     monkeypatch.setattr(f"{_NOTICES}.org_plan_db", lambda: members)
 
     refusal = TurnRefusal(reason="paywalled", kind="no_plan")
-    assert await plan_organization(refusal, "org-1") is None
+    assert await plan_organization(refusal, "org-1") == _UNREAD
     assert slow.dropped
     members.query_org_name.assert_not_awaited()
 
@@ -315,7 +327,7 @@ async def test_a_read_that_drops_the_time_limits_cancel_is_still_the_last(
     [
         (PlanOrganization(name="Acme"), "Acme's"),
         (PlanOrganization(), "your organization's"),
-        (None, "your organization's"),
+        (_UNREAD, "your organization's"),
     ],
 )
 def test_a_chat_that_waited_out_the_renewal_is_told(organization, whose):
@@ -337,6 +349,19 @@ def test_a_chat_that_waited_out_the_renewal_is_told(organization, whose):
 @pytest.mark.parametrize("run", ["recurring", "waits_for_reset", "dropped"])
 def test_nothing_else_is_told_about_an_ended_plan(run):
     assert skip_notice(_ENDED, title="Briefing", now=_NOW, run=run) is None
+
+
+def test_a_single_chat_a_used_up_trial_stopped_says_what_to_do():
+    notice = skip_notice(
+        _usage("trial", _NOW), title="Briefing", now=_NOW, run="dropped"
+    )
+
+    assert notice is not None
+    assert notice.headline == "Skipped: your trial's usage limit is used up"
+    assert notice.body == (
+        "“Briefing” didn't run. Scheduled chats need a plan. Ask for it again once "
+        "you have one."
+    )
 
 
 def test_a_lost_chatgpt_connection_points_at_settings():

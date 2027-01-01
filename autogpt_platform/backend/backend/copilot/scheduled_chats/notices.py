@@ -101,6 +101,9 @@ class PlanOrganization(BaseModel):
     """The organization whose plan a scheduled chat runs on."""
 
     name: str | None = None
+    # False when it couldn't be read whether it is one: somebody's own place has an
+    # organization id too.
+    certain: bool = True
 
 
 class ScheduledChatNotice(BaseModel):
@@ -255,13 +258,17 @@ def _plan_notice(
 ) -> ScheduledChatNotice:
     """No window resets these, so a repeating schedule waits for a plan, and
     the note repeats at most weekly while it does. A single chat is gone."""
-    holder = (organization.name if organization else None) or "your organization"
+    if organization is None:
+        plan, one = "you choose a plan", "you have one"
+    elif not organization.certain:
+        plan, one = "there is a plan", "there is one"
+    else:
+        holder = organization.name or "your organization"
+        plan, one = f"{holder} has a plan", f"{holder} has one"
     if run == "recurring":
-        plan = f"{holder} has a plan" if organization else "you choose a plan"
         after = f"Scheduled chats start again once {plan}."
     else:
-        plan = f"{holder} has one" if organization else "you have one"
-        after = f"Scheduled chats need a plan. Ask for it again once {plan}."
+        after = f"Scheduled chats need a plan. Ask for it again once {one}."
     body = f"“{title}” didn't run. {after}"
     return ScheduledChatNotice(
         reason="no_plan",
@@ -296,14 +303,15 @@ async def plan_organization(
     is the owner's own plan, or the note names none."""
     if refusal.kind != "no_plan" and run != "waited_out":
         return None
-    organization = None
+    organization = PlanOrganization(certain=False)
     try:
         async with timeout(_ORGANIZATION_TIMEOUT_SECONDS):
             team = await team_org_snapshot(organization_id)
             raise_a_dropped_cancel()
-            if team is not None:
-                organization = PlanOrganization()
-                organization.name = await org_plan_db().query_org_name(team.org_id)
+            if team is None:
+                return None
+            organization.certain = True
+            organization.name = await org_plan_db().query_org_name(team.org_id)
     except Exception:
         logger.warning(
             f"Could not read organization {organization_id} for a skipped chat's note",
