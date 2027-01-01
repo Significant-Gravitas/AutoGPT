@@ -855,6 +855,11 @@ Dana, AutoGPT`,
         "May be created at once if they have verified this address, and otherwise when they sign in.",
       ),
     ).toBeDefined();
+    expect(
+      panel.getByText(
+        "For INV-1042. May go in at once, and can't be taken back here.",
+      ),
+    ).toBeDefined();
     press(panel, "Set up Acme");
     expect(await panel.findByText("Which organization?")).toBeDefined();
     // The name that was typed is no answer to it.

@@ -418,6 +418,27 @@
     }
   },
   {
+    "name": "mcp_basecamp",
+    "display_name": "Basecamp",
+    "description": "Find and update projects, to-dos, messages, cards, calendar events, files and check-ins in Basecamp.",
+    "mcp_server": {
+      "server_url": "https://mcp.basecamp.com/mcp",
+      "documentation_url": "https://basecamp.com/ai",
+      "setup_instructions": "Included with every Basecamp account. Sign in, pick the Basecamp account to connect, and choose Read-only access or Full access. The connection sees only what you can see. With full access, messages, comments and to-dos are posted as you, and people on the project can see them.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "oauth_scopes": [
+        "mcp",
+        "read",
+        "full",
+        "offline_access"
+      ],
+      "icon_id": "basecamp"
+    }
+  },
+  {
     "name": "mcp_billy",
     "display_name": "Billy",
     "description": "Track subcontractor insurance compliance, manage vendors and contracts, review certificates and request documents.",
@@ -915,6 +936,21 @@
     }
   },
   {
+    "name": "mcp_dubsado",
+    "display_name": "Dubsado",
+    "description": "Look up leads, projects, clients, contracts, invoices, tasks and appointments in Dubsado. Read-only.",
+    "mcp_server": {
+      "server_url": "https://app.dubsado.com/api/mcp",
+      "documentation_url": "https://help.dubsado.com/en/articles/18440676-connect-dubsado-to-claude-and-chatgpt",
+      "setup_instructions": "You need to be an owner or admin of a Dubsado workspace on a Starter or Premier plan; trials can't connect. Sign in and choose which workspaces to share. Dubsado offers this as a beta, and not every account has it yet: if you see \"Connection request expired\" after signing in, yours isn't included. Nothing in Dubsado can be changed or sent.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "dubsado"
+    }
+  },
+  {
     "name": "mcp_evernote",
     "display_name": "Evernote",
     "description": "Search, create and edit notes, and organize notebooks, Spaces, tags, tasks and attachments.",
@@ -977,6 +1013,24 @@
         "bearer"
       ],
       "icon_id": "fireflies"
+    }
+  },
+  {
+    "name": "mcp_follow_up_boss",
+    "display_name": "Follow Up Boss",
+    "description": "Look up contacts, deals, tasks and appointments, see which leads need a follow-up, and draft texts and emails in Follow Up Boss.",
+    "mcp_server": {
+      "server_url": "https://fub-mcp.zillow.com",
+      "documentation_url": "https://docs.followupboss.com/docs/fub-mcp-getting-started",
+      "setup_instructions": "First, a Follow Up Boss owner or admin turns on Enable MCP under Admin → MCP Settings. Then sign in with your own Follow Up Boss login. Follow Up Boss asks you to confirm changes on a review card, which AutoGPT doesn't show, so use this to look things up and write drafts, and save changes in Follow Up Boss.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "follow_up_boss",
+      "aliases": [
+        "fub"
+      ]
     }
   },
   {
@@ -1071,6 +1125,21 @@
         "oauth"
       ],
       "icon_id": "gong"
+    }
+  },
+  {
+    "name": "mcp_gorgias",
+    "display_name": "Gorgias",
+    "description": "Search and answer customer support tickets, manage macros, rules and help articles, and review response times and satisfaction in Gorgias.",
+    "mcp_server": {
+      "server_url": "https://mcp.gorgias.com/mcp",
+      "documentation_url": "https://helpcenter.gorgias.com/en-US/connect-your-ai-assistant-to-the-gorgias-mcp-6310546",
+      "setup_instructions": "Works on every Gorgias Helpdesk plan. On the sign-in page, enter the first part of your Gorgias web address (for your-brand.gorgias.com, enter your-brand), then sign in and authorize access. Your Gorgias role decides what you can do. Ticket replies and some macros send messages to customers, and turning on a rule or publishing guidance takes effect right away.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "gorgias"
     }
   },
   {
@@ -1179,6 +1248,21 @@
     }
   },
   {
+    "name": "mcp_honeybook",
+    "display_name": "HoneyBook",
+    "description": "Look up projects, clients, invoices, contracts and questionnaires, and create projects or update client details in HoneyBook.",
+    "mcp_server": {
+      "server_url": "https://mcp.api.honeybook.com/mcp",
+      "documentation_url": "https://help.honeybook.com/en/articles/16381018-set-up-the-honeybook-connector",
+      "setup_instructions": "Sign in with your HoneyBook login and approve access. Changes happen at once, with no preview or undo, and a file sent to a client can't be pulled back.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "honeybook"
+    }
+  },
+  {
     "name": "mcp_hospitable",
     "display_name": "Hospitable",
     "description": "Check bookings, calendars and payouts, manage reservations and property tasks, and message guests.",
@@ -1223,6 +1307,21 @@
         "oauth"
       ],
       "icon_id": "ignition"
+    }
+  },
+  {
+    "name": "mcp_imanage",
+    "display_name": "iManage",
+    "description": "Search and read documents and workspaces, create workspaces and folders, and upload, move or update documents in iManage Work.",
+    "mcp_server": {
+      "server_url": "https://cloudimanage.com/mcp/work",
+      "documentation_url": "https://docs.imanage.com/ai/mcpserver-admin-help/en-US/Selecting_or_adding_MCP_clients.html",
+      "setup_instructions": "For iManage Work at cloudimanage.com; it isn't available for imanage.work. An iManage administrator must first add your AutoGPT web address (https://platform.agpt.co on AutoGPT Cloud) in iManage Control Center under Extensions → MCP Settings → MCP Clients. Then sign in to iManage and approve access. You can reach only the documents your iManage account can.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "imanage"
     }
   },
   {
@@ -1389,6 +1488,30 @@
         "oauth"
       ],
       "icon_id": "launchdarkly"
+    }
+  },
+  {
+    "name": "mcp_lawcus",
+    "display_name": "Lawcus",
+    "description": "Look up matters, contacts, leads, tasks and reports, log time, and create and send invoices in Lawcus.",
+    "mcp_server": {
+      "documentation_url": "https://support.lawcus.com/en/articles/18570547-how-to-connect-lawcus-to-claude-and-chatgpt-using-mcp",
+      "setup_instructions": "You need the Lawcus Elite plan. Choose the region where your Lawcus account is hosted, sign in, select one firm and approve access. If your firm limits sign-in by IP address, an admin must turn on Exempt AI assistants (MCP) from this IP list for your role. The connection has your Lawcus permissions and can send invoices to clients and record account transactions.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "oauth"
+      ],
+      "server_url_options": [
+        {
+          "label": "US",
+          "url": "https://mcp.us.lawcus.com/mcp"
+        },
+        {
+          "label": "EU",
+          "url": "https://mcp.eu.lawcus.com/mcp"
+        }
+      ],
+      "icon_id": "lawcus"
     }
   },
   {
@@ -1648,6 +1771,22 @@
     }
   },
   {
+    "name": "mcp_moz_local",
+    "display_name": "Moz Local",
+    "description": "Review and manage your business locations and listings, and report on how they perform, in Moz Local.",
+    "mcp_server": {
+      "server_url": "https://api.moz.com/mcp/v1/local",
+      "documentation_url": "https://moz.com/api/docs/guides/mcp-servers",
+      "setup_instructions": "You need a Moz Local subscription, and while Moz offers this as a beta, only the Moz account owner can connect. Sign in to Moz, or paste the API key from your Moz API dashboard at moz.com/api/dashboard. Moz Local publishes your business details to Google and other directories, so customers can see listing changes.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "icon_id": "moz_local"
+    }
+  },
+  {
     "name": "mcp_neon",
     "display_name": "Neon",
     "description": "Manage Neon Postgres projects: create databases and branches, run SQL, review query performance and apply schema migrations.",
@@ -1879,6 +2018,21 @@
     }
   },
   {
+    "name": "mcp_productive",
+    "display_name": "Productive",
+    "description": "Review and update projects, tasks, deals, time entries, bookings, invoices and expenses, and run reports in Productive.",
+    "mcp_server": {
+      "server_url": "https://mcp.productive.io/mcp",
+      "documentation_url": "https://help.productive.io/en/articles/14817386-mcp-server",
+      "setup_instructions": "Sign in to Productive and choose one organization to connect. If you can't connect, ask an admin to check that Allow Productive MCP is on under Settings → AI. The connection uses your own Productive account and works on live data: it can create invoices and payments, and delete time entries and pages.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "productive"
+    }
+  },
+  {
     "name": "mcp_proposify",
     "display_name": "Proposify",
     "description": "Create proposals, manage contacts and work with saved templates.",
@@ -1906,6 +2060,21 @@
         "oauth"
       ],
       "icon_id": "quo"
+    }
+  },
+  {
+    "name": "mcp_qwilr",
+    "display_name": "Qwilr",
+    "description": "Find proposals and pages, see who viewed them, create and edit pages, and publish or archive them in Qwilr.",
+    "mcp_server": {
+      "server_url": "https://mcp.qwilr.com",
+      "documentation_url": "https://help.qwilr.com/article/874-qwilr-mcp",
+      "setup_instructions": "Sign in with your Qwilr login; your Qwilr role decides what you can do. Creating pages needs a Starter, Growth or Scale plan and uses your document automation credits. Publishing puts a page live. Marking a page as accepted can't be undone, and deleted pages can be restored for 30 days.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "qwilr"
     }
   },
   {
@@ -2421,6 +2590,21 @@
         "oauth"
       ],
       "icon_id": "wix"
+    }
+  },
+  {
+    "name": "mcp_wodify",
+    "display_name": "Wodify",
+    "description": "Ask about your gym's members, leads, revenue, attendance and retention, and make changes in Wodify.",
+    "mcp_server": {
+      "server_url": "https://mcp.wodify.com",
+      "documentation_url": "https://help.wodify.com/hc/en-us/articles/40770982829335-Connect-an-AI-Assistant-with-the-Wodify-MCP-Server",
+      "setup_instructions": "You need a Wodify Accelerate or Ultimate plan; email support@wodify.com if yours doesn't include this. Sign in to Wodify and approve access. Answers come from the data in Wodify's Custom Reporting. The connection can also make changes in your Wodify account.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "wodify"
     }
   },
   {
