@@ -1,21 +1,22 @@
-import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { Button } from "@/components/atoms/Button/Button";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { RoutineNotice } from "@/components/molecules/RoutineNotice/RoutineNotice";
 
+import type { NewNotice } from "../useRoutineManaging";
 import type { RoutineRequests } from "../useRoutineRequests";
 import { Part } from "./Part";
 
 interface Props {
-  routine: TeamExpertRoutine;
-  notice: string;
+  shown: NewNotice;
   requests: RoutineRequests;
-  onClose: () => void;
+  onClose: (shown: NewNotice) => void;
 }
 
 /** The server words what somebody takes on by what the routine does and may use.
  *  Where they chose otherwise, it can say so only once it is on. */
-export function NewNoticeDialog({ routine, notice, requests, onClose }: Props) {
+export function NewNoticeDialog({ shown, requests, onClose }: Props) {
+  const { routine, notice } = shown;
+  const close = () => onClose(shown);
   return (
     <Dialog
       title={`“${routine.title}” is on`}
@@ -23,7 +24,7 @@ export function NewNoticeDialog({ routine, notice, requests, onClose }: Props) {
       controlled={{
         isOpen: true,
         set: (open) => {
-          if (!open) onClose();
+          if (!open) close();
         },
       }}
     >
@@ -37,12 +38,12 @@ export function NewNoticeDialog({ routine, notice, requests, onClose }: Props) {
             size="small"
             loading={requests.isPending}
             onClick={async () => {
-              if (await requests.switchOff(routine)) onClose();
+              if (await requests.switchOff(routine)) close();
             }}
           >
             Switch it off
           </Button>
-          <Button size="small" onClick={onClose}>
+          <Button size="small" onClick={close}>
             Done
           </Button>
         </Dialog.Footer>

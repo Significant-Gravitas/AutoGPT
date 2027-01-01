@@ -14,7 +14,7 @@ interface Args {
   requests: RoutineRequests;
   onClose: () => void;
   onAdded: (routine: TeamExpertRoutine) => void;
-  onNewNotice: (id: string, notice: string) => void;
+  onNewNotice: (routine: TeamExpertRoutine, notice: string) => void;
 }
 
 export function useRoutineForm({
@@ -87,7 +87,9 @@ export function useRoutineForm({
     });
     if (!changed) return;
     // They became responsible for one that is on.
-    if (changed.notice) return onNewNotice(latest.id, changed.notice);
+    if (changed.notice) {
+      return onNewNotice(changed.routine, changed.notice);
+    }
     const isOnlyRenamed = latest.enabled && !isPromptNew && !isTimeOpen;
     toast({
       title: "Saved",

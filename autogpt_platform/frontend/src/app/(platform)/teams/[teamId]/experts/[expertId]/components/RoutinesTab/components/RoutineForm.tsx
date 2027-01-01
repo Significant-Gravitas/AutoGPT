@@ -31,7 +31,7 @@ interface Props {
   /** The new routine is off until it is switched on. */
   onAdded: (routine: TeamExpertRoutine) => void;
   /** Changed, and theirs from now on. */
-  onNewNotice: (id: string, notice: string) => void;
+  onNewNotice: (routine: TeamExpertRoutine, notice: string) => void;
 }
 
 export function RoutineForm({

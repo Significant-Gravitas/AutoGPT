@@ -15,7 +15,7 @@ interface Args {
   timeZone: string;
   requests: RoutineRequests;
   onClose: () => void;
-  onNewNotice: (notice: string) => void;
+  onNewNotice: (routine: TeamExpertRoutine, notice: string) => void;
 }
 
 export function useSwitchOn({
@@ -93,7 +93,7 @@ export function useSwitchOn({
       },
     );
     if (!on) return;
-    if (isOtherChoice) return onNewNotice(on.notice);
+    if (isOtherChoice) return onNewNotice(on.routine, on.notice);
     toast({
       title: isTakeOver ? "It's yours now" : `“${routine.title}” is on`,
       description: "You're responsible for it.",

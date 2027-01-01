@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import type { TeamExpertConnection } from "@/app/api/__generated__/models/teamExpertConnection";
+import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { Button } from "@/components/atoms/Button/Button";
 import { DateTimeInput } from "@/components/atoms/DateTimeInput/DateTimeInput";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
@@ -28,7 +29,7 @@ interface Props {
   requests: RoutineRequests;
   onClose: () => void;
   /** On, with another choice than the notice here was about. */
-  onNewNotice: (notice: string) => void;
+  onNewNotice: (routine: TeamExpertRoutine, notice: string) => void;
 }
 
 /** Before a routine runs on somebody's usage: what it does, what it may use and

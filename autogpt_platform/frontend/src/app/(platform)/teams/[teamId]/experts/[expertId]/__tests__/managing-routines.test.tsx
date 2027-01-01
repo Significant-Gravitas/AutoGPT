@@ -783,6 +783,28 @@ describe("Managing the routines of a team's expert", () => {
       ).toBeDefined();
     });
 
+    it("shows the note on another tab of the page too", async () => {
+      const arrive = holdEnable();
+      routines = [off("Report")];
+      renderPage();
+      await userEvent.click(await findSwitch("Report"));
+      const question = within(await findDialog("Switch on “Report”?"));
+      await userEvent.click(
+        await question.findByRole("checkbox", { name: "GitHub, Acme site" }),
+      );
+      await userEvent.click(
+        question.getByRole("button", { name: "Switch it on" }),
+      );
+      await userEvent.click(question.getByRole("button", { name: "Not now" }));
+      await userEvent.click(await screen.findByRole("tab", { name: "Limits" }));
+      await waitFor(() => expect(screen.queryByRole("switch")).toBeNull());
+      arrive();
+      const note = within(await findDialog("“Report” is on"));
+      expect(note.getByText("It may use Acme site (github).")).toBeDefined();
+      await userEvent.click(note.getByRole("button", { name: "Done" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
+
     it.each([
       ["went through", 200, "“Report” is on"],
       ["was refused", 409, "That didn't work"],

@@ -1,6 +1,5 @@
 import type { RoutineManaging } from "../useRoutineManaging";
 import type { useRoutinesTab } from "../useRoutinesTab";
-import { NewNoticeDialog } from "./NewNoticeDialog";
 import { RemoveDialog } from "./RemoveDialog";
 import { RoutineForm } from "./RoutineForm";
 import { SwitchOnDialog } from "./SwitchOnDialog";
@@ -11,10 +10,10 @@ interface Props {
   expertName: string;
 }
 
-/** The one dialog that is open, if any. */
+/** The one dialog that is open, if any, but for a new notice: that is the page's. */
 export function RoutineDialogs({ tab, managing, expertName }: Props) {
   const { dialog, requests } = managing;
-  if (!dialog) return null;
+  if (!dialog || dialog.kind === "new-notice") return null;
   const close = () => managing.closeDialog(dialog);
   const shown = dialog.kind === "add" ? null : tab.find(dialog.id);
 
@@ -28,22 +27,14 @@ export function RoutineDialogs({ tab, managing, expertName }: Props) {
         requests={requests}
         onClose={close}
         onAdded={(routine) => managing.askAfterAdding(dialog, routine)}
-        onNewNotice={(id, notice) => managing.showNewNotice(dialog, id, notice)}
+        onNewNotice={(routine, notice) =>
+          managing.showNewNotice(dialog, routine, notice)
+        }
       />
     );
   }
   // Somebody else removed it meanwhile.
   if (!shown) return null;
-  if (dialog.kind === "new-notice") {
-    return (
-      <NewNoticeDialog
-        routine={shown.routine}
-        notice={dialog.notice}
-        requests={requests}
-        onClose={close}
-      />
-    );
-  }
   if (dialog.kind === "remove") {
     return (
       <RemoveDialog
@@ -69,8 +60,8 @@ export function RoutineDialogs({ tab, managing, expertName }: Props) {
       timeZone={tab.timeZone}
       requests={requests}
       onClose={close}
-      onNewNotice={(notice) =>
-        managing.showNewNotice(dialog, dialog.id, notice)
+      onNewNotice={(routine, notice) =>
+        managing.showNewNotice(dialog, routine, notice)
       }
     />
   );

@@ -1,11 +1,15 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 
 import { useRoutineRequests } from "./useRoutineRequests";
 
-type NewNotice = { kind: "new-notice"; id: string; notice: string };
+export interface NewNotice {
+  kind: "new-notice";
+  routine: TeamExpertRoutine;
+  notice: string;
+}
 
 // Each opening is an object of its own, so that a late answer knows whether the
 // dialog it was asked from still stands there.
@@ -22,17 +26,27 @@ interface Dialogs {
 
 interface Args {
   expert: TeamExpert;
+  isTabOpen: boolean;
   openRoutine: (id: string) => void;
 }
 
 /** What somebody who manages the expert can do on the tab, and the dialog that
- *  asks about it. */
-export function useRoutineManaging({ expert, openRoutine }: Args) {
+ *  asks about it. The page holds it: an answer that comes after they left the tab
+ *  still has to show what they took on. */
+export function useRoutineManaging({ expert, isTabOpen, openRoutine }: Args) {
   const requests = useRoutineRequests(expert);
   const [{ open: dialog }, setDialogs] = useState<Dialogs>({
     open: null,
     waiting: [],
   });
+
+  // What else was open goes with the tab.
+  useEffect(() => {
+    if (isTabOpen) return;
+    setDialogs((now) =>
+      now.open === null || now.open.kind === "new-notice" ? now : closed(now),
+    );
+  }, [isTabOpen]);
 
   function setDialog(open: RoutineDialog | null) {
     setDialogs(({ waiting }) => ({ open, waiting }));
@@ -40,17 +54,17 @@ export function useRoutineManaging({ expert, openRoutine }: Args) {
 
   /** Closes that one, and not another that was opened since. */
   function closeDialog(from: RoutineDialog) {
-    setDialogs((now) =>
-      now.open === from
-        ? { open: now.waiting[0] ?? null, waiting: now.waiting.slice(1) }
-        : now,
-    );
+    setDialogs((now) => (now.open === from ? closed(now) : now));
   }
 
   /** What somebody takes on is never left out, and never takes the place of what
    *  they opened since. */
-  function showNewNotice(from: RoutineDialog, id: string, notice: string) {
-    const next: NewNotice = { kind: "new-notice", id, notice };
+  function showNewNotice(
+    from: RoutineDialog,
+    routine: TeamExpertRoutine,
+    notice: string,
+  ) {
+    const next: NewNotice = { kind: "new-notice", routine, notice };
     setDialogs((now) =>
       now.open === null || now.open === from
         ? { ...now, open: next }
@@ -90,6 +104,10 @@ export function useRoutineManaging({ expert, openRoutine }: Args) {
     change: (id: string) => setDialog({ kind: "change", id }),
     remove: (id: string) => setDialog({ kind: "remove", id }),
   };
+}
+
+function closed({ waiting }: Dialogs): Dialogs {
+  return { open: waiting[0] ?? null, waiting: waiting.slice(1) };
 }
 
 export type RoutineManaging = ReturnType<typeof useRoutineManaging>;
