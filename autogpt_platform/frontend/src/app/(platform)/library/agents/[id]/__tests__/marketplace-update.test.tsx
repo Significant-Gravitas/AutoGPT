@@ -90,6 +90,7 @@ interface ServeOptions {
   submittedVersion?: number;
   organizationID?: string | null;
   runOrganizationID?: string | null;
+  canUpdate?: boolean | null;
 }
 
 function serveMarketplaceCopy({
@@ -99,6 +100,7 @@ function serveMarketplaceCopy({
   submittedVersion,
   organizationID = null,
   runOrganizationID = organizationID,
+  canUpdate = null,
 }: ServeOptions) {
   const updateRequests = vi.fn();
   const isCreator = submittedVersion !== undefined;
@@ -108,6 +110,7 @@ function serveMarketplaceCopy({
     graph_version: libraryVersion,
     name: "Morning digest",
     can_access_graph: isCreator,
+    can_update: canUpdate,
     organization_id: organizationID,
     team_id: null,
     marketplace_listing: {
@@ -333,6 +336,31 @@ test("a workflow with runs offers the newer Marketplace version too", async () =
     expect(updateRequests).toHaveBeenCalledWith({ graph_version: 2 }),
   );
 });
+
+test.each([
+  [true, true],
+  [false, false],
+])(
+  "offers the update of one a team keeps to whoever may: %s",
+  async (canUpdate, isOffered) => {
+    serveMarketplaceCopy({ listedVersions: ["1", "2"], canUpdate });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    renderPage(queryClient);
+    await screen.findByText("Ready to get started?");
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(
+          getGetV2GetSpecificAgentQueryKey("creator", "morning-digest", {}),
+        )?.status,
+      ).toBe("success"),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Update available") !== null).toBe(isOffered),
+    );
+  },
+);
 
 test("says why somebody may not update one that a team's expert has", async () => {
   const reason =

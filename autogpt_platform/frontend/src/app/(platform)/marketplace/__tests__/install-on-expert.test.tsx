@@ -13,6 +13,7 @@ import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { MainAgentPage } from "../components/MainAgentPage/MainAgentPage";
 
@@ -193,6 +194,45 @@ describe("Install on Expert from marketplace detail", () => {
           ? "/library/agents/library-finder?organizationId=org-acme&teamId=general"
           : undefined,
       );
+    },
+  );
+
+  // The listing was taken down, or the plan stopped, while the page was open.
+  test.each([
+    [
+      404,
+      "Store listing version listing-1 not found",
+      "Couldn't install on Maria",
+      "This workflow or Maria isn't there any more.",
+    ],
+    [
+      402,
+      "A subscription is required to use this feature.",
+      "Installing a workflow needs an active plan",
+      null,
+    ],
+  ])(
+    "says why it wasn't installed, not to try again: %s",
+    async (status, detail, title, says) => {
+      useStoreHandlers();
+      server.use(
+        getListExpertsMockHandler([hiredMaria]),
+        http.post("*/api/experts/:id/workflows", () =>
+          HttpResponse.json({ detail }, { status }),
+        ),
+      );
+      renderAgentPage();
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Install on Expert…" }),
+      );
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Install" }),
+      );
+
+      expect(await screen.findByText(title)).toBeDefined();
+      if (says) expect(screen.getByText(says)).toBeDefined();
+      expect(screen.queryByText(/try again/i)).toBeNull();
+      expect(screen.queryByText(detail)).toBeNull();
     },
   );
 

@@ -469,24 +469,51 @@ describe("Adding a workflow to a team's expert", () => {
     expect(pages).toEqual([2]);
   });
 
-  it("says why the server refused, and keeps the list open", async () => {
-    refusal = {
-      status: 403,
-      detail: "Only a team admin can manage the team's experts",
-    };
-    await openTab();
-    const picker = await openPicker();
-    await userEvent.click(
-      await within(picker).findByRole("button", { name: "Install SEO report" }),
-    );
+  it.each([
+    [
+      "not allowed",
+      403,
+      "Only a team admin can manage the team's experts",
+      "Only a team admin can manage the team's experts",
+    ],
+    [
+      "changed at the same moment",
+      409,
+      "This workflow changed in the library at the same moment, so it wasn't added. Try again.",
+      "This workflow changed in the library at the same moment, so it wasn't added. Try again.",
+    ],
+    [
+      "gone",
+      404,
+      "Store listing version 5f0c not found or invalid",
+      "This workflow or Maria isn't there any more.",
+    ],
+    [
+      "a fault of the server's",
+      500,
+      "Internal Server Error",
+      "Something went wrong. Please try again.",
+    ],
+  ])(
+    "says why it wasn't installed, and keeps the list open: %s",
+    async (_what, status, detail, says) => {
+      refusal = { status, detail };
+      await openTab();
+      const picker = await openPicker();
+      await userEvent.click(
+        await within(picker).findByRole("button", {
+          name: "Install SEO report",
+        }),
+      );
 
-    expect(await screen.findByText("Couldn't install on Maria")).toBeDefined();
-    expect(
-      screen.getByText("Only a team admin can manage the team's experts"),
-    ).toBeDefined();
-    expect(screen.queryByText("Installed on Maria")).toBeNull();
-    expect(screen.getByRole("dialog")).toBeDefined();
-  });
+      expect(
+        await screen.findByText("Couldn't install on Maria"),
+      ).toBeDefined();
+      expect(screen.getByText(says)).toBeDefined();
+      expect(screen.queryByText("Installed on Maria")).toBeNull();
+      expect(screen.getByRole("dialog")).toBeDefined();
+    },
+  );
 
   it.each([
     ["none", [AUDIT], "Design has no workflows of its own yet."],

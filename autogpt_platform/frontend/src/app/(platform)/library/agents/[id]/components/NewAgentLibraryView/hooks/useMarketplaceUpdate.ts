@@ -149,7 +149,9 @@ export function useMarketplaceUpdate({ agent }: UseMarketplaceUpdateProps) {
       agent.graph_version >
         Math.max(latestMarketplaceVersion || 0, highestSubmittedVersion);
 
+    // Whoever may not update one the team keeps isn't asked to.
     const hasMarketplaceUpdate =
+      agent.can_update !== false &&
       latestMarketplaceVersion !== undefined &&
       latestMarketplaceVersion > agent.graph_version;
 
