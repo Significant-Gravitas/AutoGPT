@@ -22,6 +22,7 @@ export function SkillDialog({ slug, onClose }: Props) {
     isReady,
     isAdded,
     isAdding,
+    offReason,
     experts,
     addToAutoPilot,
     addToExpert,
@@ -74,6 +75,7 @@ export function SkillDialog({ slug, onClose }: Props) {
                     isReady={isReady}
                     isAdded={isAdded}
                     isAdding={isAdding}
+                    offReason={offReason}
                     experts={experts}
                     onAdd={addToAutoPilot}
                     onAddToExpert={addToExpert}

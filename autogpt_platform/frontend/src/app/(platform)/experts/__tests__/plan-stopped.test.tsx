@@ -92,6 +92,7 @@ beforeEach(() => {
         email: "nicholas@example.com",
         name: "Nicholas",
         is_owner: true,
+        is_you: false,
         is_admin: true,
         is_billing_manager: false,
         joined_at: new Date("2026-12-01T00:00:00Z"),
@@ -122,6 +123,7 @@ describe("The Experts page of an organization whose plan has stopped", () => {
         "Create an expert",
         "Hire expert",
         "Chat",
+        "Retry setup",
         "Resume schedules",
         "Chat",
         "Install workflow",
@@ -130,10 +132,7 @@ describe("The Experts page of an organization whose plan has stopped", () => {
       await userEvent.hover(screen.getAllByTestId("read-only-reason")[0]);
       expect((await screen.findAllByText(reason)).length).toBeGreaterThan(0);
 
-      // Setting up again, firing and the rest of the menu need no plan.
-      expect(
-        screen.getByRole("button", { name: "Retry setup" }),
-      ).toHaveProperty("disabled", false);
+      // Firing and the rest of the menu need no plan.
       expect(
         screen.getByRole("button", { name: "Frankie actions" }),
       ).toHaveProperty("disabled", false);

@@ -1,3 +1,4 @@
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
 import { getGetV2ListLibraryAgentsQueryKey } from "@/app/api/__generated__/endpoints/library/library";
 import {
   getGetV2ListLibraryAgentsMockHandler,
@@ -148,6 +149,7 @@ function captureAddHeader() {
 let queryClient: QueryClient;
 
 beforeEach(() => {
+  servePlan("active");
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });

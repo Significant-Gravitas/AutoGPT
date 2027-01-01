@@ -1,3 +1,4 @@
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { SplitButton } from "@/components/atoms/SplitButton/SplitButton";
 import type { Org } from "@/services/org-team/store";
@@ -20,29 +21,31 @@ export function HireSplitButton({
   hiring,
   isHiring,
 }: Props) {
-  const { targets, isNobody, isReadOnly, isUndecided } = hiring.hireFor;
+  const { targets, isNobody, offReason, isUndecided } = hiring.hireFor;
   return (
-    <SplitButton
-      variant="secondary"
-      size="small"
-      leftIcon={<Icon icon={AddTeamIcon} size={16} aria-hidden />}
-      primaryLabel={
-        <span className="block max-w-40 truncate">{hireLabel(targets)}</span>
-      }
-      loading={isHiring}
-      disabled={isReadOnly}
-      primaryDisabled={isNobody || isUndecided}
-      onPrimaryClick={() => void hiring.hire()}
-      menuAriaLabel={`Choose who to hire ${expertName} for`}
-      renderMenu={(caret) => (
-        <HireForMenu
-          expertName={expertName}
-          company={company}
-          hiring={hiring}
-          isHiring={isHiring}
-          trigger={caret({})}
-        />
-      )}
-    />
+    <ReadOnlyReasonTooltip reason={offReason}>
+      <SplitButton
+        variant="secondary"
+        size="small"
+        leftIcon={<Icon icon={AddTeamIcon} size={16} aria-hidden />}
+        primaryLabel={
+          <span className="block max-w-40 truncate">{hireLabel(targets)}</span>
+        }
+        loading={isHiring}
+        disabled={offReason !== null}
+        primaryDisabled={isNobody || isUndecided}
+        onPrimaryClick={() => void hiring.hire()}
+        menuAriaLabel={`Choose who to hire ${expertName} for`}
+        renderMenu={(caret) => (
+          <HireForMenu
+            expertName={expertName}
+            company={company}
+            hiring={hiring}
+            isHiring={isHiring}
+            trigger={caret({})}
+          />
+        )}
+      />
+    </ReadOnlyReasonTooltip>
   );
 }

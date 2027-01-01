@@ -24,7 +24,12 @@ import { useAIConnectionsSection } from "./useAIConnectionsSection";
 
 const MANAGEABLE_PROVIDERS = new Set(["codex", "microsoft_365_copilot", "xai"]);
 
-export function AIConnectionsSection() {
+interface Props {
+  /** Why nothing can be connected, if so. */
+  offReason?: string | null;
+}
+
+export function AIConnectionsSection({ offReason = null }: Props) {
   const {
     connectChatGPT,
     isConnectingChatGPT,
@@ -119,19 +124,27 @@ export function AIConnectionsSection() {
               logoSrc="/integrations/openai.png"
               state="available"
               isBusy={isConnectingChatGPT}
+              offReason={offReason}
               onClick={connectChatGPT}
             />
           )}
           {!isMicrosoftLinked && (
-            <MicrosoftCopilotProviderBox isLinked={false} onSuccess={refetch} />
+            <MicrosoftCopilotProviderBox
+              isLinked={false}
+              offReason={offReason}
+              onSuccess={refetch}
+            />
           )}
-          {!isGrokLinked && <GrokProviderBox onConnected={refetch} />}
+          {!isGrokLinked && (
+            <GrokProviderBox offReason={offReason} onConnected={refetch} />
+          )}
           <UpcomingProviderBoxes />
         </div>
       )}
 
       <ManageConnectionDialog
         connection={managing}
+        offReason={offReason}
         credential={managing ? credentialFor(managing) : undefined}
         credentialsFailed={credentialsFailed}
         onRetryCredentials={retryCredentials}
