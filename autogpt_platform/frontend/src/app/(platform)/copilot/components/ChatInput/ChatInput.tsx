@@ -321,20 +321,27 @@ export const ChatInput = memo(function ChatInput({
     }
   }
 
-  const { value, setValue, handleSubmit, handleEnqueue, isEnqueueing } =
-    useChatInput({
-      onSend: atReset?.onSchedule ?? sendWithAttachments,
-      onEnqueue,
-      isStreaming,
-      hasAttachments,
-      // A scheduled send carries text only, so attachments hold it back.
-      disabled: isTextareaDisabled || (atReset ? hasAttachments : sendDisabled),
-      canSendEmpty: hasAttachments && !atReset,
-      inputId,
-      draftKey,
-      autoFocus,
-      failureTitle: atReset ? sendAtResetFailureTitle : undefined,
-    });
+  const {
+    value,
+    setValue,
+    handleSubmit,
+    handleEnqueue,
+    isEnqueueing,
+    onCompositionStart,
+    onCompositionEnd,
+  } = useChatInput({
+    onSend: atReset?.onSchedule ?? sendWithAttachments,
+    onEnqueue,
+    isStreaming,
+    hasAttachments,
+    // A scheduled send carries text only, so attachments hold it back.
+    disabled: isTextareaDisabled || (atReset ? hasAttachments : sendDisabled),
+    canSendEmpty: hasAttachments && !atReset,
+    inputId,
+    draftKey,
+    autoFocus,
+    failureTitle: atReset ? sendAtResetFailureTitle : undefined,
+  });
 
   const integrations = useConnectedIntegrations(expertId);
 
@@ -527,7 +534,12 @@ export const ChatInput = memo(function ChatInput({
   const hasOverflowControls = !!modeSelector || showDryRunToggle;
 
   return (
-    <form onSubmit={handleSubmit} className={cn("relative flex-1", className)}>
+    <form
+      onSubmit={handleSubmit}
+      onCompositionStart={onCompositionStart}
+      onCompositionEnd={onCompositionEnd}
+      className={cn("relative flex-1", className)}
+    >
       {mentions.isOpen && (
         <MentionDropdown
           trigger={mentions.trigger}

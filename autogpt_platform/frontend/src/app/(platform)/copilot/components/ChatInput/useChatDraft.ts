@@ -7,6 +7,8 @@ import {
 } from "react";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useReadEveryRender } from "@/hooks/useReadEveryRender";
+import { useCopilotUIStore } from "../../store";
+import { restoreFailedDraft } from "./useReturnedText";
 
 const subscribers = new Map<string, Set<(value: string) => void>>();
 // Drafts browser storage refused, for a reader that doesn't follow the draft.
@@ -85,13 +87,16 @@ export function useChatDraft(draftKey?: string) {
         : readDraft(key);
     const value = typeof update === "function" ? update(previous) : update;
     writeDraft(key, value);
-    if (mounted.current && current.current.key === key) {
+    if (isShown()) {
       const next = { key, value };
       current.current = next;
       setSnapshot(next);
     }
   }
-  return [visible.value, setValue] as const;
+  function isShown() {
+    return mounted.current && current.current.key === key;
+  }
+  return [visible.value, setValue, isShown] as const;
 }
 
 /** The draft for a hook that acts on it without showing it. It is read when
@@ -104,5 +109,12 @@ export function useChatDraftAccess(draftKey?: string) {
   function write(update: SetStateAction<string>) {
     writeDraft(key, typeof update === "function" ? update(read()) : update);
   }
-  return { read, write };
+  /** Puts back text that didn't go out. A composer that shows this draft does
+   *  it itself, without getting in the way of somebody typing. */
+  function giveBack(text: string) {
+    if (key && subscribers.has(key))
+      useCopilotUIStore.getState().restoreDraft(text);
+    else write((current) => restoreFailedDraft(current, text));
+  }
+  return { read, write, giveBack };
 }

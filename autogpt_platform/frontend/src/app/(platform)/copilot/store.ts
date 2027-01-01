@@ -250,6 +250,10 @@ interface CopilotUIState {
   returnedAttachments: WorkspaceAttachment[] | null;
   returnAttachments: (attachments: WorkspaceAttachment[] | null) => void;
 
+  /** Says where the message behind a chat's error went, for its banner. */
+  givenBack: { error: Error; sentence: string } | null;
+  noteGivenBack: (givenBack: { error: Error; sentence: string }) => void;
+
   /**
    * Bumped every time the composer actually sends a message. Chain action
    * cards draft into the input rather than sending themselves, so this is
@@ -424,6 +428,9 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
 
   returnedAttachments: null,
   returnAttachments: (attachments) => set({ returnedAttachments: attachments }),
+
+  givenBack: null,
+  noteGivenBack: (givenBack) => set({ givenBack }),
 
   sentMessageCount: 0,
   notifyMessageSent: () =>

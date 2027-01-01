@@ -1,9 +1,11 @@
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { isTouchDevice } from "@/lib/platform";
 import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
+import { backInComposer } from "../../helpers/backInComposer";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { focusComposer } from "./helpers";
 import { useChatDraft } from "./useChatDraft";
+import { useReturnedText } from "./useReturnedText";
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
 
 interface Args {
@@ -37,7 +39,7 @@ export function useChatInput({
   autoFocus = true,
   failureTitle = "Couldn't send message",
 }: Args) {
-  const [value, setValue] = useChatDraft(draftKey);
+  const [value, setValue, isShown] = useChatDraft(draftKey);
   const [isSending, setIsSending] = useState(false);
   const [isEnqueueing, setIsEnqueueing] = useState(false);
   // Synchronous guard against double-submit — refs update immediately,
@@ -49,6 +51,17 @@ export function useChatInput({
   const recoveredDraft = useCopilotUIStore((s) => s.recoveredDraft);
   const clearRecoveredDraft = useCopilotUIStore((s) => s.clearRecoveredDraft);
   const notifyMessageSent = useCopilotUIStore((s) => s.notifyMessageSent);
+
+  const { giveBack, onCompositionStart, onCompositionEnd } = useReturnedText({
+    inputId,
+    value,
+    setValue,
+    isShown,
+    disabled,
+    onEmptyFilled() {
+      if (autoFocus && !isTouchDevice()) focusComposer(inputId);
+    },
+  });
 
   useEffect(
     function consumeInitialPrompt() {
@@ -68,10 +81,10 @@ export function useChatInput({
   useEffect(
     function consumeRecoveredDraft() {
       if (!recoveredDraft) return;
-      setValue((current) => restoreFailedDraft(current, recoveredDraft));
+      giveBack(recoveredDraft);
       clearRecoveredDraft();
     },
-    [recoveredDraft, clearRecoveredDraft, setValue],
+    [recoveredDraft, clearRecoveredDraft, giveBack],
   );
 
   // On a phone, focus opens the keyboard over half the thread, so the
@@ -112,14 +125,15 @@ export function useChatInput({
     }
     await sendAndNotify()
       .catch((error) => {
-        setValue((current) => restoreFailedDraft(current, message));
+        const recovery = backInComposer(inputId);
+        giveBack(message);
         toastSendFailure({
           title:
             typeof failureTitle === "function"
               ? failureTitle(error)
               : failureTitle,
           error,
-          recovery: "your message is back in the composer",
+          recovery,
           organizationId,
         });
       })
@@ -147,11 +161,12 @@ export function useChatInput({
     }
     await enqueue(onEnqueue)
       .catch((error) => {
-        setValue((current) => restoreFailedDraft(current, message));
+        const recovery = backInComposer(inputId);
+        giveBack(message);
         toastSendFailure({
           title: "Couldn't send message",
           error,
-          recovery: "your message is back in the composer",
+          recovery,
           organizationId,
         });
       })
@@ -193,14 +208,7 @@ export function useChatInput({
     handleChange,
     isSending,
     isEnqueueing,
+    onCompositionStart,
+    onCompositionEnd,
   };
-}
-
-/** A failed send must never cost the user their words. The composer was
- *  cleared eagerly, so the failed message goes back in — and if they started
- *  a new draft during the stream, BOTH are kept: silently picking a winner
- *  deletes the other one for good. */
-export function restoreFailedDraft(current: string, failed: string) {
-  if (!current.trim() || current === failed) return failed;
-  return `${failed}\n\n${current}`;
 }

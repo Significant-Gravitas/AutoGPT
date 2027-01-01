@@ -8,6 +8,8 @@ import {
   describeChatError,
   type ChatErrorAction,
 } from "../../../../chatErrorGuidance";
+import { thenSay } from "../../../../helpers/backInComposer";
+import { useCopilotUIStore } from "../../../../store";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
@@ -26,9 +28,12 @@ export function ChatErrorBanner({ error, onResend }: Props) {
   const noPlans = guidance.action === "plans" && !isBillingEnabled;
   const { title } = guidance;
   const action = noPlans ? null : guidance.action;
-  const note = noPlans
+  const reason = noPlans
     ? "Ask whoever runs this server to set one up."
     : guidance.note;
+  const givenBack = useCopilotUIStore((state) => state.givenBack);
+  const note =
+    givenBack?.error === error ? thenSay(reason, givenBack.sentence) : reason;
   return (
     <div
       data-testid="chat-error-banner"

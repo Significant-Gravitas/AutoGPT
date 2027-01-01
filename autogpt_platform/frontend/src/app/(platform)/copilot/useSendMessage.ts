@@ -1,5 +1,6 @@
 import { useEffect, useInsertionEffect, useRef } from "react";
 import { pendingUploadKey, useCopilotStreamStore } from "./copilotStreamStore";
+import { backInComposer } from "./helpers/backInComposer";
 import type { ReplyTimingStart } from "./helpers/replyTiming";
 import { toastSendFailure } from "./helpers/sendFailureToast";
 import type { ExpertKickoffMetadata } from "./expertKickoff";
@@ -240,7 +241,7 @@ export function useSendMessage({
  *
  * Everything goes through the stores because the `"new"`-keyed host that
  * started a first send is already unmounted — its draft state and chips are
- * gone. The text comes back as the composer's initial prompt and the
+ * gone. The text comes back in the composer, above what was typed since, and the
  * workspace references as pending file parts; local `File` chips cannot be
  * restored, they only ever existed in that unmounted host.
  */
@@ -250,15 +251,14 @@ export function recoverFailedDeferredSend(
   error: unknown,
   organizationId?: string | null,
 ) {
-  if (text) useCopilotUIStore.getState().setInitialPrompt(text);
+  const recovery = text ? backInComposer() : "your files were not sent";
+  if (text) useCopilotUIStore.getState().restoreDraft(text);
   if (parts.length > 0)
     useCopilotStreamStore.getState().setPendingFileParts(parts);
   toastSendFailure({
     title: "Couldn't send message",
     error,
-    recovery: text
-      ? "your message is back in the composer"
-      : "your files were not sent",
+    recovery,
     organizationId,
   });
 }

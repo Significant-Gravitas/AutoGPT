@@ -16,6 +16,7 @@ import {
 } from "react";
 
 import { handleStreamError } from "./copilotStreamErrorHandlers";
+import { giveBackRefused } from "./helpers/backInComposer";
 import { attachmentsOfMessage } from "./helpers/workspaceAttachments";
 import { useCopilotStreamStore } from "./copilotStreamStore";
 import {
@@ -104,8 +105,6 @@ export function useCopilotRuntimeStream({
   copilotModel,
 }: Args) {
   const queryClient = useQueryClient();
-  const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
-  const returnAttachments = useCopilotUIStore((s) => s.returnAttachments);
   const [rateLimitMessage, setRateLimitMessage] = useState<string | null>(null);
   const [platformLimitFailure, setPlatformLimitFailure] =
     useState<ProviderFailure | null>(null);
@@ -168,20 +167,16 @@ export function useCopilotRuntimeStream({
       });
     // The backend refuses a turn over our cap (429), without a plan (402) or
     // while another reply holds the chat (409) before persisting its prompt:
-    // put it back in an empty composer, files included, and drop the bubble.
+    // put it back in the composer, files included, and drop the bubble.
     function restoreUnsentSend() {
       const {
         lastSubmittedMessageText: text,
         lastSubmittedAttachments: files,
       } = coord;
-      if (!text && files.length === 0) return;
-      if (kickoffExpertId) clearRecovery();
-      else if (isComposerEmpty()) {
-        if (text) setInitialPrompt(text);
-        returnAttachments(files);
-        clearRecovery();
-      }
+      if (!text && files.length === 0) return null;
+      clearRecovery();
       runtime?.dropUnsentUserRow();
+      return kickoffExpertId ? null : giveBackRefused(error, text, files);
     }
     handleStreamError({
       error,
@@ -532,13 +527,6 @@ function viewOf(data: unknown): SessionView | null {
 
 function textOf(input: { parts: UIMessage["parts"] }) {
   return input.parts.map((p) => (p.type === "text" ? p.text : "")).join("");
-}
-
-function isComposerEmpty() {
-  const composer = document.getElementById(
-    "chat-input",
-  ) as HTMLTextAreaElement | null;
-  return !composer || composer.value.length === 0;
 }
 
 function subscribeNothing() {

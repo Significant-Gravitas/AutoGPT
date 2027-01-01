@@ -1,3 +1,4 @@
+import { thenSay } from "./helpers/backInComposer";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
 import {
@@ -190,10 +191,11 @@ interface HandleStreamErrorArgs {
   /**
    * The send was refused because another reply holds the chat (HTTP 409),
    * as when Otto is still answering someone else in a multiplayer chat. The
-   * message was not saved, so the caller puts it back in the composer, and
-   * the server's reason is toasted. Without it a 409 falls through as before.
+   * message was not saved, so the caller puts it back in the composer and
+   * returns the sentence that says so, which the toast adds to the server's
+   * reason. Without it a 409 falls through as before.
    */
-  onConflict?: () => void;
+  onConflict?: () => string | null;
   isUserStoppingRef: React.MutableRefObject<boolean>;
   /**
    * The typed envelope, when this turn sent one. It is the only source here
@@ -236,12 +238,12 @@ export function handleStreamError({
   }
   const errorDetail = extractErrorDetail(error);
   if (status === 409 && onConflict) {
+    const whereItIs = onConflict();
     toast({
       title: "Message not sent",
-      description: errorDetail,
+      description: whereItIs ? thenSay(errorDetail, whereItIs) : errorDetail,
       variant: "destructive",
     });
-    onConflict();
     return;
   }
   // The live stream's typed envelope wins when present; otherwise recover

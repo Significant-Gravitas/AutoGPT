@@ -46,7 +46,6 @@ import type { WorkspaceAttachment } from "./helpers/workspaceAttachments";
 import { useChatConnections } from "./components/ChatInput/components/ConnectionPicker/useChatConnections";
 import { useCopilotUIStore } from "./store";
 import { useChatDraftAccess } from "./components/ChatInput/useChatDraft";
-import { restoreFailedDraft } from "./components/ChatInput/useChatInput";
 import { sessionDraftKey } from "./components/SendAtReset/helpers";
 import { useChatSession } from "./useChatSession";
 import { useCopilotNotifications } from "./useCopilotNotifications";
@@ -534,13 +533,13 @@ function useCopilotPageChat(
     if (!sessionId) return;
     const leftBehind = takeHeldFollowUps(sessionId);
     if (leftBehind.length === 0) return;
-    setInitialPrompt(leftBehind.join("\n\n"));
+    useCopilotUIStore.getState().restoreDraft(leftBehind.join("\n\n"));
     toast({
       title: "Follow-up not sent",
       description:
         "You left the chat before it could go out. It's back in the composer.",
     });
-  }, [sessionId, setInitialPrompt]);
+  }, [sessionId]);
 
   // Combine paginated messages with current page messages, merging consecutive
   // assistant UIMessages at the page boundary so reasoning + response parts
@@ -615,7 +614,7 @@ function useCopilotPageChat(
     settleQueue(discarded ? queuedOrDiscarded(queued, discarded) : []);
     if (!discarded?.length) return;
     const text = discarded.join("\n\n");
-    stoppedChatDraft.write((current) => restoreFailedDraft(current, text));
+    stoppedChatDraft.giveBack(text);
     const one = discarded.length === 1;
     toast({
       title: one ? "Queued message not sent" : "Queued messages not sent",
