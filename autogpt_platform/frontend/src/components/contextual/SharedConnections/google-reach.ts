@@ -68,15 +68,25 @@ export function whatGoogleAllows(
       text: "We can't tell what this account allows",
       detail: `They may be able to do everything in it: read, send and delete ${your} mail, change ${your} calendar, and open, edit and delete every file in ${your} Drive.`,
     };
+  const allowed = new Set(scopes);
   const allows = (...names: string[]) =>
-    names.some((name) => scopes.includes(`${AUTH}${name}`));
+    names.some((name) => allowed.has(`${AUTH}${name}`));
   const mailAndCalendar = [
-    inMail(allows, scopes.includes(ALL_OF_GMAIL), { as, your }),
+    inMail(allows, allowed.has(ALL_OF_GMAIL), { as, your }),
     inCalendar(allows, your),
   ]
     .filter(Boolean)
     .join(", and ");
+  const canTrash = allows("gmail.modify") && !allowed.has(ALL_OF_GMAIL);
   const further = [
+    ...(canTrash
+      ? [
+          {
+            line: `They can move ${your} mail to the trash.`,
+            title: `They can move ${your} mail to the trash`,
+          },
+        ]
+      : []),
     ...inDrive(allows, your),
     ...(scopes.every((scope) => SAID.includes(scope))
       ? []
@@ -130,14 +140,14 @@ function inDrive(allows: Allows, your: string): Line[] {
   const lines: Line[] = [];
   if (opensAll && allows("drive.file"))
     lines.push({
-      line: `In ${your} Drive they can open every file, and edit the ones picked or made here.`,
-      title: `They can open every file in ${your} Drive, and edit the ones picked or made here`,
+      line: `In ${your} Drive they can open every file, and edit and delete the ones picked or made here.`,
+      title: `They can open every file in ${your} Drive, and edit and delete the ones picked or made here`,
     });
   else if (opensAll) lines.push(all("open"));
   else if (allows("drive.file"))
     lines.push({
-      line: `In ${your} Drive they can open and edit the files picked or made here.`,
-      title: `They can open and edit the files picked or made here in ${your} Drive`,
+      line: `In ${your} Drive they can open, edit and delete the files picked or made here.`,
+      title: `They can open, edit and delete the files picked or made here in ${your} Drive`,
     });
 
   const kinds = [

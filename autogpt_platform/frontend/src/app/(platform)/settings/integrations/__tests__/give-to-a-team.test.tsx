@@ -65,7 +65,7 @@ function own(
   };
 }
 
-const ALL = ["gmail.readonly", "gmail.send", "calendar", "drive.file"].map(
+const ALL = ["gmail.modify", "gmail.send", "calendar", "drive.file"].map(
   (name) => `https://www.googleapis.com/auth/${name}`,
 );
 const GOOGLE = own("google-1", "google", {
@@ -190,7 +190,7 @@ describe("Giving one's own connection to a team", () => {
     ).toBeDefined();
     expect(lines(dialog)).toEqual([
       "Grace and Lee will act as you at GoogleIn Design's workflows and in their own runs. So will anyone who joins Design, and the experts you choose.",
-      "They can read and send your mail, and change your calendarIn your Drive they can open and edit the files picked or made here.",
+      "They can read and send your mail, and change your calendarThey can move your mail to the trash. In your Drive they can open, edit and delete the files picked or made here.",
       "It moves to Design and leaves your listWorkflows that already use it keep working. Yours too, while you're in Design.",
       "You can't take it backDesign can only remove it, which signs it out at Google for everyone.",
     ]);
@@ -383,6 +383,10 @@ describe("Giving one's own connection to a team", () => {
   it("gives after all once it turns out to be the person's still", async () => {
     let isBack = false;
     const sent = openPage(() => {
+      if (isBack) {
+        loseTheAnswer([], [BOTS_TEAM(MINE.id)])();
+        return HttpResponse.json(BOTS_TEAM(MINE.id));
+      }
       const answer = loseTheAnswer([], null)();
       server.use(
         http.get("*/api/integrations/credentials", () =>
@@ -403,7 +407,13 @@ describe("Giving one's own connection to a team", () => {
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     expect(again.queryByRole("alert")).toBeNull();
     await userEvent.click(button);
-    await waitFor(() => expect(sent).toHaveLength(2));
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "acme-release-bot is Design's" }),
+      ),
+    );
+    expect(sent).toHaveLength(2);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("is given when only the answer got lost", async () => {
@@ -414,7 +424,90 @@ describe("Giving one's own connection to a team", () => {
         expect.objectContaining({ title: "acme-release-bot is Design's" }),
       ),
     );
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("closes and says so when it turns out on reopening that the team has it", async () => {
+    let isBack = false;
+    const sent = openPage(() => {
+      const answer = loseTheAnswer([], null)();
+      server.use(
+        http.get("*/api/integrations/credentials", () =>
+          isBack
+            ? HttpResponse.json([])
+            : HttpResponse.json({ detail: "Down" }, { status: 400 }),
+        ),
+        http.get("*/api/integrations/shared-credentials", () =>
+          HttpResponse.json(isBack ? [BOTS_TEAM(MINE.id)] : []),
+        ),
+      );
+      return answer;
+    });
+    const dialog = await giveReleaseBot();
+    await dialog.findByRole("alert");
+    expect(toastSpy).not.toHaveBeenCalled();
+    isBack = true;
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await userEvent.click(
+      await screen.findByRole("button", { name: "More for acme-release-bot" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Give to a team…" }),
+    );
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "acme-release-bot is Design's" }),
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sent).toHaveLength(1);
+  });
+
+  it("opens the service of our catalog again for somebody who would rather sign in", async () => {
+    const linear = own("linear-1", "mcp", {
+      type: "oauth2",
+      title: "MCP: mcp.linear.test",
+      service: "linear",
+      service_name: "Linear",
+      mcp_catalog_entry: "mcp_linear",
+    });
+    const entry = (name: string, title: string): ProviderMetadata => ({
+      name,
+      description: title,
+      service: name.replace("mcp_", ""),
+      service_name: title,
+      supported_auth_types: [],
+      mcp_server: {
+        server_url: `https://${name}.test`,
+        connection_mode: "hosted",
+        auth_methods: ["oauth"],
+      } as ProviderMetadata["mcp_server"],
+    });
+    openPage(undefined, {
+      more: [linear],
+      providers: [entry("mcp", "MCP Server"), entry("mcp_linear", "Linear")],
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^More for .*linear/i }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Give to a team…" }),
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+    await userEvent.click(
+      await dialog.findByRole("radio", { name: /^Design/ }),
+    );
+    await userEvent.click(
+      await dialog.findByRole("link", {
+        name: "Sign in with an account made for the team",
+      }),
+    );
+    const connect = within(
+      await screen.findByRole("dialog", { name: "Connect a service" }),
+    );
+    expect(await connect.findByText("For Design")).toBeDefined();
+    expect(connect.getByRole("heading", { name: "Linear" })).toBeDefined();
   });
 
   it("says that there is no team to somebody who is only in General", async () => {
@@ -476,7 +569,7 @@ describe("Giving one's own connection to a team", () => {
       [
         403,
         "No",
-        `Couldn't give ${NADIA.email} to Acme. It is still yours. Please try again.`,
+        "You're no longer an owner or admin of Acme. It is still yours.",
       ],
       [
         400,

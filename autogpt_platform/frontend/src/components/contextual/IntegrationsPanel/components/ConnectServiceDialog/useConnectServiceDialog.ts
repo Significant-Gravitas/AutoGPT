@@ -110,7 +110,10 @@ export function useConnectServiceDialog({
     : sortByPopularity(withoutProviders(allProviders, popular));
 
   const selectedProvider: ConnectableProvider | null = selectedId
-    ? (allProviders.find((p) => p.id === selectedId) ?? null)
+    ? (allProviders.find((p) => p.id === selectedId) ??
+      // One that is listed with the service's own sign-in.
+      allProviders.find((p) => p.searchTerms?.includes(selectedId)) ??
+      null)
     : null;
 
   const view: "list" | "detail" = selectedProvider ? "detail" : "list";

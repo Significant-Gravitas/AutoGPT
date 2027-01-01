@@ -21,7 +21,7 @@ const team = (memberCount: number | null) => ({
   name: "Design",
   memberCount,
 });
-const acme = (memberCount: number) => ({
+const acme = (memberCount: number | null) => ({
   kind: "organization" as const,
   id: "org-acme",
   name: "Acme",
@@ -135,6 +135,15 @@ it.each([
     "Anyone who joins Design",
     "You're the only one in it now. Nobody can read the key.",
   ],
+  // How many they are isn't known.
+  [team(null), null, "Everyone in Design", "Nobody can read the key."],
+  [
+    team(null),
+    ["Priya", "Jonas"],
+    "Everyone in Design",
+    "Nobody can read the key.",
+  ],
+  [acme(null), null, "Everyone at Acme", "Nobody can read the key."],
 ])("says who can use a key: %o", (owner, others, who, detail) => {
   const [first] = fatesOfGiving({
     connection: { ...GOOGLE, type: "api_key" },
@@ -149,3 +158,24 @@ it.each([
     detail,
   });
 });
+
+it.each([
+  ["olivia@acme.test", "your", "you"],
+  ["bot@acme.test", "its", "bot@acme.test"],
+])(
+  "says what a Slack sign-in reaches besides channels: %s",
+  (username, your, as) => {
+    const fates = fatesOfGiving({
+      connection: { ...GOOGLE, provider: "mcp", service: "slack", username },
+      owner: team(3),
+      name: "Design",
+      others: ["Priya", "Jonas"],
+      expertName: undefined,
+      email: "olivia@acme.test",
+    });
+    expect(fates[1]).toMatchObject({
+      text: `They can read ${your} channels, and send messages as ${as}`,
+      detail: `They can also open, edit and delete ${your} files and canvases, including ones shared privately.`,
+    });
+  },
+);

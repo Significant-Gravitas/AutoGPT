@@ -154,8 +154,8 @@ export function useGiveConnectionDialog({
       return kind === "team"
         ? `${name} holds 100 connections, the most a team can have. Remove one first.`
         : `${name} holds 100 connections, the most it can have. Remove one first.`;
-    if (status === 403 && kind === "team")
-      return `You're no longer a team admin of ${name}. It is still yours.`;
+    if (status === 403)
+      return `You're no longer ${kind === "team" ? "a team admin" : "an owner or admin"} of ${name}. It is still yours.`;
     return null;
   }
 

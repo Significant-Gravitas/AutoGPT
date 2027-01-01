@@ -222,11 +222,13 @@ describe("Whose each connection is", () => {
     openPage();
     const teams = await section("Team connections");
     const design = await teams.findByRole("link", {
-      name: /^.*Design.*Google, Stripe/,
+      name: /^Design\b.*Google, Stripe/,
     });
     expect(design.getAttribute("href")).toBe("/teams/team-design?tab=experts");
     expect(
-      await teams.findByRole("link", { name: /Legal.*Nothing connected yet/ }),
+      await teams.findByRole("link", {
+        name: /^Legal\b.*Nothing connected yet$/,
+      }),
     ).toBeDefined();
     expect(teams.getAllByRole("link")).toHaveLength(2);
   });
@@ -246,7 +248,7 @@ describe("Whose each connection is", () => {
     signInAs(NADIA);
     openPage({ teams: [GENERAL, { ...DESIGN, is_team_admin: true }] });
     await userEvent.click(
-      (await screen.findAllByRole("button", { name: /connect.*service/i }))[0],
+      (await screen.findAllByRole("button", { name: "Connect Service" }))[0],
     );
     const dialog = within(await screen.findByRole("dialog"));
     await userEvent.click(
@@ -260,7 +262,7 @@ describe("Whose each connection is", () => {
         .getByRole("radio", { name: /^Just you/ })
         .getAttribute("aria-checked"),
     ).toBe("true");
-    expect(teams.getByRole("radio", { name: /Design/ })).toBeDefined();
+    expect(teams.getByRole("radio", { name: /^Design/ })).toBeDefined();
     expect(dialog.getByRole("button", { name: "Save API key" })).toBeDefined();
   });
 
@@ -269,7 +271,7 @@ describe("Whose each connection is", () => {
     const people = Promise.withResolvers<unknown[]>();
     openPage({ teams: [GENERAL], people: people.promise });
     await userEvent.click(
-      (await screen.findAllByRole("button", { name: /connect.*service/i }))[0],
+      (await screen.findAllByRole("button", { name: "Connect Service" }))[0],
     );
     const dialog = within(await screen.findByRole("dialog"));
     await userEvent.click(
@@ -300,7 +302,7 @@ describe("Whose each connection is", () => {
     signInAs(GRACE);
     openPage({ teams: [GENERAL, DESIGN] });
     await userEvent.click(
-      (await screen.findAllByRole("button", { name: /connect.*service/i }))[0],
+      (await screen.findAllByRole("button", { name: "Connect Service" }))[0],
     );
     const dialog = within(await screen.findByRole("dialog"));
     await userEvent.click(

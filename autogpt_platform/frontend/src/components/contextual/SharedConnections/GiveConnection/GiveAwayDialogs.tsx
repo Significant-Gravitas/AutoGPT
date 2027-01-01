@@ -3,6 +3,7 @@
 import { ConnectServiceDialog } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/ConnectServiceDialog";
 
 import { GiveConnectionDialog } from "./GiveConnectionDialog";
+import { entryToConnect } from "./helpers";
 import { sayGivenAway, type useGiveAway } from "./useGiveAway";
 
 interface Props {
@@ -29,7 +30,7 @@ export function GiveAwayDialogs({ orgID, giveAway }: Props) {
       <ConnectServiceDialog
         open={step === "sign-in"}
         onOpenChange={(open) => setStep(open ? "sign-in" : null)}
-        initialProviderId={connection.provider}
+        initialProviderId={entryToConnect(connection)}
         askWhose={{ orgID, preset: receiver }}
       />
     </>

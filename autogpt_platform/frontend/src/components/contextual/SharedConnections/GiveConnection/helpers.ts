@@ -82,7 +82,10 @@ export function whatTheyCanDo(connection: CredentialsMetaResponse, as: string) {
     case "google":
       return whatGoogleAllows(connection.scopes, { as, your });
     case "slack":
-      return say(`They can read and post in ${your} channels`);
+      return {
+        text: `They can read ${your} channels, and send messages as ${as}`,
+        detail: `They can also open, edit and delete ${your} files and canvases, including ones shared privately.`,
+      };
     case "hubspot":
       return say(`They can read and change ${contacts} and deals`);
     case "github":
@@ -92,4 +95,10 @@ export function whatTheyCanDo(connection: CredentialsMetaResponse, as: string) {
     default:
       return null;
   }
+}
+
+/** What the connect dialog opens to sign in to the same service again: an MCP
+ *  server of our catalog has an entry of its own there. */
+export function entryToConnect(connection: CredentialsMetaResponse) {
+  return connection.mcp_catalog_entry || connection.provider;
 }

@@ -61,9 +61,13 @@ export function fatesOfGiving(args: Args): Fate[] {
 function whoCanUseIt({ connection, owner, name, others }: Args): Fate {
   const unread = `Nobody can read the ${kindOf(connection) === "login" ? "password" : "key"}.`;
   const isOnlyYou = countOthers(owner, others) === 0;
+  const all =
+    owner.memberCount === null
+      ? `Everyone ${owner.kind === "team" ? "in" : "at"} ${name}`
+      : `All ${owner.memberCount} members of ${name}`;
   return {
     icon: UserMultiple02Icon,
-    text: `${isOnlyYou ? `Anyone who joins ${name}` : `All ${owner.memberCount} members of ${name}`} can use it, and the experts you choose`,
+    text: `${isOnlyYou ? `Anyone who joins ${name}` : all} can use it, and the experts you choose`,
     detail: isOnlyYou ? `${ONLY_YOU} ${unread}` : unread,
     mark: null,
   };

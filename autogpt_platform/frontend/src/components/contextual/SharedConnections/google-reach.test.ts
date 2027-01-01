@@ -7,7 +7,8 @@ import { whatGoogleAllows } from "./google-reach";
 
 const YOURS = { as: "you", your: "your" };
 const PICKED =
-  "In your Drive they can open and edit the files picked or made here.";
+  "In your Drive they can open, edit and delete the files picked or made here.";
+const TRASH = "They can move your mail to the trash.";
 const MORE = "They can also do things at Google that aren't listed here.";
 
 const scopesOf = (names: string[]) =>
@@ -20,7 +21,17 @@ it.each([
   [["gmail.readonly"], "They can read your mail", undefined],
   [["gmail.send"], "They can send mail as you", undefined],
   [["gmail.compose"], "They can send mail as you", undefined],
-  [["gmail.modify"], "They can read and send your mail", undefined],
+  [["gmail.modify"], "They can read and send your mail", TRASH],
+  [
+    ["gmail.modify", "drive.file"],
+    "They can read and send your mail",
+    `${TRASH} ${PICKED}`,
+  ],
+  [
+    ["gmail.modify", "https://mail.google.com/"],
+    "They can read, send and delete your mail",
+    undefined,
+  ],
   [
     ["gmail.labels"],
     "They can see and change the labels in your mail",
@@ -53,8 +64,13 @@ it.each([
   ],
   [
     ["drive.file"],
-    "They can open and edit the files picked or made here in your Drive",
+    "They can open, edit and delete the files picked or made here in your Drive",
     undefined,
+  ],
+  [
+    ["gmail.readonly", "drive.readonly", "drive.file"],
+    "They can read your mail",
+    "In your Drive they can open every file, and edit and delete the ones picked or made here.",
   ],
   [
     ["drive"],
@@ -64,13 +80,13 @@ it.each([
   [["drive.readonly"], "They can open every file in your Drive", undefined],
   [
     ["drive.readonly", "drive.file"],
-    "They can open every file in your Drive, and edit the ones picked or made here",
+    "They can open every file in your Drive, and edit and delete the ones picked or made here",
     undefined,
   ],
   // What our steps asked for until December 2025
   [
     ["drive.file", "spreadsheets"],
-    "They can open and edit the files picked or made here in your Drive",
+    "They can open, edit and delete the files picked or made here in your Drive",
     "They can open and edit all your Google Sheets.",
   ],
   [
@@ -124,7 +140,7 @@ it("has words for everything our steps ask for", () => {
   const said = whatGoogleAllows([...GOOGLE_ACCESS_SCOPES], YOURS);
   expect(said).toEqual({
     text: "They can read and send your mail, and change your calendar",
-    detail: PICKED,
+    detail: `${TRASH} ${PICKED}`,
   });
 });
 

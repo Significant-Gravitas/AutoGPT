@@ -1,6 +1,7 @@
 "use client";
 
 import { GiveConnectionDialog } from "@/components/contextual/SharedConnections/GiveConnection/GiveConnectionDialog";
+import { entryToConnect } from "@/components/contextual/SharedConnections/GiveConnection/helpers";
 import { sayGivenAway } from "@/components/contextual/SharedConnections/GiveConnection/useGiveAway";
 
 import type { ConnectOwner } from "./ConnectOwner";
@@ -28,7 +29,7 @@ export function OfferToGive({ offer, onSignInInstead }: Props) {
       onGiven={giving.onGiven ?? sayGivenAway}
       onSignInInstead={(owner) => {
         offer.close();
-        onSignInInstead(giving.credential.provider, owner);
+        onSignInInstead(entryToConnect(giving.credential), owner);
       }}
     />
   );
