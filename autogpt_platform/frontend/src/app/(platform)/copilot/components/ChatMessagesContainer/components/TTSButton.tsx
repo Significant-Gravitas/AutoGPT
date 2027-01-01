@@ -3,6 +3,7 @@
 import { MessageAction } from "@/components/organisms/Message/Message";
 import { StopIcon, VolumeHighIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { useTTSButton } from "./useTTSButton";
 
 interface Props {
@@ -19,14 +20,11 @@ export function TTSButton({ text, sessionID }: Props) {
   if (!canSpeak) return null;
   if (offReason)
     return (
-      <MessageAction
-        label={`Read aloud. ${offReason}`}
-        tooltip={offReason}
-        aria-disabled
-        className="cursor-not-allowed opacity-50 hover:bg-transparent"
-      >
-        <Icon icon={VolumeHighIcon} size={16} />
-      </MessageAction>
+      <ReadOnlyReasonTooltip reason={offReason}>
+        <MessageAction label="Read aloud" disabled>
+          <Icon icon={VolumeHighIcon} size={16} />
+        </MessageAction>
+      </ReadOnlyReasonTooltip>
     );
 
   return (

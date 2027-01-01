@@ -118,13 +118,17 @@ describe("TTSButton", () => {
         <TTSButton text="No local voice reads this." sessionID="s-1" />
       </VoiceOffReasonContext>,
     );
-    const button = await screen.findByRole("button", {
-      name: "Read aloud. Starts when Acme has a plan",
+    const button = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Read aloud",
     });
 
-    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.disabled).toBe(true);
     await userEvent.click(button);
     expect(synthesizeSpeech).not.toHaveBeenCalled();
+    act(() => button.parentElement?.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "Starts when Acme has a plan",
+    );
   });
 
   it("reads on with a voice of the browser's own, which needs no plan", async () => {
