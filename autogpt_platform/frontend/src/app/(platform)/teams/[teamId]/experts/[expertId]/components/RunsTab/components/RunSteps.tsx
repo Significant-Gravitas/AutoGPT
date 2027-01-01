@@ -8,6 +8,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 
 import type { RunViewState } from "../useRunView";
+import { LoadFailure } from "./LoadFailure";
 
 interface Props {
   view: RunViewState;
@@ -23,7 +24,14 @@ export function RunSteps({ view, expertName }: Props) {
       <Text as="h3" variant="body" weight="medium" tone="primary">
         What {expertName} did
       </Text>
-      {hasEarlier ? (
+      {view.isEarlierError ? (
+        <LoadFailure
+          isRetrying={view.isLoadingEarlier}
+          onRetry={view.showEarlier}
+        >
+          Couldn&apos;t load the earlier steps.
+        </LoadFailure>
+      ) : hasEarlier ? (
         <Button
           variant="link"
           size="inline-xs"

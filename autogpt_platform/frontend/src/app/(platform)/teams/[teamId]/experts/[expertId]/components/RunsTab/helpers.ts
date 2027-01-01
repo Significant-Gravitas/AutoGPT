@@ -84,6 +84,15 @@ export function sayUsage(who: Named | null) {
   return who === "you" ? "Ran on your usage." : `Ran on ${who.name}'s usage.`;
 }
 
+// As many characters of a result as its run has in the list.
+const RESULT_LENGTH = 2_000;
+
+function isResult(text: string, recorded: string) {
+  return [...recorded].length < RESULT_LENGTH
+    ? text === recorded
+    : text.startsWith(recorded);
+}
+
 interface ReadArgs {
   run: Run;
   messages: UIMessage[];
@@ -93,23 +102,26 @@ interface ReadArgs {
 }
 
 /** A run's messages as the page shows them: what it was told, what it did one
- *  line each, and what it wrote last. */
+ *  line each, and its result: the message that the server recorded as such. A
+ *  note from a workflow it ran may come after that. */
 export function readRun({ run, messages, isFromStart, labels }: ReadArgs) {
   const told = messages.find(({ role }) => role === "user");
   const parts = messages
     .filter(({ role }) => role === "assistant")
     .flatMap((message) => message.parts);
-  const last = parts.findLastIndex(
-    (part) => part.type === "text" && part.text.trim() !== "",
+  const recorded = run.status === "succeeded" ? run.result : null;
+  const found = parts.findLastIndex(
+    (part) =>
+      recorded !== null &&
+      part.type === "text" &&
+      isResult(part.text, recorded),
   );
-  const lastPart = parts[last];
-  const isDone = run.status === "succeeded";
-  const written = lastPart?.type === "text" ? lastPart.text : null;
+  const whole = parts[found];
   return {
     instructions: isFromStart && told ? textOf(told) : null,
-    result: isDone ? (written ?? run.result) : null,
+    result: whole?.type === "text" ? whole.text : recorded,
     steps: parts.flatMap((part, index): ChainRow[] => {
-      if (isDone && index === last) return [];
+      if (index === found) return [];
       // Thinking isn't something it did.
       if (part.type === "reasoning") return [];
       if (part.type === "text") return sayText(part.text, index);
