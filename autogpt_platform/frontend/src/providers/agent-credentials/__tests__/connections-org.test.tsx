@@ -29,6 +29,7 @@ import CredentialsProvider, {
 } from "../credentials-provider";
 
 const BIRCH = "org-birch";
+const CEDAR = "org-cedar";
 
 vi.mock("@/lib/oauth-popup", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/oauth-popup")>()),
@@ -78,7 +79,11 @@ beforeEach(() => {
   signInAs(GRACE);
   const [acme] = useOrgTeamStore.getState().orgs;
   useOrgTeamStore.setState({
-    orgs: [acme, { ...acme, id: BIRCH, name: "Birch", slug: "birch" }],
+    orgs: [
+      acme,
+      { ...acme, id: BIRCH, name: "Birch", slug: "birch" },
+      { ...acme, id: CEDAR, name: "Cedar", slug: "cedar" },
+    ],
     activeOrgID: BIRCH,
     activeTeamID: null,
   });
@@ -188,6 +193,9 @@ it("keeps what is inside when the workflow turns out to be another organization'
   // Never the open one's for the other's.
   expect(screen.getByText("On their way")).toBeDefined();
   expect(await screen.findByText(`A key in ${ORG_ID}`)).toBeDefined();
+  act(() => know(CEDAR));
+  expect(screen.getByText("On their way")).toBeDefined();
+  expect(await screen.findByText(`A key in ${CEDAR}`)).toBeDefined();
   expect(screen.getByLabelText("Typed")).toHaveProperty("value", "Half a word");
 });
 

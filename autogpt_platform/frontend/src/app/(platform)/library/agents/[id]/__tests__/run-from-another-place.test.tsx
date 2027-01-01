@@ -245,11 +245,14 @@ describe("A run of a workflow whose organization isn't the open one", () => {
   });
 
   it("says who can connect there, and the team's name", async () => {
-    serveBoth({ [BIRCH]: [IN_BIRCH] });
+    const { asked } = serveBoth({ [BIRCH]: [IN_BIRCH] });
     await openRunForm();
     expect(
       await screen.findByText("Design hasn't connected it. Nadia Rahman can."),
     ).toBeDefined();
+    const people = asked.filter((each) => each.endsWith("/members"));
+    expect(people.length).toBeGreaterThan(1);
+    expect(people.filter((each) => !each.startsWith(ORG_ID))).toEqual([]);
   });
 
   it.each([
