@@ -1,16 +1,19 @@
 "use client";
 
 import {
-  getGetV2ListLibraryAgentsQueryKey,
-  useGetV2ListLibraryAgents,
-} from "@/app/api/__generated__/endpoints/library/library";
+  getGetV1ListUserGraphsQueryKey,
+  useGetV1ListUserGraphs,
+} from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { okData } from "@/app/api/helpers";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
 
-const PAGE_SIZE = 100;
+import { useTeamRights } from "./useTeamRights";
+
+// The most the server sends at once, without saying that there are more.
+const MOST_SENT = 250;
 
 interface Args {
   orgID: string;
@@ -20,15 +23,17 @@ interface Args {
 
 /** The names of the workflows in this team that are still the person's own,
  *  which go when the last person does. A workflow made in a team is the team's
- *  own and stays; these are from before. Null when the list can't tell. */
+ *  own and stays; these are from before. Asked of the workflows themselves: the
+ *  library leaves out the archived ones, which go too. Null when it can't be
+ *  told, or when one has no name to say. */
 export function useOwnWorkflowsHere({ orgID, teamID, isEnabled }: Args) {
-  const params = { page_size: PAGE_SIZE };
-  const { data, isLoading } = useGetV2ListLibraryAgents(params, {
+  const { userID } = useTeamRights(orgID);
+  const { data, isLoading } = useGetV1ListUserGraphs({
     query: {
       enabled: isEnabled,
       select: okData,
       queryKey: getTeamScopedQueryKey(
-        getGetV2ListLibraryAgentsQueryKey(params),
+        getGetV1ListUserGraphsQueryKey(),
         orgID,
         teamID,
       ),
@@ -37,17 +42,10 @@ export function useOwnWorkflowsHere({ orgID, teamID, isEnabled }: Args) {
   });
 
   const isWhole =
-    data !== undefined && data.pagination.total_items <= data.agents.length;
+    data !== undefined && userID !== null && data.length < MOST_SENT;
+  const names = isWhole
+    ? data.filter((graph) => graph.user_id === userID).map(({ name }) => name)
+    : null;
 
-  return {
-    isLoading,
-    names: isWhole
-      ? data.agents
-          .filter(
-            // Somebody else's, added from the Marketplace, can't be opened.
-            (entry) => entry.owner_type === "USER" && entry.can_access_graph,
-          )
-          .map((entry) => entry.name)
-      : null,
-  };
+  return { isLoading, names: names?.every(Boolean) ? names : null };
 }

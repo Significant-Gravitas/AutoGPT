@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
@@ -20,6 +21,7 @@ import {
   workflow,
 } from "@/app/(platform)/teams/[teamId]/__tests__/place";
 import { ORG_ID, openCompany } from "@/app/(platform)/teams/__tests__/fixtures";
+import { settled } from "@/app/(platform)/teams/__tests__/settled";
 import { server } from "@/mocks/mock-server";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 
@@ -71,8 +73,14 @@ function openPage(searchParams = "") {
       <LibraryPage />
     </NuqsTestingAdapter>
   );
-  const { rerender } = render(at(searchParams));
-  return { goTo: (address: string) => rerender(at(address)) };
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const { rerender } = render(at(searchParams), { queryClient });
+  return {
+    goTo: (address: string) => rerender(at(address)),
+    settled: () => settled(queryClient),
+  };
 }
 
 beforeEach(() => {
@@ -139,10 +147,21 @@ describe("The Company-wide tab", () => {
 
   test("leaves Favorites as it was picked, whatever the address loses", async () => {
     serve([CHECKLIST]);
+    // Without one, its tab is off.
+    server.use(
+      getGetV2ListFavoriteLibraryAgentsMockHandler({
+        agents: [BANNERS],
+        pagination: { ...PAGE, total_items: 1 },
+      }),
+    );
     openPage("?tab=company-wide");
     expect(await screen.findByText("New starter checklist")).toBeDefined();
 
-    await userEvent.click(screen.getByRole("tab", { name: /^Favorites/ }));
+    const favorites = screen.getByRole<HTMLButtonElement>("tab", {
+      name: /^Favorites/,
+    });
+    await waitFor(() => expect(favorites.disabled).toBe(false));
+    await userEvent.click(favorites);
     await waitFor(() =>
       expect(onUrlUpdate).toHaveBeenLastCalledWith(
         expect.objectContaining({ queryString: "" }),
@@ -218,14 +237,16 @@ describe("The Company-wide tab", () => {
     server.use(
       http.get("/api/proxy/api/library/agents", ({ request }) => {
         const params = new URL(request.url).searchParams;
-        const agents = params.has("search_term") ? [] : [CHECKLIST];
+        asked.push(params);
+        const agents =
+          params.get("search_term") === "invoices" ? [] : [CHECKLIST];
         return HttpResponse.json({
           agents,
           pagination: { ...PAGE, total_items: agents.length },
         });
       }),
     );
-    openPage("?tab=company-wide");
+    const page = openPage("?tab=company-wide");
     expect(await screen.findByText("New starter checklist")).toBeDefined();
 
     await userEvent.type(
@@ -234,8 +255,12 @@ describe("The Company-wide tab", () => {
     );
 
     await waitFor(() =>
-      expect(screen.queryByText("New starter checklist")).toBeNull(),
+      expect(
+        asked.some((params) => params.get("search_term") === "invoices"),
+      ).toBe(true),
     );
+    await page.settled();
+    expect(screen.queryByText("New starter checklist")).toBeNull();
     expect(screen.queryByText(/Nothing company-wide yet/)).toBeNull();
   });
 

@@ -1,5 +1,5 @@
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse, type RequestHandler } from "msw";
 import {
   afterEach,
   beforeEach,
@@ -11,7 +11,9 @@ import {
 } from "vitest";
 
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import { getGetV1ListUserGraphsMockHandler } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
 import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { GraphMeta } from "@/app/api/__generated__/models/graphMeta";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Toaster } from "@/components/molecules/Toast/toaster";
@@ -39,7 +41,6 @@ import {
   signInAs,
   signOut,
   teamMember,
-  workflow,
 } from "./place";
 
 const TEAM_PATH = "/api/proxy/api/orgs/:orgId/workspaces/:wsId";
@@ -61,16 +62,35 @@ vi.mock("next/navigation", async (importOriginal) => {
   };
 });
 
-type Place = NonNullable<Parameters<typeof serveTeam>[0]>;
+interface Place extends NonNullable<Parameters<typeof serveTeam>[0]> {
+  // The workflows themselves, archived ones too: the library lists its own.
+  made?: GraphMeta[];
+}
+
+/** A workflow in Design. `owner`: null when it is the team's. */
+function made(name: string, owner: string | null): GraphMeta {
+  return {
+    id: `g-${name}`,
+    version: 1,
+    name,
+    description: "",
+    user_id: owner,
+    owner_type: owner ? "USER" : "TEAM",
+    created_at: new Date("2026-06-01T10:00:00Z"),
+    organization_id: ORG_ID,
+    team_id: DESIGN.id,
+  };
+}
 
 let sent: string[];
 
 /** Design's page, from which this person can leave. */
-function openPage(place: Place = {}) {
+function openPage(place: Place = {}, ...answers: RequestHandler[]) {
   let team: TeamResponse = place.team ?? DESIGN;
   let members: TeamMemberResponse[] = place.members ?? DESIGN_MEMBERS;
   serveTeam(place);
   server.use(
+    getGetV1ListUserGraphsMockHandler(place.made ?? []),
     http.get(TEAM_PATH, () => HttpResponse.json(team)),
     http.get(`${TEAM_PATH}/members`, () => HttpResponse.json(members)),
     http.patch(`${TEAM_PATH}/members/:uid`, async ({ params }) => {
@@ -88,6 +108,7 @@ function openPage(place: Place = {}) {
       return new HttpResponse(null, { status: 204 });
     }),
     getGetV2ListWorkspacesMockHandler(() => [GENERAL, team]),
+    ...answers,
   );
   renderPage(
     <>
@@ -237,15 +258,7 @@ describe("Leaving a team", () => {
     openPage({
       team: { ...DESIGN, member_count: 1 },
       members: [teamMember(GRACE)],
-      workflows: [
-        workflow({ id: "team", name: "Brand audit", owner_type: "TEAM" }),
-        workflow({
-          id: "added",
-          name: "From the Marketplace",
-          owner_type: "USER",
-          can_access_graph: false,
-        }),
-      ],
+      made: [made("Brand audit", null)],
     });
     const fates = await lines(await openLeave());
 
@@ -273,15 +286,7 @@ describe("Leaving a team", () => {
       openPage({
         team: { ...DESIGN, member_count: 1 },
         members: [teamMember(person)],
-        workflows: [
-          workflow({ id: "team", name: "Brand audit", owner_type: "TEAM" }),
-          workflow({
-            id: "own",
-            name: "From before",
-            owner_type: "USER",
-            can_access_graph: true,
-          }),
-        ],
+        made: [made("Brand audit", null), made("From before", person.id)],
       });
 
       expect((await lines(await openLeave())).slice(-2)).toEqual([
@@ -301,14 +306,7 @@ describe("Leaving a team", () => {
     openPage({
       team: { ...DESIGN, member_count: 1 },
       members: [teamMember(GRACE)],
-      workflows: names.map((name) =>
-        workflow({
-          id: name,
-          name,
-          owner_type: "USER",
-          can_access_graph: true,
-        }),
-      ),
+      made: names.map((name) => made(name, GRACE.id)),
     });
 
     expect((await lines(await openLeave())).at(-1)).toContain(
@@ -317,16 +315,7 @@ describe("Leaving a team", () => {
   });
 
   it("says nothing of them while somebody else is there to take them over", async () => {
-    openPage({
-      workflows: [
-        workflow({
-          id: "own",
-          name: "From before",
-          owner_type: "USER",
-          can_access_graph: true,
-        }),
-      ],
-    });
+    openPage({ made: [made("From before", GRACE.id)] });
 
     expect((await lines(await openLeave())).join()).not.toContain(
       "not the team's",
@@ -334,19 +323,12 @@ describe("Leaving a team", () => {
   });
 
   it("says that the organization's owner takes them over when nobody knows who that is", async () => {
-    openPage({
-      team: { ...DESIGN, member_count: 1 },
-      members: [teamMember(GRACE)],
-      workflows: [
-        workflow({
-          id: "own",
-          name: "From before",
-          owner_type: "USER",
-          can_access_graph: true,
-        }),
-      ],
-    });
-    server.use(
+    openPage(
+      {
+        team: { ...DESIGN, member_count: 1 },
+        members: [teamMember(GRACE)],
+        made: [made("From before", GRACE.id)],
+      },
       http.get("/api/proxy/api/orgs/:orgId/members", () =>
         HttpResponse.json({ detail: "no" }, { status: 400 }),
       ),
@@ -357,16 +339,28 @@ describe("Leaving a team", () => {
     );
   });
 
-  it("warns of them when the team's workflows can't be read", async () => {
+  it.each([
+    [
+      "can't be read",
+      () => HttpResponse.json({ detail: "no" }, { status: 400 }),
+    ],
+    [
+      "have one without a name",
+      () => HttpResponse.json([made("", GRACE.id)]),
+    ],
+    [
+      "are more than the server sends at once",
+      () =>
+        HttpResponse.json(
+          Array.from({ length: 250 }, (_, index) => made(`W ${index}`, null)),
+        ),
+    ],
+  ])("warns of them when the team's workflows %s", async (_why, answer) => {
     openPage({
       team: { ...DESIGN, member_count: 1 },
       members: [teamMember(GRACE)],
     });
-    server.use(
-      http.get("/api/proxy/api/library/agents", () =>
-        HttpResponse.json({ detail: "no" }, { status: 400 }),
-      ),
-    );
+    server.use(http.get("/api/proxy/api/graphs", answer));
 
     expect((await lines(await openLeave())).join()).toContain(
       "Workflows in Design that are yours, not the team's",
