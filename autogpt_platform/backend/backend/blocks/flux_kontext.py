@@ -11,6 +11,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks.replicate._helper import run_prediction
 from backend.data.execution import ExecutionContext
 from backend.data.model import (
@@ -94,6 +95,8 @@ NANO_BANANA_NEAREST_RATIO = {
 
 
 class AIImageEditorBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput[
             Literal[ProviderName.REPLICATE], Literal["api_key"]

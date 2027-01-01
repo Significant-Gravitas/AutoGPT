@@ -194,6 +194,7 @@ class HandoffToExpertTool(BaseTool):
             delegated_by_session_id=session.session_id,
             handed_off_from_expert_id=session.expert_id,
             origin=child_session_origin(session.metadata),
+            for_workflow=session.metadata.for_workflow,
             # Same cap delegation applies: an Ask-first chat cannot hand its
             # work to a thread that runs it unsupervised.
             inherited_autopilot_mode=child_autopilot_mode(

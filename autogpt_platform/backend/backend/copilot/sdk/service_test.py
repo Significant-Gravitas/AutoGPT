@@ -15,10 +15,20 @@ from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from claude_agent_sdk import ResultMessage
+from claude_agent_sdk import (
+    AssistantMessage,
+    ResultMessage,
+    StreamEvent,
+    SystemMessage,
+    TextBlock,
+    ToolResultBlock,
+    UserMessage,
+)
+from claude_agent_sdk.types import RateLimitEvent, RateLimitInfo
 
 from backend.copilot import config as cfg_mod
 from backend.copilot.builder_context import BUILDER_BLOCKED_TOOLS
+from backend.copilot.constants import COMPACTION_DONE_MSG, COMPACTION_TOOL_NAME
 from backend.copilot.graphiti.context_marker import (
     INJECTED_MEMORY_MARKER,
     INJECTED_MEMORY_NONCE,
@@ -29,13 +39,21 @@ from backend.copilot.local_executor import build_local_pc_env_context
 from backend.copilot.model import ChatSession, LocalExecutionTargetMetadata
 from backend.copilot.model_router import ResolvedModel
 from backend.copilot.permissions import CopilotPermissions, all_known_tool_names
+from backend.copilot.response_model import (
+    StreamCompactionProgress,
+    StreamError,
+    StreamFinishStep,
+    StreamToolInputAvailable,
+    StreamToolOutputAvailable,
+)
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
 from backend.copilot.tools.local_pc_shim import ComputerUseDriver, LocalPCShim
+from backend.copilot.transcript_builder import TranscriptBuilder
 from backend.copilot.turn_tracing import TurnTrace
 from backend.data.sharing.workspace_refs import extract_workspace_file_ids
 
 from .codex_compat_gateway import CodexAnthropicGateway
-from .compaction import CompactionStats, CompactionTracker
+from .compaction import CompactionStats, CompactionTracker, sdk_compaction_stats
 from .cost_tracking import TokenUsage
 from .response_adapter import SDKResponseAdapter
 from .service import (
@@ -45,14 +63,15 @@ from .service import (
     _append_warm_context,
     _build_system_prompt_value,
     _close_codex_gateway_for_finally,
+    _consume_sdk_until_done,
     _detach_turn_local_executor,
     _hidden_short_names_for_local_pc,
     _hidden_short_names_for_permissions,
     _humanise_tool_list,
     _idle_timeout_threshold,
-    _is_local_pc_computer_approved,
     _is_sdk_disconnect_error,
     _normalize_model_name,
+    _offers_local_pc_computer,
     _prepare_file_attachments,
     _raise_deferred_codex_cleanup_error,
     _record_result_usage,
@@ -66,7 +85,7 @@ from .service import (
     _setup_local_pc_executor,
     _start_follow_up_warm_context,
     _StreamContext,
-    _strip_ephemeral_memory_from_cli_jsonl,
+    _strip_hints_from_failed_send,
     _strip_synthetic_reprompt_from_cli_jsonl,
     _TokenUsage,
 )
@@ -212,6 +231,7 @@ class TestExecutorSetup:
                 "user-1",
                 chat_config,
                 self._local_target(),
+                organization_id=None,
             )
 
         assert result is None
@@ -238,7 +258,11 @@ class TestExecutorSetup:
             ) as create_e2b,
         ):
             result = await _setup_local_pc_executor(
-                "session-1", "user-1", chat_config, self._local_target()
+                "session-1",
+                "user-1",
+                chat_config,
+                self._local_target(),
+                organization_id=None,
             )
 
         assert result is None
@@ -295,7 +319,11 @@ class TestExecutorSetup:
             ),
         ):
             result = await _setup_local_pc_executor(
-                "session-1", "user-1", chat_config, self._local_target()
+                "session-1",
+                "user-1",
+                chat_config,
+                self._local_target(),
+                organization_id=None,
             )
 
         if changed_binding:
@@ -367,11 +395,15 @@ class TestExecutorSetup:
             patch.object(LocalPCShim, "for_session", for_session),
         ):
             result = await _setup_local_pc_executor(
-                "session-1", "user-1", chat_config, self._local_target()
+                "session-1",
+                "user-1",
+                chat_config,
+                self._local_target(),
+                organization_id=None,
             )
 
         assert result is None
-        detach.assert_awaited_once_with(presence, "session-1")
+        detach.assert_awaited_once_with(presence, "session-1", timeout=5.0)
 
     @pytest.mark.asyncio
     async def test_a_setup_that_fails_before_restoring_detaches_nothing(self):
@@ -401,7 +433,11 @@ class TestExecutorSetup:
             ) as detach,
         ):
             result = await _setup_local_pc_executor(
-                "session-1", "user-1", chat_config, self._local_target()
+                "session-1",
+                "user-1",
+                chat_config,
+                self._local_target(),
+                organization_id=None,
             )
 
         assert result is None
@@ -458,7 +494,11 @@ class TestExecutorSetup:
             ),
         ):
             result = await _setup_local_pc_executor(
-                "session-1", "user-1", chat_config, self._local_target()
+                "session-1",
+                "user-1",
+                chat_config,
+                self._local_target(),
+                organization_id=None,
             )
 
         assert result is restored_shim
@@ -512,7 +552,21 @@ class TestExecutorSetup:
         shim.kill.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_computer_use_registration_revalidates_machine_scope(self):
+    @pytest.mark.parametrize(
+        "on_a_card, answer, has_the_tools",
+        [
+            (False, "approved", True),
+            (False, "pending", False),
+            (False, "denied", False),
+            (True, "pending", True),
+            (True, "denied", True),
+        ],
+    )
+    async def test_computer_use_registration_revalidates_machine_scope(
+        self, on_a_card: bool, answer: str, has_the_tools: bool
+    ):
+        """Where the pop-up asks, its answer for this machine, driver and tools
+        decides. Where a card asks, the tools are there without one."""
         shim = LocalPCShim.__new__(LocalPCShim)
         shim.machine_id = "machine-1"
         shim.capabilities = ["computer_use"]
@@ -521,6 +575,7 @@ class TestExecutorSetup:
             name="cua-driver", version="0.38.0", runtime="direct"
         )
         shim.computer_use_tools = ["click", "type_text"]
+        chat = ChatSession.new("user-1", dry_run=False, session_id="session-1")
 
         with (
             patch(
@@ -529,16 +584,22 @@ class TestExecutorSetup:
                 return_value=True,
             ) as flag,
             patch(
-                "backend.copilot.sdk.service.is_computer_use_approved",
+                "backend.copilot.gate.gate_active", AsyncMock(return_value=on_a_card)
+            ),
+            patch(
+                "backend.copilot.sdk.computer_use_asking.get_computer_use_consent",
                 new_callable=AsyncMock,
-                return_value=True,
-            ) as approved,
+                return_value=answer,
+            ) as consent,
         ):
-            result = await _is_local_pc_computer_approved(shim, "session-1", "user-1")
+            result = await _offers_local_pc_computer(shim, chat, "user-1")
 
-        assert result is True
+        assert result is has_the_tools
         flag.assert_awaited_once_with("user-1")
-        approved.assert_awaited_once_with(
+        if on_a_card:
+            consent.assert_not_awaited()
+            return
+        consent.assert_awaited_once_with(
             "session-1",
             "user-1",
             machine_id="machine-1",
@@ -2583,6 +2644,263 @@ class TestConsumeSdkUntilDone:
 
         assert any(isinstance(e, StreamHeartbeat) for e in events)
 
+    async def _run_compaction_stream(self, sdk_messages, *, transcript_path: str = ""):
+        ctx = self._ctx()
+        state = self._state()
+        state.transcript_builder.entries_as_dicts.return_value = []
+        acc = self._acc()
+        loop_state = self._loop_state()
+
+        ctx.compaction.on_compact(transcript_path)
+
+        async def fake_iter(client, wake=None, tool_display_wake=None):
+            # Trigger the production `_open_sdk_compaction_row` path on wake.
+            yield None
+            for msg in sdk_messages:
+                if callable(msg):
+                    msg(loop_state)
+                else:
+                    yield msg
+
+        with patch(
+            "backend.copilot.sdk.service._iter_sdk_messages",
+            new=fake_iter,
+        ):
+            events = []
+            async for ev in _consume_sdk_until_done(
+                MagicMock(), ctx, state, acc, loop_state
+            ):
+                events.append(ev)
+
+        compaction_inputs = [
+            e
+            for e in events
+            if isinstance(e, StreamToolInputAvailable)
+            and e.toolName == COMPACTION_TOOL_NAME
+        ]
+        compaction_outputs = [
+            e
+            for e in events
+            if isinstance(e, StreamToolOutputAvailable)
+            and e.toolName == COMPACTION_TOOL_NAME
+        ]
+        assert len(compaction_inputs) == 1
+        if compaction_outputs:
+            assert events.index(compaction_inputs[0]) < events.index(
+                compaction_outputs[0]
+            )
+        persisted_tools = [
+            tc["function"]["name"]
+            for m in ctx.session.messages
+            for tc in (m.tool_calls or [])
+        ]
+        return ctx, state, events, compaction_outputs, persisted_tools
+
+    @pytest.mark.asyncio
+    async def test_sdk_compaction_status_does_not_close_and_failed_compaction_retires_row(
+        self,
+    ):
+        """A CLI ``status`` message means compaction started, not succeeded.
+
+        If compaction fails (no ``compact_boundary`` ever arrives before the
+        next assistant/result message), the open row must retire with empty
+        output rather than saving ``COMPACTION_DONE_MSG`` as summarized.
+        """
+        ctx, _, events, compaction_outputs, persisted_tools = (
+            await self._run_compaction_stream(
+                [
+                    SystemMessage(subtype="status", data={"status": "compacting"}),
+                    AssistantMessage(
+                        content=[TextBlock(text="still answered")], model="test"
+                    ),
+                    ResultMessage(
+                        subtype="success",
+                        duration_ms=1,
+                        duration_api_ms=1,
+                        is_error=False,
+                        num_turns=1,
+                        session_id="s1",
+                        result="still answered",
+                    ),
+                ]
+            )
+        )
+
+        assert len(compaction_outputs) == 1
+        assert compaction_outputs[0].output == ""
+        assert not any(
+            isinstance(e, StreamCompactionProgress) and e.phase == "rebuilding"
+            for e in events
+        )
+        assert any(isinstance(e, StreamFinishStep) for e in events)
+        assert COMPACTION_TOOL_NAME not in persisted_tools
+        assert ctx.compaction.attempt_count == 1
+        assert ctx.compaction.completed_count == 0
+
+    @pytest.mark.asyncio
+    async def test_sdk_compaction_closes_and_persists_on_compact_boundary(self):
+        """When ``compact_boundary`` arrives after ``status``, the compaction
+        row closes as summarized, persists, and emits ``rebuilding``."""
+        ctx, _, events, compaction_outputs, persisted_tools = (
+            await self._run_compaction_stream(
+                [
+                    SystemMessage(subtype="status", data={"status": "compacting"}),
+                    SystemMessage(subtype="compact_boundary", data={}),
+                    AssistantMessage(
+                        content=[TextBlock(text="after compact")], model="test"
+                    ),
+                    ResultMessage(
+                        subtype="success",
+                        duration_ms=1,
+                        duration_api_ms=1,
+                        is_error=False,
+                        num_turns=1,
+                        session_id="s1",
+                        result="after compact",
+                    ),
+                ]
+            )
+        )
+
+        assert len(compaction_outputs) == 1
+        assert json.loads(str(compaction_outputs[0].output)) == {
+            "summary": COMPACTION_DONE_MSG
+        }
+        assert any(
+            isinstance(e, StreamCompactionProgress) and e.phase == "rebuilding"
+            for e in events
+        )
+        assert COMPACTION_TOOL_NAME in persisted_tools
+        assert ctx.compaction.attempt_count == 1
+        assert ctx.compaction.completed_count == 1
+
+    @pytest.mark.asyncio
+    async def test_sdk_compaction_survives_buffered_stream_event_before_boundary(
+        self, tmp_path
+    ):
+        """Buffered partial ``StreamEvent`` frames or ``RateLimitEvent`` retries
+        after ``status`` must not abort pending compaction before
+        ``compact_boundary`` arrives and triggers transcript replacement."""
+        transcript = tmp_path / "session.jsonl"
+        transcript.write_text("", encoding="utf-8")
+        replaced_entries = [{"role": "user", "content": "hi"}]
+        order: list[str] = []
+
+        def _record_stats(*args, **kwargs):
+            order.append("stats")
+            return sdk_compaction_stats(*args, **kwargs)
+
+        with (
+            patch(
+                "backend.copilot.sdk.service.read_compacted_entries",
+                return_value=replaced_entries,
+            ) as read_mock,
+            patch(
+                "backend.copilot.sdk.service.sdk_compaction_stats",
+                side_effect=_record_stats,
+            ),
+        ):
+            ctx, state, events, compaction_outputs, persisted_tools = (
+                await self._run_compaction_stream(
+                    [
+                        SystemMessage(subtype="status", data={"status": "compacting"}),
+                        StreamEvent(
+                            uuid="e1",
+                            session_id="s1",
+                            event={"type": "content_block_stop", "index": 0},
+                        ),
+                        RateLimitEvent(
+                            rate_limit_info=RateLimitInfo(status="allowed_warning"),
+                            uuid="r1",
+                            session_id="s1",
+                        ),
+                        lambda _: order.append("boundary"),
+                        SystemMessage(subtype="compact_boundary", data={}),
+                        AssistantMessage(
+                            content=[TextBlock(text="after buffered")], model="test"
+                        ),
+                        ResultMessage(
+                            subtype="success",
+                            duration_ms=1,
+                            duration_api_ms=1,
+                            is_error=False,
+                            num_turns=1,
+                            session_id="s1",
+                            result="after buffered",
+                        ),
+                    ],
+                    transcript_path=str(transcript),
+                )
+            )
+
+        assert order == ["boundary", "stats"]
+        assert read_mock.call_count >= 1
+        assert len(compaction_outputs) == 1
+        assert json.loads(str(compaction_outputs[0].output)) == {
+            "summary": COMPACTION_DONE_MSG
+        }
+        assert any(
+            isinstance(e, StreamCompactionProgress) and e.phase == "rebuilding"
+            for e in events
+        )
+        assert COMPACTION_TOOL_NAME in persisted_tools
+        assert ctx.compaction.attempt_count == 1
+        assert ctx.compaction.completed_count == 1
+        state.transcript_builder.replace_entries.assert_called_once_with(
+            replaced_entries, log_prefix=ctx.log_prefix
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_tool_result_queued_before_the_compaction_does_not_retire_it(self):
+        """The CLI compacts within milliseconds of a tool result, and its hook
+        can run before the loop has read that result off the queue."""
+        ctx, _, _, compaction_outputs, persisted_tools = (
+            await self._run_compaction_stream(
+                [
+                    UserMessage(
+                        content=[ToolResultBlock(tool_use_id="t1", content="done")]
+                    ),
+                    SystemMessage(subtype="status", data={"status": "compacting"}),
+                    SystemMessage(subtype="compact_boundary", data={}),
+                    AssistantMessage(
+                        content=[TextBlock(text="after compact")], model="test"
+                    ),
+                ]
+            )
+        )
+
+        assert [json.loads(str(row.output)) for row in compaction_outputs] == [
+            {"summary": COMPACTION_DONE_MSG}
+        ]
+        assert COMPACTION_TOOL_NAME in persisted_tools
+        assert ctx.compaction.completed_count == 1
+
+    @pytest.mark.asyncio
+    async def test_sdk_compaction_retires_before_idle_timeout_error(self):
+        """An idle timeout after ``status`` must retire the open compaction
+        row before emitting ``StreamError`` so the client spinner closes."""
+        ctx, _, events, compaction_outputs, persisted_tools = (
+            await self._run_compaction_stream(
+                [
+                    SystemMessage(subtype="status", data={"status": "compacting"}),
+                    lambda ls: setattr(
+                        ls,
+                        "last_real_msg_time",
+                        ls.last_real_msg_time - (_IDLE_TIMEOUT_SECONDS + 10),
+                    ),
+                    None,
+                ]
+            )
+        )
+
+        assert len(compaction_outputs) == 1
+        assert compaction_outputs[0].output == ""
+        out_idx = events.index(compaction_outputs[0])
+        err_idx = next(i for i, e in enumerate(events) if isinstance(e, StreamError))
+        assert out_idx < err_idx
+        assert COMPACTION_TOOL_NAME not in persisted_tools
+        assert ctx.compaction.completed_count == 0
+
     @pytest.mark.asyncio
     async def test_empty_tool_calls_breaker_increments_counter(self):
         """The empty-tool-call circuit breaker counts consecutive
@@ -2764,6 +3082,63 @@ class TestStreamEndedWithoutResultMessage:
         contents = [m.content for m in assistant_msgs]
         assert STREAM_INCOMPLETE_MARKER in contents
         assert STOPPED_BY_USER_MARKER not in contents
+
+    @pytest.mark.asyncio
+    async def test_a_hangup_saves_the_running_tool_as_interrupted(self):
+        """The call the CLI died in is sent and saved alike, so the live chat and
+        a reload both show it as cut short rather than as an empty success."""
+        from claude_agent_sdk import AssistantMessage, SystemMessage, ToolUseBlock
+
+        from backend.copilot.response_model import StreamToolOutputAvailable
+        from backend.copilot.sdk.response_adapter import INTERRUPTED_TOOL_OUTPUT
+        from backend.copilot.sdk.service import _run_stream_attempt
+
+        ctx = self._ctx()
+        state = self._state()
+        transcript = state.transcript_builder = TranscriptBuilder()
+
+        async def hang_up_in_a_tool(_client, wake=None, tool_display_wake=None):
+            yield SystemMessage(subtype="init", data={})
+            yield AssistantMessage(
+                content=[ToolUseBlock(id="t1", name="WebSearch", input={"query": "x"})],
+                model="test",
+            )
+
+        fake_sdk_client = MagicMock()
+        fake_sdk_client.__aenter__ = AsyncMock(
+            return_value=MagicMock(query=AsyncMock())
+        )
+        fake_sdk_client.__aexit__ = AsyncMock(return_value=False)
+        with (
+            patch(
+                "backend.copilot.sdk.service.ClaudeSDKClient",
+                return_value=fake_sdk_client,
+            ),
+            patch(
+                "backend.copilot.sdk.service._iter_sdk_messages",
+                new=hang_up_in_a_tool,
+            ),
+        ):
+            events = [ev async for ev in _run_stream_attempt(ctx, state)]
+
+        sent = [e.output for e in events if isinstance(e, StreamToolOutputAvailable)]
+        saved = [
+            (m.tool_call_id, json.loads(m.content or ""))
+            for m in ctx.session.messages
+            if m.role == "tool"
+        ]
+        assert sent == [INTERRUPTED_TOOL_OUTPUT]
+        assert saved == [("t1", INTERRUPTED_TOOL_OUTPUT)]
+        # And in the transcript, which the next turn's model goes on from.
+        entries = [json.loads(line) for line in transcript.to_jsonl().splitlines()]
+        results = [
+            (block["tool_use_id"], json.loads(block["content"]))
+            for entry in entries
+            if isinstance(entry["message"]["content"], list)
+            for block in entry["message"]["content"]
+            if block["type"] == "tool_result"
+        ]
+        assert results == [("t1", INTERRUPTED_TOOL_OUTPUT)]
 
     @pytest.mark.asyncio
     async def test_a_hangup_ends_the_turn_failed(self):
@@ -3100,8 +3475,8 @@ def test_local_pc_shell_tools_follow_hello_capabilities(
     assert _hidden_short_names_for_local_pc(shim) == expected
 
 
-# SECRT-2378: warm context must not accumulate in the CLI --resume transcript.
-class TestStripEphemeralMemoryFromCliJsonl:
+# A transient retry sends the failed query again with a fresh memory block.
+class TestStripHintsFromFailedSend:
     def _user_line(self, text: str) -> bytes:
         return (
             b'{"type":"user","message":{"role":"user","content":'
@@ -3115,7 +3490,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
             "<temporal_context>\n<FACTS>\n  - stale fact\n</FACTS>\n</temporal_context>"
         )
         line = self._user_line(f"deploy staging now\n\n{block}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"temporal_context" not in result
         assert b"stale fact" not in result
         assert b"deploy staging now" in result
@@ -3125,27 +3500,27 @@ class TestStripEphemeralMemoryFromCliJsonl:
         line = self._user_line(
             "how do I use <temporal_context>? <memory_context>x</memory_context>"
         )
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
     def test_preserves_user_block_with_forged_marker(self):
         # A user can type the marker attribute with any value; one that is not
-        # this process's nonce leaves their text to survive the upload scrub
-        # verbatim. A pasted matching nonce is the documented limit, pinned in
+        # a 32-hex stamp leaves their text to survive the scrub verbatim. A
+        # pasted stamp is the documented limit, pinned in
         # test_a_user_block_carrying_this_process_nonce_is_scrubbed.
         forged = (
             '<temporal_context data-agpt-injected="1">my own notes'
             "</temporal_context>"
         )
         line = self._user_line(f"remember this\n\n{forged}")
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
-    def test_preserves_block_marked_with_a_foreign_nonce(self):
-        # Only THIS process's nonce is scrubbed — a stamp from anywhere else
-        # (another process, a replayed transcript) is treated as user content.
+    def test_preserves_a_block_whose_stamp_is_not_32_hex(self):
+        # Any process's stamp is 32 hex characters; a shorter value is the
+        # user's own text.
         foreign = INJECTED_MEMORY_MARKER.replace(INJECTED_MEMORY_NONCE, "deadbeef")
         block = f"<temporal_context {foreign}>stale</temporal_context>"
         line = self._user_line(f"the user turn\n\n{block}")
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
     def test_marks_an_open_tag_that_carries_attributes(self):
         # The producer (_format_context) lives in another module. If it ever
@@ -3160,7 +3535,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
         assert 'role="memory"' in block, "producer attributes must survive"
 
         line = self._user_line(f"deploy staging now\n\n{block}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"stale fact" not in result
         assert b"deploy staging now" in result
 
@@ -3177,12 +3552,11 @@ class TestStripEphemeralMemoryFromCliJsonl:
         assert "temporal_context" in caplog.text
 
     def test_a_user_block_carrying_this_process_nonce_is_scrubbed(self):
-        # The nonce is not a proof of authorship: the model reads it in the
-        # prompt, and a block carrying it is removed whoever wrote it. The
-        # documented limit of the scrub (``INJECTED_MEMORY_NONCE``).
+        # The stamp is not a proof of authorship: a block carrying one is
+        # removed whoever wrote it, the limit ``context_marker.py`` documents.
         pasted = f"<temporal_context {INJECTED_MEMORY_MARKER}>mine</temporal_context>"
         line = self._user_line(f"my notes\n\n{pasted}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"mine" not in result
         assert b"my notes" in result
 
@@ -3197,7 +3571,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
         # No injected block: the line must come back byte-for-byte, even with
         # trailing whitespace that a naive .strip() would have altered.
         line = self._user_line("hello there   ")
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
     def test_preserves_user_whitespace_around_removed_block(self):
         # When a block IS removed, the user's own leading/trailing whitespace
@@ -3207,7 +3581,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
         block = mark_injected_memory_block("<temporal_context>x</temporal_context>")
         # Exactly how _append_warm_context builds it: text + "\n\n" + block.
         line = self._user_line(f"{user_text}\n\n{block}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"temporal_context" not in result
         restored = json.loads(result.strip())["message"]["content"][0]["text"]
         assert restored == user_text
@@ -3225,7 +3599,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
             + json.dumps(content).encode()
             + b"}}\n"
         )
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         blocks = json.loads(result.strip())["message"]["content"]
         # The emptied injected block is dropped; the real question survives.
         assert len(blocks) == 1
@@ -3239,7 +3613,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
         )
         assert block is not None
         line = self._user_line(block)
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
     def _user_line_str(self, text: str) -> bytes:
         """A user entry whose ``content`` is a BARE STRING.
@@ -3261,12 +3635,30 @@ class TestStripEphemeralMemoryFromCliJsonl:
             "<temporal_context>\n  - stale fact\n</temporal_context>"
         )
         line = self._user_line_str(f"deploy staging now\n\n{block}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"temporal_context" not in result
         assert b"stale fact" not in result
         restored = json.loads(result.strip())["message"]["content"]
         # Still a bare string, and the user's own text is byte-identical.
         assert restored == "deploy staging now"
+
+    def test_earlier_queries_keep_their_blocks_as_sent(self):
+        # The provider caches each request's prefix, so an earlier query must
+        # stay byte for byte what was sent (SECRT-4108).
+        earlier = self._user_line(
+            "first question\n\n"
+            + mark_injected_memory_block("<temporal_context>a</temporal_context>")
+        )
+        answer = b'{"type":"assistant","message":{"role":"assistant","content":"ok"}}\n'
+        failed = self._user_line(
+            "second question\n\n"
+            + mark_injected_memory_block("<temporal_context>b</temporal_context>")
+        )
+        result = _strip_hints_from_failed_send(earlier + answer + failed)
+        assert result.startswith(earlier + answer)
+        assert json.loads(result.splitlines()[-1])["message"]["content"] == [
+            {"type": "text", "text": "second question"}
+        ]
 
     def test_bare_string_that_is_only_the_block_is_left_intact(self):
         # Emptying the content is what --resume rejects, so this fails safe
@@ -3276,14 +3668,14 @@ class TestStripEphemeralMemoryFromCliJsonl:
         )
         assert block is not None
         line = self._user_line_str(block)
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
     def test_round_trips_with_the_injector(self):
         # What _append_warm_context stamps, the stripper removes.
         block = mark_injected_memory_block("<temporal_context>fresh</temporal_context>")
         assert block is not None
         line = self._user_line("the user turn\n\n" + block)
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"temporal_context" not in result
         assert b"the user turn" in result
 
@@ -3310,7 +3702,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
             },
         }
         result = json.loads(
-            _strip_ephemeral_memory_from_cli_jsonl(json.dumps(entry).encode() + b"\n")
+            _strip_hints_from_failed_send(json.dumps(entry).encode() + b"\n")
         )
         assert result["parentUuid"] == "p1"
         assert result["uuid"] == "u1"
@@ -3330,39 +3722,14 @@ class TestStripEphemeralMemoryFromCliJsonl:
             b'[{"type":"image","source":{"data":"AAA"}}]}}\n'
         )
         garbage = b"not-json\n"
-        assert _strip_ephemeral_memory_from_cli_jsonl(image) == image
-        assert _strip_ephemeral_memory_from_cli_jsonl(garbage) == garbage
-        assert _strip_ephemeral_memory_from_cli_jsonl(b"") == b""
-
-    def test_warns_when_a_nonce_line_is_not_valid_json(self, caplog):
-        """The fail-safe branch: a line carries THIS process's nonce but does
-        not parse. It must survive byte-identical (never eat user text) AND
-        warn — the warning is the only signal that the transcript is growing
-        and will replay stale memory on --resume."""
-        line = b'{"type":"user","message":' + INJECTED_MEMORY_NONCE.encode() + b"\n"
-        with caplog.at_level(logging.WARNING):
-            result = _strip_ephemeral_memory_from_cli_jsonl(line)
-        assert result == line
-        assert "survived the transcript scrub" in caplog.text
-
-    def test_warns_when_a_nonce_line_is_not_a_cli_user_entry(self, caplog):
-        """Same fail-safe, other arm: valid JSON carrying the nonce that does
-        not match ``CLIUserEntry`` (e.g. an assistant entry)."""
-        entry = {
-            "type": "assistant",
-            "message": {"role": "assistant", "content": INJECTED_MEMORY_MARKER},
-        }
-        line = json.dumps(entry).encode() + b"\n"
-        with caplog.at_level(logging.WARNING):
-            result = _strip_ephemeral_memory_from_cli_jsonl(line)
-        assert result == line
-        assert "survived the transcript scrub" in caplog.text
+        assert _strip_hints_from_failed_send(image) == image
+        assert _strip_hints_from_failed_send(garbage) == garbage
+        assert _strip_hints_from_failed_send(b"") == b""
 
     def test_rewrites_only_the_marked_line_of_a_long_transcript(self):
-        """The ``marker not in line`` fast path is what keeps the scrub from
-        re-validating every prior line on every turn. Pin that the other lines
-        come back byte-identical, not merely semantically equal — a reformat
-        would rewrite the whole transcript each turn."""
+        """Only the failed send's line is rewritten: the other lines come back
+        byte-identical, not merely semantically equal, or the next request
+        would no longer begin with what the previous ones sent."""
         block = mark_injected_memory_block(
             "<temporal_context>\n  - stale fact\n</temporal_context>"
         )
@@ -3372,7 +3739,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
             self._user_line("second question"),
         ]
         marked = self._user_line(f"deploy staging now\n\n{block}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(b"".join(prior + [marked]))
+        result = _strip_hints_from_failed_send(b"".join(prior + [marked]))
 
         assert result.startswith(b"".join(prior)), "untouched lines must be verbatim"
         assert b"stale fact" not in result
@@ -3745,7 +4112,7 @@ class TestAppendWarmContext:
     @pytest.mark.asyncio
     async def test_first_send_of_a_first_turn_carries_its_fetch_marked(self):
         """The first turn's block, read during setup, goes into the query
-        only, stamped like a refresh's so the upload scrub removes it; it is
+        only, stamped like a refresh's so a later restore can drop it; it is
         not read again."""
         with patch(
             "backend.copilot.graphiti.context_refresh.refresh_warm_context",

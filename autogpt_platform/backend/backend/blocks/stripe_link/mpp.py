@@ -44,18 +44,17 @@ class BlockedURLError(Exception):
     """`Requests` refused the URL (SSRF / private-range guard).
 
     Redacted at the point of refusal rather than by inspecting exception types
-    later: `Requests` signals a refusal with a bare `ValueError`, and so does
-    every other parse failure in this module, so a catch-all would report a
-    merchant's malformed challenge as a blocked URL.
+    later: not every refusal by `Requests` has a type of its own. Some are plain
+    `ValueError`s, as this module's parse failures are, so a catch-all would
+    report a merchant's malformed challenge as a blocked URL.
     """
 
 
 async def guarded_request(client: Requests, method: str, url: str, **kwargs: Any):
     """Make a request, converting a refusal into a message safe to surface.
 
-    The rejection names the host or resolved IP, which belongs in the logs but
-    not in an agent- and user-visible `error` output, where it turns a blocked
-    request into a readout of what resolves on the internal network.
+    `Requests` names the host it refused. That belongs in the logs but not in an
+    agent- and user-visible `error` output.
     """
     try:
         return await client.request(method, url, **kwargs)

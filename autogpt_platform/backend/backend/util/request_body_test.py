@@ -20,7 +20,7 @@ from multidict import MultiDict
 
 from backend.util import request as request_module
 from backend.util import request_body
-from backend.util.request import Requests
+from backend.util.request import BlockedHostError, Requests
 from backend.util.request_body import RequestBodyTimeoutError, RequestBodyTooLargeError
 from backend.util.request_test_helpers import (
     ENDS_WITHIN_SECONDS,
@@ -906,7 +906,7 @@ async def test_a_stream_that_cannot_seek_is_read_off_the_event_loop(send: str):
 async def test_a_blocked_url_is_refused_before_the_body_is_read(send: str):
     stream = _OneWayStream(_PAYLOAD)
 
-    with pytest.raises(ValueError, match="blocked or private IP"):
+    with pytest.raises(BlockedHostError):
         await asyncio.wait_for(
             Requests().post("http://127.0.0.1:1/", **_sent_as(send, stream)),
             ENDS_WITHIN_SECONDS,
@@ -1062,7 +1062,7 @@ async def test_an_async_iterable_body_is_not_run_before_the_url_checks_pass():
         started.append(True)
         yield _PAYLOAD
 
-    with pytest.raises(ValueError, match="blocked or private IP"):
+    with pytest.raises(BlockedHostError):
         await asyncio.wait_for(
             Requests().post("http://127.0.0.1:1/", data=chunks()), ENDS_WITHIN_SECONDS
         )

@@ -80,7 +80,6 @@ from backend.api.features.onboarding_dump.rate_limit import (
     enforce_interview_turn_budget,
 )
 from backend.copilot.active_turns import (
-    ConcurrentTurnLimitError,
     count_running_turns,
     get_running_turn_limit,
     running_turn_limit_message,
@@ -111,8 +110,7 @@ from backend.copilot.onboarding_interview import (
     interview_is_over,
     interview_reached_cap,
     is_onboarding_interview,
-    kick_off_onboarding_interview,
-    plan_interview_turn,
+    open_onboarding_interview,
     user_has_spoken,
 )
 from backend.copilot.onboarding_interview_scope import (
@@ -150,7 +148,7 @@ logger = logging.getLogger(__name__)
 
 # The 409 detail for an interview with a turn already running in it, worded
 # as the chat continuation route words it. The start route answers it with
-# the interview to follow, since that turn is usually Otto's greeting.
+# the interview to follow.
 TURN_IN_PROGRESS = "turn_in_progress"
 
 # The take a hand-off answers with when a newer take owns the user's row
@@ -183,8 +181,9 @@ _LIST_MARKER_RE = re.compile(r"^[-*+]\s+")
 async def enforce_onboarding_interview_allowance(user_id: str) -> None:
     """Whether *user_id* may hold the next turn of an onboarding interview.
 
-    The one decision for the kickoff and for every turn after it, so nobody
-    is greeted and then refused. The interview runs before the plan step, so
+    The one decision for every turn; an interview opens only where it would
+    admit one, so nobody is asked a question and then refused their answer.
+    The interview runs before the plan step, so
     it needs no plan and draws on no plan's allowance (the executor lets an
     interview's turns past its own allowance gate, ``budget_gate.refusal_for``,
     the same way). It is bounded instead by:
@@ -208,18 +207,9 @@ async def enforce_onboarding_interview_allowance(user_id: str) -> None:
     await enforce_interview_turn_budget(user_id)
 
 
-class StartedInterview(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    session: ChatSession
-    # Otto's first turn, when this call started it; None when the interview
-    # was already under way and there was nothing to start.
-    turn_id: str | None
-
-
 async def start_onboarding_interview(
     user_id: str, *, start_over: str | None = None
-) -> StartedInterview:
+) -> ChatSession:
     """Open the user's onboarding interview and have Otto speak first.
 
     *start_over* names the closed interview the person asked to set aside:
@@ -227,26 +217,23 @@ async def start_onboarding_interview(
     still the person's closed interview it is set aside first
     (:func:`read_start_over`, :func:`apply_start_over`) and a fresh one
     opens, once the turn budget and the cap on turns running at once would
-    admit its greeting. Otherwise the interview opens as it would without
-    it.
+    admit a turn. Otherwise the interview opens as it would without it.
 
     The one call a route makes to start or reopen an interview. The user has
     one interview, so a second call adopts it; an interview the user has
-    already spoken in, or whose greeting was written, is reopened with
-    nothing new started. So is one that is over, so the person sees how it
-    ended and the way on; one over but not yet handed off is handed off in
-    the background, as the chat routes do. The greeting is charged to the
-    interview's budget only once nothing else is running in it. Otto's first
-    turn, once this call dispatches it, is settled when it ends, as every
-    dispatched turn is (:func:`record_onboarding_interview_turn_started`).
+    already spoken in, or whose opening was written, is reopened as it is. So
+    is one that is over, so the person sees how it ended and the way on; one
+    over but not yet handed off is handed off in the background, as the chat
+    routes do. Otto's opening question is written, not asked of a model
+    (:func:`open_onboarding_interview`), so it runs no turn and is charged
+    nothing; the interview's budget only has to admit the answer to it.
 
     Raises:
         HTTPException: 409 when a turn is already running in it (the client
-            follows that turn's stream instead), 429 at the cap on turns
-            running at once, whatever
+            follows that turn's stream instead), 429 with the turn budget
+            spent, 503 while it cannot be read, and whatever
             :func:`refuse_while_a_call_holds_the_interview` raises while a
-            voice call holds the interview, and whatever
-            :func:`enforce_onboarding_interview_allowance` raises.
+            voice call holds the interview.
     """
     if start_over is not None:
         plan = await read_start_over(user_id, start_over)
@@ -264,30 +251,12 @@ async def start_onboarding_interview(
     )
     if interview_is_over(session):
         _hand_off_in_background(user_id, session)
-        return StartedInterview(session=session, turn_id=None)
+        return session
     if user_has_spoken(session) or count_answered_turns(session.messages) > 0:
-        return StartedInterview(session=session, turn_id=None)
+        return session
     await _refuse_if_busy(session.session_id)
-    await enforce_onboarding_interview_allowance(user_id)
-    try:
-        turn_id = await kick_off_onboarding_interview(session)
-    except ConcurrentTurnLimitError as exc:
-        raise HTTPException(status_code=429, detail=str(exc)) from exc
-    except InterviewTurnRefused:
-        # The user spoke between the read above and the kickoff: reopen.
-        return StartedInterview(session=session, turn_id=None)
-    if turn_id is None:
-        latest = await get_chat_session(session.session_id, user_id)
-        if latest is not None and count_answered_turns(latest.messages) > 0:
-            # The greeting was written after the read above.
-            return StartedInterview(session=latest, turn_id=None)
-        # Another request took the session between the busy check and here,
-        # most often the first click of a double click.
-        raise HTTPException(status_code=409, detail=TURN_IN_PROGRESS)
-    await record_onboarding_interview_turn_started(
-        user_id, session.session_id, plan_interview_turn(session)
-    )
-    return StartedInterview(session=session, turn_id=turn_id)
+    await check_interview_turn_budget(user_id)
+    return await open_onboarding_interview(session)
 
 
 class InterviewAsItStands(BaseModel):

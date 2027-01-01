@@ -80,6 +80,7 @@ export const POPULAR_SERVICE_IDS = [
   "algolia_productivity",
   "llama_api",
   "aiml_api",
+  "xai",
   "jina",
   "stagehand",
   "e2b",

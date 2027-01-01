@@ -1,0 +1,21 @@
+{
+  "answer": {
+    "body": {
+      "detail": "Session <chat> not found.",
+      "hint": "Adjust the request and retry.",
+      "message": "Failed to process POST /api/chat/sessions/<chat>/stream"
+    },
+    "headers": {
+      "cache-control": "no-store, no-cache, must-revalidate, private",
+      "content-type": "application/json",
+      "expires": "0",
+      "pragma": "no-cache",
+      "referrer-policy": "strict-origin-when-cross-origin",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "x-xss-protection": "1; mode=block"
+    },
+    "status": 404
+  },
+  "turns": []
+}

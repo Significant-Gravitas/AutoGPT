@@ -129,9 +129,8 @@ def configure_logging(
         config.plain_console_output = True
         config.log_file_format = None
 
-    # create log directory if it doesn't exist
-    if not config.log_dir.exists():
-        config.log_dir.mkdir()
+    # Another instance of AutoGPT may be creating it at the same time
+    config.log_dir.mkdir(parents=True, exist_ok=True)
 
     log_handlers: list[logging.Handler] = []
 

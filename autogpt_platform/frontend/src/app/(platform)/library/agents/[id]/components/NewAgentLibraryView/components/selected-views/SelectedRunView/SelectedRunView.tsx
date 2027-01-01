@@ -1,5 +1,6 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
@@ -16,7 +17,7 @@ import {
 import { PendingReviewsList } from "@/components/organisms/PendingReviewsList/PendingReviewsList";
 import { usePendingReviewsForExecution } from "@/hooks/usePendingReviews";
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { AgentInputsReadOnly } from "../../modals/AgentInputsReadOnly/AgentInputsReadOnly";
 import { LoadingSelectedContent } from "../LoadingSelectedContent";
 import { RunDetailCard } from "../RunDetailCard/RunDetailCard";
@@ -51,6 +52,7 @@ export function SelectedRunView({
   const { run, preset, isLoading, responseError, httpError } =
     useSelectedRunView(agent, runId);
 
+  const [hasPlanLine, setHasPlanLine] = useState(false);
   const breakpoint = useBreakpoint();
   const isLgScreenUp = isLargeScreen(breakpoint);
   // The actions' buttons move between two places at the lg breakpoint, so
@@ -79,6 +81,10 @@ export function SelectedRunView({
     }
   }, [run?.status, runId, refetchReviews]);
 
+  // The line is about the workflow's organization, the answers need the plan of
+  // the run's.
+  const isToldByLine =
+    hasPlanLine && pendingReviews[0]?.organization_id === agent.organization_id;
   const withSummary = run?.stats?.activity_status;
   const withReviews = run?.status === AgentExecutionStatus.REVIEW;
 
@@ -102,6 +108,12 @@ export function SelectedRunView({
         <SelectedViewLayout agent={agent} banner={banner}>
           <div className="flex flex-col gap-4">
             <RunDetailHeader agent={agent} run={run} />
+            <PlanLine
+              className="px-4"
+              // The workflow's, as for the actions: a rerun runs there.
+              organizationID={agent.organization_id ?? null}
+              onShownChange={setHasPlanLine}
+            />
 
             {!isLgScreenUp ? (
               <SelectedRunActions
@@ -161,6 +173,7 @@ export function SelectedRunView({
                           <PendingReviewsList
                             reviews={pendingReviews}
                             onReviewComplete={refetchReviews}
+                            planNote={isToldByLine ? null : undefined}
                             emptyMessage="No pending reviews for this execution"
                           />
                         ) : (
@@ -262,6 +275,7 @@ export function SelectedRunView({
         </div>
       ) : null}
       <SelectedRunDialogs
+        organizationID={agent.organization_id ?? null}
         run={run}
         actions={runActions}
         onSelectRun={onSelectRun}

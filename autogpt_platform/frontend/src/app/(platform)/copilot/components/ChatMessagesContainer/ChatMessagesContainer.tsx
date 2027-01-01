@@ -20,7 +20,7 @@ import { useStickToBottomContext } from "use-stick-to-bottom";
 import { isToolCallPending } from "../ToolChain/helpers";
 import { TurnEndAnnouncer } from "../JobStatsBar/TurnEndAnnouncer";
 import { useElapsedAnchor } from "../JobStatsBar/useElapsedTimer";
-import { CopilotPendingReviews } from "../CopilotPendingReviews/CopilotPendingReviews";
+import { ChatReviews } from "../CopilotPendingReviews/ChatReviews";
 import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages";
 import { hideKickoffMessages } from "../../expertKickoff";
 import { Text } from "@/components/atoms/Text/Text";
@@ -63,6 +63,8 @@ import { Clock01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ChatErrorBanner } from "./components/ChatErrorBanner/ChatErrorBanner";
 import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
+import { useChatExtras } from "../../useChatExtras";
+import { VoiceOffReasonContext } from "../../VoiceOffReasonContext";
 import { UnconfirmedSendError } from "../../stream/turnRuntime";
 import { getAuthorLabel, type ChatAuthors } from "../../sharing/helpers";
 
@@ -87,6 +89,8 @@ interface Props {
    *  it. Without one, both are the surrounding `CopilotTenantScopeProvider`'s. */
   organizationId?: string | null;
   teamId?: string | null;
+  /** The plan's line is on the page, by its own word (`onShownChange`). */
+  hasPlanLine?: boolean;
   /** Session-level lifecycle: ``"idle" | "queued" | "running"``.
    *  The Queued badge anchors on the latest user message iff this is
    *  ``"queued"``. */
@@ -143,6 +147,10 @@ interface Props {
   /** Hosts that already name the thread (e.g. the expert chat drawer)
    *  turn the floating identity chip off. */
   showThreadHeader?: boolean;
+  /** A thread shorter than its box sits at the bottom, against the composer,
+   *  with no room kept below the newest turn: on a phone, what is asked stays
+   *  in view beside the keyboard. */
+  alignBottom?: boolean;
   /** Who wrote what, in a multiplayer chat: names other people's messages. */
   authors?: ChatAuthors | null;
 }
@@ -295,6 +303,7 @@ export function ChatMessagesContainer({
   activeStreamStartedAt,
   sessionID,
   organizationId: ownOrganizationId,
+  hasPlanLine,
   teamId: ownTeamId,
   sessionChatStatus,
   hasMoreMessages,
@@ -315,6 +324,7 @@ export function ChatMessagesContainer({
   floatingControls,
   variant = "default",
   showThreadHeader = true,
+  alignBottom = false,
   authors = null,
 }: Props) {
   const surroundingScope = useCopilotTenantScope();
@@ -322,6 +332,7 @@ export function ChatMessagesContainer({
     ownOrganizationId === undefined
       ? surroundingScope
       : { organizationId: ownOrganizationId, teamId: ownTeamId ?? null };
+  const { voiceOffReason } = useChatExtras(organizationId);
   const isCompact = variant === "compact";
   const messages = useMemo(
     () => hideKickoffMessages(allMessages),
@@ -603,6 +614,7 @@ export function ChatMessagesContainer({
             isCompact && "gap-4 px-4 pt-4",
             showThreadHeader && floatingControls && "max-lg:pt-20",
             !showThreadHeader && "pt-4",
+            alignBottom && "justify-end",
           )}
           style={
             bottomContentPadding
@@ -669,16 +681,11 @@ export function ChatMessagesContainer({
               </MessageContent>
             </Message>
           )}
-          {!readOnly && reviewTargets.runs.length > 0 && (
-            <CopilotPendingReviews
+          {!readOnly && (
+            <ChatReviews
               runs={reviewTargets.runs}
-              organizationId={organizationId}
-              teamId={teamId}
-            />
-          )}
-          {!readOnly && sessionID && (
-            <CopilotPendingReviews
               chatSessionId={sessionID}
+              hasPlanLine={hasPlanLine}
               organizationId={organizationId}
               teamId={teamId}
               pollWhileEmpty={reviewTargets.chat || isTurnBusy}
@@ -724,7 +731,7 @@ export function ChatMessagesContainer({
             />
           )}
           <TailSpacer
-            messageID={lastUserMessageID}
+            messageID={alignBottom ? null : lastUserMessageID}
             bottomInset={bottomContentPadding ?? 0}
           />
         </ConversationContent>
@@ -735,11 +742,14 @@ export function ChatMessagesContainer({
 
   // Every chat surface renders through here, so the pending-answer state
   // (clarifying questions, a hire's onboarding, held calls) lives here too
-  // instead of in each host. Read-only viewers receive saved answers only.
+  // instead of in each host, and so does why the server reads nothing aloud.
+  // Read-only viewers receive saved answers only.
   return (
-    <PendingAnswerContexts messages={allMessages} readOnly={readOnly}>
-      {thread}
-    </PendingAnswerContexts>
+    <VoiceOffReasonContext value={voiceOffReason}>
+      <PendingAnswerContexts messages={allMessages} readOnly={readOnly}>
+        {thread}
+      </PendingAnswerContexts>
+    </VoiceOffReasonContext>
   );
 }
 

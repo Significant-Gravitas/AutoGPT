@@ -51,6 +51,7 @@ describe("a drift report reaching Sentry", () => {
       headers: async () => ({}),
       fetch: backend.fetch,
       fetchSession: async () => backend.view(),
+      viewerId: () => null,
       toast: vi.fn(),
     });
   });

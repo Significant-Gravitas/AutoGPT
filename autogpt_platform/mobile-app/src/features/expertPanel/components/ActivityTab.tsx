@@ -45,12 +45,10 @@ export function ActivityTab({ expertID, expertName, isOpen, onCompose }: Props) 
 
   if (isEmpty && !anyFailed) {
     return (
-      <View style={styles.tab}>
-        <ActivityEmptyState expertName={expertName} />
-        <View style={styles.center}>
-          <Button label="Add routine" onPress={handleAdd} variant="secondary" size="small" />
-        </View>
-      </View>
+      <ActivityEmptyState
+        description={`When ${expertName} runs a routine or finishes a task, it shows up here.`}
+        onAdd={handleAdd}
+      />
     );
   }
 
@@ -58,6 +56,7 @@ export function ActivityTab({ expertID, expertName, isOpen, onCompose }: Props) 
     <View style={styles.tab}>
       {routines.hasFailed ? null : (
         <RoutinesSection
+          expertName={expertName}
           isLoading={routines.isLoading}
           rows={routines.rows}
           error={routines.openRow ? null : routines.error}
@@ -116,7 +115,6 @@ export function ActivityTab({ expertID, expertName, isOpen, onCompose }: Props) 
 
 const useStyles = createStyles((colors) => ({
   tab: { gap: spacing.xl },
-  center: { alignItems: "center" },
   failed: { alignItems: "flex-start", gap: spacing.sm },
   failedText: { ...type.small, color: colors.textSecondary },
 }));

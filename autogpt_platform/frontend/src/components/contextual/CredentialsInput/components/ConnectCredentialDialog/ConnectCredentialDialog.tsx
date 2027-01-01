@@ -10,11 +10,13 @@ import {
 } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/helpers";
 import { getConnectableCredentialTypes } from "@/hooks/useCredentials";
 import { getDiscriminatorValue } from "@/components/renderers/InputRenderer/custom/CredentialField/helpers";
+import { MICROSOFT_PROVIDER } from "@/lib/microsoft-setup";
 import { getHostFromUrl } from "@/lib/utils/url";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import type { BlockIOCredentialsSubSchema } from "@/lib/autogpt-server-api/types";
 import { useState } from "react";
 import { ExistingCredentialsView } from "./components/ExistingCredentialsView/ExistingCredentialsView";
+import { MicrosoftConnectView } from "./components/MicrosoftConnectView/MicrosoftConnectView";
 import type { ExistingCredentialsOffer } from "./helpers";
 import { useConnectCredentialDialog } from "./useConnectCredentialDialog";
 import { credentialService } from "../../service-identity";
@@ -162,9 +164,11 @@ export function ConnectCredentialDialog({
         (method) => method === AuthType.oauth2 || method === AuthType.api_key,
       )) ||
     Boolean(service?.name);
+  const isMicrosoft = provider === MICROSOFT_PROVIDER;
 
   return (
     <Dialog
+      title={isMicrosoft && !showExisting ? "Connect Microsoft" : undefined}
       styling={{ maxWidth: "30rem" }}
       controlled={{
         isOpen: open,
@@ -183,6 +187,15 @@ export function ConnectCredentialDialog({
               selectedId={chosen?.id ?? null}
               onSelect={setChosenId}
               purpose={existing?.purpose}
+            />
+          ) : isMicrosoft ? (
+            <MicrosoftConnectView
+              requiredScopes={schema.credentials_scopes}
+              credentialID={
+                addingNew ? undefined : (updatingId ?? credentialID)
+              }
+              addingNew={addingNew}
+              onDone={handleInlineConnectSuccess}
             />
           ) : (
             <ConnectMethodView
@@ -215,9 +228,11 @@ export function ConnectCredentialDialog({
             </span>
           )}
           <div className="flex items-center justify-end gap-3">
-            <Button variant="secondary" size="small" onClick={handleClose}>
-              Cancel
-            </Button>
+            {(showExisting || !isMicrosoft) && (
+              <Button variant="secondary" size="small" onClick={handleClose}>
+                Cancel
+              </Button>
+            )}
             {showExisting ? (
               <>
                 <Button
@@ -246,6 +261,7 @@ export function ConnectCredentialDialog({
               </>
             ) : (
               !guided &&
+              !isMicrosoft &&
               showContinue && (
                 <Button
                   variant="primary"

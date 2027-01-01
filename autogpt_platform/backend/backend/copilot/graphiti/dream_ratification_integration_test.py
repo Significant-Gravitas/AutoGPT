@@ -18,7 +18,7 @@ which never earned a hit before its grace period elapsed).
 Only the LLM boundary is stubbed — no API key, no network.
 
 Lives in ``graphiti/`` rather than ``dream/`` for the local conftest, which
-supplies the ``falkordb_available`` skip guard, the stubbed Graphiti client,
+supplies the ``patient_connects`` skip-and-timeout fixture, the stubbed Graphiti client,
 and the no-op ``server`` override that keeps this suite
 off SpinTestServer (postgres + rabbitmq). ``dream/`` has no conftest, and
 adding one would change how the existing dream unit tests run.
@@ -162,7 +162,7 @@ class _FakeRedis:
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def dream_graph(
-    falkordb_available: bool,
+    patient_connects: None,
 ) -> AsyncIterator[tuple[AutoGPTFalkorDriver, str]]:
     """A per-test FalkorDB database named ``derive_group_id(user_id)``.
 

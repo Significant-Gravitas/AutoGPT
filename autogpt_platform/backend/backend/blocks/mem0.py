@@ -10,6 +10,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.model import (
     APIKeyCredentials,
     CredentialsField,
@@ -65,6 +66,8 @@ class AddMemoryBlock(Block, Mem0Base):
     """Block for adding memories to Mem0
 
     Always limited by user_id and optional graph_id and graph_exec_id"""
+
+    person_use = PersonUse.THEIR_ACCOUNT
 
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput[
@@ -206,6 +209,8 @@ class AddMemoryBlock(Block, Mem0Base):
 class SearchMemoryBlock(Block, Mem0Base):
     """Block for searching memories in Mem0"""
 
+    person_use = PersonUse.THEIR_ACCOUNT
+
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput[
             Literal[ProviderName.MEM0], Literal["api_key"]
@@ -300,6 +305,8 @@ class SearchMemoryBlock(Block, Mem0Base):
 class GetAllMemoriesBlock(Block, Mem0Base):
     """Block for retrieving all memories from Mem0"""
 
+    person_use = PersonUse.THEIR_ACCOUNT
+
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput[
             Literal[ProviderName.MEM0], Literal["api_key"]
@@ -384,6 +391,8 @@ class GetAllMemoriesBlock(Block, Mem0Base):
 
 class GetLatestMemoryBlock(Block, Mem0Base):
     """Block for retrieving the latest memory from Mem0"""
+
+    person_use = PersonUse.THEIR_ACCOUNT
 
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput[

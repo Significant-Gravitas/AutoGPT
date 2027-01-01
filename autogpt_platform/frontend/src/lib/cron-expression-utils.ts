@@ -65,8 +65,13 @@ export function getCustomIntervalError(
   value: number,
 ): string | undefined {
   const max = CUSTOM_INTERVAL_MAX[unit];
-  if (Number.isInteger(value) && value >= 1 && value <= max) return undefined;
-  return `Enter 1 to ${max} ${unit}`;
+  if (!Number.isInteger(value) || value < 1 || value > max) {
+    return `Enter 1 to ${max} ${unit}`;
+  }
+  // Cron starts counting at minute zero again at the top of each hour.
+  if (unit === "minutes" && 60 % value !== 0) {
+    return "Use a number that divides 60, such as 10, 15, 20 or 30";
+  }
 }
 
 export function makeCronExpression(params: CronExpressionParams): string {
@@ -125,23 +130,24 @@ export function humanizeCronExpression(cronExpression: string): string {
   if (expanded.some((values) => values === null)) {
     return `Cron Expression: ${cronExpression}`;
   }
-  const [, , monthDays, months] = expanded as number[][];
+  const [minutes, hours, monthDays, months] = expanded as number[][];
+  // "At 09:00, 17:00" can be said of a few times a day.
+  const hasFewTimes = hours.length * minutes.length <= MOST_TIMES_NAMED;
 
   // Handle every minute
   if (cronExpression === "* * * * *") {
     return "Every minute";
   }
 
-  // Handle minute intervals (e.g., */5 * * * *)
+  // Handle minute steps (e.g., */5 * * * *)
   if (
-    minute.startsWith("*/") &&
+    minute.includes("/") &&
     hour === "*" &&
     dayOfMonth === "*" &&
     month === "*" &&
     dayOfWeek === "*"
   ) {
-    const interval = minute.substring(2);
-    return `Every ${interval} minutes`;
+    return describeMinuteStep(minutes) ?? `Cron Expression: ${cronExpression}`;
   }
 
   // Handle hour intervals (e.g., 30 * * * *)
@@ -168,38 +174,14 @@ export function humanizeCronExpression(cronExpression: string): string {
   }
 
   // Handle daily (e.g., 30 14 * * *)
-  if (
-    dayOfMonth === "*" &&
-    month === "*" &&
-    dayOfWeek === "*" &&
-    !minute.includes("/") &&
-    !hour.includes("/")
-  ) {
-    return `Every day at ${formatTime(hour, minute)}`;
+  if (dayOfMonth === "*" && month === "*" && dayOfWeek === "*" && hasFewTimes) {
+    return `Every day at ${formatTimes(hours, minutes)}`;
   }
 
   // Handle weekly (e.g., 30 14 * * 1,3,5)
-  if (
-    dayOfWeek !== "*" &&
-    dayOfMonth === "*" &&
-    month === "*" &&
-    !minute.includes("/") &&
-    !hour.includes("/")
-  ) {
+  if (dayOfWeek !== "*" && dayOfMonth === "*" && month === "*" && hasFewTimes) {
     const days = getDayNames(dayOfWeek);
-    if (days) return `Every ${days} at ${formatTime(hour, minute)}`;
-  }
-
-  // Handle custom minute intervals with other fields as * (e.g., every N minutes)
-  if (
-    minute.includes("/") &&
-    hour === "*" &&
-    dayOfMonth === "*" &&
-    month === "*" &&
-    dayOfWeek === "*"
-  ) {
-    const interval = minute.split("/")[1];
-    return `Every ${interval} minutes`;
+    if (days) return `Every ${days} at ${formatTimes(hours, minutes)}`;
   }
 
   // Handle custom hour intervals with other fields as * (e.g., every N hours)
@@ -220,11 +202,10 @@ export function humanizeCronExpression(cronExpression: string): string {
     dayOfMonth.startsWith("*/") &&
     month === "*" &&
     dayOfWeek === "*" &&
-    !minute.includes("/") &&
-    !hour.includes("/")
+    hasFewTimes
   ) {
     const interval = dayOfMonth.substring(2);
-    return `Every ${interval} days at ${formatTime(hour, minute)}`;
+    return `Every ${interval} days at ${formatTimes(hours, minutes)}`;
   }
 
   // Handle monthly (e.g., 30 14 1,15 * *)
@@ -234,11 +215,10 @@ export function humanizeCronExpression(cronExpression: string): string {
     !dayOfMonth.startsWith("*/") &&
     month === "*" &&
     dayOfWeek === "*" &&
-    !minute.includes("/") &&
-    !hour.includes("/")
+    hasFewTimes
   ) {
     const dayList = monthDays.join(", ");
-    return `On day ${dayList} of every month at ${formatTime(hour, minute)}`;
+    return `On day ${dayList} of every month at ${formatTimes(hours, minutes)}`;
   }
 
   // Handle yearly schedules on the first day (e.g., 30 14 1 1,6,12 *)
@@ -246,11 +226,10 @@ export function humanizeCronExpression(cronExpression: string): string {
     /^0*1$/.test(dayOfMonth) &&
     month !== "*" &&
     dayOfWeek === "*" &&
-    !minute.includes("/") &&
-    !hour.includes("/")
+    hasFewTimes
   ) {
     const monthList = getMonthNames(months);
-    return `Every year on the 1st day of ${monthList} at ${formatTime(hour, minute)}`;
+    return `Every year on the 1st day of ${monthList} at ${formatTimes(hours, minutes)}`;
   }
 
   return `Cron Expression: ${cronExpression}`;
@@ -264,11 +243,35 @@ export function safeHumanizeCronExpression(cronExpression: string): string {
   }
 }
 
-function formatTime(hour: string, minute: string): string {
+const MOST_TIMES_NAMED = 4;
+// Beyond this, the minutes of an hour are shown as the cron itself.
+const MOST_MINUTES_NAMED = 12;
+
+// A step that doesn't divide the hour starts again at its top, so an existing
+// schedule with one is described by the minutes it runs at.
+function describeMinuteStep(minutes: number[]): string | null {
+  const step = 60 / minutes.length;
+  if (minutes.every((value, i) => value === i * step)) {
+    return step === 1 ? "Every minute" : `Every ${step} minutes`;
+  }
+  if (minutes.length > MOST_MINUTES_NAMED) return null;
+  const positions = new Intl.ListFormat("en-US").format(
+    minutes.map((value) => padZero(String(value))),
+  );
+  return `At ${minutes.length === 1 ? "minute" : "minutes"} ${positions} of every hour`;
+}
+
+function formatTimes(hours: number[], minutes: number[]): string {
+  return hours
+    .flatMap((hour) => minutes.map((minute) => formatTime(hour, minute)))
+    .join(", ");
+}
+
+function formatTime(hour: number, minute: number): string {
   // Cron expressions are now stored in the schedule's timezone (not UTC)
   // So we just format the time as-is without conversion
-  const formattedHour = padZero(hour);
-  const formattedMinute = padZero(minute);
+  const formattedHour = padZero(String(hour));
+  const formattedMinute = padZero(String(minute));
   return `${formattedHour}:${formattedMinute}`;
 }
 
@@ -294,6 +297,11 @@ function parseCronNumber(text: string, min: number, max: number) {
   const value = Number(text);
   if (!Number.isSafeInteger(value) || value < min || value > max) return null;
   return value;
+}
+
+/** The hours a cron's hour field stands for, or null when it isn't valid. */
+export function expandCronHours(field: string) {
+  return expandCronField(field, FIELDS[1]);
 }
 
 /**

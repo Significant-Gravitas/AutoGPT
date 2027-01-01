@@ -18,6 +18,7 @@ from typing import Any
 
 from graphiti_core.edges import EntityEdge
 
+from backend.copilot.graphiti.health import user_failure_message
 from backend.copilot.graphiti.memory_model import (
     ForgetResult,
     MemoryForgetFailure,
@@ -148,7 +149,7 @@ class MemoryForgetSearchTool(BaseTool):
                 message="Authentication required.",
                 session_id=session.session_id,
             )
-        if session.is_multiplayer:
+        if not session.has_private_memory:
             return ErrorResponse(
                 message=MULTIPLAYER_MEMORY_OFF,
                 session_id=session.session_id,
@@ -192,12 +193,12 @@ class MemoryForgetSearchTool(BaseTool):
             )
             if include_forgotten:
                 edges, _ = await recheck(memory_scope, edges, [])
-        except Exception:
+        except Exception as exc:
             logger.warning(
                 "Memory forget search failed for user %s", user_id[:12], exc_info=True
             )
             return ErrorResponse(
-                message="Memory search is temporarily unavailable.",
+                message=user_failure_message(exc),
                 session_id=session.session_id,
             )
 
@@ -293,7 +294,7 @@ class MemoryForgetConfirmTool(BaseTool):
                 message="Authentication required.",
                 session_id=session.session_id,
             )
-        if session.is_multiplayer:
+        if not session.has_private_memory:
             return ErrorResponse(
                 message=MULTIPLAYER_MEMORY_OFF,
                 session_id=session.session_id,

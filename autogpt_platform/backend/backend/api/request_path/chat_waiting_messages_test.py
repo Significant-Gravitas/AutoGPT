@@ -28,7 +28,7 @@ from backend.copilot.pending_messages import (
 )
 from backend.data.db import prisma
 from backend.data.redis_client import get_redis_async
-from backend.util.exceptions import DatabaseError
+from backend.util.exceptions import NEW_CHAT_UNAVAILABLE_MESSAGE
 from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -167,13 +167,18 @@ async def test_a_chat_isnt_made_if_old_messages_cant_be_dropped(
 ) -> None:
     person = await accounts.personal()
     chat_id = str(uuid.uuid4())
-    failing = AsyncMock(side_effect=ConnectionError("Redis is away"))
-    monkeypatch.setattr(chat_db, "empty_for_new_chat", failing)
+    with monkeypatch.context() as away:
+        failing = AsyncMock(side_effect=ConnectionError("Redis is away"))
+        away.setattr(pending_messages, "get_redis_async", failing)
+        refused = await api.post(
+            SESSIONS, json={"session_id": chat_id}, headers=person.headers()
+        )
 
-    with pytest.raises(DatabaseError):
-        await _start(api, person, chat_id)
-
+    assert refused.status_code == 503, refused.text
+    assert refused.json()["detail"] == NEW_CHAT_UNAVAILABLE_MESSAGE
     assert await prisma.chatsession.find_unique(where={"id": chat_id}) is None
+    # As it says, the same create can be sent again.
+    assert await _start(api, person, chat_id) == 200
 
 
 @pytest.mark.parametrize("silent_when", ["connecting", "deleting"])
@@ -185,11 +190,15 @@ async def test_a_chat_isnt_made_while_redis_doesnt_answer(
 ) -> None:
     """The create gives up and lets go of its database connection, though the
     call to Redis neither answers nor takes a cancel. An answer that comes after
-    all costs the chat made since then nothing."""
+    all costs the chat made since then nothing: no other delete is sent.
+
+    One that was sent before can't be called back. Here it has reached Redis
+    by the time the chat is made again; if it came later still, it would take
+    what waits by then."""
     person = await accounts.personal()
     chat_id = str(uuid.uuid4())
     redis = await get_redis_async()
-    answered = asyncio.Event()
+    answered, deleted = asyncio.Event(), asyncio.Event()
 
     async def answer(when: str) -> None:
         while when == silent_when and not answered.is_set():
@@ -198,6 +207,7 @@ async def test_a_chat_isnt_made_while_redis_doesnt_answer(
 
     async def delete(key: str) -> None:
         await redis.delete(key)
+        deleted.set()
         await answer("deleting")
 
     async def connect() -> MagicMock:
@@ -211,9 +221,11 @@ async def test_a_chat_isnt_made_while_redis_doesnt_answer(
             silent.setattr(pending_messages, "get_redis_async", connect)
             finished, _ = await asyncio.wait({creating}, timeout=20)
         assert finished
-        assert isinstance(creating.exception(), DatabaseError)
+        assert creating.result() == 503
         given_up = _tasks_emptying(chat_id)
         assert len(given_up) == 1
+        if silent_when == "deleting":
+            await asyncio.wait_for(deleted.wait(), timeout=20)
 
         # Not blocked by a transaction that is still open.
         assert await prisma.chatsession.find_unique(where={"id": chat_id}) is None

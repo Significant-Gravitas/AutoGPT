@@ -2,7 +2,7 @@
 
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
-import { isKey } from "@/lib/keyboard";
+import { isSubmitKey } from "@/lib/keyboard";
 import { forwardRef, useImperativeHandle, useRef, useState } from "react";
 import type { MultiAnswer } from "../../helpers/clarifying-questions";
 import {
@@ -94,7 +94,7 @@ export const QuestionMultiAnswerField = forwardRef<
           onChange={(e) => commit(selected, e.target.value)}
           // Enter advances the pager; Shift+Enter is the newline.
           onKeyDown={(e) => {
-            if (!isKey(e, "Enter") || e.shiftKey) return;
+            if (!isSubmitKey(e)) return;
             e.preventDefault();
             onSubmit();
           }}

@@ -1,0 +1,175 @@
+import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
+import { Button } from "@/components/atoms/Button/Button";
+import { Text } from "@/components/atoms/Text/Text";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
+import { InstallTeamWorkflowPicker } from "@/components/molecules/InstallWorkflowPicker/InstallTeamWorkflowPicker";
+import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
+import { getExpertTitle } from "@/services/experts/expert-role-label";
+import type { Team } from "@/services/org-team/store";
+import { getTeamExpertHref } from "@/services/experts/team-expert-href";
+import {
+  FlashIcon,
+  PencilEdit02Icon,
+  PlusSignIcon,
+} from "@hugeicons/core-free-icons";
+import Link from "next/link";
+import { useState } from "react";
+import { getExpertCover } from "../../helpers";
+import { CardStat } from "../CardStats";
+import { ExpertRow } from "../ExpertRow/ExpertRow";
+import { ExpertCardBody } from "../ExpertTeamCard/components/ExpertCardBody";
+import { IntegrationIcons } from "../ExpertTeamCard/components/IntegrationIcons";
+import { SetupStatus } from "../ExpertTeamCard/components/SetupStatus";
+import { TeamExpertDialogs } from "./TeamExpertDialogs";
+import { TeamExpertMenu } from "./TeamExpertMenu";
+import { useTeamExpertActions } from "@/services/experts/useTeamExpertActions";
+
+interface Props {
+  expert: TeamExpert;
+  team: Team;
+  permissions: TeamExpertPermissions;
+  offReason: string | null;
+  onEditSoul: (expert: TeamExpert) => void;
+  /** A row on a phone, a card on a computer. */
+  isRow: boolean;
+}
+
+/** One expert of a team, which opens its page. */
+export function TeamExpertItem({
+  expert,
+  team,
+  permissions,
+  offReason,
+  onEditSoul,
+  isRow,
+}: Props) {
+  const actions = useTeamExpertActions(expert);
+  const [isInstalling, setIsInstalling] = useState(false);
+  const isPaused = expert.paused_at !== null;
+  const href = getTeamExpertHref(expert);
+  const { color } = getExpertCover(expert);
+
+  const menu = (
+    <TeamExpertMenu
+      name={expert.name}
+      isPaused={isPaused}
+      permissions={permissions}
+      actions={actions}
+      offReason={offReason}
+      isQuiet={isRow}
+    />
+  );
+  const rest = (
+    <>
+      <SetupStatus
+        expert={expert}
+        isRetrying={actions.isRetryingSetup}
+        offReason={offReason}
+        onRetry={permissions.can_manage ? actions.retrySetup : undefined}
+      />
+      <TeamExpertDialogs
+        expert={expert}
+        team={team}
+        permissions={permissions}
+        actions={actions}
+      />
+    </>
+  );
+
+  if (isRow) {
+    return (
+      <ExpertRow
+        href={href}
+        name={expert.name}
+        detail={getExpertTitle(expert.job_title, expert.role)}
+        color={color}
+        face={
+          <ExpertAvatar
+            name={expert.name}
+            avatarUrl={expert.avatar_url}
+            backgroundColor={color}
+            size={40}
+            frame="outline"
+          />
+        }
+        mark={isPaused ? { label: "Paused", tone: "warning" } : null}
+        actions={menu}
+      >
+        {rest}
+      </ExpertRow>
+    );
+  }
+
+  return (
+    <article
+      aria-label={expert.name}
+      className="relative flex flex-col overflow-hidden rounded-2xl bg-surface smooth-shadow-ring-sm"
+    >
+      <div className="absolute top-4 right-4 z-raised flex gap-1.5">
+        {permissions.can_manage ? (
+          <Button
+            variant="secondary"
+            size="icon-sm"
+            shape="soft"
+            leadingIcon={PencilEdit02Icon}
+            aria-label="Edit Soul"
+            onClick={() => onEditSoul(expert)}
+          />
+        ) : null}
+        {menu}
+      </div>
+      <Link
+        href={href}
+        aria-label={`View ${expert.name}`}
+        className="flex flex-1 flex-col p-2 pb-4"
+      >
+        <ExpertCardBody
+          expert={expert}
+          status={isPaused ? "paused" : "idle"}
+          badges={
+            <IntegrationIcons
+              expertName={expert.name}
+              providers={expert.connected_providers}
+              isTeams
+            />
+          }
+          stats={
+            <CardStat
+              icon={FlashIcon}
+              label="Workflows"
+              singular="workflow"
+              count={expert.workflows.length}
+            />
+          }
+        />
+      </Link>
+      {rest}
+      {permissions.can_manage ? (
+        <div className="flex flex-col px-4 pb-3">
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              variant="secondary"
+              size="small"
+              className="w-full"
+              leadingIcon={PlusSignIcon}
+              disabled={offReason !== null}
+              onClick={() => setIsInstalling(true)}
+            >
+              Install workflow
+            </Button>
+          </ReadOnlyReasonTooltip>
+          <InstallTeamWorkflowPicker
+            expert={expert}
+            teamName={team.name}
+            isOpen={isInstalling}
+            onClose={() => setIsInstalling(false)}
+          />
+        </div>
+      ) : null}
+      <Text variant="small" tone="muted" className="mx-7 mb-5">
+        Chat with a team&apos;s expert is not ready yet.
+      </Text>
+    </article>
+  );
+}

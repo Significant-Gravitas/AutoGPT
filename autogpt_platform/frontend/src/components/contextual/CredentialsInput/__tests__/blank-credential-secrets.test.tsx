@@ -216,11 +216,13 @@ describe("HostScopedCredentialsModal", () => {
     host: "api.example.com",
   };
 
-  const providers: CredentialsProvidersContextType = {
+  const withSaved = (
+    savedCredentials: CredentialsMetaResponse[],
+  ): CredentialsProvidersContextType => ({
     openai: {
       provider: "openai",
       providerName: "OpenAI",
-      savedCredentials: [existing],
+      savedCredentials,
       isSystemProvider: false,
       oAuthCallback: vi.fn(),
       mcpOAuthCallback: vi.fn(),
@@ -230,11 +232,11 @@ describe("HostScopedCredentialsModal", () => {
       createHostScopedCredentials,
       deleteCredentials,
     },
-  };
+  });
 
-  function renderModal() {
+  function renderModal(saved = [existing]) {
     render(
-      <CredentialsProvidersContext.Provider value={providers}>
+      <CredentialsProvidersContext.Provider value={withSaved(saved)}>
         <HostScopedCredentialsModal
           schema={schema}
           open
@@ -330,6 +332,21 @@ describe("HostScopedCredentialsModal", () => {
       title: "api.example.com",
       headers: { Authorization: "Bearer x" },
     });
+  });
+
+  it("leaves a team's credentials for the same host alone", async () => {
+    renderModal([
+      { ...existing, id: "the-teams", owner_type: "TEAM" },
+      { ...existing, id: "everybodys", owner_type: "ORG" },
+      existing,
+    ]);
+    type("Enter host (e.g., api.example.com)", "api.example.com");
+    type("Header name (e.g., Authorization)", "Authorization");
+    type("Header value (e.g., Bearer token123)", "Bearer x");
+    fireEvent.click(submitButton());
+
+    await waitFor(() => expect(createHostScopedCredentials).toHaveBeenCalled());
+    expect(deleteCredentials.mock.calls).toEqual([["existing-cred", true]]);
   });
 
   it("rejects a spaces-only host", async () => {

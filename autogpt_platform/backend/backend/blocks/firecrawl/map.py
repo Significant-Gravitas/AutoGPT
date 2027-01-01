@@ -1,7 +1,5 @@
 from typing import Any
 
-from firecrawl import FirecrawlApp
-
 from backend.data.model import NodeExecutionStats
 from backend.sdk import (
     APIKeyCredentials,
@@ -47,6 +45,8 @@ class FirecrawlMapWebsiteBlock(Block):
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
     ) -> BlockOutput:
+        from firecrawl import FirecrawlApp
+
         app = FirecrawlApp(api_key=credentials.api_key.get_secret_value())
 
         # Sync call

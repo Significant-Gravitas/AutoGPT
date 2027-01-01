@@ -13,8 +13,9 @@ import fastapi
 from autogpt_libs.auth.dependencies import get_request_context, requires_user
 from autogpt_libs.auth.models import RequestContext
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
+from backend.api.utils.address_text import AddressText
 from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
 from backend.data.tenancy import ResourceAccess
 from backend.data.workspace import WorkspaceFile, get_or_create_workspace
@@ -27,7 +28,12 @@ from backend.data.workspace_folder import (
     delete_folder,
     list_workspace_folders,
 )
-from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH, IDText
+from backend.util.text_limits import (
+    MAX_ID_LENGTH,
+    MAX_NAME_LENGTH,
+    UNSAVEABLE_CHARACTER,
+    IDText,
+)
 
 router = fastapi.APIRouter(
     dependencies=[fastapi.Security(requires_user)],
@@ -52,12 +58,33 @@ async def _run_scoped(
         raise fastapi.HTTPException(status_code=404, detail="Folder not found") from exc
 
 
+_FIELD_LABELS = {
+    "name": "Name",
+    "icon": "Icon",
+    "parent_id": "Parent folder",
+    "folder_id": "Folder",
+    "file_ids": "File",
+}
+
+
+def _reject_nul(value: T, info: ValidationInfo) -> T:
+    """Refuse text with a NUL, which Postgres can't store: people get one,
+    unseen, with text they paste."""
+    texts = value if isinstance(value, list) else [value]
+    if any(isinstance(text, str) and "\x00" in text for text in texts):
+        label = _FIELD_LABELS[info.field_name or ""]
+        raise ValueError(f"{label} {UNSAVEABLE_CHARACTER}")
+    return value
+
+
 class WorkspaceFolderCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=MAX_NAME_LENGTH)
     icon: str | None = Field(default=None, max_length=MAX_NAME_LENGTH)
     # None = create at the workspace root. Reject "" so it cannot bypass the
     # truthiness-based ownership check (422 instead of a foreign-key error).
     parent_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
+
+    _no_nul = field_validator("name", "icon", "parent_id")(_reject_nul)
 
 
 class WorkspaceFolderUpdateRequest(BaseModel):
@@ -68,12 +95,16 @@ class WorkspaceFolderUpdateRequest(BaseModel):
     # ``model_fields_set`` to tell them apart.
     parent_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
 
+    _no_nul = field_validator("name", "icon", "parent_id")(_reject_nul)
+
 
 class BulkMoveFilesRequest(BaseModel):
     file_ids: list[IDText]
     # None = move to root. Reject "" so it can't bypass the truthiness-based
     # ownership check and hit a foreign-key error (returns 422 instead).
     folder_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
+
+    _no_nul = field_validator("file_ids", "folder_id")(_reject_nul)
 
 
 class WorkspaceFolderListResponse(BaseModel):
@@ -138,7 +169,7 @@ async def create_workspace_folder(
 )
 async def update_workspace_folder(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    folder_id: str,
+    folder_id: AddressText,
     payload: WorkspaceFolderUpdateRequest,
 ) -> WorkspaceFolder:
     workspace = await get_or_create_workspace(ctx.user_id)
@@ -170,7 +201,7 @@ async def update_workspace_folder(
 )
 async def delete_workspace_folder(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    folder_id: str,
+    folder_id: AddressText,
 ) -> Response:
     workspace = await get_or_create_workspace(ctx.user_id)
     await _run_scoped(

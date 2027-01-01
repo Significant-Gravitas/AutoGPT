@@ -1,5 +1,19 @@
-import { describe, expect, it } from "vitest";
-import { isComposingEvent, isKey, isKeyIgnoringComposition } from "./keyboard";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  isComposingEvent,
+  isKey,
+  isKeyIgnoringComposition,
+  isSubmitKey,
+} from "./keyboard";
+
+const COMPUTER =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15";
+const IPHONE =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1";
+const ANDROID_PHONE =
+  "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
+const ANDROID_TABLET =
+  "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
 
 function keydown(key: string, extra: Partial<KeyboardEvent> = {}) {
   const event = new KeyboardEvent("keydown", { key });
@@ -95,6 +109,62 @@ describe("isKeyIgnoringComposition", () => {
   it("still does not match a different key", () => {
     expect(
       isKeyIgnoringComposition(keydown("Enter", { isComposing: true }), "Tab"),
+    ).toBe(false);
+  });
+});
+
+describe("isSubmitKey", () => {
+  function onDevice(userAgent: string, { touch }: { touch: boolean }) {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+    vi.stubGlobal("matchMedia", () => ({ matches: touch }));
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["a computer", COMPUTER, false],
+    // An iPad calls itself a Mac.
+    ["an iPad with a keyboard", COMPUTER, true],
+    ["an Android tablet with a keyboard", ANDROID_TABLET, true],
+  ])(
+    "submits on Enter, and leaves Shift+Enter as the new line, at %s",
+    (_, userAgent, touch) => {
+      onDevice(userAgent, { touch });
+      expect(isSubmitKey(new KeyboardEvent("keydown", { key: "Enter" }))).toBe(
+        true,
+      );
+      expect(
+        isSubmitKey(
+          new KeyboardEvent("keydown", { key: "Enter", shiftKey: true }),
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it.each([
+    ["an iPhone", IPHONE],
+    ["an Android phone", ANDROID_PHONE],
+  ])(
+    "submits on the Return of %s, whether or not its keyboard has turned Shift on",
+    (_, userAgent) => {
+      onDevice(userAgent, { touch: true });
+      for (const shiftKey of [false, true]) {
+        expect(
+          isSubmitKey(new KeyboardEvent("keydown", { key: "Enter", shiftKey })),
+        ).toBe(true);
+      }
+    },
+  );
+
+  it("leaves the Enter an input method is using alone", () => {
+    onDevice(IPHONE, { touch: true });
+    expect(
+      isSubmitKey(
+        new KeyboardEvent("keydown", { key: "Enter", isComposing: true }),
+      ),
     ).toBe(false);
   });
 });

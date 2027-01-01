@@ -56,8 +56,8 @@ async def _key(
     me: Account, org_id: str | None = None, team_id: str | None = None
 ) -> tuple[str, str]:
     """A key of *me*'s with every permission, made in *org_id* and *team_id*
-    (by default in no organization, as keys made before organizations
-    were); its id and plaintext."""
+    (naming none, it is given *me*'s personal organization, as keys made
+    before organizations were); its id and plaintext."""
     key, plaintext = await api_key.create_api_key(
         name="request path",
         user_id=me.user_id,
@@ -80,7 +80,7 @@ async def _identity(
     return counted
 
 
-@pytest.mark.parametrize("issued_in", ["no organization", "the personal org"])
+@pytest.mark.parametrize("issued_in", ["none named", "the personal org"])
 async def test_a_personal_key_is_read_once_with_no_row_lock(
     api: httpx.AsyncClient,
     accounts: Accounts,
@@ -88,7 +88,7 @@ async def test_a_personal_key_is_read_once_with_no_row_lock(
     issued_in: str,
 ):
     me = await accounts.personal()
-    _, plaintext = await _key(me, None if issued_in == "no organization" else me.org_id)
+    _, plaintext = await _key(me, None if issued_in == "none named" else me.org_id)
 
     counted = await _identity(api, round_trips, plaintext)
 

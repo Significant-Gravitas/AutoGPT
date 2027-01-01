@@ -12,8 +12,6 @@ on localhost. The test reads only the user's wallet afterwards.
 
 import asyncio
 import math
-import os
-import sys
 import textwrap
 from typing import Literal
 from uuid import uuid4
@@ -28,6 +26,7 @@ from backend.data import graph as graph_model
 from backend.data.block_cost_config import TOKEN_COST
 from backend.data.credit import UserCredit
 from backend.data.user import get_or_create_user
+from backend.executor.executor_pod_test_support import SHOWN, run_pod
 from backend.integrations import credentials_store
 from backend.util.prompt import estimate_token_count
 from backend.util.test import SpinTestServer
@@ -35,9 +34,6 @@ from backend.util.test import SpinTestServer
 from .agent_run_billing_test import (
     MODEL,
     PLATFORM_ANTHROPIC_KEY,
-    POD_RPC_RETRY_ENV,
-    _free_port,
-    _kill_process_tree,
     _start_run,
 )
 
@@ -52,7 +48,7 @@ STOPPABLE_EXECUTOR_POD = textwrap.dedent(
     import sys, threading, uuid
 
     from backend.data import redis_client
-    from backend.data.db_manager import DatabaseManager
+    from backend.executor.executor_pod_test_support import database_service
     from backend.data.execution import GraphExecutionEntry
     from backend.executor.cluster_lock import ClusterLock
     from backend.executor.manager import execute_graph, init_worker
@@ -65,7 +61,7 @@ STOPPABLE_EXECUTOR_POD = textwrap.dedent(
             cancel.set()
 
     threading.Thread(target=stop_on_request, daemon=True).start()
-    with DatabaseManager():
+    with database_service():
         init_worker()
         lock = ClusterLock(
             redis=redis_client.get_redis(),
@@ -223,41 +219,19 @@ async def _run_and_pay(
 async def _run_on_a_stoppable_pod(
     run_entry: str, model: FakeAnthropic, *, stop: bool
 ) -> None:
-    pod = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-c",
+    async def stop_it(stdin: asyncio.StreamWriter) -> None:
+        await asyncio.wait_for(model.request_received.wait(), 300)
+        stdin.write(b"stop\n")
+        await stdin.drain()
+
+    code, printed = await run_pod(
         STOPPABLE_EXECUTOR_POD,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        env={
-            **os.environ,
-            **POD_RPC_RETRY_ENV,
+        run_entry,
+        {
             "ENABLE_CREDIT": "true",
-            "DATABASE_API_PORT": str(_free_port()),
             "ANTHROPIC_API_KEY": PLATFORM_ANTHROPIC_KEY,
             "ANTHROPIC_BASE_URL": model.url,
         },
+        talk=stop_it if stop else None,
     )
-    assert pod.stdin is not None and pod.stdout is not None
-    # Read the pod's log as it runs, or a full pipe would stall it.
-    log = asyncio.ensure_future(pod.stdout.read())
-    try:
-        pod.stdin.write(run_entry.encode() + b"\n")
-        await pod.stdin.drain()
-        if stop:
-            await asyncio.wait_for(model.request_received.wait(), 300)
-            pod.stdin.write(b"stop\n")
-            await pod.stdin.drain()
-        pod.stdin.close()
-        await asyncio.wait_for(pod.wait(), 600)
-        output = await log
-    except BaseException:
-        # A run that hangs or is cancelled must not outlive the test, and
-        # neither must the database service the pod started.
-        if pod.returncode is None:
-            _kill_process_tree(pod.pid)
-            await pod.wait()
-        log.cancel()
-        raise
-    assert pod.returncode == 0, output.decode(errors="replace")[-6000:]
+    assert code == 0, printed[-SHOWN:]

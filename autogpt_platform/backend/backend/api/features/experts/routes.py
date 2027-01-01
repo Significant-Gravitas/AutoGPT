@@ -23,11 +23,7 @@ from backend.api.features.experts.kickoff import (
     start_expert_kickoff,
 )
 from backend.api.features.experts.models import (
-    EXPERT_AVATAR_URL_MAX_LENGTH,
-    EXPERT_COLOR_MAX_LENGTH,
-    EXPERT_IDENTITY_MAX_LENGTH,
     MAX_RAISE_ATTACHMENTS,
-    WEEKLY_BUDGET_MAX_CREDITS,
     Expert,
     ExpertActivity,
     ExpertAvatarUpdate,
@@ -43,12 +39,12 @@ from backend.api.features.experts.models import (
     ExpertSkillsUpdate,
     ExpertSoulUpdate,
     ExpertTemplate,
-    ExpertWorkflowRef,
     HireResult,
     HireSurface,
+    InstalledExpertWorkflow,
     RaiseAttachment,
+    RaisedExpertProfile,
     RaiseResult,
-    validate_avatar_url,
 )
 from backend.api.features.experts.reset import ExpertResetResult
 from backend.api.features.experts.tenancy import (
@@ -66,7 +62,10 @@ from backend.copilot.computer import (
 from backend.copilot.config import ChatConfig
 from backend.copilot.tools.e2b_sandbox import SandboxOwner, kill_expert_sandbox
 from backend.copilot.tools.skills import SkillVersionConflictError, SkillWriteLockError
-from backend.data.entitlement import enforce_payment_paywall
+from backend.data.entitlement import (
+    enforce_organization_paywall,
+    enforce_payment_paywall,
+)
 from backend.util.background import spawn_background_task
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
@@ -100,6 +99,12 @@ class HireRequest(BaseModel):
     template_id: str
     name: str | None = Field(default=None, max_length=100)
     surface: HireSurface | None = None
+    kickoff: bool = Field(
+        default=False,
+        description="Have the server send the new expert's hello, for a client that "
+        "opens no page which sends it. Without a surface, and from Otto's chat, it "
+        "does anyway.",
+    )
 
 
 class InstallWorkflowRequest(BaseModel):
@@ -136,20 +141,7 @@ class AssignPodRequest(BaseModel):
     pod_id: str | None
 
 
-class CreateRaisedExpertRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
-    role: str | None = Field(default=None, max_length=100)
-    job_title: str | None = Field(default=None, max_length=100)
-    avatar_url: str | None = Field(
-        default=None, max_length=EXPERT_AVATAR_URL_MAX_LENGTH
-    )
-    # Opaque design token (e.g. "sky-300"); the client maps it to a palette.
-    color: str | None = Field(default=None, max_length=EXPERT_COLOR_MAX_LENGTH)
-    voice_preferences: str | None = Field(default=None, max_length=4_000)
-    # Free-text "about them" answer from the raise flow; becomes the identity.
-    about: str | None = Field(default=None, max_length=EXPERT_IDENTITY_MAX_LENGTH)
-    # Credits (100 = $1). Omitted/null keeps the platform default at read time.
-    weekly_budget: int | None = Field(default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS)
+class CreateRaisedExpertRequest(RaisedExpertProfile):
     attachments: list[RaiseAttachment] = Field(
         default_factory=list, max_length=MAX_RAISE_ATTACHMENTS
     )
@@ -159,30 +151,6 @@ class CreateRaisedExpertRequest(BaseModel):
     # True has the server send the new expert's hello, for a client that
     # opens no page which sends it.
     kickoff: bool = False
-
-    # "before" so the length bounds apply to the trimmed name and a blank one
-    # fails with the message below rather than the generic min_length error.
-    @field_validator("name", mode="before")
-    @classmethod
-    def strip_name(cls, value: object) -> object:
-        if not isinstance(value, str):
-            return value
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("Name must not be blank")
-        return stripped
-
-    @field_validator("avatar_url")
-    @classmethod
-    def check_avatar_url(cls, value: str | None) -> str | None:
-        return validate_avatar_url(value)
-
-    @field_validator("job_title", "color", "about", mode="before")
-    @classmethod
-    def strip_optional_text(cls, value: object) -> object:
-        if not isinstance(value, str):
-            return value
-        return value.strip() or None
 
 
 @public_router.get("/templates", operation_id="list_expert_templates")
@@ -203,6 +171,9 @@ async def list_expert_templates(
 
 @router.post(
     "",
+    # Hiring itself does no paid work, so a person may on their own. In an organization
+    # without a plan the expert could run nothing, nor chat on AutoGPT's models.
+    dependencies=[Depends(enforce_organization_paywall)],
     operation_id="hire_expert",
     responses={
         404: {"description": "Expert or expert template not found"},
@@ -244,8 +215,8 @@ async def hire_expert(
         )
     # The expert page and onboarding open the new expert's thread, which
     # sends its kickoff. An API caller naming no surface lands nowhere, so
-    # the server sends it.
-    if request.surface in SERVER_KICKOFF_SURFACES:
+    # the server sends it, as for a client that asks it to.
+    if request.kickoff or request.surface in SERVER_KICKOFF_SURFACES:
         spawn_background_task(
             start_expert_kickoff(
                 user_id,
@@ -480,7 +451,8 @@ async def get_expert_computer(
             status_code=404, detail=f"Expert {expert_id} not found"
         )
     return await describe_computer(
-        SandboxOwner(kind="expert", id=expert_id), mounts_for(user_id, expert_id)
+        SandboxOwner(kind="expert", id=expert_id),
+        mounts_for(user_id, expert_id, team_expert=False),
     )
 
 
@@ -514,7 +486,7 @@ async def start_expert_desktop(
     try:
         stream, _created, _shared = await open_desktop_from_ui(
             SandboxOwner(kind="expert", id=expert_id),
-            mounts_for(user_id, expert_id),
+            mounts_for(user_id, expert_id, team_expert=False),
             api_key,
             user_id=user_id,
             organization_id=expert.organization_id,
@@ -773,7 +745,9 @@ async def install_expert_workflow(
     request: InstallWorkflowRequest,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
     ctx: RequestContext = Security(get_request_context),
-) -> ExpertWorkflowRef:
+) -> InstalledExpertWorkflow:
+    """Put a workflow on the expert. One that it has already, in whichever version,
+    stays as it is (`already_there`)."""
     await expert_paid_for(user_id, expert_id, ctx)
     try:
         return await experts_db.install_workflow(

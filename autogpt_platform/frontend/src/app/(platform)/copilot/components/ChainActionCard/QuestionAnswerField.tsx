@@ -5,7 +5,7 @@ import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { useRef, useState } from "react";
 import type { ClarifyingQuestion } from "../../helpers/clarifying-questions";
 import { QuestionOptionList } from "./QuestionOptionList";
-import { isKey } from "@/lib/keyboard";
+import { isSubmitKey } from "@/lib/keyboard";
 
 interface Props {
   question: ClarifyingQuestion;
@@ -52,7 +52,7 @@ export function QuestionAnswerField({
       onChange={(e) => onChange(e.target.value)}
       // Enter advances the pager; Shift+Enter is the newline.
       onKeyDown={(e) => {
-        if (!isKey(e, "Enter") || e.shiftKey) return;
+        if (!isSubmitKey(e)) return;
         e.preventDefault();
         onSubmit();
       }}

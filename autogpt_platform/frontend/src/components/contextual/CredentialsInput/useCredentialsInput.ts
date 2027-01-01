@@ -8,14 +8,17 @@ import {
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { postV2InitiateOauthLoginForAnMcpServer } from "@/app/api/__generated__/endpoints/mcp/mcp";
 import {
-  OAUTH_ERROR_FLOW_CANCELED,
   OAUTH_ERROR_FLOW_TIMED_OUT,
-  OAUTH_ERROR_POPUP_BLOCKED,
   OAUTH_ERROR_POPUP_BLOCKED_NO_TAB,
-  OAUTH_ERROR_WINDOW_CLOSED,
   openOAuthPopup,
   preOpenOAuthPopup,
 } from "@/lib/oauth-popup";
+import {
+  clearSignInFailure,
+  serverNameOf,
+  showSignInFailure,
+  SIGN_IN_OPENED_IN_TAB,
+} from "@/lib/sign-in-failure";
 import { trackCredentialConnectionFailure } from "@/services/credentials/connection-analytics";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -27,9 +30,14 @@ import {
   getSupportedTypes,
   getSystemCredentials,
   isSystemCredential,
+  ownBeforeShared,
   processCredentialDeletion,
   resolveActionTarget,
 } from "./helpers";
+import {
+  getAccessLeftNotice,
+  getWebhooksLeftNotice,
+} from "@/components/contextual/IntegrationsPanel/helpers";
 
 export type CredentialsInputState = ReturnType<typeof useCredentialsInput>;
 
@@ -154,6 +162,9 @@ export function useCredentialsInput({
 
     const isDeletingSelected =
       isDeletingCredential && credentialToDelete?.id === selectedCredential.id;
+    // It may be the team's, whose list couldn't be read.
+    if (!stillExists && credentials.hasUnreadShared && !isDeletingSelected)
+      return;
     if (!stillExists && !isDeletingSelected) {
       setRemovedCredentialTitle(
         selectedCredential.title || credentials.providerName,
@@ -168,7 +179,7 @@ export function useCredentialsInput({
         schema.refuses_platform_credentials,
     );
     const replacement =
-      isRefusedPlatformKey && availableCreds.length === 1
+      autoSelect && isRefusedPlatformKey && availableCreds.length === 1
         ? availableCreds[0]
         : undefined;
     if (isRefusedPlatformKey) {
@@ -190,6 +201,7 @@ export function useCredentialsInput({
     selectByItself(undefined);
     hasAttemptedAutoSelect.current = false;
   }, [
+    autoSelect,
     credentialToDelete?.id,
     credentials,
     isDeletingCredential,
@@ -226,9 +238,11 @@ export function useCredentialsInput({
 
       // A block that refuses the platform's shared keys would fail on a
       // system credential, so only the user's own credentials are candidates.
-      const savedCreds = schema.refuses_platform_credentials
-        ? filterSystemCredentials(credentials.savedCredentials)
-        : credentials.savedCredentials;
+      const savedCreds = ownBeforeShared(
+        schema.refuses_platform_credentials
+          ? filterSystemCredentials(credentials.savedCredentials)
+          : credentials.savedCredentials,
+      );
       if (savedCreds.length === 0) return;
 
       if (hasAttemptedAutoSelect.current) return;
@@ -304,6 +318,7 @@ export function useCredentialsInput({
 
   async function executeOAuthFlow(credentialID?: string) {
     setOAuthError(null);
+    clearSignInFailure();
 
     // Abort any previous OAuth flow, and close the window of one that was
     // still initiating (its abort wasn't registered yet, so the abort above
@@ -386,10 +401,7 @@ export function useCredentialsInput({
       // rejected and the error below carries the correct retry message.
       if (popupBlocked && !fallbackBlocked) {
         setOAuthPopupBlocked(true);
-        toast({
-          title: "Popup blocked",
-          description: OAUTH_ERROR_POPUP_BLOCKED,
-        });
+        toast(SIGN_IN_OPENED_IN_TAB);
       }
 
       oauthAbortRef.current = cleanup.abort;
@@ -400,6 +412,7 @@ export function useCredentialsInput({
       const credentialResult = isMCP
         ? await mcpOAuthCallback(result.code, state_token, result.iss)
         : await oAuthCallback(result.code, result.state);
+      clearSignInFailure();
 
       // Check if the credential's scopes match the required scopes (skip for MCP)
       if (!isMCP) {
@@ -442,24 +455,21 @@ export function useCredentialsInput({
       if (flowId !== oauthFlowIdRef.current) return;
       if (toastIfConnectPlanRequired(error, provider)) return;
       const message = error instanceof Error ? error.message : String(error);
-      if (
-        message === OAUTH_ERROR_WINDOW_CLOSED ||
-        message === OAUTH_ERROR_FLOW_CANCELED
-      ) {
-        // User closed the popup or clicked cancel — not an error
-      } else if (message === OAUTH_ERROR_FLOW_TIMED_OUT) {
+      if (message === OAUTH_ERROR_FLOW_TIMED_OUT) {
         trackCredentialConnectionFailure("credential_oauth_flow_timed_out", {
           provider,
         });
-        setOAuthError(OAUTH_ERROR_FLOW_TIMED_OUT);
-      } else {
-        if (message === OAUTH_ERROR_POPUP_BLOCKED_NO_TAB) {
-          trackCredentialConnectionFailure("credential_oauth_popup_blocked", {
-            provider,
-          });
-        }
-        setOAuthError(`OAuth error: ${message}`);
       }
+      if (message === OAUTH_ERROR_POPUP_BLOCKED_NO_TAB) {
+        trackCredentialConnectionFailure("credential_oauth_popup_blocked", {
+          provider,
+        });
+      }
+      showSignInFailure(
+        error,
+        isMCP ? serverNameOf(discriminatorValue!) : providerName,
+        setOAuthError,
+      );
     } finally {
       // A superseded flow must not tear down the newer flow's state —
       // nulling oauthAbortRef here would orphan the newer popup's abort
@@ -571,6 +581,20 @@ export function useCredentialsInput({
 
       if (state.shouldUnselectCurrent) {
         handleCredentialChange(undefined);
+      }
+      const accessLeft = state.credentialToDelete
+        ? undefined
+        : getAccessLeftNotice([provider]);
+      const leftBehind = [
+        state.webhooksLeft && getWebhooksLeftNotice([provider]),
+        accessLeft,
+      ].filter(Boolean);
+      if (leftBehind.length > 0) {
+        toast({
+          title: "Disconnected",
+          description: leftBehind.join(" "),
+          duration: accessLeft ? Infinity : undefined,
+        });
       }
       setDeleteWarningMessage(state.warningMessage);
       setCredentialToDelete(state.credentialToDelete);

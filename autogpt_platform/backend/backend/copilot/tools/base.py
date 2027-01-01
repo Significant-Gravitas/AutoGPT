@@ -27,10 +27,17 @@ from backend.copilot.google_data_redaction import (
 )
 from backend.copilot.model import ChatSession
 from backend.copilot.response_model import StreamToolOutputAvailable
+from backend.copilot.session_permissions import is_unwatched_run, team_expert_tools
+from backend.copilot.stopped_call import Stopped
 from backend.copilot.tool_call_context import tool_call_context
 from backend.copilot.tool_image import HeldImage, parse_held_image
+from backend.copilot.tools.team_expert_answers import (
+    answer_for_team_expert,
+    note_addresses,
+)
 from backend.copilot.trial_reads import trial_reads_fresh
 from backend.copilot.turn_tracing import tool_transaction
+from backend.copilot.unwatched_run import NOT_IN_A_ROUTINES_RUN
 from backend.data.acting_for import access_to_act_for, acting_for
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import (
@@ -42,11 +49,17 @@ from backend.data.db_accessors import (
 )
 from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_internal import TOOL_OUTPUT_PURPOSE
-from backend.integrations.credential_scope import credential_scope
+from backend.integrations.credential_scope import (
+    acting_as,
+    acting_team_expert,
+    credential_scope,
+)
+from backend.integrations.expert_connections import team_expert_actor
 from backend.util import tracing
+from backend.util.exceptions import ExpertNotFoundError
 from backend.util.truncate import truncate
 
-from .capability_gates import gate_denied, gate_denied_error
+from .capability_gates import call_denied, gate_denied_error
 from .external_links import caller_strings
 from .models import (
     ApprovalRequiredResponse,
@@ -59,10 +72,17 @@ from .models import (
 
 if TYPE_CHECKING:
     from backend.copilot.gate import Decision
+    from backend.copilot.gate.executed_files import RunFiles
     from backend.copilot.gate.headline import Headline
     from backend.copilot.gate.subject import Subject
 
 logger = logging.getLogger(__name__)
+
+# What a tool answers in a chat whose expert, a team's, can't be worked with now.
+_EXPERT_GONE = (
+    "This expert isn't available any more, so nothing was done. Ask the user to "
+    "start a new chat."
+)
 
 # Outputs that stop a call to wait on the user (an approval card, a sign-in),
 # which is not the tool failing.  The chat mounts the card from the output's
@@ -426,9 +446,11 @@ class BaseTool:
     # GATE_APPROVED.
     has_gate_subject: bool = False
     # True where a call can create, change or delete a file another call in
-    # the same message may read (the sandbox or the workspace).  Both engines
+    # the same message may read (the sandbox or the workspace), or where such
+    # calls have to keep their order, as those of a browser do.  Both engines
     # run such a call on its own, in the order the model wrote it, so a copy
-    # made beside the command building the file never stores half of it.
+    # made beside the command building the file never stores half of it. (In the
+    # SDK engine one dispatched by ``run_capability`` waits only for others that are.)
     writes_files: bool = False
     # True where the tool's text echoes values the caller chose that can read
     # as a page in the app (workspace paths, folder names, a docs path): an
@@ -466,6 +488,17 @@ class BaseTool:
         Index-only: never sent to the model, so they cost no schema budget.
         """
         return ()
+
+    def answers_to(self, args: dict[str, Any] | None) -> tuple[frozenset[str], ...]:
+        """The tools a turn has to be allowed for it to make a call with *args*.
+        Any one of these sets is enough.
+
+        For a tool whose arguments decide what it does: a call that only does
+        what other tools are for may run wherever those may. Without *args* it
+        answers for any call at all, which is for showing the tool and never
+        for letting a call through.
+        """
+        return (frozenset({self.name}),)
 
     @property
     def resource_access(self) -> ResourceAccess:
@@ -575,9 +608,9 @@ class BaseTool:
         approval binds what runs and a changed file asks again."""
         return args
 
-    async def gate_context(self, args: dict[str, Any]) -> dict[str, str | None] | None:
-        """The content of files this call runs, by path, for the supervisor; None
-        for one that could not be read, which holds the call."""
+    async def gate_context(self, args: dict[str, Any]) -> "RunFiles | None":
+        """The files this call runs, for the supervisor. One that could not be read,
+        or told from the call, holds it."""
         return None
 
     def as_openai_tool(self) -> ChatCompletionToolParam:
@@ -631,13 +664,56 @@ class BaseTool:
                 tool_call_id=tool_call_id,
             ) as outcome,
         ):
-            output = await self._execute_checked(
+            output = await self._execute_as_its_expert(
                 user_id, session, tool_call_id, **kwargs
             )
             span.set_tag("copilot.tool.success", "true" if output.success else "false")
             if not output.success and not _awaits_the_user(output):
                 outcome.is_error = True
             return output
+
+    async def _execute_as_its_expert(
+        self,
+        user_id: str | None,
+        session: ChatSession,
+        tool_call_id: str,
+        **kwargs,
+    ) -> StreamToolOutputAvailable:
+        """Runs the call as the chat's expert, if a team owns it. Nothing runs
+        when it can't be said whose connections the call may use."""
+        try:
+            expert_id = session.expert_id
+            only = session.metadata.run_connection_ids if expert_id else None
+            actor = await team_expert_actor(user_id, expert_id, only=only)
+        except ExpertNotFoundError as e:
+            mark_tool_raised(e)
+            return self._refused(
+                session, tool_call_id, "expert_unavailable", _EXPERT_GONE
+            )
+        except Exception as e:
+            logger.warning("Whose expert calls %s?", self.name, exc_info=True)
+            mark_tool_raised(e)
+            return self._refused(
+                session,
+                tool_call_id,
+                "expert_unanswered",
+                "Which connections this expert may use could not be checked, so "
+                "nothing ran. Try again in a moment.",
+            )
+        with acting_as(actor):
+            return await self._execute_checked(user_id, session, tool_call_id, **kwargs)
+
+    def _refused(
+        self, session: ChatSession, tool_call_id: str, error: str, message: str
+    ) -> StreamToolOutputAvailable:
+        return StreamToolOutputAvailable(
+            toolCallId=tool_call_id,
+            toolName=self.name,
+            output=ErrorResponse(
+                message=message, error=error, session_id=session.session_id
+            ).model_dump_json(),
+            success=False,
+        )
 
     async def _execute_checked(
         self,
@@ -702,11 +778,30 @@ class BaseTool:
                 success=False,
             )
 
-        # Hiding a tool from the schema is presentation; this is the boundary.
-        # A spawned turn's envelope can only ever be narrower than its spawner's.
+        if session.metadata.team_expert and acting_team_expert() is None:
+            # Its expert is gone, and the chat isn't the person's own instead.
+            return self._refused(
+                session, tool_call_id, "expert_unavailable", _EXPERT_GONE
+            )
+        # Hiding a tool from the schema is presentation. This check and the next are
+        # the boundary.
+        if acting_team_expert() is not None and self.name not in team_expert_tools(
+            session
+        ):
+            return self._refused(
+                session,
+                tool_call_id,
+                "not_for_team_experts",
+                "An expert a team owns can't do this in a chat. Say so plainly, and "
+                "don't try another way.",
+            )
         carry_own_team_only(session)
+        # A spawned turn's envelope can only ever be narrower than its spawner's.
         envelope = get_current_envelope()
-        if envelope is not None and not envelope.permits(self.name):
+        allowed_by = self.answers_to(kwargs)
+        if envelope is not None and not any(
+            all(map(envelope.permits, names)) for names in allowed_by
+        ):
             logger.warning(
                 "Refusing tool outside turn envelope: tool=%s session=%s depth=%s",
                 self.name,
@@ -733,7 +828,7 @@ class BaseTool:
         # A deferred tool arrives here resolved out of a ``run_capability``
         # dispatch, so gating it by name has to happen on the way in or it
         # does not happen at all.
-        if gate_denied(self.name):
+        if call_denied(allowed_by):
             denial = gate_denied_error(self.name, session.session_id)
             mark_tool_failed(denial.failure_reason())
             return StreamToolOutputAvailable(
@@ -789,7 +884,11 @@ class BaseTool:
         # the tool returned Google data still redacts what the judge traces.
         google_data = False
         try:
-            result = await self._execute(user_id, session, **run_kwargs)
+            result = await answer_for_team_expert(
+                await self._execute(user_id, session, **run_kwargs)
+            )
+            if is_unwatched_run(session):
+                note_addresses(result)
             google_data, outside = result.holds_google_data, result.outside
             if result.type == ResponseType.ERROR:
                 mark_tool_failed(result.failure_reason())
@@ -888,19 +987,31 @@ class BaseTool:
         A gate that crashes must not become a gate that passes, so an
         unexpected failure here refuses the call rather than falling through.
         """
-        from backend.copilot.gate import check_action
+        from backend.copilot.gate import DECIDED, check_action
+        from backend.copilot.gate.unwatched import why_not_unwatched
 
         async def subject_of() -> "Subject | None":
             return await self.gate_subject(user_id or "", session, kwargs)
 
+        gate_subject = subject_of if self.has_gate_subject else None
         try:
+            if is_unwatched_run(session):
+                why = await why_not_unwatched(
+                    self.name, kwargs, user_id, session, gate_subject
+                )
+                if why is None:
+                    return None, DECIDED
+                return (
+                    self._refused(session, tool_call_id, NOT_IN_A_ROUTINES_RUN, why),
+                    None,
+                )
             decision = await check_action(
                 self.name,
                 kwargs,
                 user_id,
                 session,
                 tool_call_id,
-                subject_of=subject_of if self.has_gate_subject else None,
+                subject_of=gate_subject,
                 context_of=lambda: self.gate_context(kwargs),
                 args_bound=args_bound,
             )
@@ -925,6 +1036,7 @@ class BaseTool:
                 session,
                 decision.reason,
                 review_id=decision.review_id,
+                stopped=decision.stopped,
                 args=kwargs,
                 headline=decision.headline,
             ),
@@ -1015,6 +1127,7 @@ class BaseTool:
         session: ChatSession,
         reason: str,
         review_id: str | None = None,
+        stopped: Stopped | None = None,
         args: dict[str, Any] | None = None,
         headline: "Headline | None" = None,
     ) -> StreamToolOutputAvailable:
@@ -1026,11 +1139,12 @@ class BaseTool:
             toolCallId=tool_call_id,
             toolName=self.name,
             output=ApprovalRequiredResponse(
-                message=refusal_message(reason, review_id),
+                message=refusal_message(reason, review_id, stopped),
                 session_id=session.session_id,
                 tool_name=self.name,
                 reason=reason,
                 review_id=review_id,
+                stopped=stopped,
                 ask=headline.ask,
                 object=headline.object,
             ).model_dump_json(),

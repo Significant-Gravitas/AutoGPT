@@ -14,14 +14,12 @@ from datetime import datetime
 
 from prisma.bases import BasePendingHumanReview
 from prisma.enums import AlertCause, ReviewStatus
-from prisma.models import PendingHumanReview
 from prisma.types import PendingHumanReviewWhereInput
 
 from backend.api.features.library.db import get_library_agent_id_by_graph_id
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_SESSION_PREFIX
 from backend.data import alerts as alerts_db
 from backend.data.alerts import LIVE_STATUSES
-from backend.data.db import transaction
 from backend.data.graph import get_graph_metadata
 from backend.notifications.alert_causes import AwaitingReviewCause
 from backend.notifications.push.triggers import push_review_waiting
@@ -70,34 +68,23 @@ async def sync_awaiting_review(
             return
         where["userId"] = user_id
         where["status"] = ReviewStatus.WAITING
-        # One snapshot, so the count always includes the review a push claims.
-        async with transaction() as tx:
-            await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            # Counted, not loaded: runs on every queue change, and rows carry payloads.
-            count = await PendingHumanReview.prisma(tx).count(where=where)
-            newest = await _QueueEnd.prisma(tx).find_first(
-                where=where,
-                # nodeExecId breaks ties, so parallel syncs agree on the newest.
-                order=[{"createdAt": "desc"}, {"nodeExecId": "desc"}],
-            )
-            first = await _QueueEnd.prisma(tx).find_first(
-                where=where, order={"createdAt": "asc"}
-            )
-            if first is None:
-                in_first_scope = 0
-            else:
-                # One alert's reviews all live in one organization and team:
-                # counted again within the first one's, they are all there.
-                scoped = where.copy()
-                scoped["organizationId"] = first.organizationId
-                scoped["teamId"] = first.teamId
-                in_first_scope = await PendingHumanReview.prisma(tx).count(where=scoped)
-        if not count or newest is None or first is None:
+        # One query, so one snapshot: the count always includes the review a push
+        # claims. A REPEATABLE READ transaction can't give that here: behind the
+        # connection pooler Prisma runs a statement first, and Postgres then
+        # refuses to change the level.
+        waiting = await _WaitingReview.prisma().find_many(
+            where=where,
+            # nodeExecId breaks ties, so parallel syncs agree on the newest.
+            order=[{"createdAt": "asc"}, {"nodeExecId": "asc"}],
+        )
+        if not waiting:
             await alerts_db.resolve_alert_condition(user_id, cause_key)
             return
 
-        if in_first_scope != count:
+        # One alert's reviews all live in one organization and team.
+        if len({(review.organizationId, review.teamId) for review in waiting}) > 1:
             raise ValueError("Pending reviews for one alert have mixed scopes")
+        first, newest = waiting[0], waiting[-1]
         oldest = first.createdAt
         organization_id, team_id = first.organizationId, first.teamId
         # The scope the alert is held to: a workflow's, through its run
@@ -142,7 +129,7 @@ async def sync_awaiting_review(
         cause = AwaitingReviewCause(
             cta_path=cta_path,
             agent=agent_name,
-            count=count,
+            count=len(waiting),
             since_label=f"{oldest.day} {oldest.strftime('%b %Y')}, {oldest.strftime('%H:%M')} UTC",
         )
         previous_count = await _previous_count(user_id, cause_key)
@@ -195,7 +182,7 @@ async def _previous_count(user_id: str, cause_key: str) -> int:
     return 0
 
 
-class _QueueEnd(BasePendingHumanReview):
+class _WaitingReview(BasePendingHumanReview):
     """Prisma selects only the declared fields, so `payload` is never read."""
 
     createdAt: datetime

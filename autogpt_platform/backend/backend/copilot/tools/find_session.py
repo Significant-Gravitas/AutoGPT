@@ -15,6 +15,7 @@ from backend.copilot.model import ChatSession, ChatSessionInfo
 from backend.data.db_accessors import chat_db
 
 from .base import BaseTool
+from .expert_chats import OTHERS_READ_THIS
 from .models import ErrorResponse, SessionListResponse, SessionSummary, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,10 @@ class FindSessionTool(BaseTool):
         if user_id is None:
             return ErrorResponse(
                 message="Authentication required", session_id=session.session_id
+            )
+        if session.is_multiplayer:
+            return ErrorResponse(
+                message=OTHERS_READ_THIS, session_id=session.session_id
             )
 
         try:

@@ -142,8 +142,21 @@ class RoutineNotFoundError(NotFoundError):
 
 
 class RoutineChangingError(Exception):
-    """A delete kept finding the routine's jobs rewritten under it; trying
+    """A change to the routine kept finding it rewritten underneath; trying
     again finishes it."""
+
+
+class RoutineChangedError(ValueError):
+    """The routine isn't any more what the caller agreed to."""
+
+
+class RoutineTimePassedError(ValueError):
+    """The single time given for the routine, or the one it has, has passed."""
+
+    def __init__(
+        self, message: str = "That time has already passed. Give a future one."
+    ) -> None:
+        super().__init__(message)
 
 
 class RoutineUnansweredAsksError(ValueError):
@@ -152,6 +165,14 @@ class RoutineUnansweredAsksError(ValueError):
     A seeded proposal names what it needs to know — which repo, which inbox,
     what hour. Scheduling it before those are answered would run it against
     guesses on somebody's account, every day, unattended.
+    """
+
+
+class RoutineUnreadableLimitsError(ValueError):
+    """The tool limits saved on the routine no longer parse.
+
+    Running it with no limits is what saving them prevents, and switching it on
+    again only reads the same value, so the way out is a new routine.
     """
 
 
@@ -409,6 +430,11 @@ class DatabaseError(Exception):
     pass
 
 
+class UnreadableIntegrationsError(Exception):
+    """A person's integrations record is there but can't be decrypted or validated.
+    It must be left as it is: it may be readable again under the right key."""
+
+
 class RedisError(Exception):
     """Raised when there is an error interacting with Redis"""
 
@@ -525,6 +551,20 @@ class ScopeLocksBusyError(DatabaseError):
     lock: str = "unknown"
 
 
+NEW_CHAT_UNAVAILABLE_MESSAGE = (
+    "Your chat couldn't be started just now. Try again in a moment."
+)
+
+
+class NewChatUnavailableError(DatabaseError):
+    """A chat wasn't created because Redis, which holds what waits for a chat's
+    next turn, failed or didn't answer in time. The create is rolled back, so
+    asking again is safe (HTTP 503). Its message is written for the person."""
+
+    def __init__(self, message: str = NEW_CHAT_UNAVAILABLE_MESSAGE):
+        super().__init__(message)
+
+
 class ExpertRunPausedError(ValueError):
     """An expert-attributed run (schedule, trigger, or ``run_agent`` from her
     chat) was refused because the expert's schedules are paused (weekly credit
@@ -539,6 +579,24 @@ class ExpertRunPausedError(ValueError):
         self.expert_id = expert_id
 
     def __str__(self):
+        return self.message
+
+
+class CodedError(Exception):
+    """A refusal with a stable `code`, which the answer carries beside the sentence.
+    Combined with the error that decides its status. For what is refused below the API,
+    in the data layer or behind a service; a route that refuses by itself raises
+    `CodedHTTPException` (`backend.api.utils.exceptions`)."""
+
+    def __init__(self, message: str, code: str) -> None:
+        super().__init__(message)
+        # Both, as a caller in another service rebuilds the error from its args: one
+        # made of it takes them too, whatever else it says by itself.
+        self.args = (message, code)
+        self.message = message
+        self.code = code
+
+    def __str__(self) -> str:
         return self.message
 
 

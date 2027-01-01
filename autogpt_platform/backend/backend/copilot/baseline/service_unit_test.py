@@ -55,8 +55,8 @@ from backend.copilot.expert_context import ExpertSessionUnavailableError
 from backend.copilot.graphiti import context as graphiti_context
 from backend.copilot.graphiti import context_refresh
 from backend.copilot.graphiti.context_marker import (
-    INJECTED_MEMORY_BLOCK_RE,
     INJECTED_MEMORY_MARKER,
+    injected_memory_spans,
 )
 from backend.copilot.legacy_first_turn_memory_test_data import (
     BUDGET_BLOCK,
@@ -83,6 +83,7 @@ from backend.copilot.response_model import (
 from backend.copilot.token_tracking import _extract_cache_creation_tokens
 from backend.copilot.transcript import TranscriptDownload
 from backend.copilot.transcript_builder import TranscriptBuilder
+from backend.copilot.tree import TurnEnvelope, root_envelope
 from backend.util.prompt import CompressResult, estimate_token_count_str
 from backend.util.tool_call_loop import LLMLoopResponse, LLMToolCall, ToolCallResult
 
@@ -3915,6 +3916,7 @@ async def _run_baseline_turn(
     message: str | None = None,
     is_user_message: bool = True,
     extra: list[tuple[str, dict[str, Any]]] | None = None,
+    envelope: TurnEnvelope | None = None,
 ) -> _BaselineTurn:
     """Drive one baseline turn to completion, the model answering "done".
     Its prior transcript is ``download``; with ``storage``, the real
@@ -4015,6 +4017,7 @@ async def _run_baseline_turn(
             is_user_message=is_user_message,
             user_id="user-1",
             session=session,
+            envelope=envelope,
         ):
             pass
     assert turn.sent, "the turn reached the model"
@@ -4025,6 +4028,44 @@ async def _refresh_nothing(
     user_id, message, *, expert_id=None, organization_id=None, team_id=None, force=False
 ):
     return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limited", [False, True])
+async def test_the_first_turn_reads_the_roster_under_the_turns_limit(limited: bool):
+    roster = AsyncMock(return_value="")
+    envelope = root_envelope("t-1").model_copy(update={"own_team_only": limited})
+
+    await _run_baseline_turn(
+        _baseline_session("hand this to Noor"),
+        first_block=None,
+        refresh=_refresh_nothing,
+        extra=[("backend.copilot.service.build_expert_context", dict(new=roster))],
+        envelope=envelope,
+    )
+
+    assert roster.await_args is not None
+    assert roster.await_args.kwargs["others_read"] is limited
+
+
+@pytest.mark.asyncio
+async def test_a_team_experts_changed_workflows_reach_the_model_input_only():
+    changed = "<expert_workflows>\nthe current list\n</expert_workflows>\n\n"
+    update = AsyncMock(return_value=changed)
+
+    turn = await _run_baseline_turn(
+        _baseline_session("Hi", "Hello!", "run the new one"),
+        first_block=None,
+        refresh=_refresh_nothing,
+        extra=[(f"{_BASELINE}.build_team_workflows_update", dict(new=update))],
+    )
+
+    assert update.await_args is not None
+    assert update.await_args.args[2] == "Hi"
+    current = str(turn.sent[0][-1]["content"])
+    assert current.index("the current list") < current.index("run the new one")
+    assert not any("the current list" in content for content in turn.stored())
+    assert b"the current list" not in turn.uploaded()
 
 
 class TestBaselineFirstTurnWarmContextIsEphemeral:
@@ -4042,7 +4083,7 @@ class TestBaselineFirstTurnWarmContextIsEphemeral:
 
         current = str(turn.sent[0][-1]["content"])
         assert turn.sent[0][-1]["role"] == "user"
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(current)) == 1
+        assert len(injected_memory_spans(current)) == 1
         assert current.count("<temporal_context") == 1
         assert INJECTED_MEMORY_MARKER in current
         assert _ALICE in current
@@ -4115,7 +4156,7 @@ class TestBaselineFirstTurnWarmContextIsEphemeral:
         assert "retrieve the Nova recovery details" in read
         assert "violet-913" not in read
         assert read.count(_NOVA_KEPT) == 1
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(read)) == 1
+        assert len(injected_memory_spans(read)) == 1
         assert b"violet-913" not in turn_two.uploaded()
         for content in turn_one.stored():
             assert "violet-913" not in content
@@ -4331,6 +4372,47 @@ async def test_skill_invocation_keeps_one_first_turn_context_in_transcript():
     assert turn.model_input().count(skills_context) == 1
     assert turn.uploaded().count(skills_context.encode()) == 1
     assert turn.uploaded().count(b"<skill_invocation>") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interview", [False, True])
+async def test_an_isolated_shell_is_explained_only_where_there_is_one(interview):
+    turn = await _run_baseline_turn(
+        _baseline_session("Clone a repository"),
+        first_block=None,
+        refresh=_refresh_nothing,
+        extra=[
+            (f"{_BASELINE}.is_onboarding_interview", dict(return_value=interview)),
+            (
+                "backend.copilot.config.ChatConfig.active_e2b_api_key",
+                dict(new_callable=PropertyMock, return_value=None),
+            ),
+        ],
+    )
+    assert ("enable a cloud sandbox" in turn.model_input()) is not interview
+    assert "E2B_API_KEY" not in turn.model_input()
+
+
+@pytest.mark.asyncio
+async def test_a_cloud_sandbox_is_not_called_isolated():
+    turn = await _run_baseline_turn(
+        _baseline_session("Clone a repository"),
+        first_block=None,
+        refresh=_refresh_nothing,
+        extra=[
+            (f"{_BASELINE}.is_onboarding_interview", dict(return_value=False)),
+            (
+                "backend.copilot.config.ChatConfig.active_e2b_api_key",
+                dict(new_callable=PropertyMock, return_value="e2b-key"),
+            ),
+            (
+                f"{_BASELINE}.get_or_create_sandbox",
+                dict(new=AsyncMock(return_value=MagicMock(name="sandbox"))),
+            ),
+        ],
+    )
+    assert "This shell has no network access" not in turn.model_input()
+    assert "enable a cloud sandbox" not in turn.model_input()
 
 
 @pytest.mark.asyncio

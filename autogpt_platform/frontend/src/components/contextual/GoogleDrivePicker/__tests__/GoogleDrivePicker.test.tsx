@@ -23,7 +23,11 @@ vi.mock("@/app/api/helpers", () => ({
   ),
 }));
 vi.mock("@/components/contextual/CredentialsInput/CredentialsInput", () => ({
-  CredentialsInput: () => <div data-testid="credentials-input" />,
+  CredentialsInput: ({
+    connectOffReason,
+  }: {
+    connectOffReason?: string | null;
+  }) => <div data-testid="credentials-input">{connectOffReason}</div>,
 }));
 
 import useCredentials from "@/hooks/useCredentials";
@@ -182,6 +186,22 @@ function renderPicker(
   );
   return { ...utils, onPicked, onCanceled, onError };
 }
+
+it("hands on why no account can be connected now", () => {
+  mockUseCredentials.mockReturnValue({
+    provider: "google",
+    providerName: "Google",
+    savedCredentials: [],
+    upgradeableCredentials: [],
+    supportsOAuth2: true,
+    isLoading: false,
+  });
+  renderPicker({ connectOffReason: "Read-only until Acme's plan is renewed" });
+
+  expect(screen.getByTestId("credentials-input").textContent).toBe(
+    "Read-only until Acme's plan is renewed",
+  );
+});
 
 describe("GoogleDrivePicker – click-to-open flow", () => {
   it("shows insufficient scopes toast and calls onError when credential lacks required scopes", async () => {

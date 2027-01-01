@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.copilot.model import ChatSessionMetadata
 from backend.data.execution import (
     ExecutionStatus,
     GraphExecution,
@@ -344,6 +345,7 @@ async def test_a_run_read_by_its_id_is_timed_by_its_workflows_past_runs(
     )
     session = MagicMock(
         session_id="sess-1",
+        metadata=ChatSessionMetadata(),
         external_caller=True,
         organization_id="org-1",
         team_id=None,

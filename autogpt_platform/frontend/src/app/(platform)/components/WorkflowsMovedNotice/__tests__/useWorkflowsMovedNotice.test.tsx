@@ -128,7 +128,7 @@ describe("migration notice eligibility", () => {
 
     rerender(<Harness tutorialOpen={false} />);
     expect(screen.queryByRole("dialog")).toBeNull();
-    context.pathname = "/team";
+    context.pathname = "/experts";
     rerender(<Harness tutorialOpen={false} />);
     await screen.findByRole("dialog", { name: "Your agents have moved" });
   });
@@ -175,7 +175,7 @@ describe("migration notice eligibility", () => {
       act(() => result.current.welcome.finishFirstRun({ wasShown: true }));
       expect(result.current.welcome.isFirstRunPending).toBe(false);
       expect(result.current.migration.isOpen).toBe(false);
-      context.pathname = "/team";
+      context.pathname = "/experts";
       rerender();
       await waitFor(() => expect(result.current.migration.isOpen).toBe(true));
     },
@@ -216,7 +216,7 @@ describe("migration notice eligibility", () => {
     expect(
       screen.queryByRole("dialog", { name: "Your agents have moved" }),
     ).toBeNull();
-    context.pathname = "/team";
+    context.pathname = "/experts";
     rerender(<Harness notificationOpen={false} />);
     await screen.findByRole("dialog", { name: "Your agents have moved" });
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
@@ -242,7 +242,7 @@ describe("migration notice eligibility", () => {
       await act(async () => releaseOnboarding());
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       expect(result.current.isOpen).toBe(false);
-      context.pathname = "/team";
+      context.pathname = "/experts";
       rerender();
       await waitFor(() => expect(result.current.isOpen).toBe(true));
       fireEvent[interaction](document.body, { key: "a" });

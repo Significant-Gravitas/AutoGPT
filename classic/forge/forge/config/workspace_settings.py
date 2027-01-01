@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import yaml
 from pydantic import BaseModel, Field
+
+_updating = threading.RLock()
+"""Agents in several threads can share the same settings."""
 
 
 class PermissionsConfig(BaseModel):
@@ -68,13 +72,24 @@ class WorkspaceSettings(BaseModel):
         """
         autogpt_dir = workspace / ".autogpt"
         autogpt_dir.mkdir(parents=True, exist_ok=True)
-        settings_path = autogpt_dir / "autogpt.yaml"
-        with open(settings_path, "w") as f:
+        # If AutoGPT ends while it writes, the old settings stay. This can be a link.
+        settings_path = (autogpt_dir / "autogpt.yaml").resolve()
+        new_path = settings_path.with_name(f"{settings_path.name}.new")
+        with open(new_path, "w") as f:
             f.write("# autogpt.yaml - Workspace Permissions (all agents)\n")
             f.write("# Auto-generated and updated as you grant permissions\n\n")
             yaml.safe_dump(
                 self.model_dump(), f, default_flow_style=False, sort_keys=False
             )
+        new_path.replace(settings_path)
+
+    def reload(self, workspace: Path) -> None:
+        """Take over what the user or another AutoGPT has saved in the meantime.
+
+        If somebody has deleted the file, this starts with the default settings again.
+        """
+        with _updating:
+            self.permissions = self.load_or_create(workspace).permissions
 
     def add_permission(self, pattern: str, workspace: Path) -> None:
         """Add a permission pattern to the allow list.
@@ -83,9 +98,12 @@ class WorkspaceSettings(BaseModel):
             pattern: The permission pattern to add.
             workspace: Path to the workspace directory for saving.
         """
-        if pattern not in self.permissions.allow:
-            self.permissions.allow.append(pattern)
-            self.save(workspace)
+        with _updating:
+            if (workspace / ".autogpt" / "autogpt.yaml").exists():
+                self.reload(workspace)
+            if pattern not in self.permissions.allow:
+                self.permissions.allow.append(pattern)
+                self.save(workspace)
 
 
 class AgentPermissions(BaseModel):

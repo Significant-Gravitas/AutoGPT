@@ -15,6 +15,7 @@ from typing import (
     cast,
     get_args,
 )
+from uuid import uuid4
 
 from autogpt_libs.auth import (
     RequestContext,
@@ -94,7 +95,7 @@ from backend.data.tenancy import (
     has_live_resource_access,
     live_resource_permission_barrier,
 )
-from backend.data.user import is_user_refused
+from backend.data.user import is_user_refused, token_in_use
 from backend.executor.utils import add_graph_execution
 from backend.integrations.codex.access import (
     enforce_codex_access_http,
@@ -135,6 +136,11 @@ from backend.integrations.oauth import (
     DEVICE_HANDLERS_BY_NAME,
     HANDLERS_BY_NAME,
 )
+from backend.integrations.oauth.base import (
+    SIGN_IN_NO_LONGER_VALID,
+    SIGN_IN_NOT_FINISHED,
+    SignInAdvice,
+)
 from backend.integrations.oauth.device_base import BaseDeviceAuthHandler
 from backend.integrations.oauth.microsoft_identity import (
     MICROSOFT_PROVIDERS,
@@ -162,10 +168,16 @@ from backend.integrations.service_identity import (
     service_for_provider,
 )
 from backend.integrations.webhooks import get_webhook_manager, supports_webhooks
+from backend.integrations.webhooks.cleanup import (
+    WebhookCleanup,
+    local_record_removed,
+)
+from backend.integrations.webhooks.dedupe import EventStillStarting, one_run_per_event
 from backend.integrations.webhooks.utils import (
     loggable_event_type,
 )
 from backend.util import product_analytics
+from backend.util.background import spawn_background_task
 from backend.util.exceptions import (
     ExpertRunPausedError,
     GraphNotAccessibleError,
@@ -500,6 +512,17 @@ class CredentialsMetaResponse(BaseModel):
         return None
 
 
+class ConnectedResponse(CredentialsMetaResponse):
+    """Returned when connecting an account is done."""
+
+    made_new: bool = Field(
+        default=False,
+        description="True only when this created a new connection, rather than renewing "
+        "or replacing one the person had. False when that isn't known; left out, it "
+        "means false.",
+    )
+
+
 def _is_mcp_credential(cred: Credentials) -> TypeGuard[OAuth2Credentials]:
     """Whether this is an MCP credential, across the provider spellings in use."""
     return isinstance(cred, OAuth2Credentials) and cred.provider in (
@@ -515,6 +538,10 @@ def to_meta_response(cred: Credentials) -> CredentialsMetaResponse:
         stored_scheme = (cred.metadata or {}).get("mcp_auth_scheme")
         if stored_scheme in get_args(MCPAuthScheme):
             mcp_auth_scheme = stored_scheme
+        elif is_manual_mcp_credential(cred):
+            # Pasted before its scheme was recorded: always sent as Bearer
+            # (`mcp_authorization_header`).
+            mcp_auth_scheme = "bearer"
 
     identity = service_for_credential(cred)
     return CredentialsMetaResponse(
@@ -542,11 +569,15 @@ def to_meta_response(cred: Credentials) -> CredentialsMetaResponse:
     )
 
 
+def to_connected_response(cred: Credentials, *, made_new: bool) -> ConnectedResponse:
+    return ConnectedResponse(**to_meta_response(cred).model_dump(), made_new=made_new)
+
+
 async def _complete_codex_login(
     user_id: str,
     login_id: str,
     oauth_state: OAuthState,
-) -> CredentialsMetaResponse:
+) -> ConnectedResponse:
     expected_login_id = oauth_state.state_metadata.get(CODEX_LOGIN_STATE_KEY)
     if not isinstance(expected_login_id, str) or not secrets.compare_digest(
         login_id.encode(), expected_login_id.encode()
@@ -568,7 +599,8 @@ async def _complete_codex_login(
             detail="ChatGPT sign-in failed. Try again.",
         ) from None
 
-    return to_meta_response(credentials)
+    # It was saved as the sign-in ended, which doesn't say what it replaced.
+    return to_connected_response(credentials, made_new=False)
 
 
 @router.post(
@@ -584,7 +616,7 @@ async def callback(
     state_token: Annotated[str, Body(title="Anti-CSRF nonce")],
     user_id: Annotated[str, Security(credential_user_id)],
     request: Request,
-) -> CredentialsMetaResponse:
+) -> ConnectedResponse:
     logger.debug(f"Received OAuth callback for provider: {provider}")
 
     # Codex completes a ChatGPT device login here rather than a code exchange,
@@ -627,6 +659,7 @@ async def callback(
             }
 
         failure_class = "credential_merge"
+        signed_in_id = credentials.id
         # TODO: Allow specifying `title` to set on `credentials`
         async with oauth_credential_scope(user_id, valid_state):
             credentials = await _merge_or_create_credential(
@@ -657,7 +690,7 @@ async def callback(
         trigger="connect",
     )
 
-    return to_meta_response(credentials)
+    return to_connected_response(credentials, made_new=credentials.id == signed_in_id)
 
 
 def _bind_oauth_server(
@@ -706,6 +739,10 @@ async def _upgrade_server(
     return granted
 
 
+# In the log and in analytics, where queries look for these words.
+INVALID_STATE = "Invalid or expired state token"
+
+
 async def _verify_callback_state(
     user_id: str, state_token: str, provider: ProviderName
 ) -> OAuthState:
@@ -717,13 +754,13 @@ async def _verify_callback_state(
             logger,
             CredentialFailure.PROVIDER_REGISTRATION_WRONG,
             "invalid_state_token",
-            "Invalid or expired state token",
+            INVALID_STATE,
             provider=provider.value,
             user_id=user_id,
         )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired state token",
+            detail=SIGN_IN_NO_LONGER_VALID,
         )
     return valid_state
 
@@ -776,13 +813,18 @@ async def _exchange_code_for_credentials(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=e.recovery.model_dump(),
         ) from None
+    except SignInAdvice as e:
+        logger.warning(f"Sign-in to {provider.value} not finished: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+        ) from e
     except Exception as e:
         logger.error(
             f"OAuth2 Code->Token exchange failed for provider {provider.value}: {e}"
         )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"OAuth2 callback failed to exchange code for tokens: {str(e)}",
+            detail=SIGN_IN_NOT_FINISHED,
         ) from e
 
     return credentials
@@ -812,6 +854,8 @@ def _track_oauth_exchange_failed(
             cause = error.__cause__
             if cause is not None:
                 detail = f"{type(cause).__name__}: {cause}"
+            elif failure_class == "invalid_state":
+                detail = INVALID_STATE
             elif isinstance(error.detail, dict):
                 detail = str(error.detail.get("message", ""))
             else:
@@ -853,7 +897,7 @@ class DeviceAuthPollResponse(BaseModel):
     # Literal, not `str`: this is what reaches the generated OpenAPI schema and
     # the frontend types, and the poll loop branches on exactly these values.
     status: Literal["pending", "slow_down", "approved", "denied", "expired"]
-    credentials: CredentialsMetaResponse | None = None
+    credentials: ConnectedResponse | None = None
 
 
 async def _throttle_upstream(
@@ -994,8 +1038,8 @@ async def device_auth_initiate(
         )
 
     # Outlive the provider's device code by a minute. If the state token
-    # expired first the poll loop would die with "Invalid or expired state
-    # token" while the user could still legitimately approve; the extra grace
+    # expired first the poll loop would die as no longer valid (400)
+    # while the user could still legitimately approve; the extra grace
     # also lets the final poll consume the token and report `expired` properly.
     try:
         state_token, _ = await creds_manager.store.store_state_token(
@@ -1062,12 +1106,12 @@ async def device_auth_poll(
         logger.error(f"Device auth poll state lookup failed for {provider}: {e}")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired state token",
+            detail=SIGN_IN_NO_LONGER_VALID,
         )
     if not valid_state:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired state token",
+            detail=SIGN_IN_NO_LONGER_VALID,
         )
 
     # Documented in docs/platform/rate-limits.md: update it with any change here.
@@ -1136,11 +1180,15 @@ async def device_auth_poll(
             # would 400.
             return DeviceAuthPollResponse(status="approved")
         return DeviceAuthPollResponse(
-            status="approved", credentials=to_meta_response(stored)
+            status="approved",
+            # Found by the id of the one that was to be renewed, so never a new one. If
+            # the first request was allowed less, it saved a new one beside this.
+            credentials=to_connected_response(stored, made_new=False),
         )
 
     if result.status == "approved" and result.credentials:
         credentials = result.credentials
+        signed_in_id = credentials.id
 
         if len(credentials.scopes) == 1 and " " in credentials.scopes[0]:
             credentials.scopes = credentials.scopes[0].split(" ")
@@ -1192,7 +1240,9 @@ async def device_auth_poll(
         )
         return DeviceAuthPollResponse(
             status="approved",
-            credentials=to_meta_response(credentials),
+            credentials=to_connected_response(
+                credentials, made_new=credentials.id == signed_in_id
+            ),
         )
 
     # denied / expired
@@ -1406,8 +1456,10 @@ async def create_credentials(
         ProviderName, Path(title="The provider to create credentials for")
     ],
     credentials: Credentials,
-) -> CredentialsMetaResponse:
+) -> ConnectedResponse:
     check_new_credentials(provider, credentials)
+    # The server makes the id, as for a team's connection.
+    credentials = credentials.model_copy(update={"id": str(uuid4())})
     try:
         await creds_manager.create(user_id, credentials)
     except InvalidInputError as e:
@@ -1425,7 +1477,7 @@ async def create_credentials(
         method="manual",
     )
     resume_after_reconnect_in_background(user_id, provider.value)
-    return to_meta_response(credentials)
+    return to_connected_response(credentials, made_new=True)
 
 
 def check_new_credentials(provider: ProviderName, credentials: Credentials) -> None:
@@ -1495,6 +1547,31 @@ class CredentialsDeletionResponse(BaseModel):
         "provider. `None`/`null` if not applicable, e.g. when deleting "
         "non-revocable credentials such as API keys."
     )
+    webhooks_left: bool = Field(
+        default=False,
+        description="Whether a webhook these credentials registered could not be "
+        "removed at the provider. It starts nothing any more.",
+    )
+
+
+# What the provider gets to remove a login's webhooks, as most of its calls have no
+# limit of their own.
+WEBHOOK_REMOVAL_SECONDS = 15.0
+# When the token a new sign-in replaced is ended at the provider. A workflow's step
+# and a chat's command are done with it by then: they lease the login, which the
+# sign-in waits for. Caches keep it for a minute, and a process that a command left
+# running for as long as it runs.
+REVOKE_REPLACED_AFTER_SECONDS = 3600.0
+REVOKE_REPLACED_SECONDS = 10.0
+
+
+class Disconnected(BaseModel):
+    """What the provider did as credentials were deleted."""
+
+    # None when there is nothing to revoke, e.g. an API key.
+    revoked: bool | None
+    # A webhook could not be removed there, so it may go on listing it.
+    webhooks_left: bool = False
 
 
 class CredentialsDeletionNeedsConfirmationResponse(BaseModel):
@@ -1508,34 +1585,26 @@ class AyrshareSSOResponse(BaseModel):
     expires_at: datetime = Field(..., description="ISO timestamp when the URL expires")
 
 
-async def _credential_webhook_scope_snapshot(
-    user_id: str,
-    webhooks: list[WebhookWithRelations],
-) -> tuple[set[tuple[str | None, str | None]], set[str]]:
-    scopes: set[tuple[str | None, str | None]] = set()
-    graph_ids: set[str] = set()
-    for webhook in webhooks:
-        scopes.add((webhook.organization_id, webhook.team_id))
-        for preset in webhook.triggered_presets:
-            scopes.add((preset.organization_id, preset.team_id))
-            graph_ids.add(preset.graph_id)
-        for node in webhook.triggered_nodes:
-            graph_ids.add(node.graph_id)
-            graph = await PrismaAgentGraph.prisma().find_unique(
-                where={
-                    "graphVersionId": {
-                        "id": node.graph_id,
-                        "version": node.graph_version,
-                    }
-                }
-            )
-            if graph is None or graph.userId != user_id:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Webhook graph ownership changed; retry the deletion",
-                )
-            scopes.add((graph.organizationId, graph.teamId))
-    return scopes, graph_ids
+def _triggered_graph_ids(webhooks: list[WebhookWithRelations]) -> set[str]:
+    """The workflows whose triggers *webhooks* are."""
+    return {
+        trigger.graph_id
+        for webhook in webhooks
+        for trigger in (*webhook.triggered_presets, *webhook.triggered_nodes)
+    }
+
+
+def _triggers_outside(team_id: str, webhooks: list[WebhookWithRelations]) -> bool:
+    """Whether any trigger of *webhooks* is in another place than *team_id*."""
+    return any(
+        place != team_id
+        for webhook in webhooks
+        if webhook.triggered_presets or webhook.triggered_nodes
+        for place in (
+            webhook.team_id,
+            *(preset.team_id for preset in webhook.triggered_presets),
+        )
+    )
 
 
 @router.delete("/{provider}/credentials/{cred_id}")
@@ -1575,7 +1644,7 @@ async def delete_credentials(
         )
 
     try:
-        tokens_revoked = await delete_and_revoke_credentials(
+        done = await delete_and_revoke_credentials(
             user_id, creds_snapshot, provider, force=force
         )
     except NeedConfirmation as e:
@@ -1583,7 +1652,9 @@ async def delete_credentials(
 
     # CredentialsDeletionResponse always reports deleted=true, so only return it
     # once the stored row is actually gone.
-    return CredentialsDeletionResponse(revoked=tokens_revoked)
+    return CredentialsDeletionResponse(
+        revoked=done.revoked, webhooks_left=done.webhooks_left
+    )
 
 
 async def delete_and_revoke_credentials(
@@ -1592,8 +1663,9 @@ async def delete_and_revoke_credentials(
     provider: ProviderName,
     *,
     force: bool,
-    skip_failed_prunes: bool = False,
-) -> bool | None:
+    only_team: str | None = None,
+    webhook_seconds: float = WEBHOOK_REMOVAL_SECONDS,
+) -> Disconnected:
     """Delete the user's credentials, then revoke their tokens at the provider.
 
     Shared by the DELETE route, the External API's credential delete and
@@ -1601,19 +1673,23 @@ async def delete_and_revoke_credentials(
     behind. The caller has already checked that the credentials exist, belong
     to `user_id` and are neither SDK-default, system nor AutoGPT-managed.
 
-    Returns whether the provider revoked the tokens, or `None` when there is
-    nothing to revoke (e.g. an API key).
+    A webhook that can't be removed at the provider doesn't keep the login
+    connected.
 
-    Runs under the live permission barrier of every scope the credentials'
-    webhooks reach and holds a lease on the credentials, so a webhook attached
-    meanwhile, or a revoked permission, refuses the deletion instead.
+    They are the user's own, so no role is asked for, in no team or organization
+    a webhook of theirs reaches, and none can keep the login connected. The
+    triggers those webhooks fired are the user's too: they stop. Access limited to
+    *only_team* reaches no further here either: it is refused while a trigger
+    elsewhere uses the login. Access to the whole organization, given by the user
+    with the right to delete logins, reaches what they do. Removing the webhooks takes *webhook_seconds* at
+    most, so a caller with a limit of its own keeps time for the revocation.
+
+    Holds the workflows' attachment locks and a lease on the credentials, so a
+    webhook attached meanwhile refuses the deletion instead.
 
     Raises:
         NeedConfirmation: webhooks linked to the credentials are still in use
             and `force` is `False`. Nothing is deleted in that case.
-
-    `skip_failed_prunes` is for account deletion only: see
-    `remove_all_webhooks_for_credentials`.
     """
     cred_id = creds.id
     initial_webhooks = await get_all_webhooks_by_creds(
@@ -1621,29 +1697,8 @@ async def delete_and_revoke_credentials(
         cred_id,
         include_relations=True,
     )
-    initial_scopes, initial_graph_ids = await _credential_webhook_scope_snapshot(
-        user_id,
-        initial_webhooks,
-    )
+    initial_graph_ids = _triggered_graph_ids(initial_webhooks)
     async with AsyncExitStack() as stack:
-        for organization_id, team_id in sorted(
-            initial_scopes,
-            key=lambda scope: (scope[0] or "", scope[1] or ""),
-        ):
-            allowed = await stack.enter_async_context(
-                live_resource_permission_barrier(
-                    user_id,
-                    organization_id,
-                    team_id,
-                    OrgAction.MANAGE_CREDENTIALS,
-                    TeamAction.MANAGE_CREDENTIALS,
-                )
-            )
-            if not allowed:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Credential management access was revoked",
-                )
         for graph_id in sorted(initial_graph_ids):
             await stack.enter_async_context(
                 agent_graph_attachment_mutation_barrier(graph_id)
@@ -1673,29 +1728,32 @@ async def delete_and_revoke_credentials(
                 cred_id,
                 include_relations=True,
             )
-            (
-                current_scopes,
-                current_graph_ids,
-            ) = await _credential_webhook_scope_snapshot(user_id, current_webhooks)
-            if not current_scopes.issubset(
-                initial_scopes
-            ) or not current_graph_ids.issubset(initial_graph_ids):
+            if not _triggered_graph_ids(current_webhooks) <= initial_graph_ids:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Webhook attachments changed; retry the deletion",
                 )
+            if only_team is not None and _triggers_outside(only_team, current_webhooks):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="A trigger outside the team this access is limited to "
+                    "uses this login. Disconnect it in the app's settings instead",
+                )
 
-            async def cleanup_revoke_and_delete() -> bool | None:
-                await remove_all_webhooks_for_credentials(
-                    user_id, current, force, skip_failed_prunes=skip_failed_prunes
+            async def cleanup_revoke_and_delete() -> Disconnected:
+                webhooks_left = await remove_all_webhooks_for_credentials(
+                    user_id, current, force, webhook_seconds
                 )
                 if provider == ProviderName.CODEX:
                     try:
-                        return await revoke_codex_credentials(
+                        revoked = await revoke_codex_credentials(
                             creds_manager,
                             user_id,
                             cred_id,
                             lease=lease,
+                        )
+                        return Disconnected(
+                            revoked=revoked, webhooks_left=webhooks_left
                         )
                     except ValueError:
                         raise HTTPException(
@@ -1712,7 +1770,7 @@ async def delete_and_revoke_credentials(
 
                 tokens_revoked = await revoke_provider_tokens(provider, current)
                 await lease.delete()
-                return tokens_revoked
+                return Disconnected(revoked=tokens_revoked, webhooks_left=webhooks_left)
 
             return await run_with_credential_lease_guard(
                 cleanup_revoke_and_delete(),
@@ -1833,6 +1891,12 @@ async def webhook_ingress_generic(
         )
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
+    has_triggers = await webhooks_have_triggers([webhook_id])
+    # One its provider wouldn't remove when the login was disconnected. It may
+    # go on sending for months: acknowledged, and nothing is said about it.
+    if webhook.credentials_id and credentials is None and not has_triggers:
+        return
+
     payload, event_type = await webhook_manager.validate_payload(
         webhook, request, credentials
     )
@@ -1850,7 +1914,6 @@ async def webhook_ingress_generic(
         event_type=event_type,
         payload=payload,
     )
-    has_triggers = await webhooks_have_triggers([webhook_id])
     # Each run would refuse a paywalled owner anyway. Stop before publishing and
     # the reward, so a retried delivery after a failed lookup repeats neither.
     if has_triggers and await is_user_paywalled(user_id, webhook.organization_id):
@@ -1867,10 +1930,11 @@ async def webhook_ingress_generic(
 
     await complete_onboarding_step(user_id, OnboardingStep.TRIGGER_WEBHOOK)
 
-    await asyncio.gather(
+    event_id = webhook_manager.event_id(payload)
+    outcomes = await asyncio.gather(
         *(
             _execute_webhook_node_trigger(
-                node, webhook, webhook_id, event_type, payload
+                node, webhook, webhook_id, event_type, payload, event_id=event_id
             )
             for node in await get_webhook_triggered_nodes(webhook_id)
         ),
@@ -1879,14 +1943,21 @@ async def webhook_ingress_generic(
     async for presets in iter_webhook_triggered_presets(
         webhook_id, WEBHOOK_TRIGGER_PAGE_SIZE
     ):
-        await asyncio.gather(
+        outcomes += await asyncio.gather(
             *(
                 _execute_webhook_preset_trigger(
-                    preset, webhook, webhook_id, event_type, payload
+                    preset, webhook, webhook_id, event_type, payload, event_id=event_id
                 )
                 for preset in presets
             ),
             return_exceptions=True,
+        )
+    if any(isinstance(outcome, EventStillStarting) for outcome in outcomes):
+        # Not acknowledged: the delivery that is starting the run may still fail, and
+        # after a 200 the provider never sends the event again.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Another delivery of this event is still being handled",
         )
 
 
@@ -1994,6 +2065,7 @@ async def _execute_webhook_node_trigger(
     webhook_id: str,
     event_type: str,
     payload: dict,
+    event_id: str | None = None,
 ) -> None:
     """Execute a webhook-triggered node."""
     logger.debug("Webhook-attached node: #%s", node.id)
@@ -2048,7 +2120,12 @@ async def _execute_webhook_node_trigger(
             return
         if not await _owner_may_start_a_run(webhook, webhook_id, org_id, ws_id):
             return
-        async with _live_node_webhook_trigger(node, webhook) as active:
+        async with (
+            one_run_per_event(webhook_id, node.id, event_id) as may_start,
+            _live_node_webhook_trigger(node, webhook) as active,
+        ):
+            if not may_start:
+                return
             if not active:
                 logger.info(
                     "Skipping detached webhook node %s for webhook %s",
@@ -2073,6 +2150,8 @@ async def _execute_webhook_node_trigger(
             graph_id=node.graph_id,
             graph_exec_id=graph_exec.id,
         )
+    except EventStillStarting:
+        raise  # The route answers for it.
     except GraphNotInLibraryError as e:
         logger.warning(
             f"Webhook #{mask_credential(webhook_id)} execution blocked for "
@@ -2095,6 +2174,7 @@ async def _execute_webhook_preset_trigger(
     webhook_id: str,
     event_type: str,
     payload: dict,
+    event_id: str | None = None,
 ) -> None:
     """Execute a webhook-triggered preset."""
     logger.debug("Webhook-attached preset: #%s", preset.id)
@@ -2210,7 +2290,12 @@ async def _execute_webhook_preset_trigger(
             return
         if not await _owner_may_start_a_run(webhook, webhook_id, org_id, ws_id):
             return
-        async with _live_preset_webhook_trigger(preset, webhook) as live_preset:
+        async with (
+            one_run_per_event(webhook_id, preset.id, event_id) as may_start,
+            _live_preset_webhook_trigger(preset, webhook) as live_preset,
+        ):
+            if not may_start:
+                return
             if live_preset is None:
                 logger.info(
                     "Skipping inactive or detached preset %s for webhook %s",
@@ -2248,6 +2333,8 @@ async def _execute_webhook_preset_trigger(
             expert_id=preset.expert_id,
             preset_id=preset.id,
         )
+    except EventStillStarting:
+        raise  # The route answers for it.
     except ExpertRunPausedError as e:
         # Expected steady-state while the expert is paused/over budget —
         # not an error worth a stack trace on every webhook delivery.
@@ -2354,6 +2441,9 @@ async def _merge_or_create_credential(
     401/403s on the missing scopes ("Otto keeps picking the old
     creds" symptom).  On a narrowing re-auth we keep the existing
     credential intact and persist the new one alongside it instead.
+
+    The id says which it was, and callers rely on it: that of *credentials* for a new
+    one, and the existing one's for an upgrade.
     """
     if credential_id:
         existing = await creds_manager.store.get_creds_by_id(user_id, credential_id)
@@ -2489,8 +2579,47 @@ async def _upgrade_existing_credential(
         merged.refresh_token_expires_at = existing.refresh_token_expires_at
     if not merged.username and existing.username:
         merged.username = existing.username
-    await creds_manager.update(user_id, merged)
+    # Not ``existing``: another sign-in may have replaced that one meanwhile.
+    replaced = await creds_manager.update(user_id, merged)
+    if isinstance(replaced, OAuth2Credentials):
+        _revoke_replaced_later(user_id, replaced, merged)
     return merged
+
+
+def _revoke_replaced_later(
+    user_id: str, replaced: OAuth2Credentials, current: OAuth2Credentials
+) -> None:
+    """Have the provider end the access token a new sign-in replaced, where that
+    leaves the new one alone."""
+    if replaced.access_token == current.access_token:
+        return
+    provider = canonical_provider(replaced.provider)
+    handler = HANDLERS_BY_NAME.get(provider)
+    if handler is None or not handler.REVOKES_ONE_TOKEN:
+        return
+    spawn_background_task(
+        _revoke_replaced_token(user_id, ProviderName(provider), replaced),
+        name=f"revoke-replaced-{current.id}",
+    )
+
+
+async def _revoke_replaced_token(
+    user_id: str, provider: ProviderName, replaced: OAuth2Credentials
+) -> None:
+    """An attempt: it isn't tried again, nor made up for after a restart."""
+    try:
+        await asyncio.sleep(REVOKE_REPLACED_AFTER_SECONDS)
+        async with asyncio.timeout(REVOKE_REPLACED_SECONDS):
+            token = replaced.access_token.get_secret_value()
+            if not await token_in_use(user_id, provider.value, token):
+                await revoke_provider_tokens(provider, replaced)
+    except (Exception, asyncio.CancelledError) as error:
+        logger.warning(
+            f"Did not revoke the {provider.value} token that a new sign-in replaced "
+            f"for credential #{replaced.id}: {type(error).__name__}"
+        )
+        if isinstance(error, asyncio.CancelledError):
+            raise
 
 
 def _same_account(existing: OAuth2Credentials, new: OAuth2Credentials) -> bool:
@@ -2526,9 +2655,8 @@ async def remove_all_webhooks_for_credentials(
     user_id: str,
     credentials: Credentials,
     force: bool = False,
-    *,
-    skip_failed_prunes: bool = False,
-) -> None:
+    seconds: float = WEBHOOK_REMOVAL_SECONDS,
+) -> bool:
     """
     Remove and deregister all webhooks that were registered using the given credentials.
 
@@ -2536,10 +2664,13 @@ async def remove_all_webhooks_for_credentials(
         user_id: The ID of the user who owns the credentials and webhooks.
         credentials: The credentials for which to remove the associated webhooks.
         force: Whether to proceed if any of the webhooks are still in use.
-        skip_failed_prunes: Log and skip a webhook the provider fails to
-            deregister instead of raising, so it can't keep the credentials
-            from being deleted. Only account deletion sets it; the Disconnect
-            route keeps raising.
+        seconds: How long the provider gets for all of them together. Their
+            triggers are detached all the same.
+
+    Returns:
+        bool: Whether any could not be deregistered, refused or not reached. A provider
+            may hide a hook from these credentials, in which case it may still exist
+            there, so the caller is warned whether or not its local record stays.
 
     Raises:
         NeedConfirmation: If any of the webhooks are still in use and `force` is `False`
@@ -2549,28 +2680,36 @@ async def remove_all_webhooks_for_credentials(
         raise NeedConfirmation(
             "Some webhooks linked to these credentials are still in use by a workflow"
         )
+    any_left = False
+    deadline = asyncio.get_running_loop().time() + seconds
     for webhook in webhooks:
         await unlink_webhook_triggers(webhook.id, user_id)
 
         # Prune the webhook
         webhook_manager = get_webhook_manager(ProviderName(credentials.provider))
+
         try:
-            success = await webhook_manager.prune_webhook_if_dangling(
-                user_id, webhook.id, credentials
-            )
+            async with asyncio.timeout_at(deadline):
+                success = await webhook_manager.prune_webhook_if_dangling(
+                    user_id, webhook.id, credentials
+                )
         except Exception as e:
-            if not skip_failed_prunes:
-                raise
-            # A hook the provider won't delete (repo gone, admin lost, token
-            # revoked) answers the same on every retry, so it must not keep
-            # the credentials alive. The error type only: its message can
-            # echo the request.
+            # Whether the provider refuses (repo gone, admin lost, token revoked),
+            # is down or hangs, it must not keep the credentials alive. Not tried
+            # again: Telegram's call clears whatever webhook the bot has by then.
+            # The error type only: its message can echo the request.
             logger.warning(
                 f"Webhook #{mask_credential(webhook.id)} failed to prune: {type(e).__name__}"
             )
+            any_left = True
             continue
-        if not success:
+        if isinstance(success, WebhookCleanup):
+            # The provider may still have the hook, whether or not the record stays.
+            any_left = True
+        if not local_record_removed(success):
+            # Attached to a trigger again meanwhile, so it isn't a leftover.
             logger.warning(f"Webhook #{mask_credential(webhook.id)} failed to prune")
+    return any_left
 
 
 async def _cleanup_orphaned_webhook_for_graph(

@@ -96,7 +96,7 @@ Keeps track of agent's actions and their outcomes. Provides their summary to the
 
 | Config variable        | Details                                                 | Type        | Default             |
 | ---------------------- | ------------------------------------------------------- | ----------- | ------------------- |
-| `llm_name`             | Name of the llm model used to compress the history      | `ModelName` | `"gpt-3.5-turbo"`\* |
+| `llm_name`             | Name of the llm model used to compress the history      | `ModelName` | `"gpt-6-luna"`\*    |
 | `max_tokens`           | Maximum number of tokens to use for the history summary | `int`       | `1024`\*            |
 | `spacy_language_model` | Language model used for summary chunking using spacy    | `str`       | `"en_core_web_sm"`  |
 | `full_message_count`   | Number of cycles to include unsummarized in the prompt  | `int`       | `4`                 |
@@ -148,6 +148,9 @@ Adds ability to generate images using various providers.
 
 To use text-to-image models from Hugging Face, you need a Hugging Face API token.
 Link to the appropriate settings page: [Hugging Face > Settings > Tokens](https://huggingface.co/settings/tokens)
+Give it the permission to make calls to Inference Providers.
+
+To use the default model, you also have to accept its license on [its page](https://huggingface.co/stabilityai/stable-diffusion-3-medium-diffusers).
 
 ### Stable Diffusion WebUI
 
@@ -158,15 +161,15 @@ It is possible to use your own self-hosted Stable Diffusion WebUI with AutoGPT. 
 | Config variable           | Details                                                       | Type                                    | Default                           |
 | ------------------------- | ------------------------------------------------------------- | --------------------------------------- | --------------------------------- |
 | `image_provider`          | Image generation provider                                     | `"dalle" \| "huggingface" \| "sdwebui"` | `"dalle"`                         |
-| `dalle_model`             | OpenAI image model used with `dalle`                          | `str`                                   | `"gpt-image-1"`                   |
-| `huggingface_image_model` | Hugging Face image model, see [available models](https://huggingface.co/models?pipeline_tag=text-to-image) | `str` | `"CompVis/stable-diffusion-v1-4"` |
+| `dalle_model`             | OpenAI image model used with `dalle`                          | `str`                                   | `"gpt-image-2.6-flare"`           |
+| `huggingface_image_model` | Hugging Face image model, see [available models](https://huggingface.co/models?pipeline_tag=text-to-image&inference_provider=hf-inference) | `str` | `"stabilityai/stable-diffusion-3-medium-diffusers"` |
 | `huggingface_api_token`   | Hugging Face API token, *ENV:* `HUGGINGFACE_API_TOKEN`        | `str`                                   | `None`                            |
 | `sd_webui_url`            | URL to self-hosted Stable Diffusion WebUI                     | `str`                                   | `"http://localhost:7860"`         |
 | `sd_webui_auth`           | Basic auth for Stable Diffusion WebUI, *ENV:* `SD_WEBUI_AUTH` | `str` of format `{username}:{password}` | `None`                            |
 
 ### CommandProvider
 
-- `generate_image` used to generate an image given a prompt, available when `HUGGINGFACE_API_TOKEN` or `SD_WEBUI_AUTH` is set
+- `generate_image` used to generate an image given a prompt, available when `HUGGINGFACE_API_TOKEN` or `SD_WEBUI_AUTH` is set, or `image_provider` is `sdwebui`
 
 ## `WebSearchComponent`
 
@@ -203,7 +206,7 @@ Allows agent to read websites using Playwright.
 
 | Config variable               | Details                                          | Type                                   | Default                                                                                                                       |
 | ----------------------------- | ------------------------------------------------ | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `llm_name`                    | Name of the llm model used to read websites      | `ModelName`                            | `"gpt-3.5-turbo"`                                                                                                             |
+| `llm_name`                    | Name of the llm model used to read websites      | `ModelName`                            | `"gpt-6-luna"`\*                                                                                                              |
 | `browser_type`                | Browser used by Playwright                       | `"chromium" \| "firefox" \| "webkit"`  | `"chromium"`                                                                                                                  |
 | `headless`                    | Run browser in headless mode                     | `bool`                                 | `True`                                                                                                                        |
 | `user_agent`                  | User agent used by the browser                   | `str`                                  | `"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"` |
@@ -214,6 +217,8 @@ Allows agent to read websites using Playwright.
 | `use_cloud_fallback`          | Use Browserless when the local browser fails     | `bool`                                 | `True`                                                                                                                        |
 | `proxy`                       | Http proxy to use with Playwright                | `str`                                  | `None`                                                                                                                        |
 | `block_resources`             | Block images, fonts and media when loading pages | `bool`                                 | `True`                                                                                                                        |
+
+\* The AutoGPT agent sets `llm_name` to `FAST_LLM`.
 
 ### DirectiveProvider
 

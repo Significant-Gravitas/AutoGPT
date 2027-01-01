@@ -49,7 +49,10 @@ describe("the policy a page is sent", () => {
       const usual = await configuredPolicy("/");
       expect(policy?.startsWith(`${usual}; img-src `)).toBe(true);
       expect(policy).toContain(" app.example.com/api/proxy/api/public/shared/");
-      expect(policy).not.toMatch(/(script|style|connect|default)-src/);
+      expect(policy).toMatch(
+        /media-src .+; style-src .+; font-src .+; object-src/,
+      );
+      expect(policy).not.toMatch(/(script|connect|default)-src/);
     },
   );
 

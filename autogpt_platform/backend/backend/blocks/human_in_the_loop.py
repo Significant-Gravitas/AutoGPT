@@ -10,6 +10,7 @@ from backend.blocks._base import (
     BlockSchemaOutput,
     BlockType,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks.helpers.review import HITLReviewHelper
 from backend.data.execution import ExecutionContext
 from backend.data.human_review import ReviewResult
@@ -39,6 +40,9 @@ class HumanInTheLoopBlock(Block):
     - Connect `approved_data` → next step in your workflow (data was approved)
     - Connect `rejected_data` → error handling or notification (data was rejected)
     """
+
+    # Asks the person the run is for.
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     class Input(BlockSchemaInput):
         data: Any = SchemaField(

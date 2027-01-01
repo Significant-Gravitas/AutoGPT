@@ -8,15 +8,15 @@ All commands run from the `classic/` directory (parent of this directory):
 
 ```bash
 # Run interactive CLI
-poetry run autogpt run
+uv run autogpt run
 
-# Run Agent Protocol server (port 8000)
-poetry run serve --debug
+# Run in a code editor, over the Agent Client Protocol (the editor starts this)
+uv run autogpt acp
 
 # Run tests
-poetry run pytest original_autogpt/tests/
-poetry run pytest original_autogpt/tests/unit/ -v
-poetry run pytest -k test_name
+uv run pytest original_autogpt/tests/
+uv run pytest original_autogpt/tests/unit/ -v
+uv run pytest -k test_name
 ```
 
 ## Entry Points
@@ -24,11 +24,11 @@ poetry run pytest -k test_name
 | Command | Entry | Description |
 |---------|-------|-------------|
 | `autogpt run` | `app/cli.py:run()` | Interactive agent mode |
-| `autogpt serve` | `app/cli.py:serve()` | Agent Protocol server (FastAPI) |
+| `autogpt acp` | `app/cli.py:acp()` | Agent for code editors, over the Agent Client Protocol |
 
 Both ultimately call functions in `app/main.py`:
 - `run_auto_gpt()` → `run_interaction_loop(agent)`
-- `run_auto_gpt_server()` → Hypercorn + FastAPI
+- `run_auto_gpt_acp()` → `serve_acp()`: one agent per session, each in a thread of its own
 
 ## Directory Structure
 
@@ -39,14 +39,16 @@ autogpt/
 │   ├── cli.py                     # Click CLI (@cli.command decorators)
 │   ├── main.py                    # run_auto_gpt(), run_interaction_loop()
 │   ├── config.py                  # AppConfig (Pydantic) + ConfigBuilder
-│   ├── agent_protocol_server.py   # FastAPI server for Agent Protocol
+│   ├── acp_server.py              # Agent Client Protocol, for code editors
 │   ├── setup.py                   # Interactive AI profile setup
 │   └── configurator.py            # Config overrides, model validation
 ├── agents/                        # Core agent
 │   ├── agent.py                   # Agent class (extends BaseAgent)
 │   ├── agent_manager.py           # State persistence (load/save)
-│   └── prompt_strategies/
-│       └── one_shot.py            # Prompt building + response parsing
+│   └── prompt_strategies/         # Prompt building + response parsing
+│       ├── base.py                # Shared by the strategies
+│       ├── one_shot.py            # The default strategy
+│       └── ...                    # One file for each other strategy
 └── agent_factory/                 # Agent creation
     ├── configurators.py           # create_agent(), configure_agent_with_state()
     └── profile_generator.py       # AI profile generation
@@ -83,7 +85,7 @@ Agent(
 
 **Key Methods**:
 - `propose_action()` → Builds prompt, calls LLM, returns `OneShotAgentActionProposal`
-- `execute(proposal)` → Runs the proposed tool, returns `ActionResult`
+- `execute(proposal)` → Runs the proposed tools, returns `ActionResult`
 - `do_not_execute(proposal, feedback)` → Registers user feedback instead
 
 ### Main Loop (`app/main.py:run_interaction_loop`)
@@ -108,17 +110,20 @@ While cycles_remaining > 0:
 ```python
 thoughts: AssistantThoughts  # observations, reasoning, plan, self_criticism
 use_tool: AssistantFunctionCall  # {name, arguments}
+use_tools: Optional[list[AssistantFunctionCall]]  # If the model called several at once
 ```
 
 **`AssistantThoughts`**:
 ```python
 observations: str      # From last action result
-text: str              # Main thoughts
-reasoning: str         # Why this thought
+reasoning: str         # Why this action
 self_criticism: str    # Constructive critique
 plan: list[str]        # Multi-step plan
-speak: str             # What to say to user
 ```
+
+Claude 5 refuses prompts that ask it to write out its reasoning. Strategies don't ask
+models with `keeps_reasoning_private` for thoughts (see `asks_for_thoughts`). The user
+gets to see the text of the reply, or else a summary of the model's thinking.
 
 **Prompt Structure**:
 1. System prompt (intro + profile + directives + commands)
@@ -126,12 +131,15 @@ speak: str             # What to say to user
 3. Message history from components
 4. "Determine next action" instruction
 
+A strategy can also ask for a reply that is not an action yet, like a plan. Then
+`parse_response_content` returns `None`, and the agent builds the next prompt.
+
 ### Configuration (`app/config.py`)
 
 **`AppConfig`** (Pydantic BaseModel):
 ```python
-smart_llm: ModelName = "gpt-4-turbo"    # Complex reasoning
-fast_llm: ModelName = "gpt-3.5-turbo"   # Fast operations
+smart_llm: ModelName = "gpt-6.2-sol"    # Complex reasoning
+fast_llm: ModelName = "gpt-6-luna"      # Fast operations
 temperature: float = 0.0
 continuous_mode: bool = False
 continuous_limit: int = 0
@@ -232,11 +240,11 @@ autogpt run [OPTIONS]
 
 **Running** (from `classic/` directory):
 ```bash
-poetry run pytest original_autogpt/tests/                    # All tests
-poetry run pytest original_autogpt/tests/unit/ -v            # Unit tests
-poetry run pytest original_autogpt/tests/integration/        # Integration tests
-poetry run pytest -k test_config                             # By name
-OPENAI_API_KEY=sk-dummy poetry run pytest original_autogpt/  # With dummy key
+uv run pytest original_autogpt/tests/                    # All tests
+uv run pytest original_autogpt/tests/unit/ -v            # Unit tests
+uv run pytest original_autogpt/tests/integration/        # Integration tests
+uv run pytest -k test_config                             # By name
+OPENAI_API_KEY=sk-dummy uv run pytest original_autogpt/  # With dummy key
 ```
 
 ## Common Tasks
@@ -254,8 +262,8 @@ config.disabled_commands.append("execute_python")
 
 ### Custom LLM
 ```bash
-SMART_LLM=gpt-4
-FAST_LLM=gpt-3.5-turbo
+SMART_LLM=gpt-6.2-sol
+FAST_LLM=gpt-6-luna
 TEMPERATURE=0.7
 ```
 
@@ -281,19 +289,19 @@ Run performance benchmarks from the `classic/` directory:
 
 ```bash
 # Run a single test
-poetry run direct-benchmark run --tests ReadFile
+uv run direct-benchmark run --tests ReadFile
 
 # Run with specific strategies and models
-poetry run direct-benchmark run \
+uv run direct-benchmark run \
     --strategies one_shot,rewoo \
     --models claude \
     --parallel 4
 
 # Run regression tests only
-poetry run direct-benchmark run --maintain
+uv run direct-benchmark run --maintain
 
 # List available challenges
-poetry run direct-benchmark list-challenges
+uv run direct-benchmark list-challenges
 ```
 
 See `direct_benchmark/CLAUDE.md` for full documentation on strategies, model presets, and CLI options.

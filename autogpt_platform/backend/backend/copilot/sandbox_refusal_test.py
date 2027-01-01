@@ -199,6 +199,8 @@ async def _sdk_turn(
                 setup,
             )
         )
+        # The chat's folders are read again from the database.
+        stack.enter_context(patch(f"{svc}._refresh_local_folders", AsyncMock()))
         stack.enter_context(patch(f"{svc}.workspace_volume_mounts", MagicMock()))
         forgot = stack.enter_context(patch(f"{svc}.forget_turn_ceiling", AsyncMock()))
         stack.enter_context(

@@ -18,6 +18,7 @@ from backend.blocks._base import (
     BlockSchemaOutput,
     BlockType,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks.mcp.client import MCPClient, MCPClientError
 from backend.blocks.mcp.helpers import (
     mcp_authorization_header,
@@ -68,6 +69,9 @@ class MCPToolBlock(Block):
     4. The block's input schema updates to reflect the selected tool's parameters
     5. On execution, the block calls the MCP server to run the tool
     """
+
+    # Its connection is the expert's (`turn_connections`).
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     class Input(BlockSchemaInput):
         server_url: str = SchemaField(

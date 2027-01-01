@@ -119,9 +119,16 @@ class MessageSessionTool(BaseTool):
         # Ownership before anything else, and not-found rather than forbidden:
         # a distinct refusal would let this tool probe for session ids.
         target = await chat_db().get_chat_session_metadata(target_id)
+        mine = target is not None and target.user_id == user_id
+        if target is not None and mine and target.metadata.team_expert:
+            return self._error(
+                "That chat is with an expert a team owns, which takes only the "
+                "user's own messages. Tell them what you would have sent.",
+                session,
+            )
         if (
             target is None
-            or target.user_id != user_id
+            or not mine
             or not (
                 await reaches_chat(user_id, target, session)
                 or await may_answer(user_id, target, session)

@@ -24,6 +24,7 @@ from backend.notifications.push.triggers_test import (
     _settle,
     alerts,
     chat,
+    seed_waiting_reviews,
 )
 from backend.notifications.review_alerts import sync_awaiting_review
 
@@ -265,7 +266,7 @@ async def test_a_workflow_review_asks_about_the_expert_its_run_was_for(
     mocker, alerts, sent, mutes
 ):
     # A run's review lives where the run does, in an organization and team.
-    run = review_alerts._QueueEnd(
+    run = review_alerts._WaitingReview(
         nodeExecId="review-1",
         createdAt=NOW,
         graphExecId="run-1",
@@ -273,16 +274,7 @@ async def test_a_workflow_review_asks_about_the_expert_its_run_was_for(
         teamId="team-1",
         graphVersion=1,
     )
-    mocker.patch.object(
-        review_alerts.PendingHumanReview,
-        "prisma",
-        return_value=MagicMock(count=AsyncMock(return_value=1)),
-    )
-    mocker.patch.object(
-        review_alerts._QueueEnd,
-        "prisma",
-        return_value=MagicMock(find_first=AsyncMock(return_value=run)),
-    )
+    seed_waiting_reviews(mocker, [run])
     mocker.patch.object(
         review_alerts, "get_graph_metadata", AsyncMock(return_value=None)
     )

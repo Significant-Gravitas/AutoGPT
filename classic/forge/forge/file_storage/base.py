@@ -38,6 +38,14 @@ class FileStorage(ABC):
         Path: The path of the file that was written, relative to the storage root.
     """
 
+    protected: Callable[[Path], bool] | None = None
+    """
+    Tells which files and folders can't be used through this storage.
+
+    Params:
+        Path: The full path. This doesn't have to follow links in it.
+    """
+
     @property
     @abstractmethod
     def root(self) -> Path:
@@ -161,6 +169,22 @@ class FileStorage(ABC):
         """
         return self._sanitize_path(relative_path)
 
+    def is_protected(self, path: Path, follow_links: bool = True) -> bool:
+        """Check if a full path can't be used here, because of its name or a link."""
+        if not self.protected:
+            return False
+        return self.protected(Path(os.path.normpath(path))) or (
+            follow_links and self.protected(Path(os.path.realpath(path)))
+        )
+
+    def can_use(self, path: str | Path) -> bool:
+        """Check if a path is in the storage and not protected, links included."""
+        try:
+            self.get_path(path)
+        except ValueError:
+            return False
+        return True
+
     @contextmanager
     def mount(self, path: str | Path = ".") -> Generator[Path, Any, None]:
         """Mount the file storage and provide a local path."""
@@ -202,6 +226,7 @@ class FileStorage(ABC):
         Raises:
             ValueError: If the path is absolute and a root is provided.
             ValueError: If the path is outside the root and the root is restricted.
+            ValueError: If the path is protected.
         """
 
         # Posix systems disallow null bytes in paths. Windows is agnostic about it.
@@ -237,6 +262,8 @@ class FileStorage(ABC):
                 f"Attempted to access path '{full_path}' "
                 f"outside of storage '{self.root}'."
             )
+        if self.is_protected(self.root / relative_path):
+            raise ValueError(f"Attempted to access protected path '{full_path}'")
 
         return full_path
 

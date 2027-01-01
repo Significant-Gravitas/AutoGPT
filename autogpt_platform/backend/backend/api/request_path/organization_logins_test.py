@@ -22,6 +22,7 @@ from pytest_mock import MockerFixture
 
 from backend.api.features.account_deletion import connected_apps
 from backend.api.features.anthropic_relay import routes as anthropic_relay
+from backend.api.features.integrations.router import Disconnected
 from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks import _base as blocks_base
 from backend.blocks.claude_code import ClaudeCodeBlock
@@ -301,7 +302,9 @@ async def test_closing_the_account_disconnects_the_logins_of_every_organization(
     scene: Scene, mocker: MockerFixture
 ) -> None:
     revoked = mocker.patch.object(
-        connected_apps, "delete_and_revoke_credentials", AsyncMock(return_value=None)
+        connected_apps,
+        "delete_and_revoke_credentials",
+        AsyncMock(return_value=Disconnected(revoked=None)),
     )
 
     await connected_apps.revoke_connected_apps(scene.person.user_id)

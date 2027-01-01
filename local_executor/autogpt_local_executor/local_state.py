@@ -294,6 +294,13 @@ class State:
     # Why computer use, which is turned on, is not working (a word of
     # NO_COMPUTER_USE), or None.
     computer_use_problem: str | None = None
+    # The commands this computer is running and holding back (work_limits),
+    # the processor's load when the owner set a limit on it, and that limit.
+    # Zero and None in a state from before there were any.
+    commands_running: int = 0
+    commands_waiting: int = 0
+    cpu_percent: int | None = None
+    max_cpu_percent: int | None = None
 
     @property
     def connected(self) -> bool:
@@ -344,6 +351,30 @@ def on_or_off(state: State) -> list[str]:
     return [computer_use, f"Commands: {'on' if state.commands else 'off'}"]
 
 
+def work_lines(state: State) -> list[str]:
+    """What this computer is running and holding back, for `autogpt-shim
+    status`: nothing where there is neither work nor a limit to speak of."""
+    lines: list[str] = []
+    if state.commands_running or state.commands_waiting:
+        lines.append(
+            f"Commands: {state.commands_running} running, {state.commands_waiting} waiting"
+        )
+    if state.max_cpu_percent is not None:
+        load = "unknown" if state.cpu_percent is None else f"{state.cpu_percent}%"
+        lines.append(f"Processor: {load}, new commands wait above {state.max_cpu_percent}%")
+    return lines
+
+
+def _a_count(held: object) -> int:
+    return held if isinstance(held, int) and not isinstance(held, bool) and held >= 0 else 0
+
+
+def _a_percent(held: object) -> int | None:
+    if isinstance(held, int) and not isinstance(held, bool) and 0 <= held <= 100:
+        return held
+    return None
+
+
 def read(
     where: Path,
     *,
@@ -380,6 +411,10 @@ def read(
             answered=_a_name(held.get("answered")),
             commands=held.get("commands") is not False,
             computer_use_problem=_a_name(held.get("computer_use_problem")),
+            commands_running=_a_count(held.get("commands_running")),
+            commands_waiting=_a_count(held.get("commands_waiting")),
+            cpu_percent=_a_percent(held.get("cpu_percent")),
+            max_cpu_percent=_a_percent(held.get("max_cpu_percent")),
         )
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         # None yet, one being replaced this moment (Windows), or not a state
@@ -749,6 +784,10 @@ class DaemonState:
             "commands": commands,
             "computer_use_problem": None,
             "last_work_at": None,
+            "commands_running": 0,
+            "commands_waiting": 0,
+            "cpu_percent": None,
+            "max_cpu_percent": None,
         }
         self._working = 0
         self._changed = True
@@ -897,6 +936,19 @@ class DaemonState:
         """Why computer use is not working, as last said, or None."""
         problem = self._fields["computer_use_problem"]
         return problem if isinstance(problem, str) else None
+
+    def set_command_load(
+        self, running: int, waiting: int, cpu_percent: float | None, max_cpu_percent: int | None
+    ) -> None:
+        """What work_limits holds: a change in the counts is written at once,
+        one in the load at the next heartbeat (a load that moves every second
+        would write every second)."""
+        counts = (running, waiting)
+        if counts != (self._fields["commands_running"], self._fields["commands_waiting"]):
+            self._fields["commands_running"], self._fields["commands_waiting"] = counts
+            self._changed = True
+        self._fields["cpu_percent"] = None if cpu_percent is None else round(cpu_percent)
+        self._fields["max_cpu_percent"] = max_cpu_percent
 
     def work_started(self) -> None:
         """A chat's request is being handled."""

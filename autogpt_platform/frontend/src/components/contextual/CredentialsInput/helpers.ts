@@ -224,12 +224,17 @@ export function getActionButtonText(
 }
 
 export function getCredentialDisplayName(
-  credential: { title?: string | null; username?: string },
+  credential: {
+    title?: string | null;
+    username?: string;
+    owner_type?: string;
+  },
   displayName: string,
 ): string {
-  return (
-    credential.title || credential.username || `Your ${displayName} account`
-  );
+  const unnamed = credential.owner_type
+    ? `${displayName} account`
+    : `Your ${displayName} account`;
+  return credential.title || credential.username || unnamed;
 }
 
 export function getRemovedCredentialMessage(
@@ -301,6 +306,15 @@ export function isSystemCredential(credential: {
   );
 }
 
+/** What a field may start on by itself, of the ones that fit it: the team's or
+ *  the organization's only where there is nothing else. */
+export function ownBeforeShared<T extends { owner_type?: string }>(
+  credentials: T[],
+): T[] {
+  const own = credentials.filter((credential) => !credential.owner_type);
+  return own.length > 0 ? own : credentials;
+}
+
 export function filterSystemCredentials<
   T extends { title?: string | null; is_system?: boolean },
 >(credentials: T[]): T[] {
@@ -314,13 +328,14 @@ export function getSystemCredentials<
 }
 
 export type DeleteResult =
-  | { deleted: true }
+  | { deleted: true; webhooks_left?: boolean }
   | { deleted: false; need_confirmation: true; message: string };
 
 export type DeleteState = {
   warningMessage: string | null;
   credentialToDelete: { id: string; title: string } | null;
   shouldUnselectCurrent: boolean;
+  webhooksLeft?: boolean;
 };
 
 export async function processCredentialDeletion(
@@ -336,6 +351,7 @@ export async function processCredentialDeletion(
       warningMessage: null,
       credentialToDelete: null,
       shouldUnselectCurrent: selectedCredentialId === credentialToDelete.id,
+      webhooksLeft: result.webhooks_left,
     };
   }
 

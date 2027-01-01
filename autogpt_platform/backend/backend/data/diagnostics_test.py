@@ -12,7 +12,9 @@ from backend.data.diagnostics import (
     get_execution_diagnostics,
     get_rabbitmq_cancel_queue_depth,
     get_rabbitmq_queue_depth,
+    get_schedule_health_metrics,
 )
+from backend.executor.scheduler_models import GraphExecutionJobInfo
 
 # ---------------------------------------------------------------------------
 # get_execution_diagnostics tests
@@ -348,45 +350,173 @@ def test_rabbitmq_disconnect_error_handled():
 # ---------------------------------------------------------------------------
 
 
-def test_calculate_total_runs_basic():
-    """Test calculating total runs with a simple cron (every hour)."""
-    now = datetime(2026, 4, 17, 0, 0, 0, tzinfo=timezone.utc)
-    end = now + timedelta(hours=3)
-
-    schedule = MagicMock()
-    schedule.cron = "0 * * * *"  # Every hour
-
-    result = _calculate_total_runs([schedule], now, end)
-    assert result == 3  # 01:00, 02:00, 03:00
+def _schedule(
+    cron: str, zone: str | None = "UTC", next_run_time: str = "", id: str = "schedule"
+) -> GraphExecutionJobInfo:
+    return GraphExecutionJobInfo.model_construct(
+        id=id, name=id, cron=cron, timezone=zone, next_run_time=next_run_time
+    )
 
 
-def test_calculate_total_runs_invalid_cron():
-    """Test that invalid cron expressions are skipped."""
-    now = datetime(2026, 4, 17, 0, 0, 0, tzinfo=timezone.utc)
-    end = now + timedelta(hours=1)
+def _runs(schedule: GraphExecutionJobInfo, start: str) -> tuple[int, int]:
+    """The two numbers the page shows: runs in the next hour, and in 24 hours."""
+    now = datetime.fromisoformat(start)
+    hour, day = now + timedelta(hours=1), now + timedelta(hours=24)
+    return (
+        _calculate_total_runs([schedule], now, hour),
+        _calculate_total_runs([schedule], now, day),
+    )
 
-    schedule = MagicMock()
-    schedule.cron = "invalid cron expression"
 
-    result = _calculate_total_runs([schedule], now, end)
-    assert result == 0
+@pytest.mark.asyncio
+async def test_schedule_health_metrics_counts_a_run_in_the_schedules_time_zone():
+    """17:30 in Tokyo is 08:30 UTC: within the hour, not nine hours later."""
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 16, 8, 0, tzinfo=timezone.utc)
+
+    tokyo = _schedule("30 17 * * *", "Asia/Tokyo", "2026-11-16T17:30:00+09:00", "tokyo")
+    orphaned = _schedule("0 * * * *", "UTC", "2026-11-16T09:00:00+00:00", "orphan")
+    scheduler = MagicMock(
+        get_graph_execution_schedules=AsyncMock(return_value=[tokyo, orphaned])
+    )
+    orphans = {
+        "deleted_graph": ["orphan"],
+        "no_library_access": [],
+        "invalid_credentials": [],
+        "validation_failed": [],
+    }
+
+    with (
+        patch("backend.data.diagnostics.datetime", FixedDateTime),
+        patch("backend.data.diagnostics.get_scheduler_client", return_value=scheduler),
+        patch(
+            "backend.data.diagnostics._detect_orphaned_schedules",
+            new=AsyncMock(return_value=orphans),
+        ),
+    ):
+        metrics = await get_schedule_health_metrics()
+
+    assert (metrics.schedules_next_hour, metrics.total_runs_next_hour) == (1, 1)
+    assert (metrics.schedules_next_24h, metrics.total_runs_next_24h) == (1, 1)
 
 
 def test_calculate_total_runs_multiple_schedules():
     """Test total runs across multiple schedules."""
     now = datetime(2026, 4, 17, 0, 0, 0, tzinfo=timezone.utc)
-    end = now + timedelta(hours=2)
+    schedules = [_schedule("0 * * * *"), _schedule("*/30 * * * *")]
 
-    sched1 = MagicMock()
-    sched1.cron = "0 * * * *"  # Every hour
-
-    sched2 = MagicMock()
-    sched2.cron = "*/30 * * * *"  # Every 30 min
-
-    result = _calculate_total_runs([sched1, sched2], now, end)
-    # sched1: 01:00, 02:00 = 2
-    # sched2: 00:30, 01:00, 01:30, 02:00 = 4
+    result = _calculate_total_runs(schedules, now, now + timedelta(hours=2))
+    # 01:00, 02:00, and 00:30, 01:00, 01:30, 02:00
     assert result == 6
+
+
+def test_calculate_total_runs_skips_a_schedule_it_cannot_read():
+    now = datetime(2026, 4, 17, 0, 0, 0, tzinfo=timezone.utc)
+    schedules = [_schedule("invalid cron expression"), _schedule("0 * * * *")]
+
+    assert _calculate_total_runs(schedules, now, now + timedelta(hours=1)) == 1
+
+
+@pytest.mark.parametrize("zone", [None, "", "Unknown/Zone"])
+def test_calculate_total_runs_uses_utc_without_a_known_time_zone(zone: str | None):
+    assert _runs(_schedule("30 9 * * *", zone), "2026-06-01T09:00:00Z") == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("cron", "zone", "start", "expected"),
+    [
+        pytest.param(
+            "0 9 * * *",
+            "Asia/Tokyo",
+            "2026-11-19T23:00:00Z",
+            (1, 1),
+            id="includes-local-run-at-end",
+        ),
+        pytest.param(
+            "0 9 * * *",
+            "Asia/Tokyo",
+            "2026-11-20T00:00:00Z",
+            (0, 1),
+            id="excludes-local-run-at-start",
+        ),
+        pytest.param(
+            "0 9 * * 1-1",
+            "UTC",
+            "2026-11-17T08:30:00Z",
+            (0, 0),
+            id="single-day-weekday-range",
+        ),
+        pytest.param(
+            "0 9 1 * mon",
+            "UTC",
+            "2026-11-16T08:30:00Z",
+            (0, 0),
+            id="day-of-month-and-weekday-intersection",
+        ),
+        pytest.param(
+            "0-0/5 * * * *",
+            "UTC",
+            "2026-06-01T00:00:00Z",
+            (1, 24),
+            id="zero-width-minute-range-with-step",
+        ),
+        pytest.param(
+            "* * * * *",
+            "UTC",
+            "2026-06-01T00:00:00Z",
+            (60, 1440),
+            id="every-minute",
+        ),
+    ],
+)
+def test_calculate_total_runs_reads_a_cron_as_the_scheduler_does(
+    cron: str, zone: str, start: str, expected: tuple[int, int]
+):
+    assert _runs(_schedule(cron, zone), start) == expected
+
+
+@pytest.mark.parametrize(
+    ("cron", "start", "next_run_time", "expected"),
+    [
+        pytest.param(
+            "30 2 * * *",
+            "2026-03-08T07:05:00Z",
+            "2026-03-08T02:30:00-05:00",
+            (1, 2),
+            id="spring-forward-run-queued-the-day-before",
+        ),
+        pytest.param(
+            "30 2,3,23 * * *",
+            "2026-03-08T04:00:00Z",
+            "2026-03-07T23:30:00-05:00",
+            (1, 3),
+            id="spring-forward-skipped-hour-runs-once",
+        ),
+        pytest.param(
+            "30 1 * * *",
+            "2026-11-01T04:59:00Z",
+            "2026-11-01T01:30:00-04:00",
+            (1, 2),
+            id="fall-back-repeated-hour-runs-twice",
+        ),
+        pytest.param(
+            "0 9 * * *",
+            "2026-06-01T04:00:00Z",
+            "2026-05-31T09:00:00-04:00",
+            (0, 1),
+            id="stored-run-already-past-is-recomputed",
+        ),
+    ],
+)
+def test_calculate_total_runs_follows_the_scheduler_when_the_clocks_change(
+    cron: str, start: str, next_run_time: str, expected: tuple[int, int]
+):
+    schedule = _schedule(cron, "America/New_York", next_run_time)
+
+    assert _runs(schedule, start) == expected
 
 
 def test_calculate_total_runs_empty():

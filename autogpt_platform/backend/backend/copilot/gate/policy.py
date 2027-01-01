@@ -7,16 +7,13 @@ decision here must hold even if it always answered "allow".
 from enum import Enum
 from typing import Any
 
+from backend.copilot.autopilot_mode import DEFAULT_MODE as DEFAULT_MODE
 from backend.copilot.autopilot_mode import AutopilotMode
+from backend.copilot.autopilot_mode import strictest_mode as strictest_mode
 
-DEFAULT_MODE: AutopilotMode = "auto"
-
-# Strictest first: a chat in ``ask_first`` asks the most.
-_MODES_BY_STRICTNESS: tuple[AutopilotMode, ...] = ("ask_first", "auto", "unsupervised")
-
-
-def strictest_mode(*modes: AutopilotMode) -> AutopilotMode:
-    return min(modes, key=_MODES_BY_STRICTNESS.index)
+# A chat driven from these runs in Auto, and its cards are answered in the channel, by the
+# account that linked it. Anyone there can write to it.
+LINKED_CHAT_PLATFORMS = frozenset({"discord", "slack", "teams", "telegram"})
 
 
 class Effect(str, Enum):
@@ -52,6 +49,14 @@ class Verdict(str, Enum):
     ASK = "ask"
 
 
+_VERDICTS_BY_STRICTNESS = (Verdict.ASK, Verdict.JUDGE, Verdict.RUN)
+
+
+def is_stricter(verdict: Verdict, than: Verdict) -> bool:
+    order = _VERDICTS_BY_STRICTNESS.index
+    return order(verdict) < order(than)
+
+
 _READ = frozenset(
     {
         "ask_question",
@@ -84,6 +89,7 @@ _READ = frozenset(
         "memory_forget_search",
         "memory_search",
         "read_expert_chat",
+        "read_last_result",
         "request_work_check",
         "read_skill",
         "read_workspace_file",
@@ -131,6 +137,12 @@ _PLATFORM = frozenset(
         "schedule_followup",
         "schedule_routine",
         "setup_agent_webhook_trigger",
+        # Turn a run's public link on or off. Judged, not asked, in Auto: the
+        # supervisor holds a share the person didn't ask for. The link comes
+        # back to the chat, which can hand it on with any tool it has,
+        # web_fetch and browser_navigate included.
+        "share_run",
+        "unshare_run",
         "create_feature_request",
         "confirm_expert_change",
         "confirm_expert_soul_update",
@@ -184,8 +196,8 @@ MCP_FILE_READ_TOOLS = frozenset(
     {"Read", "glob", "grep", "read_file", "read_tool_result"}
 )
 # Registered the same way when a Local PC executor offers computer use: the
-# tool list it reads is a read. ``local_pc_computer`` stays unclassified, so it
-# is a platform edit unless its subject says a call reaches the disk.
+# tool list it reads is a read. ``local_pc_computer`` stays unclassified: its
+# subject says what a call acts on (``sdk/computer_use_approval.py``).
 MCP_COMPUTER_READ_TOOLS = frozenset({"local_pc_computer_tools"})
 
 _EFFECTS: dict[str, Effect] = {
@@ -208,7 +220,7 @@ _EFFECTS: dict[str, Effect] = {
 # decides for some call: this table, an effect, what can be parked, or a step
 # of ``check_action``. ``policy_test.py`` fails a change to this table until
 # the version moves with it.
-POLICY_VERSION = 1
+POLICY_VERSION = 6
 
 _MODE_VERDICTS: dict[AutopilotMode, dict[Effect, Verdict]] = {
     # Work in the chat's own sandbox never asks; the supervisor still holds a
@@ -222,8 +234,9 @@ _MODE_VERDICTS: dict[AutopilotMode, dict[Effect, Verdict]] = {
         Effect.EXTERNAL_JUDGED: Verdict.ASK,
         Effect.EXTERNAL: Verdict.ASK,
     },
-    # An outward act asks until the user's rule on it says otherwise; one cheap
-    # to get wrong goes to the supervisor instead.
+    # An outward act asks until the user's rule on it says otherwise, or goes to the
+    # tuned judge where that decides for them (``deciding.outward_judgement``); one cheap
+    # to get wrong goes to the supervisor.
     "auto": {
         Effect.READ: Verdict.RUN,
         Effect.WORKSPACE: Verdict.RUN,
@@ -262,6 +275,12 @@ def is_irreversible(tool_name: str, args: dict[str, Any]) -> bool:
 def effect_for(tool_name: str) -> Effect:
     # A tool nobody classified is a platform edit: judged in Auto, asked in Ask First.
     return _EFFECTS.get(tool_name, Effect.PLATFORM)
+
+
+def is_shell(rule_key: str) -> bool:
+    """Whether a rule on this subject would be one on the shell: on every command there
+    is, as the shell has no subject but the tool."""
+    return effect_for(rule_key) is Effect.SHELL
 
 
 def verdict_for(mode: AutopilotMode, tool_name: str) -> Verdict:

@@ -2,6 +2,7 @@
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
+import { PrepaidCardNotice } from "@/components/organisms/TrialCard/PrepaidCardNotice";
 import { TrialCardContent } from "@/components/organisms/TrialCard/TrialCard";
 import { useOnboardingWizardStore } from "../../store";
 import { PLAN_HEADING_ID, PlanPanel } from "./components/PlanPanel/PlanPanel";
@@ -49,6 +50,7 @@ function PaywallPlanStep() {
           isBlocked={paywall.isBlocked}
           error={paywall.error}
           onStart={paywall.startTrial}
+          notice={<PrepaidCardNotice trial={paywall.trialController.trial} />}
         />
       ) : (
         <PaidPanel

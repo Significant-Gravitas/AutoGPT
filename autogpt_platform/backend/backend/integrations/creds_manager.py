@@ -650,11 +650,13 @@ class IntegrationCredentialsManager:
             )
         return marker
 
-    async def update(self, user_id: str, updated: Credentials) -> None:
+    async def update(self, user_id: str, updated: Credentials) -> Credentials:
+        """Returns the stored credentials it replaced."""
         async with self._locked(user_id, updated.id):
-            await self.store.update_creds(user_id, updated)
+            replaced = await self.store.update_creds(user_id, updated)
         # Notify listeners so the updated credential is picked up immediately.
         await _invoke_creds_changed_hook(user_id, updated.provider)
+        return replaced
 
     async def upsert_single_provider(
         self,

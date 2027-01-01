@@ -1,8 +1,5 @@
 from typing import Any
 
-from firecrawl import FirecrawlApp
-from firecrawl.v2.types import ScrapeOptions
-
 from backend.blocks._base import DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 from backend.blocks.firecrawl._api import ScrapeFormat
 from backend.data.model import NodeExecutionStats
@@ -79,6 +76,9 @@ class FirecrawlCrawlBlock(Block):
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
     ) -> BlockOutput:
+        from firecrawl import FirecrawlApp
+        from firecrawl.v2.types import ScrapeOptions
+
         app = FirecrawlApp(api_key=credentials.api_key.get_secret_value())
 
         # Sync call

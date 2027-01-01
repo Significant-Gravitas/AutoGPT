@@ -24,7 +24,7 @@ const GENERIC_CHECKLIST = [
   "Building your space",
 ];
 const DUMP_CHECKLIST = [
-  "Reading your brain dump",
+  "Reading what you told us",
   "Setting up your team",
   "Building your space",
   "Finding tools for your work",
@@ -142,7 +142,7 @@ describe("PreparingStep checklist copy", () => {
     for (const item of GENERIC_CHECKLIST) {
       expect(await screen.findByText(item)).toBeDefined();
     }
-    expect(screen.queryByText("Reading your brain dump")).toBeNull();
+    expect(screen.queryByText("Reading what you told us")).toBeNull();
     expect(screen.queryByText("Finding tools for your work")).toBeNull();
   });
 
@@ -152,7 +152,7 @@ describe("PreparingStep checklist copy", () => {
     for (const item of GENERIC_CHECKLIST) {
       expect(await screen.findByText(item)).toBeDefined();
     }
-    expect(screen.queryByText("Reading your brain dump")).toBeNull();
+    expect(screen.queryByText("Reading what you told us")).toBeNull();
   });
 });
 

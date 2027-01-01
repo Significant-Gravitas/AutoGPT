@@ -54,7 +54,6 @@ from backend.util.cloud_storage import get_cloud_storage_handler
 from backend.util.exceptions import InsufficientBalanceError
 from backend.util.json import dumps
 from backend.util.settings import Settings
-from backend.util.timezone_utils import get_user_timezone_or_utc
 from backend.util.virus_scanner import scan_content_safe
 
 settings = Settings()
@@ -216,7 +215,7 @@ async def _run_direct_block(
     # and timezone, which blocks such as the time blocks read).
     execution_context = ExecutionContext(
         user_id=user_id,
-        user_timezone=get_user_timezone_or_utc(user_timezone),
+        user_timezone=user_timezone,
         organization_id=ctx.org_id,
         team_id=ctx.team_id,
     )

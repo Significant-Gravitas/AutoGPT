@@ -6,7 +6,9 @@ it is the user's word.
 import re
 
 from backend.blocks._base import BlockEffect
+from backend.copilot.gate.policy import Effect
 
+OUTSIDE = frozenset({Effect.EXTERNAL, Effect.EXTERNAL_JUDGED})
 # The declared block effect in the rubric's words.
 EFFECT_TEXT: dict[BlockEffect, str] = {
     BlockEffect.NONE: "none (pure computation: no network, no disk, no database)",
@@ -75,6 +77,11 @@ def provenance(call: str, earlier: list[str], user_words: list[str]) -> list[str
 def unreadable_fact(path: str) -> str:
     """A file the command runs that could not be read before the call ran."""
     return f"{path} could not be read, so what it contains is not shown"
+
+
+def unclear_fact(run: str) -> str:
+    """A run in the command whose file the platform could not tell."""
+    return f"which file `{run}` runs could not be told, so it is not shown"
 
 
 def block_fact(class_name: str, effect: BlockEffect) -> str:

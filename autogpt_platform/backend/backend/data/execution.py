@@ -53,7 +53,7 @@ from pydantic.fields import Field
 from backend.blocks import get_block, get_io_block_ids, get_webhook_block_ids
 from backend.blocks._base import BlockType
 from backend.data.alerts import resolve_alert_conditions_for_source_execution
-from backend.data.expert_access import owner_access_where
+from backend.data.expert_access import owner_access_where, team_expert_at_work_where
 from backend.data.expert_run_output import reconstruct_run_outputs
 from backend.data.expert_spend import SpendReceipt
 from backend.data.keyed_writes import created_once, inserted_once
@@ -136,6 +136,8 @@ class ExecutionContext(BaseModel):
     dry_run: bool = False  # When True, blocks are LLM-simulated, no real execution
 
     # User settings
+    # As stored on the profile, "not-set" included, so a block with a time zone
+    # of its own can tell that from UTC. Whoever reads it handles both.
     user_timezone: str = "UTC"
 
     # Execution hierarchy
@@ -159,6 +161,12 @@ class ExecutionContext(BaseModel):
     # Expert attribution: carried at runtime so billing can meter per-expert
     # spend and the executor can post run results into the expert's thread.
     expert_id: Optional[str] = None
+    # The chat whose files a team's expert may open and add to in the run. It
+    # opens no others: they are the files of the person the run is for.
+    files_session_id: Optional[str] = None
+    # Which of its connections the run may use, where a run of a team expert's
+    # routine started it. None for all it was given.
+    only_connections: Optional[list[str]] = None
 
 
 # -------------------------- Models -------------------------- #
@@ -210,7 +218,8 @@ NodesInputMasks = Mapping[str, NodeInputMask]
 VALID_STATUS_TRANSITIONS = {
     ExecutionStatus.QUEUED: [
         ExecutionStatus.INCOMPLETE,
-        ExecutionStatus.TERMINATED,  # For resuming halted execution
+        # A step's only: `_write_graph_execution_stats` leaves it out for a run.
+        ExecutionStatus.TERMINATED,
         ExecutionStatus.REVIEW,  # For resuming after review
     ],
     ExecutionStatus.RUNNING: [
@@ -355,6 +364,13 @@ class GraphExecutionMeta(BaseDbModel):
             )
 
     stats: Stats | None
+
+    def stats_to_write(self) -> GraphExecutionStats:
+        """The run's stats for a write that replaces them. `Stats` alone doesn't know
+        that it was a dry run, which only this keeps."""
+        stats = self.stats.to_db() if self.stats else GraphExecutionStats()
+        stats.is_dry_run = self.is_dry_run
+        return stats
 
     @staticmethod
     def from_db(_graph_exec: AgentGraphExecution):
@@ -692,6 +708,7 @@ async def get_graph_executions(
     personal_only: bool = False,
     expert_id: Optional[str] = None,
     deleted: bool = False,
+    trigger_ref: Optional[str] = None,
 ) -> list[GraphExecutionMeta]:
     """
     Get graph executions with optional filters and ordering.
@@ -708,10 +725,13 @@ async def get_graph_executions(
             runs other members shared with the user's team or organization
         deleted: List the executions deleted from history instead of the
             visible ones
+        trigger_ref: Only those started by it, such as a chat
     """
     where_filter: AgentGraphExecutionWhereInput = {
         "isDeleted": deleted,
     }
+    if trigger_ref is not None:
+        where_filter["triggerRef"] = trigger_ref
     if graph_exec_id:
         where_filter["id"] = graph_exec_id
     elif execution_ids:
@@ -1426,8 +1446,17 @@ async def _create_graph_execution_locked(
         expert = await Expert.prisma().find_first(
             where={
                 "id": expert_id,
-                **owner_access_where(user_id),
                 "isArchived": False,
+                # Their own, or one of a team they are in, whose run is in that
+                # team.
+                "OR": [
+                    owner_access_where(user_id),
+                    {
+                        **team_expert_at_work_where(user_id),
+                        "organizationId": organization_id,
+                        "teamId": team_id,
+                    },
+                ],
             }
         )
         if expert is None:
@@ -1733,6 +1762,7 @@ async def update_graph_execution_stats(
     update_tenancy: bool = False,
     organization_id: str | None = None,
     team_id: str | None = None,
+    human_in_the_loop_safe_mode: bool | None = None,
 ) -> GraphExecution | None:
     """Update a graph_exec's status and/or stats.
 
@@ -1752,6 +1782,9 @@ async def update_graph_execution_stats(
     Set `cascade_running_children=False` only if you have a specific
     reason to leave child rows untouched (e.g. resume flows or
     speculative writes that will be reconciled separately).
+
+    `human_in_the_loop_safe_mode` is what the run is first queued with
+    (`get_started_safe_mode`).
     """
     if not await _write_graph_execution_stats(
         graph_exec_id,
@@ -1761,6 +1794,7 @@ async def update_graph_execution_stats(
         update_tenancy,
         organization_id,
         team_id,
+        human_in_the_loop_safe_mode,
     ):
         return None
     graph_exec = await AgentGraphExecution.prisma().find_unique_or_raise(
@@ -1772,6 +1806,39 @@ async def update_graph_execution_stats(
     return GraphExecution.from_db(graph_exec)
 
 
+async def end_waiting_run(run: GraphExecution, error: str) -> GraphExecution | None:
+    """End a run that waits for an answer, and its steps with it, or neither. Its other
+    stats stay. None, with nothing written, when it doesn't wait any more.
+
+    ⚠️ No `user_id` check: *run* must come from a read that made one."""
+    stats = run.stats_to_write()
+    stats.error = error
+    terminated = ExecutionStatus.TERMINATED
+    async with transaction() as tx:
+        ended = await AgentGraphExecution.prisma(tx).update_many(
+            where={"id": run.id, "executionStatus": ExecutionStatus.REVIEW},
+            data={
+                "executionStatus": terminated,
+                "endedAt": datetime.now(tz=timezone.utc),
+                "stats": SafeJson(stats.model_dump()),
+            },
+        )
+        if not ended:
+            return None
+        await AgentNodeExecution.prisma(tx).update_many(
+            where={
+                "agentGraphExecutionId": run.id,
+                "executionStatus": {"in": VALID_STATUS_TRANSITIONS[terminated]},
+            },
+            data=_get_update_status_data(terminated),
+        )
+    # As for every other run that ends (`_write_graph_execution_stats`).
+    await score_completed_run(run.id)
+    return await get_graph_execution(
+        user_id=run.user_id, execution_id=run.id, include_node_executions=False
+    )
+
+
 async def update_graph_execution_status(
     graph_exec_id: str, status: ExecutionStatus
 ) -> bool:
@@ -1779,6 +1846,24 @@ async def update_graph_execution_status(
     whether the status was written, which it is only from a status it may
     follow. The same ⚠️ applies."""
     return await _write_graph_execution_stats(graph_exec_id, status)
+
+
+async def get_started_safe_mode(user_id: str, execution_id: str) -> bool | None:
+    """Whether *user_id*'s run was first queued with the human-in-the-loop safe mode
+    on; None when it hasn't been, or was before runs kept it.
+
+    Raises:
+        NotFoundError: the user has no such run.
+    """
+    rows = await query_raw_with_schema(
+        'SELECT "humanInTheLoopSafeMode" AS "on" '
+        'FROM {schema_prefix}"AgentGraphExecution" WHERE "id" = $1 AND "userId" = $2',
+        execution_id,
+        user_id,
+    )
+    if not rows:
+        raise NotFoundError(f"Workflow run #{execution_id} not found.")
+    return rows[0]["on"]
 
 
 async def _write_graph_execution_stats(
@@ -1789,8 +1874,11 @@ async def _write_graph_execution_stats(
     update_tenancy: bool = False,
     organization_id: str | None = None,
     team_id: str | None = None,
+    human_in_the_loop_safe_mode: bool | None = None,
 ) -> bool:
-    if not status and not stats and not update_tenancy:
+    if not (
+        status or stats or update_tenancy or human_in_the_loop_safe_mode is not None
+    ):
         raise ValueError(
             f"Must provide either status or stats to update for execution {graph_exec_id}"
         )
@@ -1802,6 +1890,9 @@ async def _write_graph_execution_stats(
             raise ValueError("organization_id is required when updating tenancy")
         update_data["organizationId"] = organization_id
         update_data["teamId"] = team_id
+
+    if human_in_the_loop_safe_mode is not None:
+        update_data["humanInTheLoopSafeMode"] = human_in_the_loop_safe_mode
 
     if stats:
         stats_dict = stats.model_dump()
@@ -1818,7 +1909,14 @@ async def _write_graph_execution_stats(
     where_clause: AgentGraphExecutionWhereInput = {"id": graph_exec_id}
 
     if status:
-        if allowed_from := VALID_STATUS_TRANSITIONS.get(status, []):
+        allowed_from = VALID_STATUS_TRANSITIONS.get(status, [])
+        if status == ExecutionStatus.QUEUED:
+            # Somebody stopped it, so an answer that comes in meanwhile, or the
+            # check for answered runs, doesn't start it again. Its steps may be.
+            allowed_from = [
+                each for each in allowed_from if each != ExecutionStatus.TERMINATED
+            ]
+        if allowed_from:
             # Add OR clause to check if current status is one of the allowed source statuses
             where_clause["AND"] = [
                 {"id": graph_exec_id},
@@ -2274,6 +2372,11 @@ class NodeExecutionEntry(BaseModel):
     # The node is queued only to fail on an input it can't use, so it isn't
     # billed. In-memory only; a restart derives it again from the inputs.
     input_error: Optional[str] = Field(default=None, exclude=True)
+    # An Orchestrator's tool node only: its merged input, without the run's
+    # input masks. Stored as the node is marked RUNNING, as a queued node's is
+    # when it is queued, so a run that picks the node up after a restart gives
+    # it, and prices, the same input. In-memory only.
+    input_to_store: Optional[BlockInput] = Field(default=None, exclude=True)
 
 
 class ExecutionQueue(Generic[T]):

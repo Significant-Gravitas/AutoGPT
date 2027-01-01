@@ -25,6 +25,7 @@ import {
   type MCPAuthScheme,
 } from "@/lib/mcp-auth";
 import { getErrorMessage } from "@/lib/mcp-errors";
+import { clearSignInFailure, showSignInFailure } from "@/lib/sign-in-failure";
 import { normalizeMcpUrl } from "@/lib/mcp-url";
 import { connectMCPOAuth } from "@/lib/mcp-oauth";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
@@ -99,7 +100,8 @@ async function storeManualToken(
  *
  * OAuth flow: initiate login → popup → exchange code for tokens.
  * Fallback: if the server doesn't support MCP OAuth (400), prompts the user
- * to provide an API credential manually.
+ * to provide an API credential manually. A catalogued server that takes only
+ * a token skips the sign-in and asks for the token straight away.
  */
 export function MCPSetupCard({ output, retryInstruction }: Props) {
   const { onSend } = useCopilotChatActions();
@@ -115,6 +117,23 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
   // agent_name is computed by the backend as the display name for the service
   const service = output.setup_info.agent_name;
   const rejection = output.rejection ?? null;
+  const catalog = output.mcp_catalog ?? null;
+  // A token or password but no sign-in. A server that needs no credential
+  // at all is not one of them.
+  const tokenOnly = Boolean(
+    catalog &&
+      !catalog.auth_methods.includes("oauth") &&
+      catalog.auth_methods.some((m) => m === "bearer" || m === "basic"),
+  );
+  const setupInstructions = tokenOnly
+    ? (catalog?.setup_instructions ?? null)
+    : null;
+  const catalogScheme: MCPAuthScheme =
+    tokenOnly &&
+    catalog?.auth_methods.includes("basic") &&
+    !catalog.auth_methods.includes("bearer")
+      ? "basic"
+      : "bearer";
   const expertGrant = Object.values(
     output.setup_info.user_readiness?.missing_credentials ?? {},
   )
@@ -217,10 +236,12 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
     grantsUnknown
       ? "unknown"
       : Boolean(liveCredential);
-  const storedManualAuthScheme: MCPAuthScheme =
-    (liveCredential ?? serverCredentials[0])?.mcp_auth_scheme === "basic"
+  const storedCredential = liveCredential ?? serverCredentials[0];
+  const storedManualAuthScheme: MCPAuthScheme = storedCredential
+    ? storedCredential.mcp_auth_scheme === "basic"
       ? "basic"
-      : "bearer";
+      : "bearer"
+    : catalogScheme;
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -307,8 +328,21 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
     if (grantableId) void finish(grantableId);
   }
 
+  function openTokenField() {
+    setError(null);
+    setGrantError(null);
+    setShowManualToken(true);
+    // Keep the field open even if the credential list lands afterwards with
+    // a stored token; on Reconnect it replaces the Connected pill.
+    setForceDisconnected(true);
+  }
+
   async function handleConnect() {
     if (loading || oauthRequest.current) return;
+    if (tokenOnly) {
+      openTokenField();
+      return;
+    }
     const controller = new AbortController();
     oauthRequest.current = controller;
     const { signal } = controller;
@@ -326,6 +360,8 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
 
   async function connectOAuth(signal: AbortSignal) {
     const exchange = allProviders?.mcp?.mcpOAuthCallback;
+    let isSignedIn = false;
+    clearSignInFailure();
     try {
       const credential = await connectMCPOAuth({
         serverURL: serverUrl,
@@ -341,21 +377,19 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
         setError(credential.reason);
         return;
       }
+      isSignedIn = true;
+      clearSignInFailure();
       setForceDisconnected(false);
       await finish(credential.id);
     } catch (error: unknown) {
       if (signal.aborted) return;
       setConnected(false);
       setForceDisconnected(true);
-      const message = getErrorMessage(
-        error,
-        "Failed to complete sign-in. Please try again.",
-      );
-      setError(
-        message === "OAuth flow timed out"
-          ? "OAuth sign-in timed out. Please try again."
-          : message,
-      );
+      if (isSignedIn) {
+        setError(getErrorMessage(error));
+        return;
+      }
+      showSignInFailure(error, service, setError);
     }
   }
 
@@ -441,6 +475,9 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
         id: actionId,
         service,
         serverUrl,
+        iconId: catalog?.icon_id ?? null,
+        tokenOnly,
+        setupInstructions,
         connected,
         loading,
         error: error ?? grantError,
@@ -471,6 +508,9 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
     manualAuthScheme,
     serverUrl,
     service,
+    catalog?.icon_id,
+    tokenOnly,
+    setupInstructions,
   ]);
 
   if (chainActions) return null;
@@ -520,14 +560,20 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
             {granting ? "Granting…" : "Grant access"}
           </Button>
         ) : null}
-        <Button
-          variant={grantableId ? "secondary" : "primary"}
-          size="small"
-          onClick={handleConnect}
-          disabled={loading || granting}
-        >
-          {loading ? "Connecting…" : `Connect ${service}`}
-        </Button>
+        {!(tokenOnly && showManualToken) && (
+          <Button
+            variant={grantableId ? "secondary" : "primary"}
+            size="small"
+            onClick={handleConnect}
+            disabled={loading || granting}
+          >
+            {tokenOnly
+              ? "Add token"
+              : loading
+                ? "Connecting…"
+                : `Connect ${service}`}
+          </Button>
+        )}
 
         {(error || grantError) && (
           <div
@@ -541,6 +587,11 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
 
         {showManualToken && (
           <div className="mt-3 grid gap-2">
+            {setupInstructions && (
+              <Text variant="small" leading="4" tone="muted">
+                {setupInstructions}
+              </Text>
+            )}
             <MCPAuthSchemeField
               value={manualAuthScheme}
               onChange={selectScheme}

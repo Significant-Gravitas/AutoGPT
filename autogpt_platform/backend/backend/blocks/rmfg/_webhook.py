@@ -17,7 +17,7 @@ from fastapi import HTTPException, Request
 from pydantic import TypeAdapter, ValidationError
 from strenum import StrEnum
 
-from backend.data import integrations
+from backend.data.integrations import Webhook
 from backend.sdk import (
     APIKeyCredentials,
     BaseWebhooksManager,
@@ -65,9 +65,7 @@ class RMFGWebhooksManager(BaseWebhooksManager):
     WebhookType = RMFGWebhookType
 
     @classmethod
-    async def verify_signature(
-        cls, webhook: integrations.Webhook, request: Request
-    ) -> None:
+    async def verify_signature(cls, webhook: Webhook, request: Request) -> None:
         secret = webhook.config.get(SIGNING_SECRET_KEY, "")
         if not secret:
             raise HTTPException(
@@ -97,7 +95,7 @@ class RMFGWebhooksManager(BaseWebhooksManager):
     @classmethod
     async def validate_payload(
         cls,
-        webhook: integrations.Webhook,
+        webhook: Webhook,
         request: Request,
         credentials: Credentials | None = None,
     ) -> tuple[dict, str]:
@@ -166,7 +164,7 @@ class RMFGWebhooksManager(BaseWebhooksManager):
         return endpoint_id, {SIGNING_SECRET_KEY: signing_secret}
 
     async def _deregister_webhook(
-        self, webhook: integrations.Webhook, credentials: Credentials
+        self, webhook: Webhook, credentials: Credentials
     ) -> None:
         if not isinstance(credentials, (APIKeyCredentials, OAuth2Credentials)):
             logger.warning("Cannot deregister RMFG webhook: unsupported credentials")

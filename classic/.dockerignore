@@ -1,0 +1,5 @@
+# The images don't need these, and they can be big or only for this computer
+.venv/
+**/.env
+**/__pycache__/
+**/logs/

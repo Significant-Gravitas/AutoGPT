@@ -20,6 +20,7 @@ from gcloud.aio import storage as async_storage
 
 from backend.api.features.store.local_media import media_root
 from backend.data.account_erasure.models import SAFE_ID, StepReport, StepStatus, Subject
+from backend.data.account_erasure.shared_agents import TEAM_OF_OTHERS
 from backend.data.db import query_raw_with_schema
 from backend.util.data import get_data_path
 from backend.util.gcs_utils import is_not_found_error
@@ -35,19 +36,21 @@ _TRANSCRIPT_ID = re.compile(r"[0-9a-fA-F-]{8,36}")
 _TRANSCRIPT_FOLDERS = ("cli-sessions", "chat-transcripts")
 _CONCURRENT_DELETES = 16
 # URLs of the account's media that a listing staying in the marketplace, or
-# another account's library entry, still shows. $1 = the account (an ID
-# `SAFE_ID` allows, so no LIKE wildcard); `_HANDED_OVER` adds $2, the
-# listings handed over, when there are any.
-_KEPT_MEDIA_URLS = """
+# another account's library entry, still shows, or a team's, in an organization
+# somebody else is in, as one only the account is in goes with it.
+# $1 = the account (an ID `SAFE_ID` allows, so no LIKE wildcard);
+# `_HANDED_OVER` adds $2, the listings handed over, when there are any.
+_KEPT_MEDIA_URLS = f"""
     SELECT DISTINCT url FROM (
         SELECT unnest(v."imageUrls" || ARRAY[v."videoUrl", v."agentOutputDemoUrl"])
                AS url
-          FROM {schema_prefix}"StoreListingVersion" v
-          JOIN {schema_prefix}"StoreListing" l ON l."id" = v."storeListingId"
+          FROM {{schema_prefix}}"StoreListingVersion" v
+          JOIN {{schema_prefix}}"StoreListing" l ON l."id" = v."storeListingId"
          WHERE l."owningUserId" <> $1 __HANDED_OVER__
         UNION ALL
-        SELECT la."imageUrl" FROM {schema_prefix}"LibraryAgent" la
+        SELECT la."imageUrl" FROM {{schema_prefix}}"LibraryAgent" la
          WHERE la."userId" <> $1
+            OR (la."userId" IS NULL AND {TEAM_OF_OTHERS % "la"})
     ) urls
     WHERE url LIKE '%' || $1 || '%'
 """

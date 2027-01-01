@@ -1,6 +1,6 @@
 """The account an address already belongs to when an admin saves a customer's
-setup for it. The admin sees an account with only a password, and confirms it is
-the customer's, before anything is saved.
+setup for it. The admin sees that account, however it signs in, and confirms it is
+the customer's, before anything is saved: the plan and the credits go to it at once.
 
 A setup that waits needs no second look. Either no account signed in with the
 address when it was saved, or the admin confirmed the one that did; and one
@@ -10,13 +10,10 @@ that comes to use the address later has to prove it first (``proven_email``).
 from datetime import datetime
 
 from prisma import Prisma
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.data.db import query_raw_with_schema
-from backend.util.exceptions import ConflictError
-
-# Better Auth's providerId for an account's own password.
-_PASSWORD = "credential"
+from backend.data.setup_refusals import SetupConflictError
 
 
 class ExistingAccount(BaseModel):
@@ -26,17 +23,16 @@ class ExistingAccount(BaseModel):
     sign_in_methods: list[str]
     # None when no sign-in is on record; older ones aren't kept.
     last_signed_in_at: datetime | None
-
-    @property
-    def has_only_a_password(self) -> bool:
-        return all(method == _PASSWORD for method in self.sign_in_methods)
+    email_now: str | None = Field(
+        default=None,
+        description="The address it signs in with, when it has claimed the setup and "
+        "that isn't the setup's any more.",
+    )
 
     def is_to_be_confirmed(self, confirmed_account_id: str | None) -> bool:
         """Whether an admin, who confirmed *confirmed_account_id* if any, has to
         confirm that this account is the customer's."""
-        if self.id == confirmed_account_id:
-            return False
-        return self.has_only_a_password or confirmed_account_id is not None
+        return self.id != confirmed_account_id
 
 
 async def account_signing_in_with(email: str) -> ExistingAccount | None:
@@ -46,10 +42,20 @@ async def account_signing_in_with(email: str) -> ExistingAccount | None:
         ConflictError: more than one account does, in different capitals."""
     accounts = await query_raw_with_schema(_ACCOUNTS, email, model=ExistingAccount)
     if len(accounts) > 1:
-        raise ConflictError(
+        raise SetupConflictError(
             "More than one account signs in with this address, in different "
-            "capitals, so nothing says which one is the customer's."
+            "capitals, so nothing says which one is the customer's.",
+            "several_accounts",
         )
+    return accounts[0] if accounts else None
+
+
+async def account_that_claimed(user_id: str, email: str) -> ExistingAccount | None:
+    """The account a setup for *email* belongs to since they signed in, whatever
+    address it uses now. None when it has no sign-in any more."""
+    accounts = await query_raw_with_schema(
+        _ACCOUNT_BY_ID, user_id, email, model=ExistingAccount
+    )
     return accounts[0] if accounts else None
 
 
@@ -65,9 +71,10 @@ async def refuse_another_account(
     if not await query_raw_with_schema(
         _STILL_SIGNS_IN_WITH, account.id, email, client=tx
     ):
-        raise ConflictError(
+        raise SetupConflictError(
             "The account that signs in with this address changed meanwhile, so "
-            "nothing was saved. Save it again to check the account it is now."
+            "nothing was saved. Save it again to check the account it is now.",
+            "account_changed",
         )
 
 
@@ -76,7 +83,7 @@ _STILL_SIGNS_IN_WITH = """
     WHERE "id" = $1 AND lower("email") = $2
 """
 
-_ACCOUNTS = """
+_ACCOUNT = """
     SELECT account."id", account."createdAt" AS created_at,
         ARRAY(
             SELECT DISTINCT linked."providerId"
@@ -88,7 +95,14 @@ _ACCOUNTS = """
             SELECT max(event."createdAt")
             FROM {schema_prefix}"UserAuthIPEvent" event
             WHERE event."userId" = account."id" AND event."kind" = 'SIGN_IN'
-        ) AS last_signed_in_at
+        ) AS last_signed_in_at,
+        {email_now} AS email_now
     FROM {schema_prefix}"UserAuthIdentity" account
-    WHERE lower(account."email") = $1
 """
+_ACCOUNTS = (
+    _ACCOUNT.replace("{email_now}", "NULL") + """WHERE lower(account."email") = $1"""
+)
+_ACCOUNT_BY_ID = (
+    _ACCOUNT.replace("{email_now}", """NULLIF(lower(account."email"), $2)""")
+    + """WHERE account."id" = $1"""
+)

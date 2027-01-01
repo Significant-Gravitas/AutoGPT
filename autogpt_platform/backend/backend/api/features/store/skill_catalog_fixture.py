@@ -146,3 +146,19 @@ def write_catalog(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
     return root
+
+
+def drop_hashes(root: Path) -> Path:
+    """Rewrite *root*'s ``release.json`` as schema 3, without hashes."""
+    path = root / "release.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    del manifest["catalog_sha256"], manifest["experts"]
+    manifest["schema_version"] = 3
+    manifest["executable_files"] = [
+        f"{package['slug']}/{file['path']}"
+        for package in manifest.pop("packages")
+        for file in package["files"]
+        if file["executable"]
+    ]
+    path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return root

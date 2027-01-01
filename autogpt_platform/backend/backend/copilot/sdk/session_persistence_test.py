@@ -35,6 +35,7 @@ from backend.copilot.response_model import (
     StreamToolOutputAvailable,
     StreamTurnPaused,
 )
+from backend.copilot.sdk.compaction import CompactionTracker
 from backend.copilot.sdk.service import (
     _dispatch_response,
     _intermediate_flush_blocked,
@@ -553,6 +554,23 @@ class TestIntermediateFlushBlocked:
         assert (
             _intermediate_flush_blocked(acc, _make_adapter(text_streaming=True)) is True
         )
+
+    def test_open_sdk_compaction_blocks_flush(self) -> None:
+        acc = _StreamAccumulator(
+            assistant_response=ChatMessage(role="assistant", content="x"),
+            accumulated_tool_calls=[_tool_call("t")],
+            has_appended_assistant=True,
+            has_tool_results=True,
+        )
+        compaction = CompactionTracker()
+        compaction.on_compact("")
+        compaction.emit_start_if_ready()
+
+        assert _intermediate_flush_blocked(acc, _make_adapter(), compaction) is True
+
+        compaction.abort_sdk_compaction()
+
+        assert _intermediate_flush_blocked(acc, _make_adapter(), compaction) is False
 
     def test_split_text_then_tool_use_keeps_call_on_same_row(self) -> None:
         """End-to-end: a text preamble then a tool_use (separate events). The

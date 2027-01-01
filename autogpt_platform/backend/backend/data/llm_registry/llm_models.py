@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from backend.data.llm_registry.catalog import get_catalog
 from backend.data.llm_registry.catalog_model import CatalogPayload
+from backend.integrations.providers import ProviderName
 
 if TYPE_CHECKING:
     from pydantic.fields import FieldInfo
@@ -135,9 +136,12 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
         if "/" in value:
             stripped = value.split("/", 1)[1]
             try:
-                return cls(stripped)
+                model = cls(stripped)
             except ValueError:
                 return None
+            # A direct xAI model runs only on the user's own key, so a
+            # prefixed spelling such as OpenRouter's must not reach it.
+            return None if model.metadata.provider == ProviderName.XAI else model
         return None
 
     # OpenAI models
@@ -288,11 +292,15 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     GROK_4_7 = "x-ai/grok-4.7"
     GROK_4_20_MULTI_AGENT = "x-ai/grok-4.20-multi-agent"
     GROK_CODE_FAST_1 = "x-ai/grok-code-fast-1"
+    # xAI's own API, on the user's key. The "x-ai/" ids above go via OpenRouter.
+    XAI_GROK_4_7 = "grok-4.7"
+    XAI_GROK_4_3 = "grok-4.3"
     KIMI_K2_5 = "moonshotai/kimi-k2.5"
     KIMI_K2_6 = "moonshotai/kimi-k2.6"
     KIMI_K2_THINKING = "moonshotai/kimi-k2-thinking"
     KIMI_K3 = "moonshotai/kimi-k3"
     KIMI_K3_1_PRO = "moonshotai/kimi-k3.1-pro"
+    KIMI_K3_2_FLASH = "moonshotai/kimi-k3.2-flash"
     QWEN3_235B_A22B_THINKING = "qwen/qwen3-235b-a22b-thinking-2507"
     QWEN3_CODER = "qwen/qwen3-coder"
     QWEN3_8_MAX_0902 = "qwen/qwen3.8-max-0902"
@@ -320,6 +328,7 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     # Tencent models
     TENCENT_HY4_PREVIEW = "tencent/hy4-preview"
     TENCENT_HY4 = "tencent/hy4"
+    TENCENT_HY4_1_FLASH = "tencent/hy4.1-flash"
     # Unbiased models
     UNBIASED_PARETO = "unbiased/pareto"
     # Llama API models

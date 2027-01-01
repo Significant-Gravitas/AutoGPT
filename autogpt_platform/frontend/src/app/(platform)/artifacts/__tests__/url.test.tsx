@@ -17,6 +17,7 @@ import {
   resetNavigation,
   routerMock,
 } from "./navigation-mock";
+import { signIn } from "./signed-in";
 
 vi.mock("next/navigation", async () => {
   const { navigationMock } = await import("./navigation-mock");
@@ -92,7 +93,10 @@ const baseFile = {
 };
 
 describe("ArtifactsPage - folder in the URL", () => {
-  beforeEach(() => resetNavigation());
+  beforeEach(() => {
+    resetNavigation();
+    signIn();
+  });
 
   test("opens the folder named by the URL on load", async () => {
     resetNavigation("folder=fld-1");

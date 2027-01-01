@@ -16,6 +16,7 @@ from typing import Any, LiteralString, TypeVar, cast
 
 import httpx
 import pytest
+from prisma import Prisma
 from prometheus_client import REGISTRY
 
 from backend.data import tenancy
@@ -89,6 +90,34 @@ SELECT count(*)::int AS n FROM behind
 """
 
 
+async def sessions_waiting_behind(tx: Prisma) -> int:
+    """How many sessions wait behind *tx*, asked on its own connection."""
+    (behind,) = await tx.query_raw(_WAITING_BEHIND_THIS_SESSION)
+    return behind["n"]
+
+
+class SideBySide:
+    """Two requests at once, each stopping here (`meet`) until the other is here too,
+    or stands at a lock behind it. They do so once; after that nobody waits."""
+
+    def __init__(self) -> None:
+        self.here = 0
+        self.met = asyncio.Event()
+
+    async def meet(self, tx: Prisma | None = None) -> None:
+        """*tx* is the transaction this one has open, if any."""
+        if self.met.is_set():
+            return
+        self.here += 1
+        if self.here == 2:
+            self.met.set()
+        async with asyncio.timeout(KEYED_WAIT.total_seconds()):
+            while not self.met.is_set():
+                if tx is not None and await sessions_waiting_behind(tx):
+                    self.met.set()
+                await asyncio.sleep(0.05)
+
+
 class HeldLock:
     """A lock held (`lock_held`, `row_held`): wait until sessions wait behind
     it, and let it go."""
@@ -136,10 +165,8 @@ async def lock_held(statement: LiteralString, *args: Any) -> AsyncIterator[HeldL
                         break
                     async with asyncio.timeout(KEYED_WAIT.total_seconds()):
                         while True:
-                            (behind,) = await tx.query_raw(_WAITING_BEHIND_THIS_SESSION)
-                            if lock.release.is_set() or (
-                                behind["n"] >= lock.wanted[-1]
-                            ):
+                            behind = await sessions_waiting_behind(tx)
+                            if lock.release.is_set() or behind >= lock.wanted[-1]:
                                 break
                             await asyncio.sleep(0.05)
                     lock.reached.set()

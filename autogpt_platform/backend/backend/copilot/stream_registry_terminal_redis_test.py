@@ -86,7 +86,7 @@ async def test_lost_publication_recovers_after_next_turn_with_actual_lua(
             skip_error_publish=stopped,
             turn_id="old",
         )
-        terminal_key = registry._get_turn_terminal_key("s", "old")
+        terminal_key = registry.get_turn_terminal_key("s", "old")
         assert 0 < await redis.ttl(terminal_key) <= registry.config.stream_ttl
         await registry.create_session("s", None, "", "", turn_id="next")
         terminal = await redis.get(terminal_key)

@@ -12,6 +12,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockType,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks._sub_agent_wait import SubAgentWait
 from backend.data.execution import (
     ExecutionContext,
@@ -56,6 +57,9 @@ NO_WORKFLOW_TO_RUN = (
 
 
 class AgentExecutorBlock(Block):
+    # Runs the workflow for whoever this run is for, the expert included.
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     # Coordination block: waits on a child graph's full execution. The child
     # has its own per-node wall-clock caps, so applying the parent's leaf-
     # block cap here would false-positive on legitimately long sub-agent runs.

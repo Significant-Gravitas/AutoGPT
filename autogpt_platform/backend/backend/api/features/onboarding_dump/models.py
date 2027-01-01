@@ -244,7 +244,7 @@ class RecommendedExpert(BaseModel):
 
     ``template_id`` is always a live template — the model only ever picks
     ids off the roster it was shown, and anything else is dropped before
-    storage. ``name``/``role``/``avatar_url`` are copied from that
+    storage. ``name``/``role``/``job_title``/``avatar_url`` are copied from that
     template server-side rather than trusted from the model, so a card
     can never introduce an expert who does not exist.
     """
@@ -252,6 +252,7 @@ class RecommendedExpert(BaseModel):
     template_id: str
     name: str
     role: str
+    job_title: str | None = None
     avatar_url: str | None = None
     reason: str = ""
     workflow_names: list[str] = []
@@ -390,10 +391,6 @@ class InterviewStartResponse(BaseModel):
 
     session_id: str
     """The interview's chat session; each person has one."""
-    turn_id: str | None = None
-    """Otto's first turn, when this call started it. None when there was
-    nothing to start: the client then reads the session, which resumes any
-    turn still running in it."""
     stage: str | None = None
     """``ChatSessionMetadata.onboarding_interview_stage``; None while Otto is
     still asking."""

@@ -5,6 +5,7 @@ from stagehand import AsyncStagehand
 from stagehand.types.session_act_params import Options as ActOptions
 
 from backend.blocks._base import DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
+from backend.blocks._person import PersonUse
 from backend.blocks.llm import (
     MODEL_METADATA,
     AICredentials,
@@ -120,6 +121,8 @@ class _StagehandInput(BlockSchemaInput):
 
 
 class StagehandObserveBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(_StagehandInput):
         # Browserbase credentials (Stagehand provider) or raw API key
         stagehand_credentials: CredentialsMetaInput = (
@@ -206,6 +209,8 @@ class StagehandObserveBlock(Block):
 
 
 class StagehandActBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 
     class Input(_StagehandInput):
@@ -307,6 +312,8 @@ class StagehandActBlock(Block):
 
 
 class StagehandExtractBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(_StagehandInput):
         # Browserbase credentials (Stagehand provider) or raw API key
         stagehand_credentials: CredentialsMetaInput = (

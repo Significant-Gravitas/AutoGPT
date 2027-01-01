@@ -18,7 +18,7 @@ challenges/
 
 ```bash
 # From the classic/ directory
-poetry run direct-benchmark run --tests ReadFile
-poetry run direct-benchmark run --strategies one_shot --models claude
-poetry run direct-benchmark run --help
+uv run direct-benchmark run --tests ReadFile
+uv run direct-benchmark run --strategies one_shot --models claude
+uv run direct-benchmark run --help
 ```

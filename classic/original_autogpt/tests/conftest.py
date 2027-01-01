@@ -47,13 +47,10 @@ def storage(app_data_dir: Path) -> FileStorage:
 @pytest.fixture(scope="function")
 def config(
     tmp_workspace: Path,
-    app_data_dir: Path,
 ):
     if not os.environ.get("OPENAI_API_KEY"):
         os.environ["OPENAI_API_KEY"] = "sk-dummy"
     config = ConfigBuilder.build_config_from_env(workspace=tmp_workspace)
-
-    config.app_data_dir = app_data_dir
 
     config.noninteractive_mode = True
 

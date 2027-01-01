@@ -13,6 +13,7 @@ from backend.integrations.providers import ProviderName
 from backend.util.request import Requests, Response
 
 from ._base import BaseWebhooksManager
+from .cleanup import WebhookCleanup
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +138,11 @@ class StripeWebhooksManager(BaseWebhooksManager):
             )
         return payload, event_type
 
+    @classmethod
+    def event_id(cls, payload: dict) -> str | None:
+        # https://docs.stripe.com/webhooks#handle-duplicate-events
+        return payload.get("id")
+
     async def _register_webhook(
         self,
         credentials: Credentials,
@@ -181,12 +187,12 @@ class StripeWebhooksManager(BaseWebhooksManager):
 
     async def _deregister_webhook(
         self, webhook: integrations.Webhook, credentials: Credentials
-    ) -> None:
+    ) -> WebhookCleanup | None:
         if not isinstance(credentials, APIKeyCredentials):
             logger.warning(
                 "Cannot deregister Stripe webhook: API key credentials required"
             )
-            return
+            return WebhookCleanup.UNCONFIRMED
 
         endpoint_id = webhook.provider_webhook_id
         if not endpoint_id:
@@ -203,3 +209,6 @@ class StripeWebhooksManager(BaseWebhooksManager):
                 f"Failed to deregister Stripe webhook {endpoint_id}: "
                 f"{_error_message(response)}"
             )
+            # The endpoint may still be live at Stripe; let the caller warn about it.
+            return WebhookCleanup.UNCONFIRMED
+        return None

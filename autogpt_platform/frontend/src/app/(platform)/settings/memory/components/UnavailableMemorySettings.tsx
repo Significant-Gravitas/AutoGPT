@@ -1,3 +1,4 @@
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { Text } from "@/components/atoms/Text/Text";
 import { useMemoryScope } from "../useMemoryScope";
 import { useLearningHistory } from "../useLearningHistory";
@@ -19,6 +20,9 @@ export function UnavailableMemorySettings() {
           Long-term memory is unavailable on this installation.
         </Text>
       </header>
+      {learning.decisions.length > 0 ? (
+        <PlanLine place="memory" className="pl-4" />
+      ) : null}
       <UnderstandingCard />
       {learning.enabled ? (
         <ScopeCard

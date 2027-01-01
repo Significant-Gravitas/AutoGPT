@@ -48,7 +48,8 @@ class Evaluator:
             elif eval_type == "pytest":
                 score = self._eval_pytest(result, challenge)
             elif eval_type == "llm":
-                # LLM evaluation not yet implemented, fall back to string match
+                # LLM evaluation not yet implemented, fall back to string match.
+                # This fails if there are no strings to match.
                 score = self._eval_string_match(content, ground)
             else:
                 # Default: string matching (type "file" or unspecified)
@@ -96,6 +97,10 @@ class Evaluator:
         should_contain = ground.get("should_contain", [])
         should_not_contain = ground.get("should_not_contain", [])
         case_sensitive = ground.get("case_sensitive", True)
+        if not should_contain and not should_not_contain:
+            raise ValueError("the challenge does not say what to look for")
+        if not content:
+            return 0.0  # The agent didn't write the files to check
 
         check_content = content if case_sensitive else content.lower()
 
@@ -138,9 +143,11 @@ class Evaluator:
                         shutil.copy2(item, tmpdir_path / item.name)
 
             # Run the test file(s)
+            files_run = 0
             for target in target_files:
                 test_file = tmpdir_path / target
                 if test_file.exists() and test_file.suffix == ".py":
+                    files_run += 1
                     proc = subprocess.run(
                         [sys.executable, str(test_file)],
                         cwd=str(tmpdir_path),
@@ -152,6 +159,8 @@ class Evaluator:
                         return 0.0
                     if "error" in proc.stderr.lower():
                         return 0.0
+            if not files_run:
+                raise ValueError("the challenge has no test file to run")
 
         return 1.0
 
@@ -173,10 +182,24 @@ class Evaluator:
                     if item.is_file():
                         shutil.copy2(item, tmpdir_path / item.name)
 
+            # The agent may have changed or deleted the tests it was given,
+            # or left failing tests of its own: grade with the challenge's
+            # own tests only, from every folder they come from.
+            tests: set[str] = set()
+            for folder in ("artifacts_in", "custom_python"):
+                for item in (challenge.artifacts_dir / folder).rglob("test_*.py"):
+                    relative = item.relative_to(challenge.artifacts_dir / folder)
+                    dest = tmpdir_path / relative
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(item, dest)
+                    tests.add(str(relative))
+            if not tests:
+                raise ValueError("the challenge has no test file to run")
+
             # Run pytest
             try:
                 proc = subprocess.run(
-                    [sys.executable, "-m", "pytest", "-v"],
+                    [sys.executable, "-m", "pytest", "-v", *sorted(tests)],
                     cwd=str(tmpdir_path),
                     capture_output=True,
                     text=True,

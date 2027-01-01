@@ -523,13 +523,7 @@ export type NodeExecutionResult = {
 };
 
 /* Structured validation error types for graph execution */
-export type GraphValidationErrorResponse = {
-  detail: {
-    type: "validation_error";
-    message: string;
-    node_errors: Record<string, Record<string, string>>;
-  };
-};
+export type { GraphValidationErrorResponse } from "@/lib/api-error";
 
 /* *** LIBRARY *** */
 
@@ -646,12 +640,15 @@ export type CredentialsMetaResponse = {
   mcp_auth_scheme?: "basic" | "bearer" | null;
   is_system?: boolean;
   is_managed?: boolean;
+  /** Set on a connection that is a team's or the organization's. */
+  owner_type?: "TEAM" | "ORG";
 };
 
 /* Mirror of backend/api/features/integrations/router.py:CredentialsDeletionResponse */
 export type CredentialsDeleteResponse = {
   deleted: true;
   revoked: boolean | null;
+  webhooks_left?: boolean;
 };
 
 /* Mirror of backend/api/features/integrations/router.py:CredentialsDeletionNeedsConfirmationResponse */

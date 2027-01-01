@@ -51,6 +51,7 @@ Engineering calls for the first version:
   answering is refused (409) for the client to send again once the reply
   ends; the sender's own follow-ups still join their running turn.
 - Expert chats can't become multiplayer yet.
+- Neither can a chat on someone's computer: it is for the person who started it.
 
 ## How it works
 
@@ -72,6 +73,7 @@ stay single-person and nothing is backfilled.
 | See it in their chat list | yes | yes (never pinned for them) |
 | Read history, follow the live reply | yes | yes |
 | Send a message (runs as the sender) | yes | yes |
+| Send a message in a chat on the creator's computer | yes | no |
 | Stop the running reply | yes | yes |
 | Add people from the chat's organization (and team) | yes | yes |
 | Take someone else out | yes | no |
@@ -164,7 +166,9 @@ Slices 1 and 2 stand on their own and can merge first; 3 needs 1; 3b needs 1–3
   Today a turn only gets a computer made for its sender, and the chat remembers
   one. So when the sender changes, the earlier computer stays paused and the new
   one starts without its programs, screen and unsaved files. Deleting the chat
-  ends only the computers made for the person who deletes it.
+  ends only the computers made for the person who deletes it. Erasing the
+  account the chat belongs to also ends the one the chat remembers, whoever it was
+  made for, as it holds what was done in that chat.
 - Background subtasks started by one person's turn aren't cancelled when someone
   else presses Stop.
 - The "needs you" question Otto raises in someone else's turn doesn't reach

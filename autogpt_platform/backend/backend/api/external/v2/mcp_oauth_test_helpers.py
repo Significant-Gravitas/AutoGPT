@@ -112,6 +112,8 @@ class ConsentPage:
 
     async def callback(self) -> AuthorizationCodeResult:
         query = parse_qs(urlparse(self._redirect_url).query)
+        # A refused sign-in comes back on the redirect too, with its reason.
+        assert "code" in query, query
         # RFC 9207: the SDK checks the redirect's `iss` against the issuer.
         return AuthorizationCodeResult(
             code=query["code"][0],

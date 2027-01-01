@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from backend.api.features import oauth, oauth_client_policy
 from backend.api.features.oauth_metadata import oauth_issuer
+from backend.api.features.oauth_registration import IGNORED_SCOPES
 from backend.data.auth.oauth import OAuthApplicationInfo
 
 REGISTERED = "https://client.example/callback"
@@ -248,8 +249,8 @@ async def test_a_closed_account_gets_no_code():
     issue.assert_not_awaited()
 
 
-def test_a_request_may_ask_for_every_scope_but_no_more():
-    every = [scope.value for scope in APIKeyPermission]
+def test_a_request_may_ask_for_every_scope_and_the_ignored_ones_but_no_more():
+    every = [scope.value for scope in APIKeyPermission] + sorted(IGNORED_SCOPES)
     one_too_many = [APIKeyPermission.IDENTITY.value] * (len(every) + 1)
 
     assert _request(REGISTERED, scopes=every).scopes == every

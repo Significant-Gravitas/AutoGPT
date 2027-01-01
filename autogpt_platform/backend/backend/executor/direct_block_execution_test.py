@@ -3,7 +3,6 @@ running at its deadline and kills it if it outlasts the cancel."""
 
 import asyncio
 import errno
-import gc
 import gzip
 import json
 import os
@@ -258,7 +257,6 @@ def _run_parent(
     start_run_parent()
     yield direct_block_execution._run_parent
     stop_run_parent()
-    gc.unfreeze()
 
 
 def _context() -> ExecutionContext:

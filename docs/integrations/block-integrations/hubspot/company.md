@@ -38,7 +38,7 @@ Company data is passed as a dictionary with standard HubSpot company properties 
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
 | company | Company information | Dict[str, Any] |
-| status | Operation status | str |
+| status | created, retrieved, updated, or company_not_found | str |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

@@ -48,13 +48,3 @@ rules:
       # Classic: the expanded values are the workflows' own env, not event data.
       - classic-autogpt-docker-ci.yml
       - classic-autogpt-docker-release.yml
-
-  superfluous-actions:
-    ignore:
-      # Classic
-      - classic-benchmark_publish_package.yml
-
-  use-trusted-publishing:
-    ignore:
-      # Classic
-      - classic-benchmark_publish_package.yml

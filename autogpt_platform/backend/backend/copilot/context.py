@@ -292,6 +292,8 @@ def get_sdk_cwd() -> str:
 
 
 E2B_WORKDIR = "/home/user"
+# The PATH a bash_exec command starts with. The box's login files can add to it.
+E2B_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 E2B_ALLOWED_DIRS: tuple[str, ...] = (E2B_WORKDIR, "/tmp")
 E2B_ALLOWED_DIRS_STR: str = " or ".join(E2B_ALLOWED_DIRS)
 
@@ -321,7 +323,16 @@ def get_allowed_dirs(sandbox: ExecutorSandbox | None) -> tuple[str, ...]:
     machine.
     """
     if is_local_pc_executor(sandbox) and sandbox.allowed_root:
-        return (sandbox.allowed_root,)
+        # The chat's other folders are allowed too; each one's own session on
+        # the computer still jails its paths to that folder alone.
+        return (
+            sandbox.allowed_root,
+            *(
+                folder.allowed_root
+                for folder in sandbox.folder_shims.values()
+                if folder.allowed_root
+            ),
+        )
     return E2B_ALLOWED_DIRS
 
 
@@ -377,8 +388,9 @@ def is_sdk_tool_path(path: str) -> bool:
 def resolve_executor_path(path: str, sandbox: ExecutorSandbox | None) -> str:
     """Normalise *path* against the active executor's workdir + allowed dirs.
 
-    For LocalPCShim: resolves relative paths against `shim.allowed_root` and
-    validates against `(shim.allowed_root,)`. Note this is the platform-side
+    For LocalPCShim: resolves relative paths against `shim.allowed_root`, the
+    chat's first folder, and validates against the root of every folder the
+    chat has (`get_allowed_dirs`). Note this is the platform-side
     lexical check only — the shim itself enforces the real path jail per
     autogpt-local-executor/docs/CROSS_PLATFORM.md (realpath + case-fold per FS
     + reserved-name + ADS

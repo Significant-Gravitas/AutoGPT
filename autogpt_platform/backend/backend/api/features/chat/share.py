@@ -53,6 +53,8 @@ async def _live_chat_share_action(
     ctx: auth.RequestContext,
     org_action: auth.OrgAction,
     team_action: auth.TeamAction,
+    *,
+    makes_a_link: bool = False,
 ) -> AsyncIterator[tuple[str | None, str | None]]:
     session = await get_chat_session_metadata(session_id, user_id)
     if (
@@ -61,6 +63,12 @@ async def _live_chat_share_action(
         or (ctx.team_id is not None and session.team_id != ctx.team_id)
     ):
         raise HTTPException(status_code=404, detail="Chat session not found")
+    if makes_a_link and session.metadata.team_expert:
+        # It may hold what the team's own accounts answered.
+        raise HTTPException(
+            status_code=409,
+            detail="A chat with a team's expert can't be shared by link yet.",
+        )
     try:
         async with live_resource_permission_barrier(
             user_id,
@@ -192,6 +200,7 @@ async def enable_chat_sharing(
             ctx,
             auth.OrgAction.CREATE_RESOURCES,
             auth.TeamAction.CREATE_AGENTS,
+            makes_a_link=True,
         ) as (organization_id, team_id):
             share_token = await share_db.enable_chat_session_share(
                 session_id=session_id,

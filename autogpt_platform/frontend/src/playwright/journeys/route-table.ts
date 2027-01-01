@@ -201,19 +201,25 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
       "Billing: a self-hosted stack without payments answers it with the not-found page (useBillingStatus)",
     hostedOnly: true,
   },
+  "/settings/spend": {
+    reason:
+      "Spend, for an installation without payments: with them on, Billing has it. A self-hosted stack's people have no company organization, so they get the not-found page",
+    landsOn: "/settings/billing",
+    hostedOnly: true,
+  },
   "/settings/organization": {
     reason:
-      "Organizations: only a person with them on has the page, and anyone else gets the not-found page. The crawl's people have them off: hosted-flags.json leaves SHOW_ORG_SETTINGS out, because CI also hands that file to the backend as FORCE_FLAG_ overrides, and one for this flag would switch every admin's grant off",
+      "Organizations: only a person with them on has the page, and anyone else gets the not-found page. In their own place it sends them to Home. The crawl's people have them off: hosted-flags.json leaves SHOW_ORG_SETTINGS out, because CI also hands that file to the backend as FORCE_FLAG_ overrides, and one for this flag would switch every admin's grant off",
     onlyWithFlag: "SHOW_ORG_SETTINGS",
   },
   "/teams": {
     reason:
-      "All teams: only a person with organizations on, in a company organization, has the page (useTeamPagesGate), and anyone else gets the not-found page. The crawl's people have organizations off, as at Organization settings. With them on, a personal account still gets the not-found page, so a crawl serving them on would need a company's member",
+      "All teams: only a person with organizations on has the page (useTeamPagesGate), and anyone else gets the not-found page. The crawl's people have organizations off, as at Organization settings. With them on, a personal account gets the page that says where teams are, so a crawl of the teams themselves would need a company's member",
     onlyWithFlag: "SHOW_ORG_SETTINGS",
   },
   "/teams/[teamId]": {
     reason:
-      "a team's place: as with All teams, only a person with organizations on, in a company organization, has it (useTeamPagesGate), and anyone else, the crawl's people included, gets the not-found page",
+      "a team's place: as with All teams, only a person with organizations on has it (useTeamPagesGate), and anyone else, the crawl's people included, gets the not-found page",
     onlyWithFlag: "SHOW_ORG_SETTINGS",
   },
   "/profile/dashboard": {
@@ -229,6 +235,18 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
     reason:
       "an OAuth app's integrations setup: opened without the app's request, it says what's missing",
     ...MISSING_OAUTH_PARAMETERS,
+  },
+  "/admin": {
+    reason: "the admin index has no page of its own and opens Users",
+    landsOn: "/admin/users",
+  },
+  "/admin/settings": {
+    reason: "the empty settings stub redirects to Users",
+    landsOn: "/admin/users",
+  },
+  "/admin/dashboard": {
+    reason: "the empty dashboard stub redirects to Users",
+    landsOn: "/admin/users",
   },
   "/admin/impersonation": {
     reason: "opens Users, where an admin starts impersonating",
@@ -345,6 +363,8 @@ export const PAGE_TITLES: Record<string, string | RegExp> = {
   "/settings/billing": "Billing – AutoGPT Platform",
   "/settings/creator-dashboard": "Creator dashboard – AutoGPT Platform",
   "/settings/memory": "Memory – AutoGPT Platform",
+  // With payments on, it shows until the page sends the person on to Billing.
+  "/settings/spend": "Spend – AutoGPT Platform",
   "/share/[token]": "Shared Workflow Run - AutoGPT",
   "/share/chat/[token]": "Shared Chat - AutoGPT",
   "/tour": "Watch AutoGPT build a working agent in 60 seconds",
@@ -384,7 +404,7 @@ export const DYNAMIC_ROUTES: Record<string, DynamicRoute> = {
     sampledIn: "own data",
     sample: "a workflow the journey makes",
   },
-  "/team/[expertId]": {
+  "/experts/[expertId]": {
     sampledIn: "own data",
     sample: "an expert the journey hires",
   },

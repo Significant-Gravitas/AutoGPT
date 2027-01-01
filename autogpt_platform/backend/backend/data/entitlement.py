@@ -78,8 +78,8 @@ _REFUSALS: dict[PaywallReason, str] = {
 # point at the open one, so they name the one checked.
 _REFUSALS_ELSEWHERE: dict[PaywallReason, str] = {
     "no_plan": (
-        "This is in your personal organization, where a subscription is required "
-        "to {action}. Upgrade to continue."
+        "This is in your personal account, where a subscription is required to "
+        "{action}. Upgrade to continue."
     ),
     "org_plan_required": (
         "{org} needs an active plan to {action}. Ask its owner to contact AutoGPT "
@@ -322,12 +322,14 @@ async def enforce_entitlement(
     action: str = "use this feature",
     name_the_owner: bool = False,
     on_screen: str | None = None,
+    only_reads: bool = False,
 ) -> None:
     """HTTP gate: 402 when refused, 503 with ``Retry-After`` when the plan
     can't be read. *name_the_owner* and *on_screen* as in
     :func:`refusal_message`: a route acting on something it found by id
     checks the organization that is in (the one the work is handed), and
-    passes the request's as *on_screen*."""
+    passes the request's as *on_screen*. *only_reads*: a member of an
+    organization its ended plan made read-only is let through."""
     try:
         reason = await paywall_reason(user_id, org_id)
     except Exception as exc:
@@ -339,6 +341,8 @@ async def enforce_entitlement(
             detail="Subscription state temporarily unavailable, retry shortly.",
             headers={"Retry-After": "30"},
         ) from exc
+    if only_reads and reason == "org_plan_ended":
+        return
     if reason is not None:
         raise _refusal(
             await refusal_message(
@@ -433,6 +437,28 @@ async def enforce_payment_paywall(
     (:func:`refusal_message`).
     """
     await enforce_entitlement(ctx.user_id, ctx.org_id, name_the_owner=True)
+
+
+async def enforce_payment_paywall_to_read(
+    ctx: RequestContext = fastapi.Security(get_request_context),
+) -> None:
+    """As :func:`enforce_payment_paywall`, for a route that takes work on our
+    side but only shows what is there already: it stays open in an organization
+    that its ended plan made read-only."""
+    await enforce_entitlement(
+        ctx.user_id, ctx.org_id, name_the_owner=True, only_reads=True
+    )
+
+
+async def enforce_organization_paywall(
+    ctx: RequestContext = fastapi.Security(get_request_context),
+) -> None:
+    """As :func:`enforce_payment_paywall`, for a route that needs no plan in
+    the person's personal organization. There it looks nothing up, so a plan
+    that can't be read, or isn't ready yet, doesn't stop them."""
+    if ctx.org_is_personal:
+        return
+    await enforce_payment_paywall(ctx)
 
 
 async def team_org_snapshot(org_id: str | None) -> OrgPlanSnapshot | None:

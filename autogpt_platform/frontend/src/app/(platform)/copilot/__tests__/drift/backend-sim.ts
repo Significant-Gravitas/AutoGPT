@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect } from "vitest";
 import { compareEntryIds } from "../../stream/turnConverter";
+import { persistedPromptId } from "../../stream/turnTail";
 import {
   renderHost,
   TEST_BACKEND_BASE_URL,
@@ -70,6 +71,8 @@ export function createBackendSim(plans: TurnPlan[]) {
     startedAt: "",
     committed: [] as Row[],
     current: [] as Row[],
+    /** The id each sent prompt's row is saved under, by the row's place. */
+    promptIds: new Map<Row, string>(),
   };
   const turns = plans.map(simulatedTurn);
   const published = new Map<number, number>();
@@ -83,6 +86,17 @@ export function createBackendSim(plans: TurnPlan[]) {
     state.running = true;
     state.current = rowsBeforeTurn(plans[index].turn, turns[index]);
     published.set(index, 0);
+  }
+
+  // A send's prompt is saved under the id the backend makes of its message_id.
+  function savePromptAs(index: number, messageId: string) {
+    const prompt = rowsBeforeTurn(plans[index].turn, turns[index]).at(-1);
+    if (prompt?.role !== "user") return;
+    const id = persistedPromptId("test-user", TEST_SESSION_ID, messageId);
+    const saved = plans[index].persistedRows?.find(
+      (row) => row.sequence === prompt.sequence,
+    );
+    for (const row of [prompt, saved]) if (row) state.promptIds.set(row, id);
   }
 
   // A checkpoint names the rows a persist landed; the GET reads them from then on.
@@ -211,8 +225,10 @@ export function createBackendSim(plans: TurnPlan[]) {
 
   return {
     handlers: [
-      http.post(STREAM_URL, () => {
+      http.post(STREAM_URL, async ({ request }) => {
+        const { message_id } = (await request.json()) as { message_id: string };
         startTurn(state.turnIndex + 1);
+        savePromptAs(state.turnIndex, message_id);
         return open(state.turnIndex);
       }),
       http.get(STREAM_URL, ({ request }) => {
@@ -246,7 +262,10 @@ export function createBackendSim(plans: TurnPlan[]) {
         oldest_sequence: null,
         metadata: { dry_run: false, builder_graph_id: null },
         expert_id: null,
-        messages: numbered([...state.committed, ...state.current]),
+        messages: numbered(
+          [...state.committed, ...state.current],
+          state.promptIds,
+        ),
         active_stream: state.running
           ? {
               turn_id: turns[state.turnIndex].id,
@@ -262,6 +281,7 @@ export function createBackendSim(plans: TurnPlan[]) {
     finalRows() {
       return numbered(
         plans.flatMap((plan) => plan.persistedRows ?? plan.turn.rows),
+        state.promptIds,
       );
     },
   };
@@ -393,10 +413,10 @@ function rowsBeforeTurn(
   return firstOther === -1 ? turn.rows : turn.rows.slice(0, firstOther);
 }
 
-function numbered(rows: Row[]): Row[] {
+function numbered(rows: Row[], promptIds: Map<Row, string>): Row[] {
   return rows.map((row, sequence) => ({
     ...row,
-    id: `row-${sequence}`,
+    id: promptIds.get(row) ?? `row-${sequence}`,
     sequence,
   }));
 }

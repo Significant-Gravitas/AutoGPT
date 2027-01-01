@@ -16,6 +16,8 @@ from backend.copilot.executor.utils import (
     COPILOT_EXECUTION_EXCHANGE,
     COPILOT_EXECUTION_QUEUE_NAME,
     COPILOT_EXECUTION_ROUTING_KEY,
+    COPILOT_LOCK_WAIT_QUEUE_NAME,
+    COPILOT_LOCK_WAIT_ROUTING_KEY,
     CancelCoPilotEvent,
     CoPilotExecutionEntry,
     CoPilotLogMetadata,
@@ -196,7 +198,7 @@ class TestCreateCopilotQueueConfig:
     def test_returns_valid_config(self):
         config = create_copilot_queue_config()
         assert len(config.exchanges) == 2
-        assert len(config.queues) == 1
+        assert len(config.queues) == 2
 
     def test_execution_queue_properties(self):
         config = create_copilot_queue_config()
@@ -206,6 +208,23 @@ class TestCreateCopilotQueueConfig:
         assert exec_queue.durable is True
         assert exec_queue.exchange == COPILOT_EXECUTION_EXCHANGE
         assert exec_queue.routing_key == COPILOT_EXECUTION_ROUTING_KEY
+
+    def test_the_lock_wait_queue_returns_a_turn_to_the_run_queue(self):
+        config = create_copilot_queue_config()
+        waiting = next(
+            q for q in config.queues if q.name == COPILOT_LOCK_WAIT_QUEUE_NAME
+        )
+        assert waiting.exchange == COPILOT_EXECUTION_EXCHANGE
+        assert waiting.routing_key == COPILOT_LOCK_WAIT_ROUTING_KEY
+        assert waiting.arguments is not None
+        back_to = (
+            waiting.arguments["x-dead-letter-exchange"],
+            waiting.arguments["x-dead-letter-routing-key"],
+        )
+        assert back_to == (
+            COPILOT_EXECUTION_EXCHANGE.name,
+            COPILOT_EXECUTION_ROUTING_KEY,
+        )
 
     def test_config_declares_no_shared_cancel_queue(self):
         """A queue in this config is declared by every holder, the publishing

@@ -36,8 +36,8 @@ def redis():
         yield store
 
 
-def _row(status: ReviewStatus) -> SimpleNamespace:
-    return SimpleNamespace(status=status)
+def _row(status: ReviewStatus, subject: str = "mcp:h/t") -> SimpleNamespace:
+    return SimpleNamespace(status=status, payload={"subject": {"key": subject}})
 
 
 async def test_an_approved_card_rules_on_the_subject_it_named(redis):
@@ -65,6 +65,17 @@ async def test_only_an_approved_subject_card_sets_a_rule(redis, status, keys):
     assert redis.data == {}
 
 
+@pytest.mark.parametrize("named, rule", [("mcp:h/t", "allow"), ("mcp:h/other", None)])
+async def test_a_rule_lands_only_on_what_its_card_named(redis, named, rule):
+    """The call held under the card's id can be another than the one it opened for."""
+    card = _row(ReviewStatus.APPROVED, named)
+    await chat_rules.set_answer_rules(
+        "s", "u", {"a": card}, {"a": "allow"}, {"a": "mcp:h/t"}
+    )
+    assert await _rule("s", "mcp:h/t") == rule
+    assert await _rule("s", "mcp:h/other") is None
+
+
 @pytest.mark.parametrize(
     "lookup",
     [AsyncMock(side_effect=OSError), AsyncMock(return_value=None)],
@@ -73,12 +84,14 @@ async def test_only_an_approved_subject_card_sets_a_rule(redis, status, keys):
 async def test_an_unknown_chat_is_looked_up_once_and_costs_only_the_wider_rules(
     redis, lookup
 ):
-    approved = _row(ReviewStatus.APPROVED)
+    thing, shell = (
+        _row(ReviewStatus.APPROVED, key) for key in ("mcp:h/t", "bash_exec")
+    )
     with patch.object(chat_rules, "get_chat_session_metadata", lookup):
         await chat_rules.set_answer_rules(
             "s",
             "u",
-            {"a": approved, "b": approved},
+            {"a": thing, "b": shell},
             {"a": "allow", "b": "judge"},
             {"a": "mcp:h/t", "b": "bash_exec"},
             {"a": "expert", "b": "expert"},
@@ -90,14 +103,34 @@ async def test_an_unknown_chat_is_looked_up_once_and_costs_only_the_wider_rules(
 
 
 async def test_a_later_answer_replaces_the_rule(redis):
-    await chat_rules.set_ask("s", "mcp:h/t", "u", None)
+    await chat_rules.set_ask("s", "mcp:h/t", "u", None, this_chat_only=False)
     await chat_rules.set_rule("s", "u", "mcp:h/t", "judge")
     assert await _rule("s", "mcp:h/t") == "judge"
 
 
+@pytest.mark.parametrize(
+    "found, left",
+    [
+        ("allow", "judge"),
+        # It may be an allow.
+        ("unreadable", "judge"),
+        ("judge", None),
+        ("ask", None),
+        (None, None),
+    ],
+)
+async def test_a_rejection_that_sets_no_ask_takes_back_an_allow(redis, found, left):
+    hit = chat_rules.RuleHit(rule=found) if found else None
+    with patch.object(chat_rules, "rule_for", AsyncMock(return_value=hit)):
+        await chat_rules.take_back_allow(
+            "s", "bash_exec", "u", None, this_chat_only=False
+        )
+    assert await _rule("s", "bash_exec") == left
+
+
 async def test_a_chat_rule_counts_only_for_who_gave_it(redis):
     await chat_rules.set_rule("s", "u", "mcp:h/t", "allow")
-    await chat_rules.set_ask("s", "mcp:h/other", "u", None)
+    await chat_rules.set_ask("s", "mcp:h/other", "u", None, this_chat_only=False)
     for key, theirs in (("mcp:h/t", "allow"), ("mcp:h/other", "ask")):
         assert await _rule("s", key) == theirs
         assert await chat_rules.rule_for("s", key, "somebody-else", None) is None
@@ -194,7 +227,7 @@ async def test_an_expert_rule_holds_only_in_that_experts_chats(redis):
 async def test_a_rejection_revokes_every_wider_rule_that_would_have_run_it(redis):
     await _set("expert", "allow")
     await _set("team", "judge")
-    await chat_rules.set_ask("s", "mcp:h/t", "u", "frankie")
+    await chat_rules.set_ask("s", "mcp:h/t", "u", "frankie", this_chat_only=False)
 
     assert await _rule("s", "mcp:h/t", "frankie") == "ask"
     assert await _rule("other-chat", "mcp:h/t", "frankie") == "ask"
@@ -202,7 +235,7 @@ async def test_a_rejection_revokes_every_wider_rule_that_would_have_run_it(redis
 
 
 async def test_a_rejection_writes_no_wider_rule_where_there_was_none(redis):
-    await chat_rules.set_ask("s", "mcp:h/t", "u", "frankie")
+    await chat_rules.set_ask("s", "mcp:h/t", "u", "frankie", this_chat_only=False)
     assert await _rule("other-chat", "mcp:h/t", "frankie") is None
 
 

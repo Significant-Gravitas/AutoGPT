@@ -149,6 +149,25 @@ class ExpertWorkflowRef(BaseModel):
     # Every integration the graph needs credentials for — NOT the chain's
     # providers, which the three-item display cut can drop one of.
     integration_providers: list[str] = Field(default_factory=list)
+    integration_scopes: dict[str, list[str]] | None = Field(
+        default=None,
+        description="By provider, what a sign-in there has to allow for every step of "
+        "the workflow and of the workflows it runs. A provider is left out when any "
+        "connection to it will do. Null when it wasn't read, which says nothing about "
+        "what is needed: only a team's experts have it.",
+    )
+
+
+# The version the expert has, against the one that was asked for.
+AlreadyThere = Literal["this_version", "older_version", "newer_version"]
+
+
+class InstalledExpertWorkflow(ExpertWorkflowRef):
+    already_there: AlreadyThere | None = Field(
+        description="The expert had this workflow already, and nothing was added: this "
+        "is the one it has, in the version that was asked for, an older or a newer one. "
+        "Its update in the library moves the expert to another version.",
+    )
 
 
 class ExpertWorkflowLabel(BaseModel):
@@ -292,6 +311,9 @@ class ExpertRoutine(BaseModel):
     # ``{provider: pin}``: the account each of its turns runs on where the
     # owner has several, chosen in the chat that set it up (SECRT-2804).
     credential_pins: CredentialPins = {}
+    # The jobs it runs on now; any other job naming it is a leftover, which the
+    # fire path removes. None when a server from before this field answered.
+    schedule_ids: list[str] | None = None
 
     @property
     def recurring(self) -> bool:
@@ -531,6 +553,52 @@ class RaiseAttachmentFailure(BaseModel):
     source: RaiseAttachmentSource
     id: str
     reason: RaiseAttachmentFailureReason
+
+
+def strip_expert_name(value: object) -> object:
+    if not isinstance(value, str):
+        return value
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("Name must not be blank")
+    return stripped
+
+
+class RaisedExpertProfile(BaseModel):
+    """What someone types to raise a blank expert."""
+
+    name: str = Field(min_length=1, max_length=100)
+    role: str | None = Field(default=None, max_length=100)
+    job_title: str | None = Field(default=None, max_length=100)
+    avatar_url: str | None = Field(
+        default=None, max_length=EXPERT_AVATAR_URL_MAX_LENGTH
+    )
+    # Opaque design token (e.g. "sky-300"); the client maps it to a palette.
+    color: str | None = Field(default=None, max_length=EXPERT_COLOR_MAX_LENGTH)
+    voice_preferences: str | None = Field(default=None, max_length=4_000)
+    # Free-text "about them" answer from the raise flow; becomes the identity.
+    about: str | None = Field(default=None, max_length=EXPERT_IDENTITY_MAX_LENGTH)
+    # Credits (100 = $1). Omitted/null keeps the platform default at read time.
+    weekly_budget: int | None = Field(default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS)
+
+    # "before" so the length bounds apply to the trimmed name and a blank one
+    # fails with the message below rather than the generic min_length error.
+    @field_validator("name", mode="before")
+    @classmethod
+    def strip_name(cls, value: object) -> object:
+        return strip_expert_name(value)
+
+    @field_validator("avatar_url")
+    @classmethod
+    def check_avatar_url(cls, value: str | None) -> str | None:
+        return validate_avatar_url(value)
+
+    @field_validator("job_title", "color", "about", mode="before")
+    @classmethod
+    def strip_optional_text(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        return value.strip() or None
 
 
 class RaiseResult(BaseModel):

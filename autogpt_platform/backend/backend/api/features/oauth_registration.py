@@ -8,8 +8,11 @@ page marks it as unreviewed and names where it sends the user.
 `oauth_client_policy` holds where it may send users and what it may call itself.
 """
 
+import json
 import logging
+from collections.abc import Iterable
 from typing import Literal, Optional
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import JSONResponse
@@ -17,7 +20,11 @@ from prisma.enums import APIKeyPermission
 from pydantic import BaseModel, Field
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
-from backend.api.features.oauth_client_policy import redirect_problem, unbacked_claim
+from backend.api.features.oauth_client_policy import (
+    redirect_problem,
+    unbacked_claim,
+    verified_callback_client,
+)
 from backend.api.utils.client_ip import ClientIP
 from backend.api.utils.rate_limit import RateLimiter
 from backend.data.auth.oauth import register_public_client
@@ -38,10 +45,25 @@ SUPPORTED_GRANT_TYPES = ("authorization_code", "refresh_token")
 MAX_REDIRECT_URIS = 5
 MAX_CLIENT_NAME_LENGTH = 100
 DEFAULT_CLIENT_NAME = "Unnamed application"
+# Asks for a refresh token, which every sign-in gets, so a client that adds it
+# to the permissions it asks for, as Muse does, is neither refused nor granted
+# anything for it. It isn't advertised.
+IGNORED_SCOPES = frozenset({"offline_access"})
 
 # Per caller, then across everyone, so a spread of addresses is bounded too.
 _per_ip_limiter = RateLimiter("oauth:register:ip", max_requests=10, window_seconds=3600)
 _overall_limiter = RateLimiter("oauth:register", max_requests=500, window_seconds=3600)
+# A verified client's registrations (every redirect one of its callbacks) come
+# from its own servers, many people behind few addresses, so they count against
+# limits of their own: per client and address, then per client. They can't use
+# up anyone else's registrations, nor one verified client another's, even
+# behind the same address.
+_verified_ip_limiter = RateLimiter(
+    "oauth:register:verified-ip", max_requests=100, window_seconds=3600
+)
+_verified_client_limiter = RateLimiter(
+    "oauth:register:verified-client", max_requests=500, window_seconds=3600
+)
 
 
 class ClientRegistrationRequest(BaseModel):
@@ -111,10 +133,8 @@ async def register_client(
     # rather than let through as the limiter does elsewhere. A refused request
     # counts too: a valid one is as easy to send, so counting only those
     # wouldn't bound a caller any better (docs/platform/rate-limits.md).
-    if (
-        await _per_ip_limiter.check(ip) is None
-        or await _overall_limiter.check("all") is None
-    ):
+    verified_client = verified_callback_client(metadata.redirect_uris)
+    if not await _counted(ip, verified_client, metadata.redirect_uris):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Registration is unavailable right now. Try again shortly.",
@@ -132,7 +152,13 @@ async def register_client(
         grant_types=metadata.grant_types,
         scopes=scopes,
     )
-    logger.info(f"OAuth client {app.client_id} registered itself")
+    # The hosts show which clients register this way, a verified one dropping
+    # to the ordinary limits when its callbacks change among them.
+    logger.info(
+        f"OAuth client {app.client_id} registered itself, redirecting to "
+        + _hosts(app.redirect_uris)
+        + (", as a verified client" if verified_client else "")
+    )
     return ClientRegistrationResponse(
         client_id=app.client_id,
         client_id_issued_at=int(app.created_at.timestamp()),
@@ -141,6 +167,57 @@ async def register_client(
         grant_types=app.grant_types,
         scope=" ".join(s.value for s in scopes),
     )
+
+
+async def _counted(
+    ip: str, verified_client: Optional[str], redirect_uris: list[str]
+) -> bool:
+    """Count a registration against its limits; False if it couldn't be
+    counted. Past a limit, the limiter answers 429."""
+    if not verified_client:
+        return (
+            await _per_ip_limiter.check(ip) is not None
+            and await _overall_limiter.check("all") is not None
+        )
+    for limiter, key, which in (
+        (_verified_ip_limiter, _client_address(verified_client, ip), "per-address"),
+        (_verified_client_limiter, verified_client, "per-client"),
+    ):
+        state = await limiter.check(key)
+        if state is None:
+            return False
+        # Once per bucket per window, on the registration that uses it up, so
+        # retries past it add nothing. Read beside the registration lines,
+        # as a drop in them can be this rather than a changed callback.
+        # Nothing alerts on it.
+        if state.remaining == 0:
+            logger.warning(
+                f"Verified registrations redirecting to {_hosts(redirect_uris)} "
+                f"reached the {which} limit"
+                + (f" from {ascii(ip)}" if which == "per-address" else "")
+            )
+    return True
+
+
+def _hosts(redirect_uris: list[str]) -> str:
+    """Where a registration redirects, for the logs: each URI's host, or a
+    desktop app's link scheme alone, so nothing after it is logged, written
+    with ascii(), as it's the registrant's text."""
+    return ", ".join(ascii(where) for where in sorted(map(_where, redirect_uris)))
+
+
+def _where(uri: str) -> str:
+    try:
+        parts = urlsplit(uri)
+        return parts.hostname or f"{parts.scheme}:"
+    except ValueError:
+        return "an unreadable URI"
+
+
+def _client_address(verified_client: str, ip: str) -> str:
+    """One key for a client and an address, whatever either holds: an IPv6
+    address has colons, and so may a configured name."""
+    return json.dumps([verified_client, ip], separators=(",", ":"))
 
 
 def registration_enabled() -> bool:
@@ -190,8 +267,14 @@ def registration_problem(
     return None
 
 
+def without_ignored_scopes(scopes: Iterable[str]) -> list[str]:
+    """The scopes asked for, each once, less the ones this server ignores.
+    Dropping a repeat changes no grant."""
+    return list(dict.fromkeys(s for s in scopes if s not in IGNORED_SCOPES))
+
+
 def _requested_scopes(scope: Optional[str]) -> list[str]:
-    return list(dict.fromkeys((scope or "").split())) or mcp_scopes()
+    return without_ignored_scopes((scope or "").split()) or mcp_scopes()
 
 
 def _invalid_redirect(description: str) -> ClientRegistrationError:

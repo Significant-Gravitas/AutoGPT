@@ -9,12 +9,15 @@ from pydantic import SecretStr
 from pytest_mock import MockerFixture
 
 from backend.api.features.account_deletion.connected_apps import revoke_connected_apps
+from backend.api.features.integrations.router import Disconnected
 from backend.data.model import APIKeyCredentials, OAuth2Credentials
 from backend.integrations.credentials_store import ollama_credentials
 from backend.integrations.providers import ProviderName
 
 MODULE = "backend.api.features.account_deletion.connected_apps"
 USER_ID = "user-1"
+# An API key: the provider had nothing to revoke.
+_KEY_GONE = Disconnected(revoked=None)
 SECRETS = ("ghp_access_secret", "ghp_refresh_secret", "sk-user-secret")
 
 
@@ -72,7 +75,7 @@ def get_all_creds(mocker: MockerFixture) -> AsyncMock:
 @pytest.fixture
 def revoke(mocker: MockerFixture) -> AsyncMock:
     return mocker.patch(
-        f"{MODULE}.delete_and_revoke_credentials", new_callable=AsyncMock
+        f"{MODULE}.delete_and_revoke_credentials", AsyncMock(return_value=_KEY_GONE)
     )
 
 
@@ -108,13 +111,13 @@ async def test_each_user_owned_credential_is_revoked_once_with_force(
 
     get_all_creds.assert_awaited_once_with(USER_ID)
     assert revoke.await_args_list == [
-        call(USER_ID, github, ProviderName.GITHUB, force=True, skip_failed_prunes=True),
+        call(USER_ID, github, ProviderName.GITHUB, force=True, webhook_seconds=4.0),
         call(
             USER_ID,
             openai_key,
             ProviderName.OPENAI,
             force=True,
-            skip_failed_prunes=True,
+            webhook_seconds=4.0,
         ),
     ]
 
@@ -140,7 +143,10 @@ async def test_one_failure_is_logged_without_secrets_and_the_rest_still_run(
 ):
     github, openai_key = _github(), _openai_key()
     get_all_creds.return_value = [github, openai_key]
-    revoke.side_effect = [RuntimeError("provider rejected ghp_access_secret"), None]
+    revoke.side_effect = [
+        RuntimeError("provider rejected ghp_access_secret"),
+        _KEY_GONE,
+    ]
     caplog.set_level(logging.WARNING, logger=MODULE)
 
     await revoke_connected_apps(USER_ID)
@@ -169,7 +175,7 @@ async def test_a_provider_refusing_the_revoke_is_logged_without_secrets(
     """revoke_tokens reports a refusal (expired token, no revoke endpoint)
     as False rather than raising; the grant may still be live, so say so."""
     get_all_creds.return_value = [_github(), _openai_key()]
-    revoke.side_effect = [False, None]
+    revoke.side_effect = [Disconnected(revoked=False), _KEY_GONE]
     caplog.set_level(logging.WARNING, logger=MODULE)
 
     await revoke_connected_apps(USER_ID)
@@ -194,7 +200,7 @@ async def test_a_legacy_stored_provider_is_revoked_under_its_canonical_name(
     await revoke_connected_apps(USER_ID)
 
     revoke.assert_awaited_once_with(
-        USER_ID, legacy, ProviderName.GITHUB, force=True, skip_failed_prunes=True
+        USER_ID, legacy, ProviderName.GITHUB, force=True, webhook_seconds=4.0
     )
 
 
@@ -212,14 +218,14 @@ async def test_managed_cleanup_runs_after_every_revoke(
             get_all_creds.return_value[0],
             ProviderName.GITHUB,
             force=True,
-            skip_failed_prunes=True,
+            webhook_seconds=4.0,
         ),
         call.revoke(
             USER_ID,
             get_all_creds.return_value[1],
             ProviderName.OPENAI,
             force=True,
-            skip_failed_prunes=True,
+            webhook_seconds=4.0,
         ),
         call.cleanup(USER_ID),
     ]
@@ -301,9 +307,10 @@ async def test_a_stalled_provider_is_given_up_on_and_the_rest_still_run(
     github, openai_key = _github(), _openai_key()
     get_all_creds.return_value = [github, openai_key]
 
-    async def stall_on_github(user_id, creds, provider, *, force, skip_failed_prunes):
+    async def stall_on_github(user_id, creds, provider, *, force, webhook_seconds):
         if creds is github:
             await asyncio.Event().wait()
+        return _KEY_GONE
 
     revoke.side_effect = stall_on_github
     caplog.set_level(logging.WARNING, logger=MODULE)
@@ -332,13 +339,12 @@ async def test_providers_are_waited_on_together(
     started: list[str] = []
     both_started = asyncio.Event()
 
-    async def wait_for_the_other(
-        user_id, creds, provider, *, force, skip_failed_prunes
-    ):
+    async def wait_for_the_other(user_id, creds, provider, *, force, webhook_seconds):
         started.append(creds.id)
         if len(started) == 2:
             both_started.set()
         await both_started.wait()
+        return _KEY_GONE
 
     revoke.side_effect = wait_for_the_other
     caplog.set_level(logging.WARNING, logger=MODULE)
@@ -364,7 +370,7 @@ async def test_at_most_ten_providers_are_called_at_once(
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         running -= 1
-        return True
+        return _KEY_GONE
 
     revoke.side_effect = slow_revoke
 

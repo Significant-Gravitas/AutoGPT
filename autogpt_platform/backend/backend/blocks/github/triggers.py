@@ -12,6 +12,7 @@ from backend.blocks._base import (
     BlockSchemaOutput,
     BlockWebhookConfig,
 )
+from backend.blocks._person import PersonUse
 from backend.data.model import SchemaField
 from backend.integrations.providers import ProviderName
 
@@ -57,6 +58,8 @@ class GitHubTriggerBase:
 
 
 class GithubPullRequestTriggerBlock(GitHubTriggerBase, Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     EXAMPLE_PAYLOAD_FILE = (
         Path(__file__).parent / "example_payloads" / "pull_request.synchronize.json"
     )
@@ -154,6 +157,8 @@ class GithubPullRequestTriggerBlock(GitHubTriggerBase, Block):
 class GithubStarTriggerBlock(GitHubTriggerBase, Block):
     """Trigger block for GitHub star events - useful for milestone celebrations."""
 
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     EXAMPLE_PAYLOAD_FILE = (
         Path(__file__).parent / "example_payloads" / "star.created.json"
     )
@@ -237,6 +242,8 @@ class GithubStarTriggerBlock(GitHubTriggerBase, Block):
 
 class GithubReleaseTriggerBlock(GitHubTriggerBase, Block):
     """Trigger block for GitHub release events - ideal for announcing new versions."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     EXAMPLE_PAYLOAD_FILE = (
         Path(__file__).parent / "example_payloads" / "release.published.json"
@@ -333,6 +340,8 @@ class GithubReleaseTriggerBlock(GitHubTriggerBase, Block):
 
 class GithubIssuesTriggerBlock(GitHubTriggerBase, Block):
     """Trigger block for GitHub issues events - great for triage and notifications."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     EXAMPLE_PAYLOAD_FILE = (
         Path(__file__).parent / "example_payloads" / "issues.opened.json"
@@ -438,6 +447,8 @@ class GithubIssuesTriggerBlock(GitHubTriggerBase, Block):
 
 class GithubDiscussionTriggerBlock(GitHubTriggerBase, Block):
     """Trigger block for GitHub discussion events - perfect for community Q&A sync."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     EXAMPLE_PAYLOAD_FILE = (
         Path(__file__).parent / "example_payloads" / "discussion.created.json"

@@ -20,7 +20,7 @@ vi.mock("../../deployment-reload", () => ({
   reloadForNewDeployment: vi.fn(() => true),
 }));
 vi.mock("@/lib/react-query/queryClient", () => ({
-  getQueryClient: () => ({ clear: vi.fn() }),
+  getQueryClient: () => ({ clear: vi.fn(), resetQueries: vi.fn() }),
 }));
 vi.mock("@/services/analytics/reset-identity", () => ({
   resetAnalyticsIdentity: vi.fn(),

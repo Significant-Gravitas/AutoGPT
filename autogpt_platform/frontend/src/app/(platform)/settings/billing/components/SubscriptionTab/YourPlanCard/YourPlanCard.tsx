@@ -9,24 +9,26 @@ import { AutopilotUsageCard } from "../AutopilotUsageCard/AutopilotUsageCard";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 
-import {
-  formatCents,
-  formatShortDate,
-  getSectionMotionProps,
-} from "../../../helpers";
+import { formatShortDate, getSectionMotionProps } from "../../../helpers";
 import { CycleToggle } from "./CycleToggle";
 import { SwitchCycleDialog } from "./SwitchCycleDialog";
 import { SwitchTierDialog } from "./SwitchTierDialog";
 import { ENTERPRISE_CONTACT_URL, useYourPlanCard } from "./useYourPlanCard";
 import { LinkSquare01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { formatCents } from "@/lib/money";
 
 interface Props {
   index?: number;
   showUsage?: boolean;
+  hideUpgradeActions?: boolean;
 }
 
-export function YourPlanCard({ index = 0, showUsage = false }: Props) {
+export function YourPlanCard({
+  index = 0,
+  showUsage = false,
+  hideUpgradeActions = false,
+}: Props) {
   const reduceMotion = useReducedMotion();
   const controller = useYourPlanCard();
   const {
@@ -204,7 +206,8 @@ export function YourPlanCard({ index = 0, showUsage = false }: Props) {
               Manage subscription
             </Button>
           ) : null}
-          {canUpgrade &&
+          {!hideUpgradeActions &&
+          canUpgrade &&
           plan.nextTierLabel &&
           (!showUsage || !plan.isPaidPlan) ? (
             <Button
@@ -230,9 +233,17 @@ export function YourPlanCard({ index = 0, showUsage = false }: Props) {
       </div>
 
       {showUsage ? (
-        <div className="grid items-stretch gap-4 md:grid-cols-[1.15fr_1fr]">
+        <div
+          className={
+            hideUpgradeActions
+              ? "grid gap-4"
+              : "grid items-stretch gap-4 md:grid-cols-[1.15fr_1fr]"
+          }
+        >
           <AutopilotUsageCard index={1} />
-          <BillingOffer controller={controller} />
+          {!hideUpgradeActions ? (
+            <BillingOffer controller={controller} />
+          ) : null}
         </div>
       ) : null}
 

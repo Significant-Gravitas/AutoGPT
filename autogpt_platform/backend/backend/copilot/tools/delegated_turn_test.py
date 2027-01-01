@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from backend.copilot.background_task import (
@@ -36,6 +38,16 @@ def _calling() -> ChatMessage:
     return ChatMessage(role="assistant", content="", tool_calls=[{"id": "a"}])
 
 
+def _starting(task_id: str, name: str = "run_sub_session", **args) -> list[ChatMessage]:
+    """A call as the engines save it, and its result: a background subtask."""
+    function = {"name": name, "arguments": json.dumps(args)}
+    call = {"id": "launch", "type": "function", "function": function}
+    return [
+        ChatMessage(role="assistant", content="", tool_calls=[call]),
+        ChatMessage(role="tool", content=_launched(task_id), tool_call_id="launch"),
+    ]
+
+
 def _tool(content: str) -> ChatMessage:
     return ChatMessage(role="tool", content=content, tool_call_id="a")
 
@@ -71,12 +83,17 @@ def _launched(task_id: str) -> str:
     ).model_dump_json()
 
 
-def _late(review_id: str, tree: str | None = _T, output: str = "Done") -> ChatMessage:
+def _late(
+    review_id: str,
+    tree: str | None = _T,
+    output: str = "Done",
+    tool: str = "run_sub_session",
+) -> ChatMessage:
     """The late result of an approved call, as the gate writes it. It names a call
     id the SDK engine makes up, not the saved one."""
     call = HeldCall(
         review_id=review_id,
-        tool_name="lookup",
+        tool_name=tool,
         tool_call_id="sdk-1",
         args={},
         envelope=root_envelope(tree) if tree else None,
@@ -188,7 +205,7 @@ _PRIVATE = _said("private")
             id="its card's turn was refused",
         ),
         pytest.param(
-            [_ASKED, _tool(_launched("t1")), _said("b"), _followup("t1"), _said("c")],
+            [_ASKED, *_starting("t1"), _said("b"), _followup("t1"), _said("c")],
             id="its background work came back",
         ),
         pytest.param(
@@ -207,7 +224,7 @@ _PRIVATE = _said("private")
         pytest.param(
             [
                 _ASKED,
-                _tool(_launched("t1")),
+                *_starting("t1"),
                 _said("b"),
                 _followup("t1"),
                 _notice("t1"),
@@ -221,7 +238,7 @@ def test_the_whole_thread_is_the_tasks(rows):
 
 
 # Rows from before the task: a card and background work of the user's.
-_BEFORE = [_user("mine"), _held("r0"), _tool(_launched("t0")), _WAITING]
+_BEFORE = [_user("mine"), _held("r0"), *_starting("t0"), _WAITING]
 
 
 @pytest.mark.parametrize(
@@ -276,7 +293,7 @@ _BEFORE = [_user("mine"), _held("r0"), _tool(_launched("t0")), _WAITING]
         pytest.param(
             [
                 _ASKED,
-                _tool(_launched("t1")),
+                *_starting("t1"),
                 _said("Started it"),
                 _followup("t1"),
                 _said("b"),
@@ -322,7 +339,7 @@ def test_nothing_is_read_from_the_first_row_that_is_not_the_tasks(own, ended, we
     "waits_for",
     [
         pytest.param([_held("r1")], id="a card"),
-        pytest.param([_held("r1"), _tool(_launched("t1"))], id="a card and a subtask"),
+        pytest.param([_held("r1"), *_starting("t1")], id="a card and a subtask"),
         pytest.param([_held("r1"), _held("r2"), _held("r3")], id="three cards"),
         pytest.param(
             [_held("r1"), _WAITING, _woken(_T), _said("It is held again")],
@@ -357,8 +374,36 @@ def test_a_refused_turn_of_the_tasks_card_is_told_after_the_user_went_on(refused
     assert turn.messages[-1].content == "No credits"
 
 
+@pytest.mark.parametrize(
+    "launch",
+    [
+        pytest.param([_calling(), _tool(_launched("t0"))], id="by another call"),
+        pytest.param(_starting("t0", "web_fetch"), id="by another tool"),
+        pytest.param(
+            [_held("r1"), _late("r1", output=_launched("t0"), tool="lookup")],
+            id="by an approved call of another tool",
+        ),
+    ],
+)
+def test_output_that_looks_like_a_launch_starts_nothing(launch):
+    """What a tool reads can hold anything, the id of the user's subtask too."""
+    rows = [*_BEFORE, _ASKED, *launch, _said("b"), _followup("t0"), _PRIVATE]
+
+    turn = delegated_turn(_loaded_from(0, rows), "delegator")
+
+    assert turn is not None and turn.ended
+    assert [row.content for row in turn.messages][-1] == "b"
+
+
+def test_background_work_started_through_the_dispatcher_is_the_tasks():
+    launch = _starting("t1", "run_capability", id="tool:run_sub_session", input={})
+    rows = [_ASKED, *launch, _said("Started it"), _followup("t1"), _said("b")]
+
+    assert delegated_turn(_loaded_from(0, rows), "delegator") is None
+
+
 def test_a_task_that_still_waited_for_its_background_work_has_no_answer():
-    rows = [_ASKED, _tool(_launched("t1")), _said("Started it"), _user("mine")]
+    rows = [_ASKED, *_starting("t1"), _said("Started it"), _user("mine")]
 
     turn = delegated_turn(_loaded_from(0, rows), "delegator")
 
@@ -379,7 +424,7 @@ def test_a_row_taken_up_after_the_result_of_the_tasks_card_leaves_no_answer():
     assert _PRIVATE.content not in [row.content for row in turn.messages]
 
 
-@pytest.mark.parametrize("waits_for", [[], [_held("r1"), _tool(_launched("t1"))]])
+@pytest.mark.parametrize("waits_for", [[], [_held("r1"), *_starting("t1")]])
 def test_a_task_that_was_stopped_is_told_as_stopped(waits_for):
     thread = _loaded_from(0, [_ASKED, *waits_for])
     append_error_marker(thread, CANCELLED_MESSAGE, retryable=False)
@@ -433,6 +478,34 @@ def test_a_task_older_than_the_loaded_messages_gives_nothing(rows):
 
     assert turn is not None
     assert (turn.ended, turn.messages) == (False, [])
+
+
+@pytest.mark.parametrize("after", [[], [_user("mine"), _PRIVATE]])
+def test_what_it_thought_after_its_last_words_does_not_undo_them(after):
+    thought = ChatMessage(role="reasoning", content="hm")
+    rows = [_ASKED, _said("b"), thought, *after]
+
+    turn = delegated_turn(_loaded_from(0, rows), "delegator")
+
+    assert turn is None if not after else turn is not None and turn.ended
+
+
+@pytest.mark.parametrize(
+    "task_id, kept", [("t-1", ["a", "b"]), ("t-2", None), (None, None), ("t-9", [])]
+)
+def test_a_task_is_found_by_its_name_and_ends_at_the_next(task_id, kept):
+    def task(content, name):
+        return _user(content, {**_SENT, DELEGATED_TASK_KEY: name, TREE_KEY: _T})
+
+    rows = [task("a", "t-1"), _said("b"), task("c", "t-2"), _said("d")]
+
+    turn = delegated_turn(_loaded_from(0, rows), "delegator", task_id)
+
+    if kept is None:
+        assert turn is None
+        return
+    assert turn is not None and turn.ended is bool(kept)
+    assert [row.content for row in turn.messages] == kept
 
 
 def test_a_thread_without_messages_has_no_turn():

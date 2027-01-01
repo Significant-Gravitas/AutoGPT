@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { DecisionRequestAction } from "@/app/api/__generated__/models/decisionRequestAction";
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import type { SkillVersionSummary } from "@/app/api/__generated__/models/skillVersionSummary";
@@ -16,6 +18,7 @@ interface Props {
     proposal: SkillVersionSummary,
     action: DecisionRequestAction,
   ) => void;
+  onOpen: (proposal: SkillVersionSummary) => void;
 }
 
 export function OpenDecisionsCard({
@@ -23,7 +26,9 @@ export function OpenDecisionsCard({
   experts,
   isDeciding,
   onDecide,
+  onOpen,
 }: Props) {
+  const { offReason } = useOrgWork();
   if (decisions.length === 0) return null;
   return (
     <div
@@ -44,16 +49,27 @@ export function OpenDecisionsCard({
           >
             <div className="min-w-0">
               <Text variant="small" weight="medium" as="span">
-                <Link
-                  href={skillDetailHref({
-                    expertId: proposal.expert_id,
-                    skillName: proposal.skill_name,
-                    versionId: proposal.id,
-                  })}
-                  className="underline-offset-2 hover:underline"
-                >
-                  {proposal.skill_name}
-                </Link>
+                {proposal.expert_id ? (
+                  <Link
+                    href={skillDetailHref({
+                      expertId: proposal.expert_id,
+                      skillName: proposal.skill_name,
+                      versionId: proposal.id,
+                    })}
+                    className="underline-offset-2 hover:underline"
+                  >
+                    {proposal.skill_name}
+                  </Link>
+                ) : (
+                  // Otto's own skills are read on this page.
+                  <button
+                    type="button"
+                    className="underline-offset-2 hover:underline"
+                    onClick={() => onOpen(proposal)}
+                  >
+                    {proposal.skill_name}
+                  </button>
+                )}
                 {" · "}
                 {experts.find((expert) => expert.id === proposal.expert_id)
                   ?.name ?? "Otto"}
@@ -72,14 +88,15 @@ export function OpenDecisionsCard({
               >
                 Keep current
               </Button>
-              <Button
+              <WorkButton
+                offReason={offReason}
                 variant="primary"
                 size="small"
                 disabled={isDeciding}
                 onClick={() => onDecide(proposal, "apply")}
               >
                 Apply change
-              </Button>
+              </WorkButton>
             </div>
           </li>
         ))}

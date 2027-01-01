@@ -7,9 +7,9 @@ on the stop marker, saved before the turn is reported as ended.
 import logging
 
 from backend.copilot.hidden_rows import visible_to_model
-from backend.copilot.markers import is_stopped_marker
 from backend.copilot.model import ChatSession, get_chat_session
 from backend.copilot.sdk.session_waiter import SessionOutcome
+from backend.copilot.turn_ending import how_it_ended
 from backend.util.tenancy_urls import copilot_path
 
 from .models import SubSessionStatusResponse
@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 
 def was_stopped(sub: ChatSession) -> bool:
-    return bool(sub.messages) and is_stopped_marker(sub.messages[-1])
+    return bool(sub.messages) and how_it_ended(sub.messages) == "stopped"
 
 
 async def stopped_while_waiting(

@@ -14,6 +14,8 @@ successful_test_data = (
     ("https://google.com/search?query=abc&p=123"),
     ("http://google.com/"),
     ("http://a.lot.of.domain.net/param1/param2"),
+    ("https://google.com//example.com/page"),
+    ("https://google.com/a;b/c;d?e=f"),
 )
 
 
@@ -29,6 +31,7 @@ def test_url_validation_succeeds(url):
         ("httppp://example.com", "Invalid URL format"),
         (" https://example.com", "Invalid URL format"),
         ("http://?query=q", "Missing Scheme or Network location"),
+        ("http://192.0.2.1\\@google.com/", "internal/private addresses"),
     ],
 )
 def test_url_validation_fails_invalid_url(url, expected_error):

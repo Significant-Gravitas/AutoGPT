@@ -49,6 +49,7 @@ from .service import (
     _TokenUsage,
     _will_compact,
 )
+from .service import config as service_config
 
 # ---------------------------------------------------------------------------
 # _is_prompt_too_long
@@ -1027,6 +1028,43 @@ class TestRestoreCliSessionModeCheck:
         # Result: 1 message from transcript, no gap.
         assert len(result.context_messages) == 1
         assert "BASELINE_SENTINEL" in (result.context_messages[0].content or "")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("is_multiplayer", [False, True])
+    async def test_only_a_private_chat_keeps_its_recalled_blocks(
+        self, tmp_path, is_multiplayer
+    ):
+        """A chat with other people in it reads no private memory, so its
+        restore keeps none either."""
+        session = ChatSession(
+            session_id="test-session",
+            user_id="user-1",
+            is_multiplayer=is_multiplayer,
+            messages=[
+                ChatMessage(role="user", content="hi", sequence=0),
+                ChatMessage(role="assistant", content="hello", sequence=1),
+                ChatMessage(role="user", content="follow up", sequence=2),
+            ],
+            usage=[],
+            started_at=datetime.now(UTC),
+            updated_at=datetime.now(UTC),
+        )
+        download = AsyncMock(return_value=None)
+        with (
+            patch("backend.copilot.sdk.service.download_transcript", new=download),
+            patch.object(service_config, "claude_agent_use_resume", True),
+        ):
+            await _restore_cli_session_for_turn(
+                user_id="user-1",
+                session_id="test-session",
+                session=session,
+                sdk_cwd=str(tmp_path),
+                transcript_builder=TranscriptBuilder(),
+                log_prefix="[Test]",
+            )
+
+        assert download.await_args is not None
+        assert download.await_args.kwargs["keep_cached_hints"] is not is_multiplayer
 
     @pytest.mark.asyncio
     async def test_sdk_mode_transcript_allows_resume(self, tmp_path):

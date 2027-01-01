@@ -9,6 +9,7 @@ import datetime
 import importlib.util
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -17,6 +18,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.parse
 from unittest import mock
 
 import yaml
@@ -28,7 +30,16 @@ SCRIPTS = pathlib.Path(__file__).resolve().parent
 REPO = SCRIPTS.parents[2]
 WORKFLOW = SCRIPTS.parent / "platform-release-rollout.yml"
 NOW = datetime.datetime(2026, 12, 10, 10, 0, tzinfo=datetime.timezone.utc)
-KEY = "phx_" + "r" * 40
+# What GitHub gives a job with id-token: write, to ask for its OIDC token.
+OIDC_URL = (
+    "https://pipelines.actions.githubusercontent.com/run1/idtoken/x?api-version=2.0"
+)
+OIDC_REQUEST_TOKEN = "r3qu3st" + "q" * 40
+OIDC_ENV = {
+    "ACTIONS_ID_TOKEN_REQUEST_URL": OIDC_URL,
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": OIDC_REQUEST_TOKEN,
+}
+POSTHOG_API = "https://eu.posthog.com/api/"
 TOKEN = "W3bh00k" + "t" * 61
 WEBHOOK = f"https://discord.com/api/webhooks/123456789012345678/{TOKEN}"
 EMPLOYEES = 272761
@@ -111,7 +122,13 @@ def audience(raw, config=(), cohorts=PROD):
 
 
 class FakeServices:
-    """PostHog, GitHub and Discord in one transport, recording each request."""
+    """PostHog, GitHub and Discord in one transport, recording each request.
+
+    GitHub's OIDC issuer hands out a new token for each request, and PostHog's
+    token exchange trades each for an access token. Only the newest access
+    token works on PostHog's API, and with *expire_after* set it runs out
+    after that many requests, as a real one does after minutes.
+    """
 
     def __init__(
         self,
@@ -121,6 +138,9 @@ class FakeServices:
         flag_status=200,
         activity_status=200,
         discord=(),
+        exchange=(),
+        expire_after=None,
+        oidc=(),
     ):
         self.flags = list(flags)
         self.activity = list(activity)
@@ -128,11 +148,54 @@ class FakeServices:
         self.flag_status = flag_status
         self.activity_status = activity_status
         self.discord = list(discord)
+        self.exchange = list(exchange)  # answers to give the exchange first
+        self.oidc = list(oidc)  # answers GitHub's OIDC issuer gives first
+        self.expire_after = expire_after
         self.requests: list[tuple[str, str, dict, bytes | None]] = []
         self.posts: list[dict] = []
+        self.oidc_tokens: list[str] = []
+        self.trades: list[dict] = []  # each exchange's form fields
+        self.access_tokens: list[str] = []
+        self.uses = 0  # API requests the newest access token has served
 
     def __call__(self, method, url, headers, body):
         self.requests.append((method, url, dict(headers), body))
+        if url.startswith(OIDC_URL):
+            assert method == "GET", method
+            assert headers["Authorization"] == f"Bearer {OIDC_REQUEST_TOKEN}"
+            if self.oidc:
+                return self.oidc.pop(0)
+            token = f"0idc{len(self.oidc_tokens) + 1}." + "j" * 40
+            self.oidc_tokens.append(token)
+            return rr.Response(200, json.dumps({"count": 1, "value": token}).encode())
+        if url == "https://eu.posthog.com/oauth/token/":
+            assert method == "POST", method
+            self.trades.append(dict(urllib.parse.parse_qsl(body.decode())))
+            # None in the list lets that trade go through.
+            answer = self.exchange.pop(0) if self.exchange else None
+            if answer is not None:
+                return answer
+            token = f"phA{len(self.access_tokens) + 1}_" + "a" * 40
+            self.access_tokens.append(token)
+            self.uses = 0
+            return rr.Response(
+                200,
+                json.dumps(
+                    {
+                        "access_token": token,
+                        "token_type": "Bearer",
+                        "expires_in": 300,
+                        "scope": "feature_flag:read activity_log:read",
+                    }
+                ).encode(),
+            )
+        if url.startswith(POSTHOG_API):
+            newest = self.access_tokens[-1] if self.access_tokens else None
+            self.uses += 1
+            if headers.get("Authorization") != f"Bearer {newest}" or (
+                self.expire_after is not None and self.uses > self.expire_after
+            ):
+                return rr.Response(401, b'{"detail": "someone@example.com"}')
         if url.startswith("https://discord.com/"):
             self.posts.append(json.loads(body))
             if self.discord:
@@ -193,6 +256,12 @@ class FakeServices:
         return [post["content"] for post in self.posts]
 
 
+def workload_token(services, project_id=117338, environment="release-rollout"):
+    return rr.WorkloadToken(
+        OIDC_ENV, project_id, environment, services, lambda _: None, lambda _: None
+    )
+
+
 def run(env, services, sleeps=None):
     lines: list[str] = []
     code = rr.run(
@@ -203,6 +272,36 @@ def run(env, services, sleeps=None):
         out=lines.append,
     )
     return code, lines
+
+
+# --- HTTP ---------------------------------------------------------------------------
+
+
+class TestRetryAfter(unittest.TestCase):
+    def test_retry_after_is_read_in_seconds_and_only_then(self):
+        for headers, expected in (
+            ({"Retry-After": "7"}, 7.0),
+            ({"retry-after": "0.5"}, 0.5),
+            ({"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, 2.0),
+            ({"Retry-After": "-3"}, 2.0),
+            ({"Retry-After": "nan"}, 2.0),
+            ({}, 2.0),
+        ):
+            with self.subTest(headers=headers):
+                self.assertEqual(
+                    rr.Response(429, b"", headers).retry_after(2.0), expected
+                )
+
+    def test_the_transport_keeps_an_errors_headers(self):
+        opener = mock.Mock()
+        opener.open.side_effect = rr.urllib.error.HTTPError(
+            "https://x", 429, "Too Many Requests", {"Retry-After": "3"}, None
+        )
+        with mock.patch.object(rr.urllib.request, "build_opener", return_value=opener):
+            response = rr.urllib_transport("POST", rr.POSTHOG_TOKEN_URL, {}, b"x")
+
+        self.assertEqual(response.status, 429)
+        self.assertEqual(response.retry_after(2.0), 3.0)
 
 
 # --- Class rules ------------------------------------------------------------------
@@ -421,8 +520,7 @@ class TestMoreDoubts(unittest.TestCase):
         ):
             with self.subTest(percent=percent):
                 self.assertEqual(
-                    audience(flag(1, "k", group(percent))).who(),
-                    f"gradual rollout: {shown} of users",
+                    audience(flag(1, "k", group(percent))).who(), f"{shown} of users"
                 )
 
 
@@ -434,7 +532,7 @@ class TestPostHogReads(unittest.TestCase):
                 flag(2, "shelved", group(100), active=False, archived=True),
             ]
         )
-        posthog = rr.PostHog(117338, KEY, services, lambda _: None)
+        posthog = rr.PostHog(117338, workload_token(services), services, lambda _: None)
 
         flags = {item.key: item for item in posthog.flags()}
 
@@ -444,136 +542,85 @@ class TestPostHogReads(unittest.TestCase):
         )
 
 
-def trail(*entries, reaches=NOW - rr.SHEET_HORIZON, read=True):
-    return rr.Trail([rr._entry(item) for item in entries], reaches, read=read)
+def trail(*entries):
+    return rr.Trail([rr._entry(item) for item in entries])
 
 
 class TestSinceWhen(unittest.TestCase):
+    def changed_at(self, raw, *entries):
+        return rr.history(definition(raw), trail(*entries), set(), PROD, NOW).at
+
     def test_the_change_that_moved_it_dates_it(self):
         raw = flag(7, "k", group(100))
-        history = rr.history(
-            definition(raw),
-            trail(
+        staff = {"groups": [group(100, cohort(EMPLOYEES))]}
+
+        self.assertEqual(
+            self.changed_at(
+                raw,
                 entry(
-                    "e1",
-                    7,
-                    "2026-12-05T09:00:00Z",
-                    (
-                        "filters",
-                        {"groups": [group(100, cohort(EMPLOYEES))]},
-                        raw["filters"],
-                    ),
-                )
-            ),
-            set(),
-            PROD,
-            NOW,
-        )
-
-        self.assertEqual(history.since, "since 2026-12-05")
-        self.assertEqual(history.before.kind, "employees")
-
-    def test_a_trail_without_the_change_says_since_before(self):
-        history = rr.history(
-            definition(flag(7, "k", group(100))), trail(), set(), PROD, NOW
-        )
-
-        self.assertEqual(history.since, "since before 2026-08-12")
-
-    def test_a_flag_that_flipped_twice_shows_the_newest_change(self):
-        raw = flag(7, "k", group(100, cohort(99)))
-        history = rr.history(
-            definition(raw),
-            trail(
-                entry(
-                    "e2",
-                    7,
-                    "2026-12-07T10:00:00Z",
-                    ("filters", {"groups": [group(100)]}, raw["filters"]),
-                ),
-                entry(
-                    "e1",
-                    7,
-                    "2026-12-01T10:00:00Z",
-                    ("filters", raw["filters"], {"groups": [group(100)]}),
+                    "e1", 7, "2026-12-05T09:00:00Z", ("filters", staff, raw["filters"])
                 ),
             ),
-            set(),
-            PROD,
-            NOW,
+            at("2026-12-05T09:00:00Z"),
         )
 
-        self.assertEqual(history.since, "since 2026-12-07")
-        self.assertEqual(history.before.kind, "everyone")
-
-    def test_creation_dates_it_and_says_it_ran_on_its_code_default_before(self):
-        history = rr.history(
-            definition(flag(7, "k", group(100))),
-            trail(entry("e1", 7, "2026-12-03T10:00:00Z", activity="created")),
-            set(),
-            PROD,
-            NOW,
+    def test_a_flag_that_flipped_twice_is_dated_by_the_newest_change(self):
+        self.assertEqual(
+            self.changed_at(
+                flag(7, "k", filters=BETA),
+                entry("e2", 7, "2026-12-07T10:00:00Z", ("filters", EVERYONE, BETA)),
+                entry("e1", 7, "2026-12-01T10:00:00Z", ("filters", BETA, EVERYONE)),
+            ),
+            at("2026-12-07T10:00:00Z"),
         )
 
-        self.assertEqual(history.since, "since 2026-12-03")
-        self.assertIs(history.before, rr.UNDEFINED)
+    def test_creating_it_dates_it(self):
+        self.assertEqual(
+            self.changed_at(
+                flag(7, "k", group(100)),
+                entry("e1", 7, "2026-12-03T10:00:00Z", activity="created"),
+            ),
+            at("2026-12-03T10:00:00Z"),
+        )
 
     def test_a_description_edit_is_not_a_change(self):
-        history = rr.history(
-            definition(flag(7, "k", group(100))),
-            trail(entry("e1", 7, "2026-12-08T10:00:00Z", ("name", "old", "new"))),
-            set(),
-            PROD,
-            NOW,
+        self.assertIsNone(
+            self.changed_at(
+                flag(7, "k", group(100)),
+                entry("e1", 7, "2026-12-08T10:00:00Z", ("name", "old", "new")),
+            )
         )
 
-        self.assertEqual(history.since, "since before 2026-08-12")
-
-    def test_an_unread_trail_says_unknown(self):
-        history = rr.history(
-            definition(flag(7, "k", group(100))),
-            rr.Trail([], None, read=False),
-            set(),
-            PROD,
-            NOW,
-        )
-
-        self.assertEqual(history.since, "since unknown")
-
-    def test_an_entry_it_cannot_undo_ends_the_walk(self):
+    def test_an_entry_it_cannot_undo_dates_it(self):
+        # Tied to an experiment, or with targeting nobody could read, it was
+        # unknown until then. An older change doesn't date it.
         for change in (
-            ("experiment_set", [], [3]),
+            ("experiment_set", [3], []),
             ("filters", None, {"groups": [group(100)]}),
         ):
             with self.subTest(field=change[0]):
-                history = rr.history(
-                    definition(flag(7, "k", group(100))),
-                    trail(entry("e1", 7, "2026-12-05T09:00:00Z", change)),
-                    set(),
-                    PROD,
-                    NOW,
+                self.assertEqual(
+                    self.changed_at(
+                        flag(7, "k", group(100)),
+                        entry("e2", 7, "2026-12-05T09:00:00Z", change),
+                        entry("e1", 7, "2026-12-01T09:00:00Z", ("active", False, True)),
+                    ),
+                    at("2026-12-05T09:00:00Z"),
                 )
 
-                self.assertEqual(history.since, "since 2026-12-05 or earlier")
-
     def test_a_change_to_the_runtime_is_undone(self):
-        history = rr.history(
-            definition(flag(7, "k", group(100))),
-            trail(
+        self.assertEqual(
+            self.changed_at(
+                flag(7, "k", group(100)),
                 entry(
                     "e1",
                     7,
                     "2026-12-05T09:00:00Z",
                     ("evaluation_runtime", "client", "all"),
-                )
+                ),
             ),
-            set(),
-            PROD,
-            NOW,
+            at("2026-12-05T09:00:00Z"),
         )
-
-        self.assertEqual(history.since, "since 2026-12-05")
-        self.assertEqual(history.before.reason, "it is evaluated in the browser only")
 
     def test_a_flag_changed_while_the_list_was_read_is_unknown(self):
         # The list may or may not hold the change, so replaying it could start
@@ -586,12 +633,14 @@ class TestSinceWhen(unittest.TestCase):
             ("filters", {"groups": [group(100, cohort(EMPLOYEES))]}, raw["filters"]),
         )
         renamed = entry("e2", 7, "2026-12-10T10:00:05Z", ("name", "old", "new"))
+        gone = entry("e3", 7, "2026-12-10T10:00:05Z", ("deleted", False, True))
 
-        history = rr.history(definition(raw), trail(later), set(), PROD, NOW)
+        for change in (later, gone):
+            with self.subTest(change=change["id"]):
+                found = rr.history(definition(raw), trail(change), set(), PROD, NOW)
+                self.assertIs(found.now, rr.CHANGED_DURING_READ)
+                self.assertIsNone(found.at)
         untouched = rr.history(definition(raw), trail(renamed), set(), PROD, NOW)
-
-        self.assertIs(history.now, rr.CHANGED_DURING_READ)
-        self.assertEqual(history.since, "since unknown")
         self.assertEqual(untouched.now.kind, "everyone")
 
 
@@ -603,8 +652,9 @@ class TestWeek(unittest.TestCase):
     START = at("2026-12-03T10:00:00Z")
     END = at("2026-12-10T10:00:00Z")
 
-    def span(self, raw, *entries, read_at=None):
-        return rr.week(
+    def stops(self, raw, *entries, read_at=None):
+        """Who had the flag through the week, oldest first, or None."""
+        found = rr.week(
             definition(raw),
             trail(*entries),
             self.START,
@@ -613,78 +663,92 @@ class TestWeek(unittest.TestCase):
             set(),
             PROD,
         )
+        return None if found is None else [audience.who() for audience in found]
 
     def test_a_round_trip_keeps_each_change(self):
-        span = self.span(
-            flag(7, "k", filters=BETA),
-            entry("e2", 7, "2026-12-09T10:00:00Z", ("filters", EVERYONE, BETA)),
-            entry("e1", 7, "2026-12-08T10:00:00Z", ("filters", BETA, EVERYONE)),
-        )
-
-        self.assertEqual((span.start.kind, span.end.kind), ("beta", "beta"))
         self.assertEqual(
-            [(at_, before.kind, after.kind) for at_, before, after in span.moves],
-            [
-                (at("2026-12-09T10:00:00Z"), "everyone", "beta"),
-                (at("2026-12-08T10:00:00Z"), "beta", "everyone"),
-            ],
+            self.stops(
+                flag(7, "k", filters=BETA),
+                entry("e2", 7, "2026-12-09T10:00:00Z", ("filters", EVERYONE, BETA)),
+                entry("e1", 7, "2026-12-08T10:00:00Z", ("filters", BETA, EVERYONE)),
+            ),
+            ["beta", "everyone", "beta"],
         )
 
-    def test_a_change_is_dated_by_the_move_not_a_later_edit(self):
+    def test_an_edit_that_moves_nobody_is_not_a_change(self):
         wider = {"groups": [group(100), group(50, person("plan", "pro"))]}
-        span = self.span(
-            flag(7, "k", filters=wider),
-            entry("e2", 7, "2026-12-08T10:00:00Z", ("filters", EVERYONE, wider)),
-            entry("e1", 7, "2026-12-07T10:00:00Z", ("active", False, True)),
-        )
 
-        self.assertEqual(span.edits, 2)
         self.assertEqual(
-            [(at_, before.kind, after.kind) for at_, before, after in span.moves],
-            [(at("2026-12-07T10:00:00Z"), "off", "everyone")],
+            self.stops(
+                flag(7, "k", filters=wider),
+                entry("e2", 7, "2026-12-08T10:00:00Z", ("filters", EVERYONE, wider)),
+                entry("e1", 7, "2026-12-07T10:00:00Z", ("active", False, True)),
+            ),
+            ["off", "everyone"],
         )
 
     def test_a_change_after_the_window_is_undone_not_counted(self):
-        span = self.span(
-            flag(7, "k", group(100)),
-            entry("e1", 7, "2026-12-10T10:01:00Z", ("active", False, True)),
-            read_at=at("2026-12-10T10:05:00Z"),
+        self.assertEqual(
+            self.stops(
+                flag(7, "k", group(100)),
+                entry("e1", 7, "2026-12-10T10:01:00Z", ("active", False, True)),
+                read_at=at("2026-12-10T10:05:00Z"),
+            ),
+            ["off"],
         )
-
-        self.assertEqual((span.start.kind, span.end.kind), ("off", "off"))
-        self.assertEqual((span.moves, span.edits), ([], 0))
 
     def test_a_change_while_the_list_was_read_cannot_be_told(self):
         # Read off, then turned on before the trail was read: replaying the
         # entry against the older list would show no change at all.
-        span = self.span(
-            flag(7, "k", group(100), active=False),
-            entry("e2", 7, "2026-12-10T10:01:00Z", ("active", False, True)),
-            entry("e1", 7, "2026-12-08T10:00:00Z", ("filters", BETA, EVERYONE)),
+        self.assertIsNone(
+            self.stops(
+                flag(7, "k", group(100), active=False),
+                entry("e2", 7, "2026-12-10T10:01:00Z", ("active", False, True)),
+                entry("e1", 7, "2026-12-08T10:00:00Z", ("filters", BETA, EVERYONE)),
+            )
         )
-
-        self.assertFalse(span.readable)
 
     def test_an_entry_it_cannot_undo_in_the_week_makes_it_unreadable(self):
-        span = self.span(
-            flag(7, "k", group(100)),
-            entry("e1", 7, "2026-12-06T10:00:00Z", ("experiment_set", [], [3])),
-        )
+        linked = ("experiment_set", [], [3])
+        for when, expected in (
+            ("2026-12-06T10:00:00Z", None),
+            # Before the week, so the week never gets to it.
+            ("2026-12-01T10:00:00Z", ["everyone"]),
+        ):
+            with self.subTest(when=when):
+                self.assertEqual(
+                    self.stops(flag(7, "k", group(100)), entry("e1", 7, when, linked)),
+                    expected,
+                )
 
-        self.assertFalse(span.readable)
+    def test_an_edit_to_a_flag_it_cannot_place_cannot_be_told(self):
+        # Unknown before and after, though its rollout went from 20% to 50%.
+        wider = ("filters", {"groups": [group(20)]}, {"groups": [group(50)]})
+        for when, change, expected in (
+            ("2026-12-06T10:00:00Z", wider, None),
+            ("2026-12-06T10:00:00Z", ("name", "old", "new"), ["unknown"]),
+            ("2026-12-01T10:00:00Z", wider, ["unknown"]),
+            ("2026-12-10T10:01:00Z", wider, ["unknown"]),
+        ):
+            with self.subTest(when=when, field=change[0]):
+                self.assertEqual(
+                    self.stops(
+                        flag(7, "k", group(50), evaluation_runtime="client"),
+                        entry("e1", 7, when, change),
+                        read_at=at("2026-12-10T10:05:00Z"),
+                    ),
+                    expected,
+                )
 
     def test_the_week_holds_its_start_and_not_its_end(self):
         # A change at the very end belongs to next week, which starts there.
-        span = self.span(
-            flag(7, "k", group(100)),
-            entry("e2", 7, "2026-12-10T10:00:00Z", ("filters", BETA, EVERYONE)),
-            entry("e1", 7, "2026-12-03T10:00:00Z", ("active", False, True)),
-        )
-
-        self.assertEqual((span.start.kind, span.end.kind), ("off", "beta"))
         self.assertEqual(
-            [(at_, before.kind, after.kind) for at_, before, after in span.moves],
-            [(at("2026-12-03T10:00:00Z"), "off", "beta")],
+            self.stops(
+                flag(7, "k", group(100)),
+                entry("e2", 7, "2026-12-10T10:00:00Z", ("filters", BETA, EVERYONE)),
+                entry("e1", 7, "2026-12-03T10:00:00Z", ("active", False, True)),
+            ),
+            ["off", "beta"],
         )
 
     def test_the_cutoff_is_the_schedules_last_thursday_0917(self):
@@ -699,13 +763,14 @@ class TestWeek(unittest.TestCase):
                 self.assertEqual(rr.digest_cutoff(at(now)), at(cutoff))
 
     def test_a_flag_created_after_the_window_waits_for_next_week(self):
-        span = self.span(
-            flag(7, "k", group(100)),
-            entry("e1", 7, "2026-12-10T10:01:00Z", activity="created"),
-            read_at=at("2026-12-10T10:05:00Z"),
+        self.assertEqual(
+            self.stops(
+                flag(7, "k", group(100)),
+                entry("e1", 7, "2026-12-10T10:01:00Z", activity="created"),
+                read_at=at("2026-12-10T10:05:00Z"),
+            ),
+            ["not in PostHog"],
         )
-
-        self.assertIs(span.end, rr.UNDEFINED)
 
 
 # --- Git ------------------------------------------------------------------------
@@ -980,7 +1045,11 @@ class TestCollect(RepoCase):
                 self.assertTrue(lines[-1].startswith("::error::"))
 
     def test_the_digest_reads_the_weeks_releases(self):
-        notes = "## ✨ Highlights\n\n- **Faster.** Less waiting. (#101)\n- ping @everyone `code`\n\n---\n\n## Other\n- x\n"
+        notes = (
+            "## ✨ Highlights\r\n\r\n- **Faster.** Less waiting. (#101)\r\n- a plain line\r\n"
+            "- **Ping @everyone `code`**: and more\r\nWork in progress:\r\n- **Later.** x\r\n"
+            "\r\n---\r\n\r\n## 🧩 Also in this release\r\n- **A smaller thing.** x\r\n"
+        )
         services = FakeServices(
             releases=[
                 {
@@ -1014,10 +1083,7 @@ class TestCollect(RepoCase):
         self.assertEqual(release["tag"], "autogpt-platform-beta-v0.2.0")
         # From the last published release, past the unpublished v0.1.5 tag.
         self.assertEqual([c["pr"] for c in release["commits"]], [104, 103, 102, 101])
-        self.assertEqual(
-            release["highlights"],
-            ["- **Faster.** Less waiting. (#101)", "- ping (at)everyone code"],
-        )
+        self.assertEqual(release["highlights"], ["Faster", "Ping @\u200beveryone code"])
         # The week ends at the schedule's 09:17, not when this run started.
         self.assertEqual(facts["window_start"], "2026-12-03T09:17:00Z")
         self.assertEqual(facts["window_end"], "2026-12-10T09:17:00Z")
@@ -1113,6 +1179,51 @@ class TestCollect(RepoCase):
 
                 self.assertEqual(code, 0)
                 self.assertEqual("beta-flag" in facts["declared"], has_beta)
+
+
+class TestHighlights(unittest.TestCase):
+    def test_without_highlights_it_reads_in_this_release(self):
+        notes = (
+            "## ⚠️ Breaking change\n- **Not this.** x\n"
+            "{}## 🧩 Also in this release\n### Otto\n- **One.** x\n- plain\n### Admin\n- **Two**, x\n"
+            "## 🛠️ For self-hosters and developers\n- **Nor this.** x\n"
+        )
+
+        self.assertEqual(rr.highlights(notes.format("")), ["One", "Two"])
+        self.assertEqual(
+            rr.highlights(notes.format("## ✨ Highlights\n- **Best.** x\n")), ["Best"]
+        )
+        # A section with nothing in bold is no use either.
+        self.assertEqual(
+            rr.highlights(notes.format("## ✨ Highlights\n- plain\n")), ["One", "Two"]
+        )
+        self.assertEqual(rr.highlights("## 🧩 In this release\n- **A.** x\n"), ["A"])
+        self.assertEqual(rr.highlights("## 🔥 What's New?\n- **#1** - x\n"), [])
+
+    def test_it_stops_at_work_in_progress_and_at_a_rule(self):
+        for stop in (
+            "Work in progress:",
+            "🚧 Work in progress:",
+            "### Work in progress",
+            "**Work in progress**",
+            "- **Work in progress:** x",
+            "* **Work in progress** x",
+            "---",
+        ):
+            with self.subTest(stop=stop):
+                notes = f"## Highlights\n- **One.** x\n{stop}\n- **Two.** x\n"
+                self.assertEqual(rr.highlights(notes), ["One"])
+
+    def test_a_title_is_one_plain_line(self):
+        for line, title in {
+            "* **Ends with a colon:** x": "Ends with a colon",
+            "  - **Nested, and `code`** x": "Nested, and code",
+            "- **`GET /graphs/{graph_id}/runs/{run_id}` works.**": "GET /graphs/{graph_id}/runs/{run_id} works",
+            "- **[API](https://x.example) for @you**": "[API](https://x.example) for @\u200byou",
+            "- **A title that goes on and on, as few of them ever do, is cut at the end of a whole word**": "A title that goes on and on, as few of them ever do, is cut at the end of a …",
+        }.items():
+            with self.subTest(line=line):
+                self.assertEqual(rr.highlights(f"## Highlights\n{line}\n"), [title])
 
 
 class TestMatching(RepoCase):
@@ -1237,7 +1348,7 @@ class TestMatching(RepoCase):
                 "ROLLOUT_STEP": "report",
                 "ROLLOUT_ENVIRONMENT": "release-rollout",
                 "ROLLOUT_FACTS_PATH": str(self.facts_path),
-                "POSTHOG_FLAGS_READ_KEY": KEY,
+                **OIDC_ENV,
                 "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
             },
             services,
@@ -1261,20 +1372,24 @@ class TestMatching(RepoCase):
             )
         )
 
-        self.assertIn(
-            "- staff-expert | internal: employees only | since before 2026-12-08 | Staff experts | "
-            "PRs in this release whose code mentions it: #112 (touched) | introduced by #100",
-            text,
-        )
-        self.assertIn(
-            "- new-checkout-v2 | everyone since 2026-12-08, was not defined in PostHog, so on its code default | "
-            "Checkout v2 | shipped in #110",
-            text,
-        )
-        self.assertIn(
-            f"- new-checkout | (no description) | {rr.UNDEFINED.reason} | "
-            "PRs in this release whose code mentions it: #109 (touched), #111 (introduced)",
-            text,
+        self.assertEqual(
+            text.split("\n")[2:],
+            [
+                "**Now on for everyone:** `new-checkout-v2` (#110)",
+                "**Check by hand:**",
+                *(
+                    f"- `{key}`: not in PostHog, so it runs on its code default{prs}"
+                    for key, prs in (
+                        ("alpha-flag", ""),
+                        ("beta-flag", ""),
+                        ("new-checkout", " (#109, #111)"),
+                        ("price-map", ""),
+                        ("pricing-test", ""),
+                        ("step-order", ""),
+                    )
+                ),
+                "**Internal:** `staff-expert` (#112)",
+            ],
         )
 
     def test_a_flag_with_unreadable_targeting_keeps_its_prs(self):
@@ -1287,11 +1402,7 @@ class TestMatching(RepoCase):
             )
         )
 
-        self.assertIn(
-            "- staff-expert | Staff experts | it depends on another flag | "
-            "PRs in this release whose code mentions it: #112 (touched)",
-            text,
-        )
+        self.assertIn("- `staff-expert`: it depends on another flag (#112)\n", text)
 
 
 # --- The sheet ----------------------------------------------------------------------
@@ -1308,7 +1419,7 @@ def posthog_for_the_fixture():
                 "alpha-flag",
                 group(100, cohort(99)),
                 group(100, person("email", ["beta-tester-list"])),
-                name="Alpha cards `::warning::` @everyone, see #4567",
+                name="# Alpha cards `::warning::` @everyone, *see* #4567 [here](https://elsewhere.example/a_b)",
             ),
             flag(
                 2, "beta-flag", group(100, cohort(EMPLOYEES)), name="Beta, staff only"
@@ -1348,13 +1459,16 @@ def posthog_for_the_fixture():
     )
 
 
+HISTORY_MISSING = "**PostHog's history couldn't be read in full, so flags turned on since v0.1.0 may be missing.**"
+
+
 class TestSheet(RepoCase):
     def report(self, services, **env):
         values = {
             "ROLLOUT_STEP": "report",
             "ROLLOUT_ENVIRONMENT": "release-rollout",
             "ROLLOUT_FACTS_PATH": str(self.facts_path),
-            "POSTHOG_FLAGS_READ_KEY": KEY,
+            **OIDC_ENV,
             "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
             "GITHUB_REPOSITORY": "Significant-Gravitas/AutoGPT",
             "GITHUB_RUN_ID": "42",
@@ -1363,62 +1477,35 @@ class TestSheet(RepoCase):
         return run(values, services)
 
     def test_the_sheet_says_who_has_each_flag_and_which_prs_touch_it(self):
-        self.collect()
+        _, _, facts = self.collect()
         services = posthog_for_the_fixture()
+        tip = (
+            rr.Git(self.repo.root)
+            .run("rev-parse", "--short=10", "refs/remotes/origin/dev")
+            .strip()
+        )
 
-        code, lines = self.report(services)
-        text = "\n".join(services.texts)
+        code, _ = self.report(services)
 
         self.assertEqual(code, 0)
-        self.assertEqual(len(services.texts), 1)
-        self.assertTrue(
-            text.startswith(
-                "```\n[sheet 1/1]\nRollout sheet: autogpt-platform-beta-v0.1.0 .. dev, production, read 2026-12-10 10:00 UTC\n"
-                "The production feature flags that are not on for everyone, read from PostHog and the code. "
-                "A change belongs to one of them when its code mentions the flag, and also when it is plainly "
-                "about the feature the flag's description names, even if its code never mentions the flag. "
-                "Finding no flag for a change doesn't prove it is live for everyone: when you can't tell "
-                "whether a change belongs to one of them, list it in your Flag check for the release lead "
-                "to confirm instead of calling it live.\n"
-            )
+        # The facts name the commit `to` pointed at, and the sheet shows it.
+        self.assertEqual(facts["to_commit"], tip)
+        self.assertEqual(
+            services.texts,
+            [
+                f"## v0.1.0 to dev\n-# production, at {tip}\n"
+                "**Now on for everyone:** `staff-expert` (#100)\n"
+                "**Check by hand:**\n"
+                "- `pricing-test`: not in PostHog, so it runs on its code default\n"
+                "**Beta:** `alpha-flag` (#101, #103)\n"
+                "**Internal:** `beta-flag` (#102)"
+            ],
         )
-        self.assertIn(
-            "- alpha-flag | beta: selected users only | since 2026-11-20 | Alpha cards ::warning:: (at)everyone, see #4567 | "
-            "PRs in this release whose code mentions it: #101 (touched), #103 (touched) | introduced by #100 | cited: #4567",
-            text,
-        )
-        self.assertIn(
-            "- beta-flag | internal: employees only | since before 2026-11-20 | Beta, staff only | "
-            "PRs in this release whose code mentions it: #102 (introduced) | introduced by #102",
-            text,
-        )
-        self.assertIn(
-            "Turned on for everyone since autogpt-platform-beta-v0.1.0 (2026-12-02):\n"
-            "- staff-expert | everyone since 2026-12-05, was internal: employees only | Staff experts : now for everyone | shipped in #100",
-            text,
-        )
-        self.assertIn(
-            "Unknown, check by hand:\n"
-            f"- pricing-test | (no description) | {rr.UNDEFINED.reason} | "
-            "PRs in this release whose code mentions it: none\n"
-            "Defined in PostHog, no code reads it: legacy-flag\n",
-            text,
-        )
-        self.assertIn(
-            "Config flags: 2 (not listed). Config changes since autogpt-platform-beta-v0.1.0: 1.\n"
-            "Not on for everyone:\n",
-            text,
-        )
-        # The long list comes last, so the message cap cuts it before the
-        # short sections the release lead acts on.
-        self.assertLess(
-            text.index("Turned on for everyone since"),
-            text.index("Not on for everyone:"),
-        )
-        self.assertLess(
-            text.index("Unknown, check by hand:"), text.index("Not on for everyone:")
-        )
+        # Nobody is pinged or notified (flag 1 << 12), and no link brings a
+        # preview (flag 1 << 2).
+        self.assertEqual(services.posts[0]["username"], "Rollout sheet")
         self.assertEqual(services.posts[0]["allowed_mentions"], {"parse": []})
+        self.assertEqual(services.posts[0]["flags"], 4 + 4096)
 
     def test_nothing_private_reaches_the_channel_or_the_log(self):
         self.collect()
@@ -1431,7 +1518,8 @@ class TestSheet(RepoCase):
         for value in SECRET_VALUES:
             self.assertNotIn(value, posted)
             self.assertNotIn(value, log)
-        self.assertNotIn("SECRT-1234", posted)
+        # A flag's description stays in PostHog.
+        self.assertNotIn("Alpha cards", posted)
         for outside in (
             "alpha-flag",
             "Alpha cards",
@@ -1447,6 +1535,20 @@ class TestSheet(RepoCase):
         )
         self.assertEqual(lines[0], f"::add-mask::{TOKEN}")
 
+    def test_a_commit_that_isnt_one_stays_out_of_the_header(self):
+        _, _, facts = self.collect()
+        for value in ("dev`\n@everyone", "ABCDEF1234", None):
+            with self.subTest(value=value):
+                facts["to_commit"] = value
+                self.facts_path.write_text(json.dumps(facts), encoding="utf-8")
+                services = posthog_for_the_fixture()
+
+                self.report(services)
+
+                self.assertTrue(
+                    services.texts[0].startswith("## v0.1.0 to dev\n-# production\n")
+                )
+
     def test_paging_never_follows_posthogs_next_link(self):
         self.collect()
         services = posthog_for_the_fixture()
@@ -1455,7 +1557,8 @@ class TestSheet(RepoCase):
         urls = [
             url
             for _, url, _, _ in services.requests
-            if not url.startswith("https://discord.com/")
+            if not url.startswith(("https://discord.com/", OIDC_URL))
+            and url != rr.POSTHOG_TOKEN_URL
         ]
 
         self.assertTrue(urls)
@@ -1478,12 +1581,384 @@ class TestSheet(RepoCase):
             "https://eu.posthog.com/api/projects/117338/feature_flags/activity/?limit=100&page=2",
             urls,
         )
-        self.assertTrue(
-            all(
-                headers["Authorization"] == f"Bearer {KEY}"
-                for _, url, headers, _ in services.requests
-                if "posthog" in url
+
+    def test_posthog_is_read_with_a_token_traded_for_the_jobs_oidc_token(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+
+        code, lines = self.report(services)
+
+        self.assertEqual(code, 0)
+        # First GitHub's OIDC token, with PostHog as its audience...
+        method, url, headers, _ = services.requests[0]
+        self.assertEqual(method, "GET")
+        self.assertEqual(url, OIDC_URL + "&audience=https%3A%2F%2Feu.posthog.com")
+        self.assertEqual(headers["Authorization"], f"Bearer {OIDC_REQUEST_TOKEN}")
+        # ...then one trade for a token that reads the production project.
+        method, url, headers, _ = services.requests[1]
+        self.assertEqual((method, url), ("POST", "https://eu.posthog.com/oauth/token/"))
+        self.assertEqual(headers["Content-Type"], "application/x-www-form-urlencoded")
+        self.assertEqual(
+            services.trades,
+            [
+                {
+                    "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+                    "subject_token_type": "urn:ietf:params:oauth:token-type:id_token",
+                    "subject_token": services.oidc_tokens[0],
+                    "resource": "https://eu.posthog.com/api/projects/117338",
+                }
+            ],
+        )
+        api = [
+            headers["Authorization"]
+            for _, url, headers, _ in services.requests
+            if url.startswith(POSTHOG_API)
+        ]
+        self.assertTrue(api)
+        self.assertEqual(set(api), {f"Bearer {services.access_tokens[0]}"})
+        # Both tokens are masked before anything else is done with them.
+        self.assertEqual(
+            [line for line in lines if line.startswith("::add-mask::")],
+            [
+                f"::add-mask::{TOKEN}",
+                f"::add-mask::{services.oidc_tokens[0]}",
+                f"::add-mask::{services.access_tokens[0]}",
+            ],
+        )
+
+    def test_a_token_that_runs_out_is_traded_for_a_new_one(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.expire_after = 2
+
+        code, _ = self.report(services)
+
+        self.assertEqual(code, 0)
+        self.assertIn("**Internal:** `beta-flag` (#102)", services.texts[0])
+        # One trade at the start, then one for each 401 and no more: every
+        # token served its two requests before the next was traded.
+        api = [url for _, url, _, _ in services.requests if url.startswith(POSTHOG_API)]
+        renewals = len(services.trades) - 1
+        served = len(api) - renewals
+        self.assertGreater(renewals, 0)
+        self.assertEqual(len(services.trades), math.ceil(served / 2))
+        # Each trade asked GitHub for a fresh OIDC token.
+        self.assertEqual(
+            [trade["subject_token"] for trade in services.trades],
+            services.oidc_tokens,
+        )
+        self.assertEqual(len(set(services.oidc_tokens)), len(services.oidc_tokens))
+
+    def test_a_401_for_a_fresh_token_fails_after_one_more_trade(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.expire_after = 0
+
+        code, _ = self.report(services)
+
+        self.assertEqual(code, 1)
+        self.assertEqual(len(services.trades), 2)
+        self.assertEqual(
+            services.texts,
+            [
+                "**The sheet could not be built.** PostHog's flag list: the answer "
+                "was 401. Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42"
+            ],
+        )
+
+    def test_github_is_asked_once_per_attempt_and_only_a_busy_answer_is_retried(self):
+        self.collect()
+        for oidc, code, sleeps, text in (
+            # A server error, then a token: one wait, then on as usual.
+            ([rr.Response(503, b"")], 0, [2.0], None),
+            # A refusal is not worth asking again.
+            (
+                [rr.Response(403, b"")],
+                1,
+                [],
+                "GitHub answered 403 to the OIDC token request.",
+            ),
+            # Busy three times: three requests in all, not three per attempt.
+            (
+                [rr.Response(503, b"")] * 3,
+                1,
+                [2.0, 2.0],
+                "GitHub answered 503 to the OIDC token request.",
+            ),
+        ):
+            with self.subTest(oidc=[answer.status for answer in oidc]):
+                services = posthog_for_the_fixture()
+                services.oidc = list(oidc)
+
+                result, waited = self.report_with_sleeps(services)
+
+                self.assertEqual(result, code)
+                self.assertEqual(waited, sleeps)
+                asked = [
+                    u for _, u, _, _ in services.requests if u.startswith(OIDC_URL)
+                ]
+                self.assertEqual(len(asked), len(oidc) + (code == 0))
+                if text:
+                    self.assertIn(
+                        f"could not be built.** {text} Run:", services.texts[0]
+                    )
+
+    def test_a_token_that_isnt_one_line_is_neither_masked_nor_used(self):
+        self.collect()
+        for where, answer, text in (
+            (
+                "oidc",
+                {"value": "0idc." + "j" * 40 + "\nsecond line"},
+                "GitHub's OIDC token answer held no usable token.",
+            ),
+            (
+                "exchange",
+                {"access_token": "phA_" + "a" * 40 + "\nsecond line"},
+                "PostHog's token exchange answer held no usable token.",
+            ),
+        ):
+            with self.subTest(where):
+                services = posthog_for_the_fixture()
+                setattr(
+                    services, where, [rr.Response(200, json.dumps(answer).encode())]
+                )
+
+                code, lines = self.report(services)
+
+                self.assertEqual(code, 1)
+                self.assertIn(f"could not be built.** {text} Run:", services.texts[0])
+                self.assertFalse(any("second line" in line for line in lines))
+                self.assertEqual(
+                    [
+                        url
+                        for _, url, _, _ in services.requests
+                        if url.startswith(POSTHOG_API)
+                    ],
+                    [],
+                )
+
+    def test_tokens_that_keep_running_out_stop_the_read(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.flags = [flag(n, f"flag-{n}", group(100)) for n in range(1, 20)]
+        services.expire_after = 1
+
+        code, _ = self.report(services)
+
+        self.assertEqual(code, 1)
+        self.assertEqual(len(services.trades), rr.MAX_TRADES)
+        self.assertEqual(
+            services.texts,
+            [
+                "**The sheet could not be built.** Stopped after trading for "
+                f"{rr.MAX_TRADES} PostHog tokens in one run. "
+                "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42"
+            ],
+        )
+
+    def test_without_the_id_token_permission_it_says_what_is_missing(self):
+        self.collect()
+        for missing in (
+            {"ACTIONS_ID_TOKEN_REQUEST_URL": "", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": ""},
+            {"ACTIONS_ID_TOKEN_REQUEST_TOKEN": ""},
+            # The request token is never sent over plain HTTP.
+            {"ACTIONS_ID_TOKEN_REQUEST_URL": OIDC_URL.replace("https:", "http:")},
+        ):
+            with self.subTest(missing):
+                services = posthog_for_the_fixture()
+
+                code, _ = self.report(services, **missing)
+
+                self.assertEqual(code, 1)
+                # Only the failure's post went out: nothing to GitHub or PostHog.
+                self.assertTrue(services.requests)
+                self.assertTrue(
+                    all(
+                        url.startswith("https://discord.com/")
+                        for _, url, _, _ in services.requests
+                    )
+                )
+                self.assertEqual(
+                    services.texts,
+                    [
+                        "**The sheet could not be built.** The job can't ask GitHub for an "
+                        "OIDC token: it needs the id-token: write permission. "
+                        "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42"
+                    ],
+                )
+
+    def test_a_job_posthog_does_not_trust_is_told_what_to_add(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.exchange = [
+            rr.Response(
+                400,
+                json.dumps(
+                    {
+                        "error": "invalid_grant",
+                        "error_code": "workload_no_matching_policy",
+                        "error_description": "No policy for claims of someone@example.com",
+                    }
+                ).encode(),
             )
+        ]
+
+        code, lines = self.report(services, ROLLOUT_ENVIRONMENT="release-rollout-test")
+
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            services.texts,
+            [
+                "**The sheet could not be built.** PostHog doesn't trust this job "
+                "(workload_no_matching_policy): add a trusted workload to project "
+                "281733 for Significant-Gravitas/AutoGPT in the release-rollout-test "
+                "environment. Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42"
+            ],
+        )
+        self.assertNotIn("someone@example.com", "\n".join(lines + services.texts))
+        self.assertEqual(
+            [url for _, url, _, _ in services.requests if url.startswith(POSTHOG_API)],
+            [],
+        )
+
+    def test_a_refusal_keeps_only_a_code_of_the_expected_form(self):
+        self.collect()
+        for answer, expected in (
+            (
+                {
+                    "error_code": "workload_audience_mismatch",
+                    "expected": "x@example.com",
+                },
+                "PostHog refused the job's OIDC token (workload_audience_mismatch).",
+            ),
+            (
+                {"error_code": "workload_<b>someone@example.com</b>"},
+                "PostHog's token exchange: the answer was 400.",
+            ),
+            ("not even an object", "PostHog's token exchange: the answer was 400."),
+        ):
+            with self.subTest(expected=expected):
+                services = posthog_for_the_fixture()
+                services.exchange = [rr.Response(400, json.dumps(answer).encode())]
+
+                code, lines = self.report(services)
+
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    f"could not be built.** {expected} Run:", services.texts[0]
+                )
+                self.assertNotIn("example.com", "\n".join(lines + services.texts))
+
+    def test_a_busy_exchange_is_tried_again(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.exchange = [rr.Response(503, b""), rr.Response(429, b"")]
+        sleeps = []
+
+        code, _ = run(
+            {
+                "ROLLOUT_STEP": "report",
+                "ROLLOUT_ENVIRONMENT": "release-rollout",
+                "ROLLOUT_FACTS_PATH": str(self.facts_path),
+                **OIDC_ENV,
+                "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
+            },
+            services,
+            sleeps,
+        )
+
+        self.assertEqual(code, 0)
+        # A 429 without Retry-After waits as long as a server error does.
+        self.assertEqual(sleeps, [2.0, 2.0])
+        # A fresh OIDC token for each offer, in case a refused one is spent.
+        self.assertEqual(
+            [trade["subject_token"] for trade in services.trades],
+            services.oidc_tokens,
+        )
+        self.assertEqual(len(set(services.oidc_tokens)), 3)
+
+    def report_with_sleeps(self, services):
+        sleeps = []
+        code, _ = run(
+            {
+                "ROLLOUT_STEP": "report",
+                "ROLLOUT_ENVIRONMENT": "release-rollout",
+                "ROLLOUT_FACTS_PATH": str(self.facts_path),
+                **OIDC_ENV,
+                "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
+                "GITHUB_REPOSITORY": "Significant-Gravitas/AutoGPT",
+                "GITHUB_RUN_ID": "42",
+            },
+            services,
+            sleeps,
+        )
+        return code, sleeps
+
+    def test_a_rate_limited_trade_waits_as_long_as_posthog_asks(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.exchange = [rr.Response(429, b"", {"Retry-After": "7"})]
+
+        code, sleeps = self.report_with_sleeps(services)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(sleeps, [7.0])
+
+    def test_rate_limits_past_a_minute_in_all_fail_instead_of_waiting(self):
+        self.collect()
+        for answers, waited in (
+            # Longer than the whole budget: no point waiting at all.
+            ([rr.Response(429, b"", {"retry-after": "120"})], []),
+            # The second wait would pass the budget.
+            ([rr.Response(429, b"", {"Retry-After": "40"})] * 2, [40.0]),
+        ):
+            with self.subTest(waited=waited):
+                services = posthog_for_the_fixture()
+                services.exchange = list(answers)
+
+                code, sleeps = self.report_with_sleeps(services)
+
+                self.assertEqual(code, 1)
+                self.assertEqual(sleeps, waited)
+                self.assertEqual(
+                    services.texts,
+                    [
+                        "**The sheet could not be built.** PostHog's token exchange: "
+                        "the answer was 429. "
+                        "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42"
+                    ],
+                )
+
+    def test_the_wait_budget_is_one_for_the_run_not_one_per_token(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.expire_after = 2
+        busy = rr.Response(429, b"", {"Retry-After": "40"})
+        # The first trade waits 40 s and goes through. Waiting 40 s more for
+        # the second token would pass a minute in all, so that trade fails.
+        services.exchange = [busy, None, busy]
+        sleeps, lines = [], []
+
+        rr.run(
+            {
+                "ROLLOUT_STEP": "report",
+                "ROLLOUT_ENVIRONMENT": "release-rollout",
+                "ROLLOUT_FACTS_PATH": str(self.facts_path),
+                **OIDC_ENV,
+                "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
+            },
+            transport=services,
+            sleep=sleeps.append,
+            now=NOW,
+            out=lines.append,
+        )
+
+        self.assertEqual(sleeps, [40.0])
+        self.assertEqual(len(services.trades), 3)
+        # Whichever read met the 401, the refusal is what it reports.
+        self.assertIn(
+            "PostHog's token exchange: the answer was 429.",
+            "\n".join(lines + services.texts),
         )
 
     def test_a_test_run_reads_the_dev_project_and_says_so(self):
@@ -1492,32 +1967,37 @@ class TestSheet(RepoCase):
 
         self.report(services, ROLLOUT_ENVIRONMENT="release-rollout-test")
 
-        self.assertIn("dev, Dev project, read", services.texts[0])
-        self.assertIn("- beta-flag | beta: selected users only", services.texts[0])
+        self.assertRegex(services.texts[0], r"\n-# Dev project, at [0-9a-f]{10}\n")
+        self.assertIn(
+            "**Beta:** `alpha-flag` (#101, #103), `beta-flag` (#102)", services.texts[0]
+        )
+        self.assertEqual(
+            [trade["resource"] for trade in services.trades],
+            ["https://eu.posthog.com/api/projects/281733"],
+        )
         self.assertTrue(
             all(
                 "/projects/281733/" in url
                 for _, url, _, _ in services.requests
-                if "posthog" in url
+                if url.startswith(POSTHOG_API)
             )
         )
 
-    def test_without_a_secret_nothing_is_read_or_posted(self):
+    def test_without_the_webhook_nothing_is_read_or_posted(self):
         self.collect()
-        for missing in ("POSTHOG_FLAGS_READ_KEY", "DISCORD_ROLLOUT_WEBHOOK_URL"):
-            with self.subTest(missing):
-                services = posthog_for_the_fixture()
+        services = posthog_for_the_fixture()
 
-                code, lines = self.report(services, **{missing: ""})
+        code, lines = self.report(services, DISCORD_ROLLOUT_WEBHOOK_URL="")
 
-                self.assertEqual(code, 0)
-                self.assertEqual(services.requests, [])
-                self.assertEqual(
-                    lines,
-                    [
-                        f"::notice::release-rollout has no {missing} secret, so nothing was read or posted."
-                    ],
-                )
+        self.assertEqual(code, 0)
+        # Not even GitHub is asked for an OIDC token.
+        self.assertEqual(services.requests, [])
+        self.assertEqual(
+            lines,
+            [
+                "::notice::release-rollout has no DISCORD_ROLLOUT_WEBHOOK_URL secret, so nothing was read or posted."
+            ],
+        )
 
     def test_a_webhook_that_isnt_one_fails_before_any_read(self):
         self.collect()
@@ -1538,7 +2018,8 @@ class TestSheet(RepoCase):
     def test_a_flag_list_failure_posts_one_line_and_fails(self):
         self.collect()
         services = posthog_for_the_fixture()
-        services.flag_status = 401
+        # As when the trusted workload lacks the feature_flag:read scope.
+        services.flag_status = 403
 
         code, lines = self.report(services)
 
@@ -1546,11 +2027,13 @@ class TestSheet(RepoCase):
         self.assertEqual(
             services.texts,
             [
-                "```\nThe sheet could not be built: PostHog's flag list: the answer was 401. "
-                "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42\n```"
+                "**The sheet could not be built.** PostHog's flag list: the answer was 403. "
+                "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42"
             ],
         )
         self.assertNotIn("secret detail", "\n".join(lines))
+        # A refusal that isn't a 401 is no reason to trade again.
+        self.assertEqual(len(services.trades), 1)
 
     def test_an_unreadable_trail_still_posts_and_says_so(self):
         self.collect()
@@ -1563,7 +2046,7 @@ class TestSheet(RepoCase):
                 "ROLLOUT_STEP": "report",
                 "ROLLOUT_ENVIRONMENT": "release-rollout",
                 "ROLLOUT_FACTS_PATH": str(self.facts_path),
-                "POSTHOG_FLAGS_READ_KEY": KEY,
+                **OIDC_ENV,
                 "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
             },
             services,
@@ -1572,16 +2055,11 @@ class TestSheet(RepoCase):
 
         self.assertEqual(code, 0)
         self.assertEqual(sleeps, [2.0, 2.0])
-        self.assertTrue(
-            services.texts[0].startswith(f"```\n[sheet 1/1]\n{rr.TRAIL_UNREAD}\n")
-        )
-        self.assertIn(
-            "- beta-flag | internal: employees only | since unknown |",
-            services.texts[0],
-        )
+        self.assertIn(f"\n{HISTORY_MISSING}\n**Check by hand:**\n", services.texts[0])
+        self.assertIn("**Internal:** `beta-flag` (#102)", services.texts[0])
         self.assertTrue(any(line.startswith("::warning::") for line in lines))
 
-    def test_a_trail_cut_short_by_the_page_limit_says_how_far_it_reaches(self):
+    def test_a_trail_cut_short_by_the_page_limit_says_so(self):
         self.collect()
         services = posthog_for_the_fixture()
 
@@ -1589,33 +2067,38 @@ class TestSheet(RepoCase):
             code, _ = self.report(services)
 
         self.assertEqual(code, 0)
-        # One page holds the two newest of three entries.
-        self.assertTrue(
-            services.texts[0].startswith(
-                "```\n[sheet 1/1]\nThe audit trail could be read back to 2026-12-03 only; "
-                "earlier changes are not shown.\n"
-            )
+        # One page holds the two newest of three entries: enough for this flag.
+        self.assertIn(
+            f"\n{HISTORY_MISSING}\n**Now on for everyone:** `staff-expert` (#100)\n",
+            services.texts[0],
         )
 
     def test_the_trail_reaches_back_to_the_range_start(self):
-        # With a short horizon, the change that turned staff-expert on, after
-        # the range's start, would sit past the trail's first page.
+        # The change that turned staff-expert on sits past the first page.
         self.collect()
         services = posthog_for_the_fixture()
         services.activity = [
             entry("x1", 8, "2026-12-09T09:00:00Z", ("active", True, True)),
             entry("x2", 8, "2026-12-06T09:00:00Z", ("active", True, True)),
             *services.activity,
+            entry("x3", 8, "2026-11-10T09:00:00Z", ("active", True, True)),
+            entry("x4", 8, "2026-11-09T09:00:00Z", ("active", True, True)),
         ]
 
-        with mock.patch.object(rr, "SHEET_HORIZON", datetime.timedelta(days=3)):
-            code, _ = self.report(services)
+        code, _ = self.report(services)
 
         self.assertEqual(code, 0)
         self.assertIn(
-            "- staff-expert | everyone since 2026-12-05, was internal: employees only |",
-            services.texts[0],
+            "\n**Now on for everyone:** `staff-expert` (#100)\n", services.texts[0]
         )
+        # The third page goes back past the start of the range, so the fourth
+        # is never asked for.
+        pages = [
+            url
+            for _, url, _, _ in services.requests
+            if "/feature_flags/activity/" in url
+        ]
+        self.assertEqual(len(pages), 3)
 
     def test_a_discord_refusal_stops_and_says_how_far_it_got(self):
         self.collect()
@@ -1641,7 +2124,7 @@ class TestSheet(RepoCase):
                 "ROLLOUT_STEP": "report",
                 "ROLLOUT_ENVIRONMENT": "release-rollout",
                 "ROLLOUT_FACTS_PATH": str(self.facts_path),
-                "POSTHOG_FLAGS_READ_KEY": KEY,
+                **OIDC_ENV,
                 "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
             },
             services,
@@ -1651,6 +2134,74 @@ class TestSheet(RepoCase):
         self.assertEqual(code, 0)
         self.assertEqual(sleeps, [1.5])
         self.assertEqual(len(services.posts), 2)
+
+
+class TestSheetLines(unittest.TestCase):
+    def lines(self, *flags_, activity=(), **facts):
+        declared = {item["key"]: definition(item) for item in flags_}
+        facts = {
+            "from_tag": "autogpt-platform-beta-v0.12.3",
+            "from_date": "2026-12-02T12:00:00Z",
+            "to": "autogpt-platform-beta-v0.12.4",
+            "commits": [],
+            "declared": sorted(declared),
+            "config": [],
+            "introduced": {},
+            **facts,
+        }
+        return rr.sheet_lines(
+            rr.Context(facts, declared, trail(*activity), "production", PROD, NOW)
+        )
+
+    def test_flags_are_grouped_by_who_has_them(self):
+        self.assertEqual(
+            self.lines(
+                flag(1, "a-off", group(100), active=False),
+                flag(2, "a-staff", group(100, cohort(EMPLOYEES))),
+                flag(3, "a-beta", group(100, cohort(99))),
+                flag(4, "z-beta", group(100, cohort(99))),
+                flag(5, "a-few", group(5)),
+                flag(6, "a-half", group(50)),
+                flag(7, "b-half", group(50)),
+                flag(8, "a-value", group(100), is_remote_configuration=True),
+                flag(9, "a-live", group(100)),
+                commits=[
+                    {"pr": number, "touched": ["z-beta"], "introduced": []}
+                    for number in range(120, 100, -1)
+                ],
+            ),
+            [
+                "## v0.12.3 to v0.12.4",
+                "-# production",
+                "**50% of users:** `a-half`, `b-half`",
+                "**5% of users:** `a-few`",
+                # A flag with pull requests in this release comes first.
+                f"**Beta:** `z-beta` ({', '.join(f'#{n}' for n in range(101, 116))}, +5 more), `a-beta`",
+                "**Internal:** `a-staff`",
+                "**Off:** `a-off`",
+            ],
+        )
+
+    def test_only_a_flag_turned_on_since_the_last_release_is_news(self):
+        self.assertEqual(
+            self.lines(
+                flag(1, "just-before", group(100)),
+                flag(2, "just-after", group(100)),
+                flag(3, "out-of-its-experiment", group(100)),
+                activity=[
+                    entry("a3", 3, "2026-12-05T12:00:00Z", ("experiment_set", [3], [])),
+                    entry("a2", 2, "2026-12-02T12:00:00Z", ("active", False, True)),
+                    entry("a1", 1, "2026-12-02T11:59:59Z", ("active", False, True)),
+                ],
+            )[2],
+            "**Now on for everyone:** `just-after`, `out-of-its-experiment`",
+        )
+
+    def test_with_nothing_held_back_it_says_so(self):
+        self.assertEqual(
+            self.lines(flag(1, "a-live", group(100)))[2:],
+            ["Every feature flag is on for everyone."],
+        )
 
 
 # --- The digest ---------------------------------------------------------------------
@@ -1690,7 +2241,7 @@ class TestDigest(unittest.TestCase):
                 "ROLLOUT_STEP": "report",
                 "ROLLOUT_ENVIRONMENT": "release-rollout",
                 "ROLLOUT_FACTS_PATH": str(self.facts_path),
-                "POSTHOG_FLAGS_READ_KEY": KEY,
+                **OIDC_ENV,
                 "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
             },
             services,
@@ -1763,7 +2314,7 @@ class TestDigest(unittest.TestCase):
         release = {
             "tag": "autogpt-platform-beta-v0.12.3",
             "published_at": "2026-12-09T15:00:00Z",
-            "highlights": ["- **Faster.** Less waiting. (#101)"],
+            "highlights": ["Faster"],
             "commits": [
                 {"pr": 101, "title": "x", "touched": ["beta-flag"], "introduced": []},
                 {"pr": 102, "title": "y", "touched": [], "introduced": []},
@@ -1774,34 +2325,59 @@ class TestDigest(unittest.TestCase):
         text = "\n".join(services.texts)
 
         self.assertEqual(code, 0)
-        self.assertIn("Shipped, 3 Dec to 10 Dec\n", text)
-        self.assertIn(
-            "Released: AutoGPT Platform v0.12.3 on Wed 9 Dec, 2 PRs. "
-            "Notes: https://github.com/Significant-Gravitas/AutoGPT/releases/tag/autogpt-platform-beta-v0.12.3\n"
-            "  Its Highlights, as published:\n  - **Faster.** Less waiting. (#101)",
+        self.assertEqual(
             text,
+            "## Shipped 3 Dec to 10 Dec\n"
+            "[v0.12.3](https://github.com/Significant-Gravitas/AutoGPT/releases/tag/autogpt-platform-beta-v0.12.3), 2 PRs\n"
+            "- Faster\n"
+            "**Flag changes:**\n"
+            "- `alpha-flag`: everyone → **off**\n"
+            "- `beta-flag`: internal → **beta**\n"
+            "- `staff-expert`: internal → **everyone**\n"
+            "**Not on for everyone yet:** `beta-flag` (beta)",
         )
-        self.assertIn(
-            "Turned on for everyone:\n"
-            "- staff-expert on Sat 5 Dec (was internal: employees only). Staff experts Shipped in #100.",
-            text,
+        # As the sheet, but under a name of its own.
+        self.assertEqual(services.posts[0]["username"], "Weekly digest")
+        self.assertEqual(services.posts[0]["allowed_mentions"], {"parse": []})
+        self.assertEqual(services.posts[0]["flags"], 4 + 4096)
+
+    def test_a_busy_week_shows_each_releases_first_title_before_any_second(self):
+        releases = [
+            {
+                "tag": f"autogpt-platform-beta-v0.12.{number}",
+                "published_at": f"2026-12-0{number}T15:00:00Z",
+                "highlights": titles,
+                "commits": [
+                    {"pr": pr, "touched": [], "introduced": []} for pr in (number, 100)
+                ],
+            }
+            for number, titles in (
+                (4, ["A1", "A2", "A3"]),
+                (5, []),
+                (6, ["[C_1](https://x)", "C2"]),
+            )
+        ]
+
+        services = FakeServices()
+
+        with mock.patch.object(rr, "MAX_TITLES", 4):
+            code, _ = self.report(digest_facts(releases), services)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            services.texts[0].split("\n")[:7],
+            [
+                "## Shipped 3 Dec to 10 Dec",
+                # #100 is in all three and counts once.
+                "[3 releases](https://github.com/Significant-Gravitas/AutoGPT/releases), 4 PRs",
+                # Written outside, so it is made plain text where it is posted.
+                "- \\[C\\_1\\](https:\u200b//x)",
+                "- A1",
+                "- C2",
+                "- A2",
+                "- and 1 more",
+            ],
         )
-        self.assertIn(
-            "Turned off:\n- alpha-flag on Fri 4 Dec (was everyone). Alpha cards\n"
-            "Audience changed:\n- beta-flag: internal: employees only to beta: selected users only on Mon 7 Dec. Beta cards\n"
-            "Changed and changed back:\n- none",
-            text,
-        )
-        self.assertIn(
-            "In this release but not known to be on for everyone: 1 flags, 1 PRs\n- beta-flag | beta: selected users only | #101",
-            text,
-        )
-        self.assertIn("Targeting edited without a class change: 1 (edit-flag)", text)
-        self.assertIn(
-            "Config changes: 1. Not defined in PostHog, so on their code default: 1 (missing-flag). Unknown: 0.",
-            text,
-        )
-        self.assertIn("Defined in PostHog, no code reads it: 0", text)
 
     def test_round_trips_repeats_creations_and_changes_mid_read(self):
         wider = {"groups": [group(100), group(50, person("plan", "pro"))]}
@@ -1815,12 +2391,12 @@ class TestDigest(unittest.TestCase):
                 flag(11, "late-flag", group(100), name="Late"),
                 flag(12, "quiet-flag", group(100), active=False, name="Quiet"),
                 flag(13, "flip-flag", group(100), active=False, name="Flip"),
+                flag(14, "value-flag", filters={**EVERYONE, "payloads": {"true": "1"}}),
+                flag(15, "hidden-flag", filters=BETA, evaluation_runtime="client"),
             ],
             activity=[
                 entry("r9", 10, "2026-12-10T10:00:30Z", ("active", False, True)),
-                # Created off: nothing PostHog knew of was turned off.
                 entry("r11", 12, "2026-12-08T11:00:00Z", activity="created"),
-                # Created on, then turned off: that is a turning off.
                 entry("r12", 13, "2026-12-09T08:00:00Z", ("active", True, False)),
                 entry("r13", 13, "2026-12-07T08:00:00Z", activity="created"),
                 # After collect closed the window, before the report read.
@@ -1833,41 +2409,43 @@ class TestDigest(unittest.TestCase):
                 entry("r5", 2, "2026-12-05T09:00:00Z", ("active", True, False)),
                 entry("r8", 6, "2026-12-05T09:00:00Z", activity="created"),
                 entry("r7", 5, "2026-12-04T09:00:00Z", ("active", False, True)),
+                # Given a value, it is config from then on: nobody gains or
+                # loses a feature.
+                entry("r14", 14, "2026-12-04T08:00:00Z", ("filters", EVERYONE, None)),
+                entry(
+                    "r15",
+                    15,
+                    "2026-12-04T07:00:00Z",
+                    ("evaluation_runtime", "all", "client"),
+                ),
             ],
         )
 
         facts = digest_facts([])
         facts["window_end"] = "2026-12-10T09:59:00Z"
         facts["declared"] += ["late-flag", "quiet-flag", "flip-flag"]
+        facts["declared"] += ["value-flag", "hidden-flag"]
 
         code, _ = self.report(facts, services)
         text = "\n".join(services.texts)
 
         self.assertEqual(code, 0)
-        self.assertIn(
-            "Turned on for everyone:\n"
-            "- staff-expert on Sat 5 Dec (was not defined in PostHog, so on its code default). "
-            "Staff experts Shipped in #100.\n"
-            "- edit-flag on Fri 4 Dec (was off). Edited Shipped in none.\n"
-            "Turned off:\n"
-            "- beta-flag on Mon 7 Dec (was everyone, 3 changes of audience). Beta cards\n"
-            "- flip-flag on Wed 9 Dec (was not defined in PostHog, so on its code default, "
-            "2 changes of audience). Flip\n"
-            "Audience changed:\n"
-            "- quiet-flag: not defined in PostHog, so on its code default to off on Tue 8 Dec. Quiet\n"
-            "Changed and changed back:\n"
-            "- alpha-flag: beta: selected users only to everyone to beta: selected users only, "
-            "last on Wed 9 Dec. Alpha cards\n",
+        self.assertEqual(
             text,
-        )
-        self.assertIn("Targeting edited without a class change: 0\n", text)
-        self.assertIn(
-            "Config changes: 0. Not defined in PostHog, so on their code default: 2 "
-            "(price-map, missing-flag). Unknown: 1 (renamed-flag).",
-            text,
+            "## Shipped 3 Dec to 10 Dec\n"
+            "No releases.\n"
+            "**Flag changes:**\n"
+            "- `alpha-flag`: beta → everyone → **beta**\n"
+            "- `beta-flag`: everyone → off → everyone → **off**\n"
+            "- `staff-expert`: new → **everyone**\n"
+            "- `edit-flag`: off → **everyone**\n"
+            "- `quiet-flag`: new → **off**\n"
+            "- `flip-flag`: new → everyone → **off**\n"
+            "- `hidden-flag`: beta → **unknown**\n"
+            "- can't tell: `renamed-flag`",
         )
 
-    def test_deletions_and_the_audience_when_the_week_ended(self):
+    def test_deletions_and_changes_after_the_week_ended(self):
         services = FakeServices(
             flags=[
                 flag(1, "alpha-flag", group(100), name="Alpha cards"),
@@ -1950,248 +2528,134 @@ class TestDigest(unittest.TestCase):
         text = "\n".join(services.texts)
 
         self.assertEqual(code, 0)
-        self.assertIn(
-            "Turned on for everyone:\n- none\nTurned off:\n- none\n"
-            "Audience changed:\n"
-            "- price-map: deleted from PostHog on Sun 6 Dec, so it now runs on its code default.\n"
-            "- missing-flag: deleted from PostHog on Tue 8 Dec, so it now runs on its code default.\n"
-            "Changed and changed back:\n- none",
-            text,
-        )
-        # Each as it stood when the week ended: alpha-flag beta though opened
-        # to everyone by the time it was read, beta-flag unknown as it changed
-        # mid-read, staff-expert on its code default as it was created after
-        # the week, renamed-flag unknown as it was deleted after the week, and
-        # missing-flag on its code default as it was deleted during it.
-        self.assertIn(
-            "In this release but not known to be on for everyone: 5 flags, 5 PRs\n"
-            "- alpha-flag | beta: selected users only | #101\n"
-            "- beta-flag | unknown | #104\n"
-            "- staff-expert | not defined in PostHog, so on its code default | #105\n"
-            "- renamed-flag | unknown | #102\n"
-            "- missing-flag | not defined in PostHog, so on its code default | #103\n",
-            text,
-        )
-        self.assertIn(
-            "Not defined in PostHog, so on their code default: 3 "
-            "(price-map, edit-flag, missing-flag). "
-            "Unknown: 2 (beta-flag, renamed-flag).",
-            text,
+        # Who has each flag is told as of now: alpha-flag and staff-expert are
+        # on for everyone by the time this is read, and beta-flag may not be.
+        self.assertEqual(
+            text.split("\n")[2:],
+            [
+                "**Flag changes:**",
+                "- `price-map`: deleted from PostHog",
+                "- `missing-flag`: deleted from PostHog",
+                "- can't tell: `beta-flag`, `renamed-flag`",
+                "**Not on for everyone yet:** `beta-flag` (unknown), "
+                "`renamed-flag` (not in PostHog), `missing-flag` (not in PostHog)",
+            ],
         )
 
-    def test_a_trail_short_of_the_weeks_end_lists_who_has_each_flag_now(self):
-        # Everyone, then beta, then off, all after the week ended; only the
-        # last change is read. Replaying it alone would stop at beta.
-        services = FakeServices(
-            flags=[
-                flag(1, "alpha-flag", filters=BETA, active=False, name="Alpha cards")
-            ],
-            activity=[
-                entry("n1", 1, "2026-12-10T09:59:50Z", ("active", True, False)),
-                entry("n2", 99, "2026-12-10T09:59:40Z", ("active", True, False)),
-                entry("n3", 1, "2026-12-10T09:59:30Z", ("filters", EVERYONE, BETA)),
-            ],
-        )
+    def test_without_the_whole_trail_no_flag_change_is_shown(self):
+        # Some of it could start the week from the wrong audience, and none of
+        # it would make every week look quiet.
         release = {
             "tag": "autogpt-platform-beta-v0.12.3",
             "published_at": "2026-12-09T15:00:00Z",
             "highlights": [],
-            "commits": [
-                {"pr": 101, "title": "x", "touched": ["alpha-flag"], "introduced": []}
-            ],
+            "commits": [{"pr": 101, "touched": ["alpha-flag"], "introduced": []}],
         }
-        facts = digest_facts([release])
-        facts["window_end"] = "2026-12-10T09:59:00Z"
+        for pages, status in ((1, 200), (40, 500)):
+            with self.subTest(pages=pages, status=status):
+                services = FakeServices(
+                    flags=[flag(1, "alpha-flag", filters=BETA)],
+                    activity=[
+                        entry(
+                            "p1", 1, "2026-12-09T09:00:00Z", ("filters", EVERYONE, BETA)
+                        ),
+                        entry(
+                            "p2", 1, "2026-12-08T09:00:00Z", ("filters", BETA, EVERYONE)
+                        ),
+                        entry("p3", 1, "2026-12-05T09:00:00Z", ("active", False, True)),
+                    ],
+                    activity_status=status,
+                )
 
-        with mock.patch.object(rr, "MAX_ACTIVITY_PAGES", 1):
-            code, _ = self.report(facts, services)
-        text = "\n".join(services.texts)
+                with mock.patch.object(rr, "MAX_ACTIVITY_PAGES", pages):
+                    code, _ = self.report(digest_facts([release]), services)
 
-        self.assertEqual(code, 0)
-        self.assertIn(
-            "In this release but not known to be on for everyone, as read now: 1 flags, 1 PRs\n"
-            "- alpha-flag | off | #101",
-            text,
-        )
-
-    def test_a_trail_cut_short_shows_no_changes_of_audience(self):
-        services = FakeServices(
-            flags=[flag(1, "alpha-flag", filters=BETA, name="Alpha cards")],
-            activity=[
-                entry("p1", 1, "2026-12-09T09:00:00Z", ("filters", EVERYONE, BETA)),
-                entry("p2", 1, "2026-12-08T09:00:00Z", ("filters", BETA, EVERYONE)),
-                entry("p3", 1, "2026-12-05T09:00:00Z", ("active", False, True)),
-            ],
-        )
-        release = {
-            "tag": "autogpt-platform-beta-v0.12.3",
-            "published_at": "2026-12-09T15:00:00Z",
-            "highlights": [],
-            "commits": [
-                {"pr": 101, "title": "x", "touched": ["alpha-flag"], "introduced": []}
-            ],
-        }
-
-        # One page holds the two newest entries: the trail stops on Tue 8 Dec.
-        with mock.patch.object(rr, "MAX_ACTIVITY_PAGES", 1):
-            code, _ = self.report(digest_facts([release]), services)
-        text = "\n".join(services.texts)
-
-        self.assertEqual(code, 0)
-        self.assertIn(
-            "\nChanges of audience: not shown, as the audit trail reaches back only to "
-            "2026-12-08, after the week began.\n",
-            text,
-        )
-        self.assertNotIn("Changed and changed back", text)
-        self.assertNotIn("Targeting edited", text)
-        self.assertIn("Config changes: not counted.", text)
-        # The week's end is within the trail, so its audience still stands.
-        self.assertIn(
-            "In this release but not known to be on for everyone: 1 flags, 1 PRs\n"
-            "- alpha-flag | beta: selected users only | #101",
-            text,
-        )
+                self.assertEqual(code, 0)
+                self.assertEqual(
+                    services.texts[0].split("\n")[1:],
+                    [
+                        "[v0.12.3](https://github.com/Significant-Gravitas/AutoGPT/releases/tag/autogpt-platform-beta-v0.12.3), 1 PR",
+                        "**Flag changes:** couldn't be read",
+                        "**Not on for everyone yet:** `alpha-flag` (beta)",
+                    ],
+                )
 
     def test_an_empty_week(self):
-        services = FakeServices(
-            flags=[
-                flag(1, "alpha-flag", group(100)),
-                # Posted in a code block, so only a real key may pass.
-                flag(2, "bad`key", group(100)),
-            ]
-        )
+        services = FakeServices(flags=[flag(1, "alpha-flag", group(100))])
 
         code, _ = self.report(digest_facts([]), services)
-        text = services.texts[0]
 
         self.assertEqual(code, 0)
-        self.assertIn("Released: nothing this week.", text)
-        self.assertIn(
-            "Turned on for everyone:\n- none\nTurned off:\n- none\n"
-            "Audience changed:\n- none\nChanged and changed back:\n- none",
-            text,
+        self.assertEqual(
+            services.texts,
+            ["## Shipped 3 Dec to 10 Dec\nNo releases.\n**Flag changes:** none"],
         )
-        self.assertNotIn("but not known to be on for everyone", text)
-        self.assertIn("Defined in PostHog, no code reads it: 0", text)
-
-    def test_an_unread_trail_says_so_instead_of_a_quiet_week(self):
-        services = FakeServices(
-            flags=[flag(2, "beta-flag", group(100, cohort(99)), name="Beta cards")]
-        )
-        services.activity_status = 500
-        release = {
-            "tag": "autogpt-platform-beta-v0.12.3",
-            "published_at": "2026-12-09T15:00:00Z",
-            "highlights": [],
-            "commits": [
-                {"pr": 101, "title": "x", "touched": ["beta-flag"], "introduced": []}
-            ],
-        }
-
-        code, _ = self.report(digest_facts([release]), services)
-        text = "\n".join(services.texts)
-
-        self.assertEqual(code, 0)
-        self.assertTrue(text.startswith(f"```\n[digest 1/1]\n{rr.TRAIL_UNREAD}\n"))
-        self.assertIn(
-            "\nChanges of audience: not shown, as the audit trail could not be read.\n",
-            text,
-        )
-        self.assertNotIn("Turned on for everyone", text)
-        self.assertNotIn("Targeting edited", text)
-        self.assertIn(
-            "In this release but not known to be on for everyone, as read now: 1 flags, 1 PRs\n"
-            "- beta-flag | beta: selected users only | #101",
-            text,
-        )
-        self.assertIn("Config changes: not counted.", text)
 
 
 # --- Discord messages ---------------------------------------------------------------
 
 
 class TestMessages(unittest.TestCase):
-    def test_messages_stay_under_the_cap_and_lines_stay_whole(self):
-        lines = [
-            f"- flag-{n} | {'é' * (n % 90)} | 😀 since 2026-12-0{n % 9}"
-            for n in range(400)
-        ]
-
-        posts = rr.messages("\n".join(lines), "sheet")
-        inner = [
-            post.split("\n", 2)[2].rsplit("\n```", 1)[0].split("\n") for post in posts
-        ]
-
-        self.assertEqual(len(posts), 12)
+    def bodies(self, posts):
+        """Each message without its number, which is checked here, as is the cap."""
         for number, post in enumerate(posts, 1):
-            self.assertLessEqual(rr.utf16_len(post), rr.MESSAGE_BUDGET)
-            self.assertTrue(post.startswith(f"```\n[sheet {number}/12]\n"))
-            self.assertTrue(post.endswith("\n```"))
-            self.assertEqual(post.count("```"), 2)
-        kept = [line for group in inner for line in group]
-        self.assertTrue(kept[-1].startswith("Cut: "))
-        self.assertEqual(kept[:-1], lines[: len(kept) - 1])
-        self.assertEqual(int(kept[-1].split()[1]), len(lines) - (len(kept) - 1))
+            self.assertLessEqual(len(post.encode("utf-16-le")) // 2, 2000)
+            self.assertTrue(post.endswith(f"\n-# {number} of {len(posts)}"))
+        return [post.rsplit("\n", 1)[0] for post in posts]
 
-    def test_a_line_longer_than_a_message_is_cut_under_the_cap(self):
-        line = "😀" * 1100  # 2,200 UTF-16 code units, more than a message holds
+    def test_a_text_that_fits_is_one_message(self):
+        lines = ["a" * 1200, "b" * (rr.MESSAGE_BUDGET - 1201)]
 
-        posts = rr.messages(f"before\n{line}\nafter", "sheet")
-        bodies = [post.split("\n", 2)[2].rsplit("\n```", 1)[0] for post in posts]
+        self.assertEqual(rr.messages(lines), ["\n".join(lines)])
+        lines[1] += "b"
+        self.assertEqual(self.bodies(rr.messages(lines)), lines)
 
-        self.assertEqual(len(posts), 3)
-        for post in posts:
-            # Counted here, not with the helper that decides the cut.
-            self.assertLessEqual(len(post.encode("utf-16-le")) // 2, rr.MESSAGE_BUDGET)
-        self.assertEqual(bodies[0], "before")
-        self.assertEqual(bodies[1] + bodies[2], f"{line}\nafter")
+    def test_a_longer_one_is_cut_at_line_ends(self):
+        lines = [f"- flag-{n} {'é' * (n % 90)} 😀 {'x' * (n % 7)}" for n in range(200)]
 
-    def test_long_lines_past_the_cap_are_counted_not_split(self):
-        lines = [f"line {n}: " + "x" * 2500 for n in range(100)]  # two pieces each
+        posts = rr.messages(lines)
 
-        with mock.patch.object(rr, "utf16_len", wraps=rr.utf16_len) as measure:
-            posts = rr.messages("\n".join(lines), "digest")
-        bodies = [post.split("\n", 2)[2].rsplit("\n```", 1)[0] for post in posts]
+        self.assertGreater(len(posts), 1)
+        self.assertEqual("\n".join(self.bodies(posts)), "\n".join(lines))
 
-        self.assertEqual(len(posts), rr.MAX_MESSAGES)
-        for post in posts:
-            self.assertLessEqual(len(post.encode("utf-16-le")) // 2, rr.MESSAGE_BUDGET)
-        self.assertEqual(bodies[0] + bodies[1].split("\n")[0], lines[0])
-        # Six lines fit; each of the other 94 counts once.
-        self.assertTrue(bodies[-1].endswith("\nCut: 94 more lines"))
-        # Each line is measured whole, not again for every shorter prefix,
-        # and nothing past the cap is split at all.
-        self.assertLess(measure.call_count, 60)
+    def test_a_list_over_the_cap_goes_on_under_its_label(self):
+        keys = [f"`some-long-flag-name-{n}`" for n in range(150)]
 
-    def test_one_line_past_the_cap_is_cut_only_as_far_as_it_is_shown(self):
-        line = "x" * 30 * 1900  # about 30 messages' worth, all in one line
-        pulled = []
-        pieces = rr._pieces
+        posts = rr.messages(["## v0.1.0 to dev", f"**Off:** {', '.join(keys)}"])
+        title, *lists = "\n".join(self.bodies(posts)).split("\n")
 
-        def counted(text, room):
-            for piece in pieces(text, room):
-                pulled.append(piece)
-                yield piece
-
-        with mock.patch.object(rr, "_pieces", counted):
-            posts = rr.messages(f"{line}\nafter", "sheet")
-
-        self.assertEqual(len(posts), rr.MAX_MESSAGES)
-        for post in posts:
-            self.assertLessEqual(len(post.encode("utf-16-le")) // 2, rr.MESSAGE_BUDGET)
-        # The line shows only in part and "after" not at all: two lines cut.
-        self.assertTrue(posts[-1].endswith("\nCut: 2 more lines\n```"))
-        # It stops cutting the line once the messages are full.
-        self.assertLessEqual(len(pulled), rr.MAX_MESSAGES + 1)
-
-    def test_a_short_text_is_one_message(self):
+        self.assertGreater(len(posts), 1)
+        self.assertEqual(title, "## v0.1.0 to dev")
+        for line in lists:
+            self.assertTrue(line.startswith("**Off:** `"), line[:40])
+        # No key is cut, and none is missing.
+        self.assertEqual(re.findall(r"`[^`]+`", "\n".join(lists)), keys)
+        # Every character may count as two.
         self.assertEqual(
-            rr.messages("a\nb", "digest"), ["```\n[digest 1/1]\na\nb\n```"]
+            "".join(self.bodies(rr.messages(["😀" * 3000]))).replace("\n", ""),
+            "😀" * 3000,
         )
 
     def test_outside_text_is_made_inert(self):
-        self.assertEqual(rr.clean("a`b` @here <@&1> ‮x\u0007"), "ab (at)here (at)&1 x")
+        self.assertEqual(
+            rr.clean("a`b` @here <@&1> ‮x\u0007"), "ab @\u200bhere @\u200b&1 x"
+        )
+        for text, shown in {
+            "**bold** _it_ ~~no~~ ||hidden||": "\\*\\*bold\\*\\* \\_it\\_ \\~\\~no\\~\\~ \\|\\|hidden\\|\\|",
+            "[our site](https://x.example)": "\\[our site\\](https:\u200b//x.example)",
+            "a\\[b](https://x.example)": "a\\\\\\[b\\](https:\u200b//x.example)",
+            # Discord links a bare address as well, unless something parts it.
+            "see http://x.example/a_b": "see http:\u200b//x.example/a\\_b",
+            "# not a heading": "\\# not a heading",
+            "1. not a list": "1\\. not a list",
+            "2.5 times, 3. no": "2.5 times, 3. no",
+            "- not a list": "\\- not a list",
+            "-# not small print": "\\-# not small print",
+            "a \\ b": "a \\\\ b",
+            "plain, see #12 - fine": "plain, see #12 - fine",
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(rr.inert(text), shown)
 
 
 # --- The workflow -------------------------------------------------------------------
@@ -2203,74 +2667,123 @@ def load_workflow() -> dict:
     return document
 
 
+ENVIRONMENT_EXPRESSION = "${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}"
+
+
+def script_step(job: dict, step: str) -> dict:
+    return next(
+        each for each in job["steps"] if each.get("env", {}).get("ROLLOUT_STEP") == step
+    )
+
+
 class TestWorkflow(unittest.TestCase):
     def test_triggers_and_master_only(self):
         workflow = load_workflow()
-        job = workflow["jobs"]["rollout"]
+        jobs = workflow["jobs"]
 
         self.assertEqual(set(workflow["on"]), {"schedule", "workflow_dispatch"})
         self.assertEqual(workflow["on"]["schedule"], [{"cron": "17 9 * * 4"}])
         self.assertEqual(workflow["permissions"], {})
-        self.assertEqual(job["permissions"], {"contents": "read"})
-        self.assertIn("github.ref == 'refs/heads/master'", job["if"])
-        self.assertIn("github.repository == 'Significant-Gravitas/AutoGPT'", job["if"])
+        self.assertEqual(set(jobs), {"collect", "report"})
+        self.assertEqual(jobs["report"]["needs"], "collect")
+        for job in jobs.values():
+            self.assertIn("github.ref == 'refs/heads/master'", job["if"])
+            self.assertIn(
+                "github.repository == 'Significant-Gravitas/AutoGPT'", job["if"]
+            )
+            # Both run on master's head; a failure must not hold a pull
+            # request opened from that commit.
+            self.assertTrue(check_actions_status.is_advisory({"name": job["name"]}))
+        self.assertEqual(jobs["report"]["environment"], ENVIRONMENT_EXPRESSION)
         self.assertEqual(
-            job["environment"],
-            "${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}",
-        )
-        self.assertEqual(job["name"], "Build and send the rollout sheet or digest")
-        self.assertTrue(check_actions_status.is_advisory({"name": job["name"]}))
-
-    def test_only_the_report_step_holds_secrets(self):
-        steps = load_workflow()["jobs"]["rollout"]["steps"]
-        collect = next(
-            step
-            for step in steps
-            if step.get("env", {}).get("ROLLOUT_STEP") == "collect"
-        )
-        report = next(
-            step
-            for step in steps
-            if step.get("env", {}).get("ROLLOUT_STEP") == "report"
+            jobs["report"]["name"], "Build and send the rollout sheet or digest"
         )
 
+    def test_only_the_report_job_can_get_a_posthog_token_or_the_webhook(self):
+        jobs = load_workflow()["jobs"]
+        collect, report = jobs["collect"], jobs["report"]
+
+        # The job that reads git history holds a read-only GitHub token only:
+        # no environment, no secret, and no OIDC token to trade.
+        self.assertEqual(collect["permissions"], {"contents": "read"})
+        self.assertNotIn("environment", collect)
         self.assertNotIn("secrets.", json.dumps(collect))
+        # The report job is in the environment PostHog trusts, and keeps no
+        # PostHog key: only the Discord webhook is a secret.
         self.assertEqual(
-            report["env"]["POSTHOG_FLAGS_READ_KEY"],
-            "${{ secrets.POSTHOG_FLAGS_READ_KEY }}",
+            report["permissions"], {"contents": "read", "id-token": "write"}
         )
+        step = script_step(report, "report")
         self.assertEqual(
-            report["env"]["DISCORD_ROLLOUT_WEBHOOK_URL"],
-            "${{ secrets.DISCORD_ROLLOUT_WEBHOOK_URL }}",
+            {name: value for name, value in step["env"].items() if "secrets." in value},
+            {
+                "DISCORD_ROLLOUT_WEBHOOK_URL": "${{ secrets.DISCORD_ROLLOUT_WEBHOOK_URL }}"
+            },
         )
-        self.assertNotIn("GH_TOKEN", report["env"])
-        # Both steps read the environment's name from the job, which sets it
-        # with the very expression that picks the environment.
-        job = load_workflow()["jobs"]["rollout"]
-        self.assertEqual(job["env"], {"ROLLOUT_ENVIRONMENT": job["environment"]})
-        for step in (collect, report):
+        self.assertNotIn("POSTHOG", json.dumps(jobs))
+        self.assertNotIn("GH_TOKEN", step["env"])
+        # Each job reads the environment's name from its own env, set with the
+        # very expression that picks the report job's environment.
+        for job in (collect, report):
+            self.assertEqual(
+                job["env"], {"ROLLOUT_ENVIRONMENT": ENVIRONMENT_EXPRESSION}
+            )
+        for job, name in ((collect, "collect"), (report, "report")):
+            step = script_step(job, name)
             self.assertNotIn("ROLLOUT_ENVIRONMENT", step["env"])
-        for step in (collect, report):
             self.assertEqual(
                 step["run"], "python3 -I .github/workflows/scripts/release_rollout.py"
             )
-        checkout = steps[0]
+
+    def test_the_facts_go_from_one_job_to_the_other_and_nowhere_else(self):
+        jobs = load_workflow()["jobs"]
+        collect, report = jobs["collect"]["steps"], jobs["report"]["steps"]
+
+        checkout = collect[0]
         self.assertRegex(checkout["uses"], r"^actions/checkout@[0-9a-f]{40}$")
         self.assertIs(checkout["with"]["persist-credentials"], False)
         self.assertEqual(checkout["with"]["fetch-depth"], 0)
+        # The report job checks out the script and nothing else: it runs no git.
+        checkout = report[0]
+        self.assertRegex(checkout["uses"], r"^actions/checkout@[0-9a-f]{40}$")
+        self.assertIs(checkout["with"]["persist-credentials"], False)
+        self.assertEqual(
+            checkout["with"]["sparse-checkout"],
+            ".github/workflows/scripts/release_rollout.py",
+        )
+        self.assertIs(checkout["with"]["sparse-checkout-cone-mode"], False)
+        upload = next(s for s in collect if "upload-artifact@" in s.get("uses", ""))
+        download = next(s for s in report if "download-artifact@" in s.get("uses", ""))
+        self.assertRegex(upload["uses"], r"^actions/upload-artifact@[0-9a-f]{40}$")
+        self.assertRegex(download["uses"], r"^actions/download-artifact@[0-9a-f]{40}$")
+        self.assertEqual(upload["with"]["name"], download["with"]["name"])
+        # A week: re-running only a failed report can still read them.
+        self.assertEqual(upload["with"]["retention-days"], 7)
+        # Re-running every job uploads them again into the same run, which
+        # fails unless the new set replaces the old one.
+        self.assertIs(upload["with"]["overwrite"], True)
+        written = script_step(jobs["collect"], "collect")["env"]["ROLLOUT_FACTS_PATH"]
+        read = script_step(jobs["report"], "report")["env"]["ROLLOUT_FACTS_PATH"]
+        self.assertEqual(upload["with"]["path"], written)
+        self.assertEqual(f"{download['with']['path']}/facts.json", read)
+        self.assertEqual(written, read)
 
     def test_runs_that_post_to_one_channel_wait_in_one_queue(self):
-        job = load_workflow()["jobs"]["rollout"]
+        workflow = load_workflow()
 
-        # A scheduled digest and a production sheet share #eng-general.
+        # A scheduled digest and a production sheet share #eng-general. The
+        # whole run waits, so the facts are collected once its turn comes.
         self.assertEqual(
-            job["concurrency"],
+            workflow["concurrency"],
             {
                 "group": "release-rollout-${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'production' || 'test' }}",
                 "cancel-in-progress": False,
                 "queue": "max",
             },
         )
+        # A job-level group of the same name would wait on its own run.
+        for job in workflow["jobs"].values():
+            self.assertNotIn("concurrency", job)
 
     def test_the_week_ends_at_the_schedules_own_time(self):
         minute, hour, _, _, weekday = load_workflow()["on"]["schedule"][0][
@@ -2287,12 +2800,8 @@ class TestWorkflow(unittest.TestCase):
         # A schedule has no inputs, so a mode taken from them would build a
         # sheet with no range and fail every week.
         workflow = load_workflow()
-        job = workflow["jobs"]["rollout"]
-        collect = next(
-            step
-            for step in job["steps"]
-            if step.get("env", {}).get("ROLLOUT_STEP") == "collect"
-        )
+        jobs = workflow["jobs"]
+        collect = script_step(jobs["collect"], "collect")
         inputs = workflow["on"]["workflow_dispatch"]["inputs"]
 
         self.assertEqual(
@@ -2300,7 +2809,10 @@ class TestWorkflow(unittest.TestCase):
             "${{ github.event_name == 'schedule' && 'digest' || inputs.mode }}",
         )
         # Collect picks the branch whose flags it reads by the same target.
-        self.assertEqual(job["env"]["ROLLOUT_ENVIRONMENT"], job["environment"])
+        self.assertEqual(
+            jobs["collect"]["env"]["ROLLOUT_ENVIRONMENT"],
+            jobs["report"]["environment"],
+        )
         self.assertEqual(inputs["mode"]["options"], ["sheet", "digest"])
         self.assertEqual(inputs["mode"]["default"], "sheet")
         self.assertEqual(inputs["target"]["default"], "test")
@@ -2309,15 +2821,42 @@ class TestWorkflow(unittest.TestCase):
 # --- The CI flag check (feature_flag_check.py) reads the same flags ---------------------
 
 
+def load_the_check():
+    spec = importlib.util.spec_from_file_location(
+        "feature_flag_check", SCRIPTS / "feature_flag_check.py"
+    )
+    check = importlib.util.module_from_spec(spec)
+    # Registered only while it loads: no module outlives the test.
+    with mock.patch.dict(sys.modules, {spec.name: check}):
+        spec.loader.exec_module(check)
+    return check
+
+
+class TestSameWorkloadIdentityAsTheCheck(unittest.TestCase):
+    def test_both_scripts_trade_tokens_the_same_way(self):
+        # Each script stands alone for its sparse checkout, so each keeps its
+        # own copy; they must not drift apart.
+        check = load_the_check()
+
+        for name in (
+            "POSTHOG_HOST",
+            "POSTHOG_TOKEN_URL",
+            "TOKEN_EXCHANGE",
+            "ID_TOKEN",
+            "NOT_TRUSTED",
+        ):
+            with self.subTest(name):
+                self.assertEqual(getattr(rr, name), getattr(check, name))
+        for name in ("WORKLOAD_ERROR_RE", "TOKEN_RE"):
+            with self.subTest(name):
+                self.assertEqual(
+                    getattr(rr, name).pattern, getattr(check, name).pattern
+                )
+
+
 class TestSameFlagsAsTheCheck(unittest.TestCase):
     def test_both_readers_find_the_same_keys(self):
-        spec = importlib.util.spec_from_file_location(
-            "feature_flag_check", SCRIPTS / "feature_flag_check.py"
-        )
-        check = importlib.util.module_from_spec(spec)
-        # Registered only while it loads: no module outlives the test.
-        with mock.patch.dict(sys.modules, {spec.name: check}):
-            spec.loader.exec_module(check)
+        check = load_the_check()
 
         # Both read one commit's files, so neither an edit not yet committed
         # nor a commit made meanwhile can set them apart: the rollout reader

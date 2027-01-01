@@ -519,13 +519,13 @@ async def test_a_rejected_held_read_never_arrives_and_sets_no_chat_rule(rows):
     (call,) = rows.held
     rows.answer(ReviewStatus.REJECTED)
 
-    set_ask = AsyncMock()
-    with patch.object(held.chat_rules, "set_ask", set_ask):
+    decline = AsyncMock()
+    with patch.object(held.declined, "decline", decline):
         [late] = await _resolved(session)
 
     assert late.metadata["held_call"]["outcome"] == "rejected"
     assert _MARKER not in late.content and "declined" in late.content
-    set_ask.assert_not_awaited()
+    decline.assert_not_awaited()
     assert tool.runs == 1
 
 

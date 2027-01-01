@@ -9,10 +9,12 @@ import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 from pydantic import SecretStr
 
+from backend.copilot.markers import is_failure_marker
 from backend.copilot.model import ChatMessage, ChatSession
-from backend.copilot.response_model import StreamTextDelta
+from backend.copilot.response_model import StreamFinish, StreamTextDelta
 from backend.copilot.sdk.service import stream_chat_completion_sdk
 from backend.copilot.token_tracking import persist_and_record_usage
+from backend.copilot.turn_ending import has_no_answer, how_it_ended
 from backend.data.model import OAuth2Credentials
 from backend.integrations.codex.transport import CodexCredentialLease
 
@@ -21,14 +23,20 @@ from .retry_scenarios_test import _make_sdk_patches
 
 _SVC = "backend.copilot.sdk.service"
 _TRACKING = "backend.copilot.token_tracking"
+# The event a Stop between two events closes the turn at.
+_CLOSES_AT = {"generator_close": StreamTextDelta, "closed_when_finished": StreamFinish}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ending", ["failure", "cancel", "generator_close", "success"])
+@pytest.mark.parametrize(
+    "ending",
+    ["failure", "cancel", "generator_close", "success", "closed_when_finished"],
+)
 async def test_sdk_finally_records_subscription_usage_once(ending):
     session, lease = _session_and_lease()
     waiting = asyncio.Event()
-    async with usage_gateway("success" if ending == "success" else "failed") as gateway:
+    is_whole = ending in ("success", "closed_when_finished")
+    async with usage_gateway("success" if is_whole else "failed") as gateway:
         client = _client(gateway, ending, waiting, session.session_id)
         with contextlib.ExitStack() as stack:
             _stub_sdk(stack, session, gateway, client)
@@ -48,9 +56,11 @@ async def test_sdk_finally_records_subscription_usage_once(ending):
     cost_log.assert_called_once()
     credits.assert_not_awaited()
     budget.assert_not_awaited()
-    _assert_usage(
-        session, cost_log.call_args.args[0], lease, 2 if ending == "success" else 1
-    )
+    _assert_usage(session, cost_log.call_args.args[0], lease, 2 if is_whole else 1)
+    last = session.messages[-1]
+    assert has_no_answer(how_it_ended(session.messages)) == (not is_whole)
+    # Closed between two words, it leaves its text without a marker after it.
+    assert is_failure_marker(last) == (ending in ("failure", "cancel"))
 
 
 def _session_and_lease():
@@ -158,7 +168,7 @@ def _record_accounting(stack):
 async def _consume_turn(stream, ending, waiting):
     async def consume():
         async for event in stream:
-            if ending == "generator_close" and isinstance(event, StreamTextDelta):
+            if isinstance(event, _CLOSES_AT.get(ending, ())):
                 await stream.aclose()
                 break
 

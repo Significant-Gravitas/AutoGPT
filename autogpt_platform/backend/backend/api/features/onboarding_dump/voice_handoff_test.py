@@ -1352,7 +1352,7 @@ async def test_an_accepted_call_cut_off_or_hung_up_leaves_the_interview_open(
     # Handed off all the same, so the person has a Home if they never return.
     assert dumps.row is not None and dumps.row.recordingId == f"interview-{call_id}"
     started = await interview.start_onboarding_interview(USER)
-    assert started.turn_id == "turn-1"
+    assert started is opening["session"]
 
 
 @pytest.mark.parametrize("end_reason", ["client_gone", HUNG_UP])
@@ -1459,7 +1459,7 @@ async def test_a_cut_off_call_whose_record_expired_leaves_typing_open(
     started = await interview.start_onboarding_interview(USER)
     await _type(stored)
 
-    assert started.turn_id == "turn-1"
+    assert started is opening["session"]
     assert not await rig.redis.exists(locks.call_record_key(call_id))
 
 
@@ -1480,7 +1480,7 @@ async def test_typing_after_a_call_ended_supersedes_its_late_hand_off(
     call_id = await rig.call(None)
 
     started = await interview.start_onboarding_interview(USER)
-    assert started.turn_id == "turn-1"
+    assert started is opening["session"]
     # The typed start claims nothing, and nor does a message before it is
     # dispatched.
     assert await locks.interview_of(rig.redis, call_id) is None

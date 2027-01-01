@@ -135,3 +135,14 @@ def _orgs_are_not_personal(mocker):
     lookup = mocker.MagicMock()
     lookup.get_personal_org_owner = mocker.AsyncMock(return_value=None)
     return mocker.patch("backend.executor.utils.credit_db", return_value=lookup)
+
+
+@pytest.fixture(autouse=True)
+def _no_teams_experts(mocker):
+    """No expert is a team's, for the same reason: whose it is would be asked of
+    a DatabaseManager these tests don't run. A team's experts are tested on a
+    real one, in ``api/request_path/team_expert_connections_test.py``."""
+    mocker.patch(
+        "backend.integrations.expert_connections._is_teams",
+        new=mocker.AsyncMock(return_value=False),
+    )

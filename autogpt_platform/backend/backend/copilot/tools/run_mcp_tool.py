@@ -1,6 +1,6 @@
 """Tool for discovering and executing MCP (Model Context Protocol) server tools."""
 
-import json
+import asyncio
 import logging
 from typing import Any
 from urllib.parse import urlparse
@@ -16,6 +16,8 @@ from backend.blocks.mcp.helpers import (
     release_mcp_credential_leases,
     server_host,
 )
+from backend.blocks.mcp.protocol import ERROR_INVALID_PARAMS, ERROR_METHOD_NOT_FOUND
+from backend.copilot.capabilities.gateways import gateway_note
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.file_ref import (
     FILE_REF_PREFIX,
@@ -32,6 +34,8 @@ from backend.integrations.credential_lease import (
     CredentialLease,
     run_with_credential_lease_guard,
 )
+from backend.integrations.credential_scope import acting_team_expert, usable_here
+from backend.integrations.mcp_catalog import get_mcp_catalog_entry_for_url
 from backend.integrations.providers import ProviderName
 from backend.util.request import (
     AUTH_STATUS_CODES,
@@ -42,12 +46,14 @@ from backend.util.request import (
 
 from .base import BaseTool
 from .expert_scope import annotate_expert_grants
+from .mcp_discovery import MCPToolLookup, discovery_response, unknown_tool_hint
+from .mcp_discovery_messages import rejected_call_message
+from .mcp_schema_bounds import ERROR_SCHEMA_MAX_CHARS, bounded_schema_hint
 from .models import (
     CredentialRejection,
     ErrorResponse,
-    MCPToolInfo,
+    MCPCatalogSetupInfo,
     MCPToolOutputResponse,
-    MCPToolsDiscoveredResponse,
     SetupInfo,
     SetupRequirementsResponse,
     ToolResponseBase,
@@ -56,19 +62,21 @@ from .models import (
 
 logger = logging.getLogger(__name__)
 
-# Discovery-response size caps: keep multi-tool catalogs small enough that a
-# 20-tool server doesn't consume a meaningful share of the context window.
-# All inputs here are server-controlled, so every dimension is bounded:
-# tool count, description length, and per-tool params-summary length.
-_TOOL_DESCRIPTION_MAX_CHARS = 300
-_ERROR_SCHEMA_MAX_CHARS = 4000
-_DISCOVERY_MAX_TOOLS = 100
-_PARAMS_SUMMARY_MAX_CHARS = 400
-
 
 def _service_name(host: str) -> str:
     """Strip the 'mcp.' prefix from an MCP hostname: 'mcp.sentry.dev' → 'sentry.dev'"""
     return host[4:] if host.startswith("mcp.") else host
+
+
+def _display_name(server_url: str) -> str:
+    """The catalog's name for a server ("GitHub"), else its host."""
+    entry = get_mcp_catalog_entry_for_url(server_url)
+    return entry.display_name if entry else _service_name(server_host(server_url))
+
+
+def _is_token_only(auth_methods: list[str]) -> bool:
+    """True when a server takes a token or password but offers no sign-in."""
+    return "oauth" not in auth_methods and bool({"bearer", "basic"} & set(auth_methods))
 
 
 def _args_contain_file_ref(value: Any) -> bool:
@@ -152,6 +160,7 @@ class RunMCPToolTool(BaseTool):
         tool_name: str = "",
         tool_arguments: dict[str, Any] | None = None,
         surface_connect_card: bool = False,
+        lookup: MCPToolLookup | None = None,
         **kwargs,
     ) -> ToolResponseBase:
         server_url = server_url.strip()
@@ -218,15 +227,9 @@ class RunMCPToolTool(BaseTool):
         try:
             await validate_url_host(server_url)
         except ValueError as e:
-            msg = str(e)
-            if "Unable to resolve" in msg or "No IP addresses" in msg:
-                user_msg = (
-                    f"Hostname not found: {server_host(server_url)}. "
-                    "Please check the URL — the domain may not exist."
-                )
-            else:
-                user_msg = f"Blocked server URL: {msg}"
-            return ErrorResponse(message=user_msg, session_id=session_id).from_outside()
+            return ErrorResponse(
+                message=f"Invalid server URL: {e}", session_id=session_id
+            ).from_outside()
 
         # Fast DB lookup — no network call.
         # Normalize for matching because stored credentials use normalized URLs.
@@ -237,7 +240,7 @@ class RunMCPToolTool(BaseTool):
         # expert that does have usable access to this server.
         allowed_ids: set[str] | None = None
         if session.expert_id is not None:
-            allowed_ids = set(
+            allowed_ids = usable_here(
                 await experts_db().expert_allowed_credential_ids(
                     user_id, session.expert_id
                 )
@@ -245,7 +248,9 @@ class RunMCPToolTool(BaseTool):
         creds = await auto_lookup_mcp_credential(
             user_id, normalized_url, mcp_leases, allowed_ids=allowed_ids
         )
-        if creds is None and allowed_ids is not None:
+        # A team's expert has no account behind it to ask a grant from: it goes on
+        # without, and the server's refusal is answered in its own words.
+        if creds is None and allowed_ids is not None and acting_team_expert() is None:
             ungranted = await auto_lookup_mcp_credential(user_id, normalized_url)
             if ungranted is not None:
                 # The card rather than a bare error: the expert can ask for the
@@ -359,12 +364,15 @@ class RunMCPToolTool(BaseTool):
 
         if client is None:
             client = MCPClient(server_url)
+        lookup = lookup or MCPToolLookup()
 
         async def initialize_and_run_tool():
             await client.initialize()
             if not tool_name:
                 # Stage 1: Discover available tools
-                return await self._discover_tools(client, server_url, session_id)
+                return await self._discover_tools(
+                    client, server_url, session_id, lookup
+                )
 
             # Stage 2: Execute the selected tool
             return await self._execute_tool(
@@ -375,6 +383,7 @@ class RunMCPToolTool(BaseTool):
                 session_id,
                 user_id,
                 session,
+                lookup.capability_id or server_url,
             )
 
         try:
@@ -407,10 +416,9 @@ class RunMCPToolTool(BaseTool):
                     # ...but on a *named tool call* the connected card reads as
                     # success and says nothing about the refusal, so the caller
                     # retries the same tool forever. Report the refusal.
-                    host = server_host(server_url)
                     return ErrorResponse(
                         message=(
-                            f"{_service_name(host)} refused '{tool_name}' with HTTP "
+                            f"{_display_name(server_url)} refused '{tool_name}' with HTTP "
                             f"{e.status_code}. The sign-in is still valid, so this is "
                             "a permission or scope limit on that tool, not a missing "
                             "credential. Call run_capability without a tool to list "
@@ -463,52 +471,14 @@ class RunMCPToolTool(BaseTool):
         client: MCPClient,
         server_url: str,
         session_id: str,
-    ) -> MCPToolsDiscoveredResponse:
-        """List available tools from an already-initialized MCPClient.
-
-        Called when run_capability targets an MCP server with no tool (no
-        tool_name). Returns MCPToolsDiscoveredResponse so the agent can
-        inspect tool schemas and choose one to execute in a follow-up call.
-        """
+        lookup: MCPToolLookup,
+    ) -> ToolResponseBase:
+        """What Otto asked to see of the server's tools: one tool, a search,
+        the names, or the full listing (discovery_response picks)."""
         tools = await client.list_tools()
-        # Full input schemas are deliberately omitted: a server like Notion
-        # exposes 20 tools whose schemas total ~67KB (~17K tokens) — enough
-        # to trigger context compaction on its own. The compact per-tool
-        # param summary covers tool selection; the full schema of a single
-        # tool is delivered on demand via the execution error path.
-        # Tool count and params-summary length are bounded too — both are
-        # server-controlled and would otherwise be unbounded context cost.
-        dropped_tools = max(0, len(tools) - _DISCOVERY_MAX_TOOLS)
-        tool_infos = [
-            MCPToolInfo(
-                name=t.name,
-                description=(t.description or "")[:_TOOL_DESCRIPTION_MAX_CHARS],
-                params=_summarize_params(t.input_schema),
-            )
-            for t in tools[:_DISCOVERY_MAX_TOOLS]
-        ]
-        host = server_host(server_url)
-        truncation_note = (
-            f" NOTE: {dropped_tools} additional tool(s) were omitted from "
-            "this listing to bound context size."
-            if dropped_tools
-            else ""
+        return await discovery_response(
+            tools, lookup, server_url, session_id, client.tools_list_partial
         )
-        return MCPToolsDiscoveredResponse(
-            message=(
-                f"Discovered {len(tool_infos)} tool(s) on {host}."
-                f"{truncation_note} Full input "
-                "schemas are omitted to save context — `params` lists each "
-                "tool's argument names with required ones marked `*`. Call "
-                "run_capability again with input {tool, arguments} to "
-                "execute one; if the arguments are wrong, the error response "
-                "includes a schema hint for that tool. Do NOT re-run "
-                "discovery after an argument error."
-            ),
-            server_url=server_url,
-            tools=tool_infos,
-            session_id=session_id,
-        ).from_outside(tool_infos)
 
     async def _execute_tool(
         self,
@@ -519,6 +489,7 @@ class RunMCPToolTool(BaseTool):
         session_id: str,
         user_id: str | None,
         session: ChatSession,
+        capability_id: str,
     ) -> MCPToolOutputResponse | ErrorResponse:
         """Execute a specific tool on an already-initialized MCPClient.
 
@@ -549,9 +520,26 @@ class RunMCPToolTool(BaseTool):
                     session_id=session_id,
                 ).from_outside()
 
-        result = await client.call_tool(
-            tool_name, tool_arguments, input_schema=input_schema
-        )
+        try:
+            result = await client.call_tool(
+                tool_name, tool_arguments, input_schema=input_schema
+            )
+        except MCPClientError as e:
+            # A spec server answers an unknown tool or bad arguments as a
+            # protocol error rather than a tool result.
+            if e.code not in (ERROR_INVALID_PARAMS, ERROR_METHOD_NOT_FOUND):
+                raise
+            logger.warning("MCP client error for %s: %s", server_host(server_url), e)
+            hint, listed = await self._build_error_hint(
+                client,
+                server_url,
+                tool_name,
+                capability_id,
+                e.code == ERROR_METHOD_NOT_FOUND,
+            )
+            return ErrorResponse(
+                message=f"{e}{hint}", session_id=session_id
+            ).from_outside(str(e), listed)
 
         if result.is_error:
             error_text = " ".join(
@@ -559,7 +547,9 @@ class RunMCPToolTool(BaseTool):
                 for item in result.content
                 if item.get("type") == "text"
             )
-            hint, listed = await self._build_error_hint(client, tool_name)
+            hint, listed = await self._build_error_hint(
+                client, server_url, tool_name, capability_id
+            )
             return ErrorResponse(
                 message=(
                     f"MCP tool '{tool_name}' returned an error: "
@@ -580,7 +570,12 @@ class RunMCPToolTool(BaseTool):
         ).from_outside(result_value)
 
     async def _build_error_hint(
-        self, client: MCPClient, tool_name: str
+        self,
+        client: MCPClient,
+        server_url: str,
+        tool_name: str,
+        capability_id: str,
+        method_not_found: bool = False,
     ) -> tuple[str, str]:
         """Self-correction hint appended to tool-error responses, and the part
         of it the server wrote.
@@ -589,19 +584,29 @@ class RunMCPToolTool(BaseTool):
         the model gets the one schema it actually needs: the failed tool's.
         For a misspelled tool name, list the available names instead. Both
         beat the model's fallback of re-running discovery, which re-injects
-        the entire multi-tool catalog into context.
+        the entire multi-tool catalog into context. A listed tool's call
+        answered as a method the server doesn't serve gets neither.
         """
         try:
             tools = await client.list_tools()
             match = next((t for t in tools if t.name == tool_name), None)
+            if match is not None and method_not_found:
+                return rejected_call_message(tool_name), ""
             if match is not None:
-                schema_json = _bounded_schema_hint(match.input_schema)
+                schema_json = bounded_schema_hint(
+                    match.input_schema, ERROR_SCHEMA_MAX_CHARS
+                )
                 return f" Input schema for '{tool_name}': {schema_json}", schema_json
-            names = ", ".join(t.name for t in tools[:40])
-            return (
-                f" No tool named '{tool_name}' exists on this server. "
-                f"Available tools: {names}"
-            ), names
+            hint, listed = await asyncio.to_thread(
+                unknown_tool_hint,
+                tools,
+                tool_name,
+                capability_id,
+                client.tools_list_partial,
+            )
+            # A gateway's own list never names the tools behind it, so calling
+            # one of those by its id lands here.
+            return hint + gateway_note(server_url, capability_id), listed
         except Exception:
             # Best-effort — a failed hint lookup must not mask the original
             # tool error.
@@ -679,7 +684,7 @@ class RunMCPToolTool(BaseTool):
             )
             return ErrorResponse(
                 message=(
-                    f"Unable to connect to {_service_name(server_host(server_url))} "
+                    f"Unable to connect to {_display_name(server_url)} "
                     "— no credentials configured."
                 ),
                 session_id=session_id,
@@ -691,8 +696,20 @@ class RunMCPToolTool(BaseTool):
             )
         missing_creds_list = list(missing_creds_dict.values())
 
-        host = server_host(server_url)
-        service = _service_name(host)
+        catalog_entry = get_mcp_catalog_entry_for_url(server_url)
+        catalog = (
+            MCPCatalogSetupInfo(
+                auth_methods=list(catalog_entry.mcp_server.auth_methods),
+                icon_id=catalog_entry.mcp_server.icon_id,
+                setup_instructions=catalog_entry.mcp_server.setup_instructions,
+            )
+            if catalog_entry
+            else None
+        )
+        service = _display_name(server_url)
+        # A server that takes only a token has no sign-in page to send the
+        # user to. One that needs no credential at all is not one of them.
+        token_only = catalog is not None and _is_token_only(catalog.auth_methods)
         if message is None:
             if rejection:
                 status = (
@@ -708,13 +725,19 @@ class RunMCPToolTool(BaseTool):
                 message = (
                     f"{service} rejected the saved credential{status}."
                     + (f" {reason[:400]}" if reason else "")
-                    + " Sign in again if the credential is simply stale; "
-                    "otherwise fix what the service reported first."
+                    + (
+                        " Add a new token if this one is simply stale; "
+                        if token_only
+                        else " Sign in again if the credential is simply stale; "
+                    )
+                    + "otherwise fix what the service reported first."
                 )
             elif connected:
                 message = (
                     f"You're connected to {service}. Use Reconnect to swap accounts."
                 )
+            elif token_only:
+                message = f"To continue, add your {service} access token."
             else:
                 message = f"To continue, sign in to {service} and approve access."
         return SetupRequirementsResponse(
@@ -740,6 +763,7 @@ class RunMCPToolTool(BaseTool):
             graph_id=None,
             graph_version=None,
             rejection=rejection,
+            mcp_catalog=catalog,
         ).from_outside(rejection.detail if rejection else None)
 
 
@@ -764,68 +788,10 @@ def _refused_access_message(server_url: str, status_code: int, detail: str) -> s
     (*detail*, already sanitized) name a cause.
     """
     return (
-        f"You're signed in to {_service_name(server_host(server_url))}, but it "
+        f"You're signed in to {_display_name(server_url)}, but it "
         f'refused access (HTTP {status_code}). It said: "{detail}". '
         "The status alone doesn't say why (the account's permissions or the "
         "server blocking the request), so don't name a cause the response "
         "doesn't state. Signing in again with the same credential gets the "
         "same answer."
     )
-
-
-def _summarize_params(schema: dict | None) -> str | None:
-    """Compact one-line argument summary for a tool's input schema.
-
-    Returns ``"query*, limit, filter"`` style output — top-level property
-    names with required ones marked ``*`` — or ``None`` when the schema has
-    no usable properties. Nested structure is intentionally dropped; the
-    full schema is available via the execution error path.
-    """
-    if not isinstance(schema, dict):
-        return None
-    properties = schema.get("properties")
-    if not isinstance(properties, dict) or not properties:
-        return None
-    required = schema.get("required")
-    required_names = set(required) if isinstance(required, list) else set()
-    summary = ", ".join(
-        f"{name}*" if name in required_names else name for name in properties
-    )
-    if len(summary) > _PARAMS_SUMMARY_MAX_CHARS:
-        summary = summary[:_PARAMS_SUMMARY_MAX_CHARS] + "…"
-    return summary
-
-
-def _bounded_schema_hint(schema: dict | None) -> str:
-    """Serialize *schema* for an error hint, bounded to a parseable size.
-
-    Small schemas pass through verbatim. Oversized ones are reduced
-    structurally — top-level properties keep only their ``type`` and a
-    shortened ``description``, plus the ``required`` list and a
-    ``$truncated`` marker — so the hint stays valid JSON instead of a
-    sliced string.
-    """
-    full = json.dumps(schema)
-    if len(full) <= _ERROR_SCHEMA_MAX_CHARS:
-        return full
-    if not isinstance(schema, dict):
-        return full[:_ERROR_SCHEMA_MAX_CHARS]
-
-    properties = schema.get("properties")
-    reduced_props: dict[str, Any] = {}
-    if isinstance(properties, dict):
-        for name, prop in properties.items():
-            entry: dict[str, Any] = {}
-            if isinstance(prop, dict):
-                if "type" in prop:
-                    entry["type"] = prop["type"]
-                if isinstance(prop.get("description"), str):
-                    entry["description"] = prop["description"][:120]
-            reduced_props[name] = entry
-    reduced = {
-        "type": schema.get("type", "object"),
-        "properties": reduced_props,
-        "required": schema.get("required", []),
-        "$truncated": "nested structure omitted to bound context size",
-    }
-    return json.dumps(reduced)

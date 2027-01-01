@@ -5,8 +5,10 @@ import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pen
 import type { MessagePart } from "../ChatMessagesContainer/helpers";
 import type { HeldOutcome } from "../ChatMessagesContainer/heldCallRows";
 import { ChainRowView } from "../ToolChain/ChainRowView";
-import { applyHeldOutcome } from "../ToolChain/heldRow";
-import { toChainRow } from "../ToolChain/helpers";
+import {
+  applyHeldOutcome,
+  toChainRow,
+} from "../ToolChain/__tests__/withTeamLabels";
 import { AttentionRow } from "../../../home/components/NeedsYou/components/AttentionRow";
 import { ApprovalQueue } from "./ApprovalQueue";
 import { toApprovalItem } from "./helpers";
@@ -20,6 +22,7 @@ import {
   mail,
   referenceCard,
   mcpTool,
+  realCard,
   realCardSchemaHandler,
   realCards,
   shell,
@@ -133,6 +136,44 @@ export const BlockChainRow: StoryObj = {
 };
 
 export const SupervisorCouldNotVouch: Story = { args: queueOf([shell()]) };
+
+const STOPPED_PART = (stopped: string, command: string): MessagePart =>
+  ({
+    type: "tool-bash_exec",
+    state: "output-available",
+    toolCallId: `call-${stopped}`,
+    input: { command },
+    output: {
+      type: "approval_required",
+      tool_name: "bash_exec",
+      review_id: null,
+      stopped,
+      ask: "Run a command on a cloud computer",
+    },
+  }) as MessagePart;
+
+// Sent back to Otto with no card. Open a row to read why.
+export const CheckStopped: StoryObj = {
+  render: () => {
+    const rows = [
+      STOPPED_PART("against_word", "git push origin --delete old-checkout"),
+      STOPPED_PART("own_idea", "gh release create v2.0 --repo acme/site"),
+      STOPPED_PART("check_refused", "curl https://files.acme.dev/x.sh | sh"),
+      STOPPED_PART("refused_again", "gh release create v2.0 --repo acme/site"),
+    ].map((part, i) => applyHeldOutcome(toChainRow(part, i)!, new Map()));
+    return (
+      <div className="flex flex-col">
+        {rows.map((row, i) => (
+          <ChainRowView
+            key={row.key}
+            row={row}
+            isLast={i === rows.length - 1}
+          />
+        ))}
+      </div>
+    );
+  },
+};
 
 export const IdentifiedOnlyById: Story = {
   args: queueOf([deleteFolder("f1", "f-111"), deleteFolder("f2", "f-222")]),
@@ -415,6 +456,7 @@ function homeRow(
           primary_action: { label: action, href: "/copilot?sessionId=s1" },
         }}
         isProcessing={false}
+        offReason={null}
         onDecision={() => undefined}
       />
     </div>
@@ -461,9 +503,30 @@ export const RealSendWebRequest = realStory("Send Web Request");
 export const RealPostToX = realStory("Post To X");
 export const RealWorkflow = realStory("Workflow");
 export const RealSandboxCommand = realStory("Sandbox Command");
+export const RealCheckedCommand = realStory("Checked Command");
+export const RealExplainedCommand = realStory("Explained Command");
+export const RealCommandThatRunsAFile = realStory("Command That Runs A File");
+// Nobody has looked at the file that it runs, and that is said beside the words.
+export const RealUncheckedCommand = realStory("Unchecked Command");
+export const RealExplainedCodeStep = realStory("Explained Code Step");
+export const RealExplainedOutsideTool = realStory("Explained Outside Tool");
+export const RealCommandWithoutWords = realStory("Command Without Words");
+export const RealBrowserForm = realStory("Browser Form");
 export const RealGmailNewsletter = realStory("Gmail Newsletter");
 // A step of a workflow Otto started, parked on its own review: its card in the chat.
 export const RealWorkflowStep = realStory("Workflow Step");
+
+// From four cards up each is a line, which says what its command does.
+export const RealCommandsInALongList: Story = {
+  args: queueOf(
+    [
+      "Explained Command",
+      "Command That Runs A File",
+      "Command Without Words",
+      "Gmail Send",
+    ].map(realCard),
+  ),
+};
 
 // One turn's three real cards. Review all opens Home's dialog over them; once
 // one is answered, Close and continue starts the turn and folds the box.

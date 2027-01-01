@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from backend.api.features.experts.models import Expert
 from backend.api.features.experts.spend_approval import is_spend_review
+from backend.api.features.experts.team_expert_attention import TeamExpertNeed
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.briefing.outcome import as_utc, run_link
 from backend.copilot.constants import AUTOPILOT_NAME
@@ -16,7 +17,13 @@ from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 from backend.util.tenancy_urls import copilot_path
 
 from .helpers import setup_count, to_home_expert
-from .models import HomeAction, HomeAttentionItem, HomeExpert, HomeHeadline
+from .models import (
+    HomeAction,
+    HomeAttentionItem,
+    HomeExpert,
+    HomeHeadline,
+    HomeTeamExpertAction,
+)
 
 # Longest payload preview we return before clipping it with an ellipsis.
 _PREVIEW_MAX = 140
@@ -31,6 +38,7 @@ def compose_attention_items(
     credits_balance: int | None,
     questions: list[ChatSessionInfo] | None = None,
     paused_chats: list[PausedScheduledChat] | None = None,
+    team_expert_needs: list[TeamExpertNeed] | None = None,
 ) -> list[HomeAttentionItem]:
     expert_by_id = {expert.id: expert for expert in experts}
     items = [_review_attention(review, now) for review in reviews]
@@ -38,6 +46,7 @@ def compose_attention_items(
         _expert_attention(expert) for expert in experts if _needs_attention(expert)
     )
     items.extend(_paused_chat_attention(chat) for chat in paused_chats or [])
+    items.extend(_team_expert_attention(need) for need in team_expert_needs or [])
     items.extend(
         _question_attention(session, question, expert_by_id)
         for session, question in _open_questions(questions or [])
@@ -135,6 +144,8 @@ def _gate_payload(review: PendingHumanReviewModel) -> GateReviewPayload | None:
 
 
 def _gate_reason(gate: GateReviewPayload, review: PendingHumanReviewModel) -> str:
+    if gate.plain_words:
+        return f"Automatic summary: {gate.plain_words.title}"
     if gate.reason_kind == "supervisor" and gate.reason:
         return f"Not sure this is safe: {gate.reason}"
     if gate.reason_kind in ("subject", "rule", "content") and gate.reason:
@@ -231,6 +242,64 @@ def _paused_chat_attention(chat: PausedScheduledChat) -> HomeAttentionItem:
         why_it_matters="It won't run again until it is fixed and resumed.",
         created_at=as_utc(chat.paused_at),
         primary_action=HomeAction(label="Fix it", href=href),
+    )
+
+
+def _team_expert_attention(need: TeamExpertNeed) -> HomeAttentionItem:
+    """What a team's expert needs from anyone who manages the team's experts."""
+    name = need.expert.name
+    if need.action == "take_over":
+        id = f"team-routine-{need.routine_id}"
+        title = f"“{need.routine_title}” needs someone responsible"
+        gone = (
+            "has no account any more"
+            if need.why == "nobody_responsible"
+            else "no longer manages the team's experts"
+        )
+        description = f"{name} has stopped doing it: whoever was responsible {gone}."
+        why = (
+            "Its time has passed. It runs once someone takes it over with a new time."
+            if need.needs_a_new_time
+            else "It doesn't run until someone takes it over."
+        )
+    elif need.action == "approve_more":
+        id = f"team-spending-{need.expert.id}"
+        title = f"{name} needs approval to spend more"
+        description = (
+            f"It has used {need.spent} credits, and works on past {need.limit} "
+            "only with approval."
+        )
+        why = "Its paid work is refused for the whole team until someone approves."
+    else:
+        id = f"team-paused-{need.expert.id}"
+        title = f"{name} is paused"
+        outside = ", from outside the team" if need.from_outside else ""
+        description = (
+            f"Weekly budget reached: {need.spent} of {need.limit} credits."
+            if need.paused_by is None
+            else f"{need.paused_by} paused it{outside}."
+        )
+        why = "Its routines, workflows and paid tools don't run for anyone in the team."
+    return HomeAttentionItem(
+        id=id,
+        kind="approval" if need.action == "approve_more" else "paused",
+        # One paused by hand is how somebody wanted it.
+        priority="normal" if need.paused_by else "high",
+        title=title,
+        description=description,
+        why_it_matters=why,
+        expert=to_home_expert(need.expert),
+        created_at=as_utc(need.since) if need.since else None,
+        team_expert=HomeTeamExpertAction(
+            action=need.action,
+            organization_id=need.organization_id,
+            team_id=need.team_id,
+            expert_id=need.expert.id,
+            routine_id=need.routine_id,
+            needs_a_new_time=need.needs_a_new_time,
+            paused_by_a_person=need.paused_by is not None,
+        ),
+        primary_action=HomeAction(label="Open team", href="/team"),
     )
 
 

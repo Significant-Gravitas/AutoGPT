@@ -175,6 +175,45 @@ describe("RecordWorkflow", () => {
     expect(screen.queryByRole("button", { name: /stop/i })).toBeNull();
   });
 
+  test("says why when the organization keeps Otto off the screen, before a recording and after one", async () => {
+    useRecordingExecutor();
+    const words = "Acme doesn't let Otto use members' screens.";
+    const refused = () =>
+      HttpResponse.json(
+        {
+          detail: {
+            code: "local_pc_screens_off_in_organization",
+            message: words,
+          },
+        },
+        { status: 403 },
+      );
+    server.use(http.post(START_URL, refused, { once: true }));
+
+    render(<RecordWorkflow sessionID="test-session-id" />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /record workflow/i }),
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toBe(words);
+
+    // Turned off while one is under way: that can be stopped, not kept.
+    server.use(
+      http.post(START_URL, () =>
+        HttpResponse.json({ recording_id: "rec-123" }),
+      ),
+      http.post(STOP_URL, () => HttpResponse.json(recordingResponse())),
+      http.post(REVIEW_URL, refused),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /record workflow/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /stop/i }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /finish review/i }),
+    );
+
+    expect(await screen.findByText(words)).toBeDefined();
+  });
+
   test("keeps the recording state when stop fails so the user can retry", async () => {
     useRecordingExecutor();
     let stopAttempts = 0;

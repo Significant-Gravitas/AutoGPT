@@ -25,13 +25,16 @@ from backend.executor.activity_status_generator import (
     generate_activity_status_for_execution,
 )
 from backend.executor.manager import get_db_async_client
+from backend.util.models import GraphVersion
 
 logger = logging.getLogger(__name__)
 
 
 class ExecutionAnalyticsRequest(BaseModel):
     graph_id: str = Field(..., description="Graph ID to analyze")
-    graph_version: Optional[int] = Field(None, description="Optional graph version")
+    graph_version: Optional[GraphVersion] = Field(
+        None, description="Optional graph version"
+    )
     user_id: Optional[str] = Field(None, description="Optional user ID filter")
     created_after: Optional[datetime] = Field(
         None, description="Optional created date lower bound"
@@ -381,16 +384,7 @@ async def _process_batch(
                 )
 
             # Update the execution stats
-            # Convert GraphExecutionMeta.Stats to GraphExecutionStats for DB compatibility
-            if execution.stats:
-                if isinstance(execution.stats, GraphExecutionMeta.Stats):
-                    updated_stats = execution.stats.to_db()
-                else:
-                    # Already GraphExecutionStats
-                    updated_stats = execution.stats
-            else:
-                updated_stats = GraphExecutionStats()
-
+            updated_stats = execution.stats_to_write()
             updated_stats.activity_status = activity_response["activity_status"]
             updated_stats.correctness_score = activity_response["correctness_score"]
 

@@ -1207,7 +1207,7 @@ SLUG = "test-agent-slug"
 def empty_store_listing_transaction(mocker):
     transaction = mocker.patch("backend.api.features.store.db.transaction")
     transaction.return_value.__aenter__.return_value = MagicMock(
-        query_raw=AsyncMock(return_value=[])
+        query_raw=AsyncMock(return_value=[]), execute_raw=AsyncMock()
     )
 
 
@@ -1791,6 +1791,7 @@ class TestPR10WebhookTenancy:
         mock_session.organization_id = "org-session"
         mock_session.team_id = "team-session"
         mock_session.expert_id = None
+        mock_session.metadata.team_expert = False
 
         mock_lib_agent = MagicMock()
         mock_lib_agent.id = "lib-1"

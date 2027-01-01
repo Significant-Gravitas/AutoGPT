@@ -1,4 +1,5 @@
 import React from "react";
+import { LiveOnly } from "@/providers/known-pictures/known-pictures";
 import { OutputMedia } from "../components/OutputMedia";
 import { YouTubeEmbed } from "@/components/molecules/YouTubeEmbed/YouTubeEmbed";
 import {
@@ -107,43 +108,36 @@ function renderVideo(
 
   if (isYouTubeVideoURL(videoUrl)) {
     return (
-      <div className="group relative aspect-video w-full">
-        <YouTubeEmbed
-          url={videoUrl}
-          className="rounded-md border border-border-base"
-        />
-      </div>
+      <LiveOnly instead={renderVideoLink(videoUrl)}>
+        <div className="group relative aspect-video w-full">
+          <YouTubeEmbed
+            url={videoUrl}
+            className="rounded-md border border-border-base"
+          />
+        </div>
+      </LiveOnly>
     );
   }
 
   // Video metadata can bring any other YouTube page here. It stays a link,
   // like in markdown: a <video> would fetch it before consent.
-  if (isYouTubeUrl(videoUrl)) {
-    return (
-      <a
-        href={getYouTubeWatchUrl(videoUrl) ?? undefined}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="text-info-foreground underline"
-      >
-        {videoUrl}
-      </a>
-    );
-  }
+  if (isYouTubeUrl(videoUrl)) return renderVideoLink(videoUrl);
 
   const vimeoID = getVimeoVideoID(videoUrl);
   if (vimeoID) {
     return (
-      <div className="group relative aspect-video w-full">
-        <iframe
-          className="h-full w-full rounded-md border border-border-base"
-          src={`https://player.vimeo.com/video/${vimeoID}`}
-          allow="autoplay; fullscreen; picture-in-picture"
-          allowFullScreen
-          sandbox="allow-scripts allow-same-origin allow-presentation allow-fullscreen allow-popups"
-          title="Vimeo video"
-        />
-      </div>
+      <LiveOnly instead={renderVideoLink(videoUrl)}>
+        <div className="group relative aspect-video w-full">
+          <iframe
+            className="h-full w-full rounded-md border border-border-base"
+            src={`https://player.vimeo.com/video/${vimeoID}`}
+            allow="autoplay; fullscreen; picture-in-picture"
+            allowFullScreen
+            sandbox="allow-scripts allow-same-origin allow-presentation allow-fullscreen allow-popups"
+            title="Vimeo video"
+          />
+        </div>
+      </LiveOnly>
     );
   }
 
@@ -160,6 +154,19 @@ function renderVideo(
         </video>
       </div>
     </OutputMedia>
+  );
+}
+
+function renderVideoLink(url: string) {
+  return (
+    <a
+      href={isYouTubeUrl(url) ? (getYouTubeWatchUrl(url) ?? undefined) : url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="text-info-foreground underline"
+    >
+      {url}
+    </a>
   );
 }
 

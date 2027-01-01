@@ -18,7 +18,10 @@ from typing import TYPE_CHECKING, Any
 from claude_agent_sdk import create_sdk_mcp_server, tool
 from mcp.types import ToolAnnotations
 
-from backend.copilot.capabilities.dispatch import resolve_tool_dispatch
+from backend.copilot.capabilities.dispatch import (
+    DispatchedToolCall,
+    resolve_tool_dispatch,
+)
 from backend.copilot.context import (
     _current_envelope,
     _current_hidden_tools,
@@ -849,13 +852,26 @@ def _make_truncating_wrapper(
     Swapping this order would cause the frontend to lose ``is_dry_run``.
     """
 
-    async def execute(args: dict[str, Any]) -> dict[str, Any]:
+    # The CLI goes by the hint on the dispatcher, so it runs several dispatches in
+    # one message side by side. Those of a tool that ``writes_files`` take turns
+    # here, in the order they came.
+    dispatched_turn = asyncio.Lock()
+
+    async def in_turn(args: dict[str, Any]) -> dict[str, Any]:
         # A dispatch of a platform tool IS a call to that tool: resolve it once,
         # here, so the circuit breaker, the file-ref expansion, the output stash
         # and the handler below all see the call the model made rather than the
         # dispatcher it arrived through.  The display bridge stays bound to the
-        # dispatcher in ``wrapper`` above, which is what the hook registered.
+        # dispatcher in ``wrapper`` below, which is what the hook registered.
         dispatch = resolve_tool_dispatch(tool_name, args)
+        if dispatch is None or not dispatch.tool.writes_files:
+            return await execute(args, dispatch)
+        async with dispatched_turn:
+            return await execute(args, dispatch)
+
+    async def execute(
+        args: dict[str, Any], dispatch: DispatchedToolCall | None
+    ) -> dict[str, Any]:
         if dispatch is not None:
             name, args = dispatch.name, dispatch.args
             run = create_tool_handler(dispatch.tool)
@@ -1000,9 +1016,9 @@ def _make_truncating_wrapper(
 
     async def wrapper(args: dict[str, Any]) -> dict[str, Any]:
         if tool_display_bridge is None:
-            return await execute(args)
+            return await in_turn(args)
         with tool_display_bridge.execution_context(tool_name, args) as clean_args:
-            return await execute(clean_args)
+            return await in_turn(clean_args)
 
     return wrapper
 
@@ -1043,7 +1059,7 @@ def _offered_local_pc_tools(
     each with its gate subject: the one list the turn registers and replays
     held calls from, so the two can't disagree."""
     from .computer_use_tools import LOCAL_PC_COMPUTER_SUBJECTS, LOCAL_PC_COMPUTER_TOOLS
-    from .recording_tools import RECORDING_TOOLS
+    from .recording_tools import RECORDING_SUBJECTS, RECORDING_TOOLS
 
     consented = (
         frozenset(local_pc_computer_tool_names)
@@ -1059,7 +1075,7 @@ def _offered_local_pc_tools(
         ]
     if use_recording:
         offered += [
-            (name, desc, schema, handler, None)
+            (name, desc, schema, handler, RECORDING_SUBJECTS.get(name))
             for name, desc, schema, handler in RECORDING_TOOLS
             if name not in hidden
         ]
@@ -1104,7 +1120,9 @@ def create_copilot_mcp_server(
     exception is a tool that ``writes_files``: the CLI runs a call without
     the hint on its own, after the calls written before it and before the
     ones after, so a copy of a file never starts while the command that
-    builds it is still running (SECRT-3178).
+    builds it is still running (SECRT-3178). One that is reached through
+    ``run_capability`` waits only for others like it
+    (``_make_truncating_wrapper``).
 
     When *use_e2b* is True, five additional MCP file tools are registered
     that route directly to the E2B sandbox filesystem; the SDK built-ins they

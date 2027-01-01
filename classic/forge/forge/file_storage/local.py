@@ -111,23 +111,22 @@ class LocalFileStorage(FileStorage):
     def list_files(self, path: str | Path = ".") -> list[Path]:
         """List all files (recursively) in a directory in the storage."""
         path = self.get_path(path)
-        return [file.relative_to(path) for file in path.rglob("*") if file.is_file()]
+        return [
+            file.relative_to(path)
+            for file in path.rglob("*")
+            if file.is_file() and not self.is_protected(file, follow_links=False)
+        ]
 
     def list_folders(
         self, path: str | Path = ".", recursive: bool = False
     ) -> list[Path]:
         """List directories directly in a given path or recursively."""
         path = self.get_path(path)
-        if recursive:
-            return [
-                folder.relative_to(path)
-                for folder in path.rglob("*")
-                if folder.is_dir()
-            ]
-        else:
-            return [
-                folder.relative_to(path) for folder in path.iterdir() if folder.is_dir()
-            ]
+        return [
+            folder.relative_to(path)
+            for folder in (path.rglob("*") if recursive else path.iterdir())
+            if folder.is_dir() and not self.is_protected(folder, follow_links=False)
+        ]
 
     def delete_file(self, path: str | Path) -> None:
         """Delete a file in the storage."""
@@ -152,6 +151,10 @@ class LocalFileStorage(FileStorage):
         """Rename a file or folder in the storage."""
         old_path = self.get_path(old_path)
         new_path = self.get_path(new_path)
+        if self.protected and any(map(self.protected, old_path.rglob("*"))):
+            raise ValueError(f"There are protected files in '{old_path}'")
+        if old_path.exists():
+            new_path.parent.mkdir(exist_ok=True, parents=True)
         old_path.rename(new_path)
 
     def copy(self, source: str | Path, destination: str | Path) -> None:
@@ -159,12 +162,15 @@ class LocalFileStorage(FileStorage):
         source = self.get_path(source)
         destination = self.get_path(destination)
         if source.is_file():
+            destination.parent.mkdir(exist_ok=True, parents=True)
             destination.write_bytes(source.read_bytes())
         else:
+            # Not one after the other, because the destination can be in the source
+            files = list(source.rglob("*"))
             destination.mkdir(exist_ok=True, parents=True)
-            for file in source.rglob("*"):
-                if file.is_file():
-                    target = destination / file.relative_to(source)
+            for file in files:
+                if file.is_file() and self.can_use(file):
+                    target = self.get_path(destination / file.relative_to(source))
                     target.parent.mkdir(exist_ok=True, parents=True)
                     target.write_bytes(file.read_bytes())
 

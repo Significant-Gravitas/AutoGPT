@@ -1,10 +1,10 @@
 import functools
 import hashlib
+import io
 import os
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-import openai
 import pytest
 from PIL import Image
 from pydantic import SecretStr, ValidationError
@@ -44,17 +44,11 @@ def image_size(request):
 
 
 @pytest.mark.skipif(not OPENAI_API_KEY, reason="OPENAI_API_KEY not set")
-@pytest.mark.xfail(
-    raises=openai.BadRequestError,
-    reason="OpenAI's API answers \"The model 'gpt-image-1' does not exist\" (Nov 2026)",
-    strict=False,
-)
 def test_dalle(image_gen_component: ImageGeneratorComponent):
-    """Test image generation via OpenAI's images API (gpt-image-1).
+    """Test image generation via OpenAI's images API.
 
-    gpt-image-1 only returns 1024x1024 for square output, so this is the
-    only size exercised here (dall-e-2/3 and their 256/512 sizes were
-    removed from the API on 2026-05-12).
+    The component only asks OpenAI for 1024x1024, so this is the only size
+    exercised here.
     """
     generate_and_validate(
         image_gen_component,
@@ -193,6 +187,67 @@ def test_huggingface_fail_request_with_delay(
                 mock_sleep.assert_called_with(delay)
             else:
                 mock_sleep.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "config, has_openai_key, method",
+    [
+        ({}, False, None),
+        ({}, True, "generate_image_with_dalle"),
+        ({"huggingface_api_token": "1"}, False, "generate_image_with_hf"),
+        ({"huggingface_api_token": "1"}, True, "generate_image_with_dalle"),
+        ({"sd_webui_auth": "a:b"}, False, "generate_image_with_sd_webui"),
+        (
+            {"sd_webui_auth": "a:b", "huggingface_api_token": "1"},
+            False,
+            "generate_image_with_sd_webui",
+        ),
+        ({"image_provider": "huggingface"}, True, "generate_image_with_dalle"),
+        ({"image_provider": "sdwebui"}, True, "generate_image_with_sd_webui"),
+    ],
+)
+def test_the_provider_depends_on_the_credentials(
+    config: dict[str, str],
+    has_openai_key: bool,
+    method: str | None,
+    storage: FileStorage,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("HUGGINGFACE_API_TOKEN", raising=False)
+    monkeypatch.delenv("SD_WEBUI_AUTH", raising=False)
+    key = OpenAICredentials(api_key=SecretStr("1")) if has_openai_key else None
+    component = ImageGeneratorComponent(
+        storage, ImageGeneratorConfiguration.model_validate(config), key
+    )
+
+    assert bool(list(component.get_commands())) is (method is not None)
+    if method:
+        generate = Mock(return_value="Saved")
+        monkeypatch.setattr(component, method, generate)
+        assert component.generate_image("A horse", 1024) == "Saved"
+
+
+def test_huggingface_image_is_saved(storage: FileStorage):
+    component = ImageGeneratorComponent(
+        storage,
+        ImageGeneratorConfiguration(
+            image_provider="huggingface", huggingface_api_token=SecretStr("1")
+        ),
+    )
+    content = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(content, "JPEG")
+
+    with patch("requests.post") as post:
+        post.return_value.ok = True
+        post.return_value.content = content.getvalue()
+        image_path = lst(component.generate_image("A horse", 1024))
+
+    with Image.open(image_path) as image:
+        assert image.size == (8, 8)
+    assert post.call_args.args[0] == (
+        "https://router.huggingface.co/hf-inference/models/"
+        "stabilityai/stable-diffusion-3-medium-diffusers"
+    )
 
 
 def test_huggingface_fail_request_no_delay(

@@ -73,6 +73,7 @@ from backend.copilot.service import normalise_user_message
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.tracking import track_user_message
 from backend.copilot.tree import (
+    ENVELOPE_KEY,
     TREE_KEY,
     TreeRefusal,
     TurnEnvelope,
@@ -96,8 +97,6 @@ from backend.util import posthog_client
 
 logger = logging.getLogger(__name__)
 
-# Pending-row metadata: the envelope a queued approval wake starts under.
-_ENVELOPE_KEY = "envelope"
 # The assistant row that closes a queued turn the promotion could not start.
 _REFUSED_KEY = "queued_turn_refused"
 # Names the closing row after the message it closes, so it is saved once.
@@ -304,7 +303,7 @@ async def enqueue_turn(
         # A wake starts under the envelope its call was held under, and a spawned
         # child under the one admitted for it, whichever turn frees the slot.
         if envelope is not None:
-            metadata[_ENVELOPE_KEY] = envelope.model_dump(mode="json")
+            metadata[ENVELOPE_KEY] = envelope.model_dump(mode="json")
             # Apart from the versioned envelope, so a child's node can still go back
             # when a later deploy no longer parses that.
             metadata[TREE_KEY] = envelope.tree_id
@@ -1054,7 +1053,7 @@ def _is_spawned(pending: ChatMessage) -> bool:
     # Local: the gate imports this module back.
     from backend.copilot.gate.held import is_answer_row
 
-    return _ENVELOPE_KEY in (pending.metadata or {}) and not is_answer_row(pending)
+    return ENVELOPE_KEY in (pending.metadata or {}) and not is_answer_row(pending)
 
 
 def _child_node(metadata: Mapping[str, Any]) -> TurnEnvelope | None:
@@ -1071,7 +1070,7 @@ def _child_node(metadata: Mapping[str, Any]) -> TurnEnvelope | None:
 def _stored_envelope(metadata: Mapping[str, Any]) -> TurnEnvelope | None:
     """The envelope a wake or a child was queued under. One that no longer
     parses (a schema change between deploys) counts as unrecorded."""
-    stored = metadata.get(_ENVELOPE_KEY)
+    stored = metadata.get(ENVELOPE_KEY)
     if not stored:
         return None
     try:

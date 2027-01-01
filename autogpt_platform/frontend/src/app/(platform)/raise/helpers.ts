@@ -46,6 +46,7 @@ export interface RaiseAttachmentDraft {
   id: string;
   name: string;
   marketplaceKey?: string;
+  graphID?: string;
 }
 
 export interface RaiseKit {
@@ -318,15 +319,4 @@ export function kitBudgetLabel(kit: RaiseKit | null): string | null {
 export function kitToolsLabel(kit: RaiseKit | null): string | null {
   if (!kit || kit.attachments.length === 0) return null;
   return kit.attachments.map((attachment) => attachment.name).join(", ");
-}
-
-export function getExpertLimitCode(response: unknown): string | null {
-  if (!response || typeof response !== "object" || !("detail" in response)) {
-    return null;
-  }
-  const detail = response.detail;
-  if (!detail || typeof detail !== "object" || !("code" in detail)) {
-    return null;
-  }
-  return typeof detail.code === "string" ? detail.code : null;
 }

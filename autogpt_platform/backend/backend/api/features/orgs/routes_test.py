@@ -11,6 +11,7 @@ import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
@@ -21,7 +22,7 @@ from prisma import errors as prisma_errors
 from prisma.enums import APIKeyStatus
 from pydantic import ValidationError
 
-from backend.api.features.orgs import general_team, member_removal
+from backend.api.features.orgs import general_team, member_removal, team_details
 from backend.api.features.orgs.invitation_routes import create_invitation
 from backend.api.features.orgs.model import CreateInvitationRequest
 from backend.data.tenancy import ORG_ROLE_REFUSAL
@@ -130,6 +131,10 @@ def _patch_clearing_their_part(mocker):
         mocker.patch(
             f"backend.api.features.orgs.member_removal.{step}", new_callable=AsyncMock
         )
+    mocker.patch(
+        "backend.api.features.orgs.member_removal.assert_somebody_takes_over",
+        new=AsyncMock(),
+    )
 
 
 def _configure_membership_lock(mocker):
@@ -248,6 +253,7 @@ def _make_workspace(
     m.description = description
     m.isDefault = isDefault
     m.joinPolicy = joinPolicy
+    m.expertManagers = "ADMINS"
     m.orgId = orgId
     m.createdAt = createdAt
     m.archivedAt = archivedAt
@@ -1422,11 +1428,41 @@ class TestOrgAvatarUpload:
     def test_org_response_carries_avatar_url(self):
         from backend.api.features.orgs.model import OrgResponse
 
-        org = _make_org(avatarUrl="https://cdn.example.com/logo.png")
+        # Written out, as existing rows hold it: a new format for uploads must
+        # keep giving these out.
+        uploaded = f"/api/orgs/{ORG_ID}/avatar/logo.png"
+        org = _make_org(id=ORG_ID, avatarUrl=uploaded)
 
         model = OrgResponse.from_db(org, member_count=3)
 
-        assert model.avatar_url == "https://cdn.example.com/logo.png"
+        assert model.avatar_url == uploaded
+
+    @pytest.mark.parametrize(
+        "address",
+        [
+            None,
+            "",
+            "https://cdn.example.com/logo.png",
+            "//cdn.example.com/logo.png",
+            f"https://cdn.example.com/api/orgs/{ORG_ID}/avatar/logo.png",
+            "/api/orgs/another-org/avatar/logo.png",
+            f"/api/orgs/{ORG_ID}/avatar/",
+            f"/api/orgs/{ORG_ID}/avatar/..",
+            f"/api/orgs/{ORG_ID}/avatar/%2E%2E",
+            f"/api/orgs/{ORG_ID}/avatar/../members",
+            f"/api/orgs/{ORG_ID}/avatar/a\\b.png",
+            f"/api/orgs/{ORG_ID}/avatar/a%2Fb.png",
+            f"/api/orgs/{ORG_ID}/avatar/logo.png?size=1",
+        ],
+    )
+    def test_org_response_leaves_out_an_address_that_is_no_upload(
+        self, address: str | None
+    ):
+        from backend.api.features.orgs.model import OrgResponse
+
+        org = _make_org(id=ORG_ID, avatarUrl=address)
+
+        assert OrgResponse.from_db(org, member_count=3).avatar_url is None
 
     def test_member_can_read_local_avatar(self, tmp_path, mocker):
         avatar = tmp_path / "orgs" / ORG_ID / "images" / "avatar.png"
@@ -1662,7 +1698,13 @@ class TestWorkspaceDbDelete:
         tx.__aexit__ = AsyncMock(return_value=False)
         self.prisma.tx.return_value = tx
         self.prisma.execute_raw = AsyncMock(return_value=1)
-        for name in ("teammember", "teaminvite", "apikey", "integrationcredential"):
+        for name in (
+            "teammember",
+            "teaminvite",
+            "apikey",
+            "integrationcredential",
+            "expertcredential",
+        ):
             getattr(self.prisma, name).delete_many = AsyncMock(return_value=0)
         self.prisma.apikey.update_many = AsyncMock(return_value=0)
         self.prisma.teammember.find_many = AsyncMock(return_value=[])
@@ -1684,6 +1726,7 @@ class TestWorkspaceDbDelete:
         ws = _make_workspace(name="Research", isDefault=False)
         self.prisma.team.find_unique = AsyncMock(return_value=ws)
         self.prisma.team.update = AsyncMock()
+        self.prisma.expert.find_many = AsyncMock(return_value=[])
 
         await delete_team(WS_ID)
 
@@ -2180,7 +2223,9 @@ class TestInvitationAcceptance:
 
         invitation = self._make_invitation(email="test@example.com")
         self.prisma.orginvitation.find_unique = AsyncMock(return_value=invitation)
-        accepting_user = MagicMock(id=test_user_id, email="test@example.com")
+        accepting_user = SimpleNamespace(
+            id=test_user_id, name=None, email="test@example.com"
+        )
         self.prisma.user.find_unique = AsyncMock(return_value=accepting_user)
 
         self.prisma.organization.find_first = AsyncMock(
@@ -2209,7 +2254,9 @@ class TestInvitationAcceptance:
         )
         self.prisma.orginvitation.find_unique = AsyncMock(return_value=invitation)
         self.prisma.user.find_unique = AsyncMock(
-            return_value=MagicMock(id=test_user_id, email="test@example.com")
+            return_value=SimpleNamespace(
+                id=test_user_id, name=None, email="test@example.com"
+            )
         )
         self.prisma.organization.find_first = AsyncMock(
             return_value=_make_org(isPersonal=False)
@@ -2398,7 +2445,9 @@ class TestInvitationAcceptance:
             )
         )
         self.prisma.user.find_unique = AsyncMock(
-            return_value=MagicMock(id=test_user_id, email="test@example.com")
+            return_value=SimpleNamespace(
+                id=test_user_id, name=None, email="test@example.com"
+            )
         )
         self.prisma.organization.find_first = AsyncMock(
             return_value=_make_org(isPersonal=False)
@@ -2433,7 +2482,7 @@ class TestInvitationAcceptance:
         self.prisma.orgmember.upsert = AsyncMock()
         self.prisma.orginvitation.update_many = AsyncMock(return_value=1)
 
-        with pytest.raises(ValueError, match="at most 50 organizations"):
+        with pytest.raises(fastapi.HTTPException, match="at most 50 organizations"):
             await accept_invitation("tok-abc", user_id=test_user_id)
 
         self.prisma.orgmember.upsert.assert_not_awaited()
@@ -2557,6 +2606,7 @@ class TestInvitationListPending:
         inv.createdAt = FIXED_NOW
         inv.teamIds = []
         self.prisma.orginvitation.find_many = AsyncMock(return_value=[inv])
+        self.prisma.user.find_many = AsyncMock(return_value=[])
 
         resp = client.get("/invitations/pending")
 
@@ -3124,7 +3174,7 @@ class TestOrgDbListMembers:
         )
         self.prisma.orgmember.find_many = AsyncMock(return_value=[m])
 
-        result = await list_org_members(ORG_ID)
+        result = await list_org_members(ORG_ID, None)
 
         assert len(result) == 1
         assert result[0].user_id == "u1"
@@ -3140,7 +3190,7 @@ class TestOrgDbListMembers:
         m.User = None
         self.prisma.orgmember.find_many = AsyncMock(return_value=[m])
 
-        result = await list_org_members(ORG_ID)
+        result = await list_org_members(ORG_ID, None)
 
         assert result[0].email == ""
         assert result[0].name is None
@@ -4628,6 +4678,7 @@ class TestPersonalOrgBootstrapOnDemand:
             description=None,
             isDefault=True,
             joinPolicy="OPEN",
+            expertManagers="ADMINS",
             orgId=org_id,
             createdAt=datetime(2026, 12, 1, tzinfo=timezone.utc),
             # Active members, none with a use recorded yet (no TeamMemberUse).
@@ -4833,6 +4884,7 @@ class TestTeamManagementByTeamId:
         )
         self.prisma.apikey.update_many = AsyncMock(return_value=0)
         mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
+        mocker.patch.object(team_details, "_workflow_counts", return_value={})
         # Routes team_db's transactions through the mocked client and stubs the
         # owned-resource checks a removal runs.
         _configure_team_removal_mocks(mocker, self.prisma)
@@ -5292,13 +5344,6 @@ class TestTeamManagementByTeamId:
 
         resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}{path}")
 
-        if (
-            path == "/members"
-            and join_policy == "PRIVATE"
-            and caller_status != "ACTIVE"
-            and org_admin
-        ):
-            expected = 403
         assert resp.status_code == expected
         if expected == 404:
             # The same answer as for an id that does not exist.
@@ -5844,6 +5889,7 @@ class TestTeamListVisibility:
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
         mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
+        mocker.patch.object(team_details, "_workflow_counts", return_value={})
         self.current_ctx = _mgmt_ctx()
 
         @asynccontextmanager
@@ -6069,9 +6115,9 @@ class TestTeamListVisibility:
 
 
 class TestTeamMembersVisibility:
-    """The members roster is part of a workspace's contents: members and OPEN
-    workspaces list normally; org admins get 403 on private non-member teams
-    (join to view); regular non-members get the same 404 as everywhere else."""
+    """Members list their workspace's roster, anyone in the org an OPEN one's,
+    and org admins every private one's too; regular non-members get the same 404
+    as everywhere else."""
 
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
@@ -6142,14 +6188,13 @@ class TestTeamMembersVisibility:
         resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members")
         assert resp.status_code == 200
 
-    def test_org_admin_gets_403_for_private_non_member_roster(self, _app_and_client):
+    def test_org_admin_lists_a_private_teams_roster_from_outside(self, _app_and_client):
         _, client = _app_and_client
         self._mock_team("PRIVATE", caller_is_member=False)
         self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
 
         resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members")
-        assert resp.status_code == 403
-        assert "Join this workspace" in resp.json()["detail"]
+        assert resp.status_code == 200
 
     def test_regular_member_gets_404_for_private_non_member_roster(
         self, _app_and_client

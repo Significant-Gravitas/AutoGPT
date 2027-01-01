@@ -60,6 +60,18 @@ existing process startup. The preload must stay free of
 background threads and open database connections; `scripts/test_server_fixture.py`
 checks this contract.
 
+### The tokenizer files
+
+Counting tokens needs tiktoken's vocabulary files. On a development machine
+tiktoken downloads them the first time a test needs one. With `CI` or
+`TIKTOKEN_CACHE_DIR` set, a test that would download one fails instead, so that
+no test pays for the download. Fetch them first:
+
+```bash
+export TIKTOKEN_CACHE_DIR=/tmp/tiktoken
+poetry run python -m backend.util.tokenizer
+```
+
 ## Snapshot Testing
 
 Snapshot testing captures the output of your code and compares it against previously saved snapshots. This is particularly useful for testing API responses.

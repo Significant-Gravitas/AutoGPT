@@ -117,7 +117,8 @@ describe("useOAuthConnect — error toast", () => {
     );
     vi.mocked(postV1ExchangeOauthCodeForTokens).mockRejectedValue(
       makeApiError(400, {
-        detail: "OAuth2 callback failed to exchange code for tokens",
+        detail:
+          "We couldn't finish the sign-in, so nothing changed. Please try again.",
       }),
     );
 
@@ -131,7 +132,7 @@ describe("useOAuthConnect — error toast", () => {
 
     const arg = toastMock.mock.calls[0][0] as { description: string };
     expect(arg.description).toBe(
-      "OAuth2 callback failed to exchange code for tokens",
+      "We couldn't finish the sign-in, so nothing changed. Please try again.",
     );
   });
 
