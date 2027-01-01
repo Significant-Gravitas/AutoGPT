@@ -1201,7 +1201,7 @@
   {
     "name": "mcp_gleantap",
     "display_name": "Gleantap",
-    "description": "Look up members and leads, build customer lists, send emails, texts and campaigns, answer conversations, and manage follow-ups and appointments for gyms, studios and other local businesses.",
+    "description": "Look up members and leads, build contact lists, send emails, texts and campaigns, answer conversations, and manage follow-ups and appointments for gyms, studios and other local businesses.",
     "mcp_server": {
       "server_url": "https://mcp.gleantap.com/mcp",
       "documentation_url": "https://help.gleantap.com/use-gleantap-with-ai-assistants",
