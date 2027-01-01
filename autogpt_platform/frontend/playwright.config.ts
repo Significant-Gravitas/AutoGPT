@@ -120,6 +120,11 @@ export default defineConfig({
     trace: process.env.CI ? "on-first-retry" : "retain-on-failure",
     video: process.env.CI ? "off" : "retain-on-failure",
   },
+  /* On a pull request in CI, Playwright would fetch the base commit for the
+   * report's diff before the first test. When that fetch stalls, Playwright
+   * waits for it far beyond its own 3 s limit: up to 40 minutes. */
+  captureGitInfo: { diff: false },
+
   /* Maximum time one test can run for */
   timeout: 25000,
 
