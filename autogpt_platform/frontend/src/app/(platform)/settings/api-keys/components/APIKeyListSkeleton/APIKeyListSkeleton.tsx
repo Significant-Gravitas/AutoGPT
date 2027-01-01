@@ -33,14 +33,15 @@ export function APIKeyListSkeleton() {
       aria-label="Loading API keys"
       className="flex w-full flex-col divide-y divide-border-base overflow-hidden rounded-2xl border border-border-base bg-surface"
       initial={reduceMotion ? false : "hidden"}
-      animate={reduceMotion ? undefined : "show"}
-      variants={reduceMotion ? undefined : SKELETON_CONTAINER_VARIANTS}
+      // Always: it also takes the server's HTML, which starts at "hidden".
+      animate="show"
+      variants={SKELETON_CONTAINER_VARIANTS}
     >
       {PLACEHOLDER_ROWS.map((i) => (
         <motion.div
           key={i}
           className="flex items-center justify-between py-4 pr-5 pl-3"
-          variants={reduceMotion ? undefined : SKELETON_ITEM_VARIANTS}
+          variants={SKELETON_ITEM_VARIANTS}
         >
           <div className="flex items-center gap-3">
             <Skeleton className="h-5 w-5" />
