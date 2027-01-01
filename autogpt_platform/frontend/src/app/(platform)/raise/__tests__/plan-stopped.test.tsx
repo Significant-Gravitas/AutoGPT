@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -12,7 +13,12 @@ import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
-import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
 
 import { EMPTY_DRAFT } from "../helpers";
 import RaisePage from "../page";
@@ -45,15 +51,20 @@ it.each(STOPPED)("asks nobody anything for nothing (%s)", async (state) => {
   render(<RaisePage />);
 
   expect(await screen.findByText(/^Acme('s plan| has no plan)/)).toBeDefined();
-  await screen.findByRole("button", { name: /Create Expert/ });
+  await screen.findByRole("button", { name: /^Create Expert/ });
   expect(whatIsOff(["Back"])).toEqual(["Create Expert"]);
 });
 
 it.each(RUNNING)("starts while the plan is %s", async (state) => {
-  servePlan(state);
-  render(<RaisePage />);
+  const queryClient = new QueryClient();
+  const asked = servePlan(state);
+  render(<RaisePage />, { queryClient });
+  await waitFor(() => {
+    expect(asked).toHaveBeenCalled();
+    expect(queryClient.isFetching()).toBe(0);
+  });
 
-  const start = await screen.findByRole("button", { name: /Create Expert/ });
+  const start = await screen.findByRole("button", { name: /^Create Expert/ });
   expect(start).toHaveProperty("disabled", false);
   expect(screen.queryByText(/^Acme('s plan| has no plan)/)).toBeNull();
 });

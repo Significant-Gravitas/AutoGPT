@@ -2,6 +2,7 @@
 
 import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
+import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { Text } from "@/components/atoms/Text/Text";
@@ -10,11 +11,7 @@ import { ExpertConnectServiceDialog } from "./ExpertConnectServiceDialog";
 import { ExpertIntegrationGroups } from "./ExpertIntegrationGroups";
 import { UseExistingCredentialsDialog } from "./UseExistingCredentialsDialog";
 import { PlusSignIcon, Share01Icon } from "@hugeicons/core-free-icons";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/atoms/Tooltip/BaseTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { useExpertIntegrationsSection } from "./useExpertIntegrationsSection";
 import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/IntegrationLogo";
 import { SectionEmptyState } from "../../../components/SectionEmptyState";
@@ -57,6 +54,13 @@ export function ExpertIntegrationsSection({ expertId, expertName }: Props) {
       )
     : granted;
 
+  function whyNothingToUse() {
+    if (isError) return `Couldn't load what ${expertName} already has.`;
+    if (isGrantableError) return "Couldn't load your services.";
+    if (grantable.length > 0 || isGrantableLoading) return null;
+    return `${expertName} can already use everything in your account.`;
+  }
+
   return (
     <section data-testid="expert-integrations-section">
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-3">
@@ -64,38 +68,23 @@ export function ExpertIntegrationsSection({ expertId, expertName }: Props) {
           {expertName}&apos;s Integrations
         </Text>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span>
-                <WorkButton
-                  offReason={offReason}
-                  variant="secondary"
-                  size="small"
-                  textSize="body-md"
-                  leadingIcon={Share01Icon}
-                  disabled={
-                    grantable.length === 0 || isError || isGrantableError
-                  }
-                  onClick={openUseExisting}
-                >
-                  Use existing
-                </WorkButton>
-              </span>
-            </TooltipTrigger>
-            {offReason ? null : isError ? (
-              <TooltipContent side="bottom">
-                Couldn&apos;t load what {expertName} already has.
-              </TooltipContent>
-            ) : isGrantableError ? (
-              <TooltipContent side="bottom">
-                Couldn&apos;t load your services.
-              </TooltipContent>
-            ) : grantable.length === 0 && !isGrantableLoading ? (
-              <TooltipContent side="bottom">
-                {expertName} can already use everything in your account.
-              </TooltipContent>
-            ) : null}
-          </Tooltip>
+          <ReadOnlyReasonTooltip reason={offReason ?? whyNothingToUse()}>
+            <Button
+              variant="secondary"
+              size="small"
+              textSize="body-md"
+              leadingIcon={Share01Icon}
+              disabled={
+                offReason !== null ||
+                grantable.length === 0 ||
+                isError ||
+                isGrantableError
+              }
+              onClick={openUseExisting}
+            >
+              Use existing
+            </Button>
+          </ReadOnlyReasonTooltip>
           <WorkButton
             offReason={offReason}
             variant="secondary"

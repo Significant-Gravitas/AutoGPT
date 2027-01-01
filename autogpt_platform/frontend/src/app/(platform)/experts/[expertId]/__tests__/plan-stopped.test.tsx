@@ -51,7 +51,16 @@ const FRANKIE: Expert = {
   is_archived: false,
   weekly_budget: 5000,
   weekly_spend: 1250,
-  workflows: [],
+  workflows: [
+    {
+      id: "workflow-1",
+      store_listing_version_id: null,
+      library_agent_id: "library-1",
+      graph_id: "graph-1",
+      name: "Inbox triage",
+      description: null,
+    },
+  ],
 };
 const ON_TOP = ["Chat", "Reset weekly spend", "Resume schedules"];
 
@@ -98,26 +107,37 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** Opens the page on a tab, and waits until all it asks for is answered. */
-async function openTab(tab: string) {
+/** Opens the page on a tab with the plan in this state, and waits until the plan
+ *  was asked for and everything is answered. */
+async function openTab(
+  tab: string,
+  ...[state, options]: Parameters<typeof servePlan>
+) {
+  const asked = servePlan(state, options);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   render(<ExpertDetailPage />, { queryClient });
   await userEvent.click(await screen.findByRole("tab", { name: tab }));
-  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  await waitFor(() => {
+    expect(asked).toHaveBeenCalled();
+    expect(queryClient.isFetching()).toBe(0);
+  });
+  return queryClient;
 }
 
 it.each(STOPPED)(
   "says once why new work is off (%s)",
   async (state, reason) => {
-    servePlan(state);
-    await openTab("Overview");
+    await openTab("Overview", state);
 
+    // What the chats run on is asked for only once the plan is known.
+    await waitFor(() =>
+      expect(whatIsOff()).toEqual([...ON_TOP, "Start a chat"]),
+    );
     expect(screen.getAllByRole("button", { name: /^Ask Nina/ })).toHaveLength(
       1,
     );
-    expect(whatIsOff()).toEqual([...ON_TOP, "Start a chat"]);
     await userEvent.hover(screen.getAllByTestId("read-only-reason")[0]);
     expect((await screen.findAllByText(reason)).length).toBeGreaterThan(0);
     for (const name of ["Edit Soul", "Edit budget"])
@@ -130,20 +150,18 @@ it.each(STOPPED)(
 
 it.each([
   ["Schedules", ["Create schedule", "Create schedule"]],
-  ["Workflows", ["Install workflow", "Install workflow"]],
+  ["Workflows", ["Install workflow", "Ask about this workflow"]],
   ["Computer", ["Turn on screen"]],
   ["Integrations", ["Use existing", "Add integration", "Add integration"]],
   ["Skills", ["Add skill", "Add skill"]],
   ["Settings", []],
 ])("starts nothing new under %s", async (tab, off) => {
-  servePlan("ended");
-  await openTab(tab);
+  await openTab(tab, "ended");
   expect(whatIsOff()).toEqual([...ON_TOP, ...off]);
 });
 
 it("draws and uploads no picture, and still takes one", async () => {
-  servePlan("ended");
-  await openTab("Settings");
+  await openTab("Settings", "ended");
   await userEvent.click(
     screen.getByRole("button", { name: "Change Frankie's appearance" }),
   );
@@ -152,14 +170,23 @@ it("draws and uploads no picture, and still takes one", async () => {
 });
 
 it("switches nothing off while the plan runs", async () => {
-  servePlan("active");
-  await openTab("Settings");
+  await openTab("Settings", "active");
   expect(whatIsOff()).toEqual([]);
   expect(screen.queryByRole("button", { name: /^Ask Nina/ })).toBeNull();
 });
 
 it("leaves chats on for somebody whose own AI connection runs them", async () => {
-  servePlan("none", { hasOwnConnection: true });
-  await openTab("Overview");
+  const queryClient = await openTab("Overview", "none", {
+    hasOwnConnection: true,
+  });
+  await waitFor(() =>
+    expect(
+      queryClient
+        .getQueryCache()
+        .getAll()
+        .filter(({ state }) => state.status === "success")
+        .map(({ queryKey }) => queryKey[0]),
+    ).toContain("/api/chat/connections"),
+  );
   expect(whatIsOff()).toEqual(["Reset weekly spend", "Resume schedules"]);
 });

@@ -1,7 +1,6 @@
 "use client";
 
 import { WorkButton } from "@/app/(platform)/components/PlanLine/WorkButton";
-import { useOrgWork } from "@/services/org-team/useOrgWork";
 import type { ExpertAvatarRequestCategory } from "@/app/api/__generated__/models/expertAvatarRequestCategory";
 import { Button } from "@/components/atoms/Button/Button";
 import { RefreshIcon } from "@hugeicons/core-free-icons";
@@ -13,13 +12,17 @@ interface Props {
   name: string;
   category: ExpertAvatarRequestCategory;
   avatarUrl?: string | null;
+  // Why drawing and uploading a picture are off; taking one never is.
+  offReason?: string | null;
   onPick: (url: string) => void;
 }
 
-export function ExpertAvatarPicker({ name, ...props }: Props) {
+export function ExpertAvatarPicker({
+  name,
+  offReason = null,
+  ...props
+}: Props) {
   const picker = useExpertAvatarPicker({ name, ...props });
-  // Drawing one and uploading one need the organization's plan.
-  const { offReason } = useOrgWork();
   return (
     <div
       data-slot="expert-avatar-picker"
