@@ -2,8 +2,11 @@
 without a plan that counts it is refused, as a team's hire is. On their own a person may
 hire without a plan, as ever."""
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -11,8 +14,12 @@ import pytest_asyncio
 from pydantic import BaseModel
 
 from backend.api.request_path.conftest import Account, Accounts
+from backend.copilot import rate_limit
+from backend.copilot.executor import utils as turn_utils
+from backend.data import entitlement
 from backend.data.db import prisma
 from backend.data.org_plan import forget_org_plan
+from backend.util.background import _background_tasks
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -32,6 +39,7 @@ def plans_count(
     set_platform_payment: Callable[[bool], None],
 ) -> None:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    monkeypatch.setattr(turn_utils, "enqueue_copilot_turn", AsyncMock())
     set_platform_payment(True)
 
 
@@ -124,6 +132,34 @@ async def test_a_person_on_their_own_hires_without_a_plan(
     assert await _hired(company, person) == [person.org_id]
 
 
+async def test_where_their_own_plan_does_not_matter_nothing_is_looked_up(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    company: Company,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plan that can't be read stops nobody who needs none. In an organization it is
+    a 503, as for creating an expert."""
+    person = await accounts.personal()
+    await _plan(company.org_id, "active")
+    in_company = company.owner.headers(company.org_id, company.general)
+    unreadable = AsyncMock(side_effect=ConnectionError("no answer"))
+    monkeypatch.setattr(rate_limit, "is_user_paywalled", unreadable)
+    monkeypatch.setattr(entitlement, "get_org_plan_snapshot", unreadable)
+
+    for headers in (person.headers(), person.signed_in()):
+        hired = await _hire(api, company, headers)
+        assert hired.status_code == 200, hired.text
+    unreadable.assert_not_awaited()
+
+    refused = await _hire(api, company, in_company)
+    created = await api.post(
+        "/api/experts/raise", json={"name": "Bo"}, headers=in_company
+    )
+    assert (refused.status_code, created.status_code) == (503, 503)
+    assert refused.headers["Retry-After"] == created.headers["Retry-After"]
+
+
 async def test_where_nobody_pays_an_organization_needs_no_plan(
     api: httpx.AsyncClient,
     company: Company,
@@ -141,9 +177,14 @@ async def test_where_nobody_pays_an_organization_needs_no_plan(
 async def _hire(
     api: httpx.AsyncClient, company: Company, headers: dict[str, str]
 ) -> httpx.Response:
-    return await api.post(
+    """What a hire starts behind its answer is done when this returns."""
+    before = set(_background_tasks)
+    answer = await api.post(
         "/api/experts", json={"template_id": company.template_id}, headers=headers
     )
+    started: set[asyncio.Task[Any]] = _background_tasks - before
+    await asyncio.gather(*started)
+    return answer
 
 
 async def _hired(company: Company, person: Account) -> list[str | None]:

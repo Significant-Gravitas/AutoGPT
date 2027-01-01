@@ -172,7 +172,7 @@ async def list_expert_templates(
 @router.post(
     "",
     # Hiring itself does no paid work, so a person may on their own. In an organization
-    # without a plan the expert could neither chat nor run.
+    # without a plan the expert could run nothing, nor chat on AutoGPT's models.
     dependencies=[Depends(enforce_organization_paywall)],
     operation_id="hire_expert",
     responses={
