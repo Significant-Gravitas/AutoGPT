@@ -14,6 +14,7 @@ import {
   getTenantRequestInit,
   getTeamScopedQueryKey,
 } from "@/components/contextual/TeamPicker/helpers";
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { humanizeCronExpression } from "@/lib/cron-expression-utils";
@@ -111,6 +112,7 @@ export function SelectedTriggerAgentView({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <SelectedViewLayout agent={agent} banner={banner}>
           <div className="flex flex-col gap-4">
+            <PlanLine organizationID={organizationId} className="px-4" />
             <RunDetailCard title={triggerAgent.name}>
               <div className="flex flex-col gap-3">
                 {triggerAgent.description ? (

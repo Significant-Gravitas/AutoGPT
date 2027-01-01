@@ -38,7 +38,9 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { ReactNode } from "react";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { servePlan } from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { NewAgentLibraryView } from "../components/NewAgentLibraryView/NewAgentLibraryView";
 import { PRESETS_PAGE_SIZE } from "../components/NewAgentLibraryView/hooks/useAgentPresetsQuery";
 import { SidebarRunsList } from "../components/NewAgentLibraryView/components/sidebar/SidebarRunsList/SidebarRunsList";
@@ -196,6 +198,7 @@ describe("Library agent view — trigger agents", () => {
     mockToast.mockClear();
     mockUseGetFlag.mockReturnValue(true);
   });
+  afterEach(leaveCompany);
 
   test.each([
     ["run history", getGetV1ListGraphExecutionsMockHandler422],
@@ -661,6 +664,33 @@ describe("Library agent view — trigger agents", () => {
     );
 
     await screen.findByText("Selected via type-hinted URL");
+  });
+
+  test("the detail view says why a trigger workflow waits once the plan ended", async () => {
+    openCompany();
+    servePlan("ended");
+    const triggerAgent = getGetV2GetLibraryAgentResponseMock({
+      id: TRIGGER_ID,
+      graph_id: TRIGGER_GRAPH_ID,
+      name: "New mail",
+    });
+    server.use(
+      ...baseHandlers({ organization_id: "org-acme", team_id: null }),
+      emptyPresetsHandler,
+      emptySchedulesHandler,
+      getGetV2ListTriggerAgentsMockHandler([triggerAgent]),
+    );
+    renderWithInitialParams(
+      <NewAgentLibraryView />,
+      `activeTab=triggers&activeItem=${TRIGGER_ID}`,
+    );
+
+    expect(
+      await screen.findByText(/^Trigger workflows run on a schedule/),
+    ).toBeDefined();
+    expect(
+      await screen.findAllByText(/^Acme's plan ended on Dec 20/),
+    ).toHaveLength(1);
   });
 
   test("stale trigger id shows a graceful not-found state without fetching a preset", async () => {
