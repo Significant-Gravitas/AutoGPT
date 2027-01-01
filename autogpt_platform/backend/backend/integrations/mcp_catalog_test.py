@@ -785,7 +785,8 @@ def test_indian_services_sign_in_at_their_hosted_url(name, url):
 
 
 def test_shiprocket_setup_says_which_login_its_sign_in_page_takes():
-    # Its sign-in page refuses the seller's usual email and password.
+    # Shiprocket's MCP guide says the seller's usual login works here, but the
+    # page our sign-in opens says it won't and asks for an API user's login.
     entry = next(e for e in get_mcp_catalog() if e.name == "mcp_shiprocket")
     assert "API user, not your usual login" in entry.mcp_server.setup_instructions
 
