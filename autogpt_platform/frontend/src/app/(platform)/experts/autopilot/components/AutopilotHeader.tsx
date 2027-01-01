@@ -1,6 +1,8 @@
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
 import { AutopilotAvatar } from "@/components/molecules/AutopilotAvatar/AutopilotAvatar";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Tick02Icon, SparklesIcon } from "@hugeicons/core-free-icons";
 import { ExpertCover } from "../../components/ExpertTeamCard/components/ExpertCover";
 import { AUTOPILOT_ROLE } from "../../helpers";
@@ -11,6 +13,8 @@ import {
 import { AUTOPILOT_HEX } from "@/components/molecules/ExpertAvatar/colors";
 
 export function AutopilotHeader() {
+  const { offReason } = useChatWork();
+
   return (
     <header>
       <ExpertCover
@@ -41,15 +45,23 @@ export function AutopilotHeader() {
             </span>
           </div>
         </div>
-        <Button
-          as="NextLink"
-          href="/copilot"
-          variant="primary"
-          size="small"
-          className="shrink-0"
-        >
-          Chat
-        </Button>
+        {offReason ? (
+          <ReadOnlyReasonTooltip reason={offReason} className="shrink-0">
+            <Button variant="primary" size="small" className="w-full" disabled>
+              Chat
+            </Button>
+          </ReadOnlyReasonTooltip>
+        ) : (
+          <Button
+            as="NextLink"
+            href="/copilot"
+            variant="primary"
+            size="small"
+            className="shrink-0"
+          >
+            Chat
+          </Button>
+        )}
       </div>
     </header>
   );

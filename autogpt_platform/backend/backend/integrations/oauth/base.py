@@ -22,7 +22,8 @@ SIGN_IN_NOT_FINISHED = (
 class SignInAdvice(ValueError):
     """Why `BaseOAuthHandler.exchange_code_for_tokens` gives no connection, when the
     person signing in can put it right themselves: the message is shown to them as it
-    is. Any other error's message stays in the log."""
+    is, so it is a fixed sentence of ours, never a service's answer. Any other error's
+    message stays in the log."""
 
 
 class BaseOAuthHandler(ABC):

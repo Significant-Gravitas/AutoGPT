@@ -1,5 +1,10 @@
 import { QueryClient } from "@tanstack/react-query";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
+import {
+  servePlan,
+  untilPlanDrawn,
+} from "@/app/(platform)/components/PlanLine/__tests__/serve-plan";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
   act,
   fireEvent,
@@ -23,6 +28,35 @@ const ITEM: SitrepItemData = {
 };
 
 describe("SitrepItem", () => {
+  test.each([
+    ["ended", "Paused until the plan is renewed"],
+    ["canceled", "Paused until Acme has a plan"],
+    ["active", "Scheduled to run in 3h"],
+  ] as const)(
+    "names a scheduled one's next run only if it comes (%s)",
+    async (state, words) => {
+      openCompany();
+      onTestFinished(leaveCompany);
+      const asked = servePlan(state);
+      const queryClient = new QueryClient();
+      render(
+        <SitrepItem
+          item={{
+            ...ITEM,
+            organizationId: "org-acme",
+            priority: "scheduled",
+            message: "Scheduled to run in 3h",
+            status: "scheduled",
+          }}
+        />,
+        { queryClient },
+      );
+
+      await untilPlanDrawn(asked, queryClient);
+      expect(screen.getByText(words)).toBeDefined();
+    },
+  );
+
   test("renders the agent image while the URL loads", () => {
     render(<SitrepItem item={ITEM} />);
     expect(screen.getByAltText("Daily digest")).toBeDefined();
