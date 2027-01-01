@@ -155,7 +155,7 @@ export default function ExpertDetailPage() {
           onEditSoul={openSoul}
           onChat={toggleChat}
         />
-        <PlanLine />
+        <PlanLine startsOnSaved />
 
         {isPaused ? (
           <div className="flex items-center justify-between gap-2 rounded-lg bg-warning-surface px-4 py-2.5 ring-1 ring-warning-border ring-inset">

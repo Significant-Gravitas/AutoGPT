@@ -2,17 +2,16 @@ import { useListTeamExpertRoutines } from "@/app/api/__generated__/endpoints/exp
 import type { HomeTeamExpertAction } from "@/app/api/__generated__/models/homeTeamExpertAction";
 import { okData } from "@/app/api/helpers";
 import { Button } from "@/components/atoms/Button/Button";
-import { DateTimeInput } from "@/components/atoms/DateTimeInput/DateTimeInput";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { RoutineNotice } from "@/components/molecules/RoutineNotice/RoutineNotice";
 import { humanizeCronExpression } from "@/lib/cron-expression-utils";
-import {
-  describeOnce,
-  hasPassed,
-  proposeNewTime,
-} from "@/services/experts/routine-once";
+import { NewTimeField } from "@/app/(platform)/experts/components/NewTimeField";
+import { describeOnce } from "@/services/experts/routine-once";
+import { useNewTime } from "@/services/experts/useNewTime";
+import { useReaderTimeZone } from "@/services/experts/useReaderTimeZone";
 import { useState } from "react";
 import type { TakeOver } from "../useTeamExpertAction";
 
@@ -20,6 +19,8 @@ interface Props {
   action: HomeTeamExpertAction;
   isOpen: boolean;
   isPending: boolean;
+  /** Why it can't be done now: the plan has stopped, maybe since this opened. */
+  offReason: string | null;
   onOpenChange: (open: boolean) => void;
   /** Takes over the routine as it is shown, and says whether that worked. */
   onTakeOver: (takeOver: TakeOver) => Promise<boolean>;
@@ -31,6 +32,7 @@ export function TakeOverDialog({
   action,
   isOpen,
   isPending,
+  offReason,
   onOpenChange,
   onTakeOver,
 }: Props) {
@@ -51,21 +53,19 @@ export function TakeOverDialog({
   const routine = query.data;
   const [refused, setRefused] = useState<string | null>(null);
   const hasChanged = !!refused && !!routine && routine.version !== refused;
-  const [picked, setPicked] = useState<string | null>(null);
-  const [isPicking, setIsPicking] = useState(false);
+  const zone = useReaderTimeZone(isOpen);
   // As the routine is now: since Home was read its time may have passed, or
   // somebody may have moved it.
   const runAt = routine?.run_at ? new Date(routine.run_at) : null;
-  const needsNewTime = runAt !== null && hasPassed(runAt);
-  const wanted = needsNewTime ? (picked ?? proposeNewTime(runAt)) : "";
-  const newTime = wanted ? new Date(wanted) : undefined;
-  const isTooLate = !!newTime && hasPassed(newTime);
+  const { isNeeded, field, newTime, isReady, reset } = useNewTime(
+    runAt,
+    zone.known,
+  );
 
   function handleOpenChange(open: boolean) {
     if (!open) {
       setRefused(null);
-      setPicked(null);
-      setIsPicking(false);
+      reset();
     }
     onOpenChange(open);
   }
@@ -108,7 +108,7 @@ export function TakeOverDialog({
                 </Text>
               ) : runAt ? (
                 <Text variant="small" tone="muted">
-                  {describeOnce(runAt)}
+                  {describeOnce(runAt, { timeZone: zone.timeZone })}
                 </Text>
               ) : null}
               <Text variant="body" weight="medium" className="mt-3">
@@ -123,20 +123,11 @@ export function TakeOverDialog({
               What it does could not be loaded. Close this and try again.
             </Text>
           )}
-          {needsNewTime ? (
-            <DateTimeInput
+          {isNeeded ? (
+            <NewTimeField
               id={`new-time-${action.routine_id}`}
-              label="New time"
-              value={wanted}
-              onChange={(value) => setPicked(value ?? "")}
-              onOpenChange={setIsPicking}
-              // Its outline stands a pixel outside, where a drawer cuts it off.
-              wrapperClassName="mx-px"
-              error={
-                isTooLate && !isPicking
-                  ? "That time has already passed. Give a future one."
-                  : undefined
-              }
+              field={field}
+              zone={zone}
             />
           ) : null}
         </div>
@@ -148,15 +139,17 @@ export function TakeOverDialog({
           >
             Not now
           </Button>
-          <Button
-            variant="primary"
-            size="small"
-            disabled={!routine || (needsNewTime && (!newTime || isTooLate))}
-            loading={isPending}
-            onClick={() => routine && void handleTakeOver(routine.version)}
-          >
-            Take it over
-          </Button>
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              variant="primary"
+              size="small"
+              disabled={!routine || !isReady || offReason !== null}
+              loading={isPending}
+              onClick={() => routine && void handleTakeOver(routine.version)}
+            >
+              Take it over
+            </Button>
+          </ReadOnlyReasonTooltip>
         </Dialog.Footer>
       </Dialog.Content>
     </Dialog>

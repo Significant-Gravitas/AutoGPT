@@ -18,6 +18,8 @@ export interface ShownRoutine {
   words: RoutineWords;
   /** The connections its runs may use. Null while that isn't known. */
   uses: TeamExpertConnection[] | null;
+  /** The reader is responsible for it. */
+  isReaders: boolean;
 }
 
 interface Args {
@@ -34,7 +36,7 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
     "routine",
     parseAsString.withOptions({ history: "push" }),
   );
-  const { timeZone, nameOf } = useReader(orgID);
+  const { timeZone, zone, nameOf } = useReader(orgID);
   const isEmpty = routines?.length === 0;
   const { data: teamMembers } = useGetV2ListWorkspaceMembers(
     orgID,
@@ -60,11 +62,13 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
   }
 
   function show(routine: TeamExpertRoutine): ShownRoutine {
+    const who = nameOf(routine.responsible_user_id);
     return {
       routine,
+      isReaders: who === "you",
       words: describeRoutine({
         routine,
-        who: nameOf(routine.responsible_user_id),
+        who,
         teamName,
         orgName,
         readerTimezone: timeZone,
@@ -73,10 +77,15 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
     };
   }
 
-  const open = routines?.find(({ id }) => id === openID);
+  function find(id: string | null) {
+    const routine = routines?.find((one) => one.id === id);
+    return routine ? show(routine) : null;
+  }
+
   return {
     routines: routines?.map(show) ?? null,
     timeZone,
+    zone,
     isError,
     retry,
     /** Asks again for the connections, once they couldn't be read. */
@@ -84,8 +93,13 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
       ? () => void connections.refetch()
       : undefined,
     managers: teamMembers ? whoManages({ name: teamName }, teamMembers) : null,
-    open: open ? show(open) : null,
+    connections: connections.data ?? null,
+    isConnectionsError: connections.isError,
+    open: find(openID),
+    find,
     openRoutine: (id: string) => void setOpenID(id),
-    closeRoutine: () => void setOpenID(null),
+    /** Only that one, if another has been opened since. */
+    closeRoutine: (id: string) =>
+      void setOpenID((open) => (open === id ? null : open)),
   };
 }

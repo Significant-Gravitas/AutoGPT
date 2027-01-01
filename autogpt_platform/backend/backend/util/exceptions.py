@@ -146,10 +146,6 @@ class RoutineChangingError(Exception):
     again finishes it."""
 
 
-class RoutineChangedError(ValueError):
-    """The routine isn't any more what the caller agreed to."""
-
-
 class RoutineTimePassedError(ValueError):
     """The single time given for the routine, or the one it has, has passed."""
 
@@ -603,6 +599,19 @@ class CodedError(Exception):
 class ConflictError(Exception):
     """The request conflicts with the resource's current state (HTTP 409): a name
     already taken, or a lost race with a concurrent change, which a retry may win."""
+
+
+class RoutineChangedError(CodedError, ConflictError):
+    """The routine isn't any more what the caller agreed to, or wrote their change on.
+    Nothing was done."""
+
+    def __init__(
+        self,
+        message: str = "Somebody has changed this routine meanwhile. Look at it again "
+        "first.",
+        code: str = "routine_changed",
+    ) -> None:
+        super().__init__(message, code)
 
 
 class PrivateConflictError(ConflictError):

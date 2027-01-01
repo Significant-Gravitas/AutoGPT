@@ -18,13 +18,11 @@ import {
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
 import { getLibraryAgentHref } from "@/services/org-team/builder";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { BuilderPlanNotice } from "../../../BuilderActions/components/BuilderPlanNotice/BuilderPlanNotice";
 
 export const TriggerAgentBanner = () => {
   const tenantScope = useBuilderTenantScope();
-  const { status } = useOrgPlanStatus(tenantScope.organizationId);
   const { stoppedPlan } = useOrgWork(tenantScope.organizationId);
   // It starts by itself: there is no run button here.
   useDropRunLink(true);
@@ -57,10 +55,7 @@ export const TriggerAgentBanner = () => {
 
   return (
     <div className="absolute bottom-4 left-1/2 z-sticky flex -translate-x-1/2 flex-col items-center gap-2">
-      <BuilderPlanNotice
-        organizationID={tenantScope.organizationId}
-        status={status}
-      />
+      <BuilderPlanNotice organizationID={tenantScope.organizationId} />
       <Alert shape="builder" className="w-auto select-none">
         <AlertTitle>You are building a Trigger Workflow</AlertTitle>
         <AlertDescription>

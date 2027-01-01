@@ -2063,11 +2063,7 @@ async def update_skills(
         for name in marketplace:
             if name.lower() not in {r.lower() for r in resolved}:
                 resolved.append(name)
-        for dropped in [n for n in current.values() if skill_name_key(n) in removed]:
-            # delete_user_skill drops the row name itself — except for a built-in,
-            # where it raises first and _detach_expert_skill swallows that.
-            await _detach_expert_skill(user_id, expert_id, dropped)
-            await remove_expert_skill_name(user_id, expert_id, dropped)
+        await _take_off(user_id, expert_id, row.skills or [], removed)
         # Per-name writes that each re-read the row, not one set computed up front:
         # the expert can append to its own row with store_skill while the copies
         # above run, and an overwrite from the pre-copy read would silently drop it.
@@ -2082,6 +2078,42 @@ async def update_skills(
     if expert is None:
         raise ExpertNotFoundError(expert_id)
     return expert
+
+
+async def remove_skills(
+    user_id: str, expert_id: str, names: list[str], *, keep: list[str]
+) -> Expert | None:
+    """Remove ``names`` from an expert. It can't add a skill, also when another
+    request changes the expert meanwhile, so it needs no plan.
+
+    Returns None and removes nothing if the expert doesn't carry every name in
+    ``keep``: the caller asks for more than a removal then."""
+    row = await _owned_active_expert(user_id, expert_id)
+    if row is None:
+        raise ExpertNotFoundError(expert_id)
+    carried = {skill_name_key(name) for name in row.skills or []}
+    if any(skill_name_key(name) not in carried for name in keep):
+        return None
+    try:
+        await _take_off(
+            user_id, expert_id, row.skills or [], {skill_name_key(n) for n in names}
+        )
+    finally:
+        await invalidate_skills_index_cache(user_id, expert_id)
+    expert = await get_expert(user_id, expert_id)
+    if expert is None:
+        raise ExpertNotFoundError(expert_id)
+    return expert
+
+
+async def _take_off(
+    user_id: str, expert_id: str, carried: list[str], removed: set[str]
+) -> None:
+    for name in [n for n in carried if skill_name_key(n) in removed]:
+        # delete_user_skill drops the row name itself — except for a built-in,
+        # where it raises first and _detach_expert_skill swallows that.
+        await _detach_expert_skill(user_id, expert_id, name)
+        await remove_expert_skill_name(user_id, expert_id, name)
 
 
 async def _resolve_marketplace_skill_name(store_listing_version_id: str) -> str:

@@ -1,7 +1,7 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 
-import { formatWhen } from "../../../dates";
+import { formatWhen } from "@/services/experts/reader-dates";
 import type { Run } from "../../../useTeamRuns";
 import { describeRun } from "../helpers";
 import { RunSign } from "./RunSign";

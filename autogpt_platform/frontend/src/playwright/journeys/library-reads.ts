@@ -6,6 +6,7 @@ import {
 } from "@playwright/test";
 import { idsInList } from "./library-list";
 import type { Workflow } from "./library-organization";
+import type { Org } from "./organizations";
 
 // What the Library and the builder read, seen from outside the page.
 
@@ -14,6 +15,44 @@ export function isLibraryListRead(request: Request) {
   return (
     request.method() === "GET" &&
     new URL(request.url()).pathname === "/api/proxy/api/library/agents"
+  );
+}
+
+// How long a page may take from its load until its list has answered. Only a
+// bound: the wait ends with the answer, which took 16 s on a slow CI runner.
+const LISTED_WITHIN_MS = 60_000;
+
+/**
+ * Loads the Library with `load` and waits for the answer to its list of
+ * workflows, in `org` where one is named. The page asks for the list only once
+ * it has hydrated and its organization has opened, so how long the page has
+ * been there says nothing about the list: start checking its cards from here.
+ */
+export async function loadWithList(
+  page: Page,
+  load: () => Promise<unknown>,
+  org?: Org,
+) {
+  const [answer] = await Promise.all([
+    page.waitForResponse((response) => isCardsListRead(response, org), {
+      timeout: LISTED_WITHIN_MS,
+    }),
+    load(),
+  ]);
+  expect(
+    answer.status(),
+    `the Library's list${org ? ` in ${org.name}` : ""} should answer`,
+  ).toBe(200);
+}
+
+// The list the cards come from: the page's count of its workflows reads the
+// same address, unsorted.
+function isCardsListRead(response: Response, org?: Org) {
+  const request = response.request();
+  return (
+    isLibraryListRead(request) &&
+    new URL(request.url()).searchParams.has("sort_by") &&
+    (!org || request.headers()["x-org-id"] === org.id)
   );
 }
 

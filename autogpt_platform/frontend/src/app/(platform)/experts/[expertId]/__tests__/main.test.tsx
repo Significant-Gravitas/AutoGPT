@@ -1448,10 +1448,9 @@ describe("ExpertDetailPage", () => {
     ).toBeNull();
   });
 
-  test("starts anew each time it opens, and adds no second version of a workflow", async () => {
+  test("starts anew each time it opens, and says what she has already", async () => {
     const user = userEvent.setup();
     const held = maria.workflows[0];
-    let hasAsked = false;
     server.use(
       getListExpertsMockHandler([maria]),
       getGetV2ListLibraryAgentsMockHandler200(
@@ -1477,10 +1476,10 @@ describe("ExpertDetailPage", () => {
           pagination: libraryResponse([]).pagination,
         }),
       ),
-      getInstallExpertWorkflowMockHandler(() => {
-        hasAsked = true;
-        return { ...held, already_there: "this_version" as const };
-      }),
+      getInstallExpertWorkflowMockHandler(() => ({
+        ...held,
+        already_there: "older_version",
+      })),
     );
     render(
       <>
@@ -1505,9 +1504,12 @@ describe("ExpertDetailPage", () => {
         name: "Install Held already",
       }),
     );
-    expect(await screen.findByText("Already installed on Maria")).toBeDefined();
+    expect(
+      await screen.findByText(
+        `Maria already has an older version of ${held.name}`,
+      ),
+    ).toBeDefined();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(hasAsked).toBe(false);
 
     await user.click(open);
     dialog = await screen.findByRole("dialog");

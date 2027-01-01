@@ -24,6 +24,7 @@ from backend.copilot.tools.expert_resources import (
     RevokeExpertCredentialTool,
 )
 from backend.copilot.tools.models import ErrorResponse
+from backend.util.exceptions import ConflictError, NotFoundError
 
 _PATH = "backend.copilot.tools.expert_resources"
 _SCOPE = "backend.copilot.tools.expert_scope"
@@ -119,6 +120,18 @@ async def test_the_answer_says_whether_something_was_installed(
     assert isinstance(result, ExpertWorkflowResponse)
     assert says in result.message
     assert "library_agent_id='lib-1'" in result.message
+
+
+@pytest.mark.parametrize("error", [NotFoundError, ConflictError, ValueError])
+async def test_otto_reads_why_nothing_was_installed(experts, error: type[Exception]):
+    experts.install_workflow.side_effect = error("It changed meanwhile. Try again.")
+
+    result = await InstallExpertWorkflowTool()._execute(
+        "user-1", _session("expert-a"), library_agent_id="lib-1"
+    )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.message == "It changed meanwhile. Try again."
 
 
 async def test_expert_installs_a_marketplace_agent_onto_itself(experts):

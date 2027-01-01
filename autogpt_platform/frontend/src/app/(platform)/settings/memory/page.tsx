@@ -134,6 +134,7 @@ function MemorySettings() {
         queuedMessages={chatPanel.queuedMessages}
         isTurnSettling={chatPanel.isTurnSettling}
         onSend={chatPanel.onSend}
+        pendingSend={chatPanel.pendingSend}
         onBackendTurn={chatPanel.followBackendTurn}
         onStop={chatPanel.stop}
         onRetry={chatPanel.retryStart}
