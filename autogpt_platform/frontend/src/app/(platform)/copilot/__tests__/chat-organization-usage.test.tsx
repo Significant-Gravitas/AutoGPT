@@ -1,5 +1,6 @@
 import type { CoPilotUsagePublic } from "@/app/api/__generated__/models/coPilotUsagePublic";
 import { getGetV2GetSessionQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
+import { getGetV2GetOrganizationPlanQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
@@ -711,6 +712,55 @@ describe("an open chat whose organization's plan ends", () => {
     expect(input().value).toBe("And who after that?");
     expect(screen.queryByText(/^Acme's plan ended/)).toBeNull();
   });
+
+  it.each([
+    ["none", "platform", true],
+    ["canceled", "platform", true],
+    ["none", "codex", false],
+    ["canceled", "codex", false],
+    ["ended", "codex", true],
+  ] as const)(
+    "with a plan that is %s, a chat that runs on %s is off: %s",
+    async (state, llm_auth_provider, isOff) => {
+      serve({
+        team: { ...usage("NO_TIER", 100), state: "exhausted" },
+        openChatRead: async () =>
+          HttpResponse.json({
+            ...sessionDetail({
+              metadata: {
+                dry_run: false,
+                builder_graph_id: null,
+                llm_auth_provider,
+              },
+            }),
+            id: TEAM_CHAT,
+            organization_id: ACME.id,
+          }),
+      });
+      server.use(
+        http.get(`*/api/orgs/${ACME.id}/plan`, () =>
+          HttpResponse.json({ org_id: ACME.id, state, can_renew: true }),
+        ),
+      );
+      workIn(ACME);
+      const client = openChat(TEAM_CHAT);
+
+      await whenAnswered(client, getOrganizationUsageQueryKey(ACME.id));
+      await whenAnswered(client, getGetV2GetOrganizationPlanQueryKey(ACME.id));
+      await waitFor(() =>
+        expect(
+          screen.getByLabelText<HTMLTextAreaElement>(/chat message input/i)
+            .disabled,
+        ).toBe(isOff),
+      );
+      await waitFor(() =>
+        expect(screen.queryByText(/^Acme('s plan| has no plan)/) !== null).toBe(
+          isOff,
+        ),
+      );
+      expect(queryNotice()).toBeNull();
+    },
+  );
 });
 
 describe("Home's bar, in an organization without a plan", () => {

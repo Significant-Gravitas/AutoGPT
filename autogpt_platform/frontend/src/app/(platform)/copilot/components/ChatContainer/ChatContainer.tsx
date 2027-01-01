@@ -64,6 +64,7 @@ import { AutopilotModeSelector } from "../ChatInput/components/AutopilotModeSele
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { useChatPlan } from "../../useChatPlan";
+import { canTakeMessages } from "./helpers";
 import { isHeldCallRow } from "../ChatMessagesContainer/heldCallRows";
 import {
   getKickoffAttemptToken,
@@ -270,7 +271,7 @@ export const ChatContainer = ({
   const isOutOfUsage = isUsageExhausted || isUsageRefused;
   const chatPlan = useChatPlan({
     organizationID: sessionOrganizationId ?? null,
-    needsPlan:
+    isBlockedWithoutPlan:
       Boolean(sessionId) &&
       isOutOfUsage &&
       usage?.experience.needsTeamPlan === true,
@@ -634,7 +635,7 @@ export const ChatContainer = ({
                     isResolvingExpertIdentity={isResolvingExpertIdentity}
                     floatingControls={floatingControls}
                   />
-                  {isRoutineRun || archivedExpertIdentity ? (
+                  {!canTakeMessages({ isRoutineRun, expertIdentity }) ? (
                     <>
                       {hasComposerTab && (
                         <div className="mx-auto w-full max-w-3xl px-3">
