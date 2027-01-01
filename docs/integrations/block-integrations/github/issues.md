@@ -283,6 +283,40 @@ Updating the status of issues as they progress through a workflow, such as remov
 
 ---
 
+## Github Reply To Comment
+
+### What it is
+Replies to an existing GitHub comment. Supports threaded replies for inline PR review comments, and quoted @mention replies for issue or PR conversation comments (since GitHub has no native threading for conversation comments).
+
+### How it works
+<!-- MANUAL: how_it_works -->
+This block replies to an existing GitHub comment. For inline PR review comments (`comment_type="review"`), it posts a threaded reply via the pull request review comment replies endpoint. For issue or PR conversation comments (`comment_type="issue"`), it fetches the original comment, quotes it, mentions the author, and posts a new conversation comment.
+<!-- END MANUAL -->
+
+### Inputs
+
+| Input | Description | Type | Required |
+|-------|-------------|------|----------|
+| issue_url | URL of the GitHub issue or pull request | str | Yes |
+| comment_id | ID of the comment to reply to | int | Yes |
+| body | Reply text to post | str | Yes |
+| comment_type | Type of comment being replied to: 'review' for inline PR review comments (posts a threaded reply), or 'issue' for issue/PR conversation comments (posts a new comment quoting the original and mentioning the author, as GitHub does not support native threading on conversation comments). | "review" \| "issue" | No |
+
+### Outputs
+
+| Output | Description | Type |
+|--------|-------------|------|
+| error | Error message if posting the reply failed | str |
+| id | ID of the created reply comment | int |
+| url | URL to the reply comment on GitHub | str |
+
+### Possible use case
+<!-- MANUAL: use_case -->
+Automating responses to PR review comments or replying to specific issue comments while preserving conversation context.
+<!-- END MANUAL -->
+
+---
+
 ## Github Unassign Issue
 
 ### What it is

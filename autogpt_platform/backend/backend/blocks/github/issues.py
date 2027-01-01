@@ -14,7 +14,12 @@ from backend.blocks._base import (
 )
 from backend.data.model import SchemaField
 
-from ._api import convert_comment_url_to_api_endpoint, get_api, get_paginated
+from ._api import (
+    GITHUB_API_URL,
+    convert_comment_url_to_api_endpoint,
+    get_api,
+    get_paginated,
+)
 from ._auth import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
@@ -119,14 +124,61 @@ class GithubCommentBlock(Block):
         )
 
     @staticmethod
+    def _parse_issue_or_pr_url(issue_url: str) -> tuple[str, str, str, str, str, str]:
+        raw = issue_url.strip()
+        if "://" not in raw:
+            raw = f"https://{raw}"
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower()
+        parts = [p for p in parsed.path.strip("/").split("/") if p]
+        if (
+            host == "api.github.com"
+            and len(parts) >= 5
+            and parts[0] == "repos"
+            and parts[3] in ("issues", "pull", "pulls")
+        ):
+            kind = "pull" if parts[3] in ("pull", "pulls") else "issues"
+            return (
+                parsed.scheme or "https",
+                parsed.netloc or "api.github.com",
+                parts[1],
+                parts[2],
+                kind,
+                parts[4],
+            )
+        if (
+            host in ("github.com", "www.github.com")
+            and len(parts) >= 4
+            and parts[2] in ("issues", "pull")
+        ):
+            return (
+                parsed.scheme or "https",
+                parsed.netloc or "github.com",
+                parts[0],
+                parts[1],
+                parts[2],
+                parts[3],
+            )
+        raise ValueError(f"Invalid GitHub issue or pull request URL: {issue_url!r}")
+
+    @staticmethod
     async def post_comment(
         credentials: GithubCredentials, issue_url: str, body_text: str
     ) -> tuple[int, str]:
         api = get_api(credentials)
         data = {"body": body_text}
-        if "pull" in issue_url:
-            issue_url = issue_url.replace("pull", "issues")
-        comments_url = issue_url + "/comments"
+        scheme, netloc, owner, repo, _kind, number = (
+            GithubCommentBlock._parse_issue_or_pr_url(issue_url)
+        )
+        host = (urlparse(f"{scheme}://{netloc}").hostname or "").lower()
+        if host == "api.github.com":
+            comments_url = (
+                f"{scheme}://{netloc}/repos/{owner}/{repo}/issues/{number}/comments"
+            )
+        else:
+            comments_url = (
+                f"{scheme}://{netloc}/{owner}/{repo}/issues/{number}/comments"
+            )
         response = await api.post(comments_url, json=data)
         comment = response.json()
         return comment["id"], comment["html_url"]
@@ -142,6 +194,202 @@ class GithubCommentBlock(Block):
             credentials,
             input_data.issue_url,
             input_data.comment,
+        )
+        yield "id", id
+        yield "url", url
+
+
+class GithubReplyToCommentBlock(Block):
+    class Input(BlockSchemaInput):
+        credentials: GithubCredentialsInput = GithubCredentialsField("repo")
+        issue_url: str = SchemaField(
+            description="URL of the GitHub issue or pull request",
+            placeholder="https://github.com/owner/repo/pull/1",
+        )
+        comment_id: int = SchemaField(
+            description="ID of the comment to reply to",
+        )
+        body: str = SchemaField(
+            description="Reply text to post",
+            placeholder="Enter your reply",
+        )
+        comment_type: Literal["review", "issue"] = SchemaField(
+            description=(
+                "Type of comment being replied to: 'review' for inline PR review "
+                "comments (posts a threaded reply), or 'issue' for issue/PR "
+                "conversation comments (posts a new comment quoting the original "
+                "and mentioning the author, as GitHub does not support native "
+                "threading on conversation comments)."
+            ),
+            default="review",
+        )
+
+    class Output(BlockSchemaOutput):
+        id: int = SchemaField(description="ID of the created reply comment")
+        url: str = SchemaField(description="URL to the reply comment on GitHub")
+        error: str = SchemaField(
+            description="Error message if posting the reply failed"
+        )
+
+    def __init__(self):
+        super().__init__(
+            id="3194213e-7f18-4612-bef8-81c2c1d3b637",
+            description=(
+                "Replies to an existing GitHub comment. Supports threaded replies "
+                "for inline PR review comments, and quoted @mention replies for "
+                "issue or PR conversation comments (since GitHub has no native "
+                "threading for conversation comments)."
+            ),
+            categories={BlockCategory.DEVELOPER_TOOLS},
+            input_schema=GithubReplyToCommentBlock.Input,
+            output_schema=GithubReplyToCommentBlock.Output,
+            test_input=[
+                {
+                    "issue_url": "https://github.com/owner/repo/pull/1",
+                    "comment_id": 42,
+                    "body": "Good catch, fixed.",
+                    "comment_type": "review",
+                    "credentials": TEST_CREDENTIALS_INPUT,
+                },
+                {
+                    "issue_url": "https://github.com/owner/repo/issues/1",
+                    "comment_id": 99,
+                    "body": "Thanks for reporting!",
+                    "comment_type": "issue",
+                    "credentials": TEST_CREDENTIALS_INPUT,
+                },
+            ],
+            test_credentials=TEST_CREDENTIALS,
+            test_output=[
+                ("id", 1338),
+                (
+                    "url",
+                    "https://github.com/owner/repo/pull/1#discussion_r1338",
+                ),
+                ("id", 1338),
+                (
+                    "url",
+                    "https://github.com/owner/repo/pull/1#discussion_r1338",
+                ),
+            ],
+            test_mock={
+                "reply_to_comment": lambda *args, **kwargs: (
+                    1338,
+                    "https://github.com/owner/repo/pull/1#discussion_r1338",
+                )
+            },
+            is_irreversible_action=True,
+            effect=BlockEffect.EXTERNAL_JUDGED,
+        )
+
+    @staticmethod
+    def _verify_comment_target(
+        comment_target_url: str | None,
+        owner: str,
+        repo: str,
+        number: str,
+        comment_id: int,
+    ) -> None:
+        if not comment_target_url:
+            return
+        _s, _n, c_owner, c_repo, _c_kind, c_number = (
+            GithubCommentBlock._parse_issue_or_pr_url(comment_target_url)
+        )
+        if (c_owner.lower(), c_repo.lower(), c_number) != (
+            owner.lower(),
+            repo.lower(),
+            number,
+        ):
+            raise ValueError(
+                f"Comment {comment_id} belongs to {c_owner}/{c_repo}#{c_number}, "
+                f"not {owner}/{repo}#{number}."
+            )
+
+    @staticmethod
+    async def reply_to_comment(
+        credentials: GithubCredentials,
+        issue_url: str,
+        comment_id: int,
+        body_text: str,
+        comment_type: Literal["review", "issue"] = "review",
+    ) -> tuple[int, str]:
+        api = get_api(credentials, convert_urls=False)
+        _scheme, _netloc, owner, repo, kind, number = (
+            GithubCommentBlock._parse_issue_or_pr_url(issue_url)
+        )
+
+        if comment_type == "review":
+            if kind != "pull":
+                raise ValueError(
+                    "Threaded review-comment replies require a pull request URL."
+                )
+            review_comment_url = (
+                f"{GITHUB_API_URL}/repos/{owner}/{repo}/pulls/comments/{comment_id}"
+            )
+            target_resp = await api.get(review_comment_url)
+            target_comment = target_resp.json()
+            GithubReplyToCommentBlock._verify_comment_target(
+                target_comment.get("pull_request_url"),
+                owner,
+                repo,
+                number,
+                comment_id,
+            )
+            root_comment_id = target_comment.get("in_reply_to_id") or comment_id
+            endpoint = (
+                f"{GITHUB_API_URL}/repos/{owner}/{repo}"
+                f"/pulls/{number}/comments/{root_comment_id}/replies"
+            )
+            response = await api.post(endpoint, json={"body": body_text})
+            comment = response.json()
+            return comment["id"], comment["html_url"]
+
+        # Conversation comments on issues/PRs are flat: quote original & @mention author
+        orig_endpoint = (
+            f"{GITHUB_API_URL}/repos/{owner}/{repo}/issues/comments/{comment_id}"
+        )
+        orig_resp = await api.get(orig_endpoint)
+        orig_comment = orig_resp.json()
+        GithubReplyToCommentBlock._verify_comment_target(
+            orig_comment.get("issue_url"),
+            owner,
+            repo,
+            number,
+            comment_id,
+        )
+        orig_body = (orig_comment.get("body") or "").strip()
+        author = (orig_comment.get("user") or {}).get("login")
+
+        parts = []
+        if orig_body:
+            quoted = "\n".join(f"> {line}" for line in orig_body.splitlines())
+            parts.append(quoted)
+        if author:
+            parts.append(f"@{author} {body_text}")
+        else:
+            parts.append(body_text)
+        reply_body = "\n\n".join(parts)
+
+        post_endpoint = (
+            f"{GITHUB_API_URL}/repos/{owner}/{repo}/issues/{number}/comments"
+        )
+        response = await api.post(post_endpoint, json={"body": reply_body})
+        comment = response.json()
+        return comment["id"], comment["html_url"]
+
+    async def run(
+        self,
+        input_data: Input,
+        *,
+        credentials: GithubCredentials,
+        **kwargs,
+    ) -> BlockOutput:
+        id, url = await self.reply_to_comment(
+            credentials,
+            input_data.issue_url,
+            input_data.comment_id,
+            input_data.body,
+            input_data.comment_type,
         )
         yield "id", id
         yield "url", url
